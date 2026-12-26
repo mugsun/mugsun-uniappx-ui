@@ -8,38 +8,38 @@
 
 ### 新增
 
-- **首个正式开源版本（MIT 许可）**
-  - 发布 `ms-ui` 核心库、`ms-kits` 业务合规套件及 8 个按需扩展包（`ms-blur`
-    / `ms-camera` / `ms-chart` / `ms-editor` / `ms-graph` / `ms-markdown` /
-    `ms-svg` / `ms-webview`），全库共 151 个组件与 9 个生产级场景演示页
-  - 全量基于 HBuilderX ≥ 5.38（推荐 5.39+）uni-app x 蒸汽模式、标准 TS
-    （`<script setup lang="ts">`）与样式隔离 2.0，五端（Web / 微信小程序 /
-    Android / iOS / HarmonyOS 6.0+）实测通过
-- **视觉体系、主题与原生体验**
-  - 内置亮/暗双模式、4 套品牌气质（`default` / `obsidian` / `wechat` /
-    `indigo`）、适老化大字（`.ms-scale-lg`）与纯 JS 减动效运行时
-  - 支持 WCAG AA 对比度计算、暗黑光学抬升浮层表面（`--ms-color-bg-elevated`）
-    与深色遮罩恒定前景色（`--ms-color-on-overlay`）
-  - 支持 iOS 26 原生 `<glass-effect-view>` 液态玻璃、输入组件品牌色光标
-    （`caret-color`）、滚轮 `indicator-class`、Android 原生刷新色与纯 CSS
-    `@keyframes` 微动效
-  - 内置 16 场景统一双色分层 SVG 1.1 矢量插画，五端一致渲染并支持暗黑与
-    品牌色自适应
-- **架构、合规与性能**
-  - `<ms-page>` 轻量化解耦架构：按需 `<ms-feedback-host>`、持久 `#overlay`
-    弹层槽、`autoTheme` 与 `beforeBack` 导航拦截
-  - 隐私合规一等公民：`setupMsUI({ consentGranted: false })` 与
-    `grantMsConsent()` 阻断同意前设备/主题采集；核心 `ms-ui` 零敏感权限依赖
-  - 智能低端机感知与动态 FPS 自适应降级引擎（`common/perf-tier.ts` 与
-    `styles/perf.scss`），高端保留材质质感、低端自动剥离重特效防掉帧
-  - 高频核心路径优化：`ms-table` 排序、`ms-markdown` 5 万字解析与
-    `<rich-text>` `fastMode`、`ms-virtual-list`、`ms-waterfall` 与
-    `ms-tree-flat` 画布批渲染
-  - 支持双语（`zh-CN` / `en-US`）与第三方自定义语言包扩展
-    （`registerMsMessages`）
-- **工程门禁与 AI-Native 分发资产**
-  - 全自动质量门禁（`npm run verify`）：48 项 AST 静态检查、62 组负样本自测、
-    主题/截断/生命周期/演示/状态机属性测试与 GitHub Actions CI 联动
-  - 单一事实源生成全套 AI 检索与 IDE 资产（`llms.txt`、`llms-index.json`、
-    `llms-full.txt`、`registry.json`、`types/components.d.ts`、
-    `web-types.json`）及下游一键体检脚本 `ms-ui-doctor.mjs`
+- **首个开源正式版（MIT 许可）**
+  - 发布核心库 `ms-ui`（137 个组件，无额外系统权限依赖）、业务合规套件
+    `ms-kits`（6 个组件）与 8 个按需扩展包（`ms-blur` / `ms-camera` /
+    `ms-chart` / `ms-editor` / `ms-graph` / `ms-markdown` / `ms-svg` /
+    `ms-webview`），全库共 151 个组件及 9 个完整场景示例页
+  - 基于 HBuilderX ≥ 5.38（推荐 5.39+）uni-app x 蒸汽模式、标准 TypeScript
+    （`<script setup lang="ts">`）与样式隔离 2.0，完成 Web、微信小程序、
+    Android、iOS 与 HarmonyOS 6.0+ 五端验证
+- **主题、图标与原生视觉能力**
+  - 内置亮/暗双模式、4 套品牌预设（`default` / `obsidian` / `wechat` /
+    `indigo`）、大字模式（`.ms-scale-lg`）与纯 JS 减动效运行时
+  - 采用 WCAG AA 对比度规范，提供暗黑浮层背景变量
+    （`--ms-color-bg-elevated`）与深色遮罩前景色（`--ms-color-on-overlay`）
+  - 内置 Remix Icon 4.6.0（Apache-2.0）精选字体子集（388 个图标名称）及
+    16 场景双色分层 SVG 1.1 矢量插画，支持亮暗与品牌色自适应
+  - 支持 iOS 26 原生 `<glass-effect-view>` 液态玻璃、输入光标色
+    （`caret-color`）、滚轮 `indicator-class`、Android 刷新色与纯 CSS
+    `@keyframes` 动效
+- **页面框架、合规与性能**
+  - `<ms-page>` 轻量化页面框架：按需挂载 `<ms-feedback-host>`、持久
+    `#overlay` 弹层槽、`autoTheme` 与 `beforeBack` 返回拦截
+  - 隐私延迟采集：`setupMsUI({ consentGranted: false })` 与
+    `grantMsConsent()` 在用户授权前阻断设备与主题信息读取
+  - 性能分级降级引擎（`common/perf-tier.ts` 与 `styles/perf.scss`）：
+    按设备档位与帧率动态调整视觉特效，低端机自动剥离高开销效果
+  - 长数据场景渲染优化：覆盖 `ms-table`、`ms-virtual-list`、`ms-waterfall`、
+    `ms-tree-flat` 以及 `ms-markdown` 长文档 `<rich-text>` `fastMode`
+  - 内置中英双语（`zh-CN` / `en-US`）并支持 `registerMsMessages` 注册自定义
+    语言包
+- **工程工具与 IDE / AI 资产**
+  - 提供一键质量检查脚本 `npm run verify`（静态规范、主题、截断、生命周期、
+    演示页、状态机契约与更新日志格式校验）及 GitHub Actions CI 工作流
+  - 随库生成 `types/components.d.ts`、`web-types.json`、`llms.txt`、
+    `llms-index.json`、`llms-full.txt`、`registry.json` 与下游工程体检脚本
+    `ms-ui-doctor.mjs`

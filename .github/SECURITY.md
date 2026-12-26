@@ -2,21 +2,27 @@
 
 ## 支持范围
 
-当前维护的公开产品仓（如 `mugsun-uniappx-ui`、`mugsun-boot`、`mugsun-core`、`mugsun-pc`、`mugsun-track`、`mugsun-docs` 等）接受安全问题报告。已归档或不再维护的分支 / tag 可能不予修复。
+当前维护的 `mugsun-uniappx-ui` 公开版本（`main` 分支及最新发布的 `1.x` 版本）接受安全漏洞报告。已停止维护的历史版本或归档分支可能不予修复。
 
 ## 报告漏洞
 
-请**不要**通过公开 Issue、讨论区或社交媒体披露未修复漏洞。
+请**不要**通过公开 Issue、讨论区或社交媒体披露未修复的安全漏洞。
 
 推荐方式（任选其一）：
 
-1. 使用该仓库的 **GitHub Security Advisories**（Security → Report a vulnerability）
-2. 若该仓尚未开通私密报告，请通过 GitHub 向仓库维护者发送私信，并注明「Security」与受影响仓库 / 版本
+1. 通过本仓库的 **GitHub Security Advisories**（页面顶部 `Security → Report a vulnerability`）提交私密报告
+2. 若无法使用 Advisories，请通过 GitHub 联系仓库维护者，并注明「Security」以及受影响的组件与版本
 
-报告请尽量包含：影响模块与版本、复现步骤或 PoC、影响面评估。我们会确认收悉，并在有修复或缓解方案后协调公开披露时机。
+报告请尽量包含：受影响的组件或模块（如 `ms-webview`、`ms-html`、`ms-markdown`、隐私合规模块等）、版本号或 commit SHA、最小复现步骤或 PoC，以及影响范围评估。我们确认收悉后会尽快跟进，并在修复方案就绪前协调公开披露时机。
+
+## 重点关注
+
+- 组件层 URL 协议绕过、主域名白名单绕过或富文本/Markdown 注入问题
+- 隐私授权（`consentGranted: false`）生效前的非预期设备或系统信息读取
+- 跨端权限声明越界或构建产物中的敏感信息泄露
 
 ## 范围外
 
-- 对第三方依赖的已知 CVE（请先确认是否已在本仓可升级范围内）
-- 社交工程、物理攻击、拒绝服务压测（未经许可）
-- 对非 mugsun 部署的未授权测试
+- 上游第三方依赖的已知 CVE（请先确认是否在本仓直接受影响或可升级范围内）
+- 未经许可的拒绝服务压测、社工或物理攻击
+- 对非 mugsun 部署环境的未授权测试

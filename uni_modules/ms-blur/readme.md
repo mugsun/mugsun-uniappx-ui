@@ -1,13 +1,13 @@
 # ms-blur
 
-磨砂遮罩层，用在浮层、工具条和图片说明条上。它是 mugsun 的可选插件，不依赖 `ms-ui`，可以单独使用。
+`ms-ui` 的可选磨砂遮罩层组件，适用于浮层、工具条和图片说明条等功能性遮罩场景。
 
 > [!NOTE]
-> 开启 `glass` 时，iOS 26+ 使用原生 `<glass-effect-view>` 呈现真液态玻璃折光（iOS 15–25 降级系统毛玻璃）；Web 与小程序走 `backdrop-filter`；Android 与鸿蒙自动降级为高质感半透明磨砂底与微边。
+> 开启 `glass` 时，iOS 26+ 使用原生 `<glass-effect-view>` 渲染液态玻璃材质（iOS 15–25 降级系统毛玻璃）；Web 与微信小程序使用 `backdrop-filter`；Android 与鸿蒙自动降级为半透明磨砂底与微描边。
 
 ## 安装
 
-把 `ms-blur` 目录放进工程的 `uni_modules/`。
+将 `ms-blur` 目录和 `ms-ui` 一起放进工程的 `uni_modules/`，需要 HBuilderX ≥ 5.38（使用 iOS 26 原生液态玻璃推荐 5.39+）。
 
 ## 使用
 
@@ -19,19 +19,18 @@
 </template>
 ```
 
-`tint` 有 `auto`（默认，跟随明暗主题）、`light` 和 `dark` 三档底色；`light`/`dark` 下可用 `opacity` 调整底色的不透明度。
+`tint` 支持 `auto`（默认，跟随明暗主题）、`light` 和 `dark` 三档底色；`light` / `dark` 下可通过 `opacity` 调整不透明度。在 iOS 上可开启 `glass` 并按需配置 `glass-style`（`regular` / `clear`）、`interactive` 与 `tint-color`。
 
-## 各平台的情况
+## 各平台说明
 
-| 平台 | 情况 |
+| 平台 | 表现 |
 | --- | --- |
-| Web | 用 `backdrop-filter` 实现，有真实模糊 |
-| 小程序 | 用 `backdrop-filter` 实现（已在微信小程序通过构建与产物核验） |
-| App (iOS) | 开启 `glass` 时渲染官方原生 `<glass-effect-view>`（iOS 26+ 真液态玻璃，iOS 15–25 系统毛玻璃，已在 iOS 26.5 模拟器实测）；未开 `glass` 时为半透明底色 |
-| App (Android / 鸿蒙) | 官方 CSS 清单尚无 `backdrop-filter`，自动降级为半透明磨砂底与微边 |
+| Web / 微信小程序 | 通过 `backdrop-filter: blur()` 实现真实背景模糊 |
+| App (iOS) | 开启 `glass` 时渲染官方原生 `<glass-effect-view>`（iOS 26+ 液态玻璃，iOS 15–25 系统毛玻璃）；未开启时使用半透明底色 |
+| App (Android / HarmonyOS) | 系统 CSS 清单暂未提供 `backdrop-filter`，自动降级为半透明磨砂底与微描边 |
 
 ## 文档
 
-全部属性见 [components/ms-blur/LLM.md](./components/ms-blur/LLM.md)。
+全部属性与事件见 [components/ms-blur/LLM.md](./components/ms-blur/LLM.md)。
 
-带演示的文档在 [docs.mugsun.com/uniappx/components/blur](https://docs.mugsun.com/uniappx/components/blur)。
+带演示的文档见 [docs.mugsun.com/uniappx/components/blur](https://docs.mugsun.com/uniappx/components/blur)。

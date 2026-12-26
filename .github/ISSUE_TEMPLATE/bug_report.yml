@@ -1,55 +1,65 @@
 name: 缺陷报告
-description: 描述可复现的错误
+description: 反馈组件渲染、交互或跨端兼容问题
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请搜索是否已有相同 Issue。安全漏洞请勿使用本模板，见 [SECURITY.md](https://github.com/mugsun/.github/blob/main/SECURITY.md)。
-  - type: dropdown
-    id: repo
+        提交前请先搜索是否已有相同 Issue，并确认运行环境满足 HBuilderX ≥ 5.38（推荐 5.39+）与蒸汽模式。安全漏洞请勿公开提交，见 [SECURITY.md](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/SECURITY.md)。
+  - type: input
+    id: component
     attributes:
-      label: 相关仓库
-      options:
-        - mugsun-boot
-        - mugsun-core
-        - mugsun-pc
-        - mugsun-track
-        - mugsun-docs
-        - mugsun-app
-        - mugsun-uniappx-ui
-        - mugsun-uniappx-sdk
-        - 其他 / 不确定
+      label: 涉及组件或模块
+      description: 填写组件标签、可选包或模块名
+      placeholder: "例如 ms-button、ms-table、ms-kits/ms-privacy-modal、theme"
     validations:
       required: true
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: 复现平台
+      description: 勾选实际复现到该问题的运行端
+      options:
+        - label: Web
+        - label: 微信小程序 (mp-weixin)
+        - label: App - Android
+        - label: App - iOS
+        - label: App - HarmonyOS
   - type: input
     id: version
     attributes:
-      label: 版本
-      description: 如 Maven / npm / 镜像 tag，或 commit SHA
-      placeholder: "0.1.0"
+      label: ms-ui 版本或 Commit SHA
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: HBuilderX 与设备环境
+      description: 写明 HBuilderX 版本、系统版本、真机/模拟器或微信开发者工具版本
+      placeholder: "HBuilderX 5.39 / iOS 18.4 模拟器 / 微信开发者工具 1.06"
     validations:
       required: true
   - type: textarea
     id: what-happened
     attributes:
-      label: 现象
-      description: 实际结果是什么
+      label: 实际现象
+      description: 清晰描述实际看到的样式、交互或报错
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: 期望
-      description: 你期望发生什么
+      label: 预期行为
+      description: 你期望的正常表现是什么
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 尽量写成别人可照做的步骤
+      label: 复现步骤或最小代码片段
+      description: 尽量提供可直接复现的步骤或精简 `.uvue` 片段
       placeholder: |
         1. …
         2. …
@@ -57,16 +67,9 @@ body:
     validations:
       required: true
   - type: textarea
-    id: env
-    attributes:
-      label: 环境
-      description: OS、JDK / Node、浏览器、部署方式等
-    validations:
-      required: false
-  - type: textarea
     id: logs
     attributes:
-      label: 日志或截图
-      render: shell
+      label: 报错日志或截图
+      description: 可粘贴控制台输出，或直接拖入截图 / 录屏
     validations:
       required: false

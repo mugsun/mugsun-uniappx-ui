@@ -36,15 +36,15 @@
 推荐：
 
 ```
-fix(tenant): 切换路由后编辑弹窗未关闭
-feat(user): 用户档案新增 real_name 与主管字段
-docs(readme): 补充本地 SDK 构建步骤
-perf(track): 事件队列改为批量写入 IndexedDB
+fix(ms-popup): 路由返回后遮罩层未关闭
+feat(ms-table): 表头新增自定义排序图标插槽
+docs(readme): 补充微信小程序暗色模式配置说明
+perf(ms-markdown): 长文档静态模式改用原生 rich-text 渲染
 ```
 
 应避免：
 
-- 括号内堆砌清单，例如 `feat: 圈选插件（selector 生成器 + inspect 浮层 + 149 用例）`
+- 括号内堆砌清单，例如 `feat: 表格组件（固定列 + 排序 + 筛选 + 120 用例）`
 - 空泛拔高的措辞，例如「里程碑」「全面升级」「重要突破」
 - 三段式形容词并列，例如「无缝、直观、强大」
 - 否定式排比，例如「不只是 X，更是 Y」
@@ -57,9 +57,9 @@ perf(track): 事件队列改为批量写入 IndexedDB
 破坏性变更在 type 后加 `!`，并在脚注写明：
 
 ```
-feat(api)!: 移除 /v1/user/list 接口
+feat(ms-button)!: 移除已废弃的 type 属性
 
-BREAKING CHANGE: 请改用 /v2/user/page，分页参数由 offset 改为 pageNo。
+BREAKING CHANGE: 请改用 theme 属性指定按钮语义色（如 theme="primary"）。
 ```
 
 关联 issue 写在脚注：`Closes #123`。

@@ -1,10 +1,10 @@
 # ms-webview
 
-ms-ui 的可选插件，封装了官方的 `<web-view>` 组件。它是一个固定高度的网页容器，带后退、前进和刷新三个按钮，只打开白名单里的主机。
+`ms-ui` 的可选网页容器组件，基于官方 `<web-view>` 封装，提供定高容器、导航工具条（后退、前进、刷新与可选复制链接）以及默认拒绝的主机白名单校验。
 
 ## 安装
 
-把 `ms-webview` 目录和 `ms-ui` 一起放进工程的 `uni_modules/`。
+将 `ms-webview` 目录和 `ms-ui` 一起放进工程的 `uni_modules/`。
 
 ## 使用
 
@@ -14,35 +14,32 @@ ms-ui 的可选插件，封装了官方的 `<web-view>` 组件。它是一个固
 </template>
 
 <script setup lang="ts">
-const hosts = ['docs.mugsun.com'] as string[]
+const hosts: string[] = ['docs.mugsun.com']
 </script>
 ```
 
 ## 主机白名单
 
-`allow-hosts` 默认是空数组，这时组件拒绝打开任何地址。
+`allow-hosts` 默认为空数组，此时组件拒绝打开任何外部地址。地址未命中白名单时，组件不会将其交给 `<web-view>`，而是展示拦截状态并触发 `blocked` 与 `error` 事件。
 
-地址不在白名单里时，组件不会把它交给 `<web-view>`，并触发 `blocked` 和 `error` 两个事件。
-
-| 写法 | 含义 |
+| 规则写法 | 匹配范围 |
 | --- | --- |
-| `docs.mugsun.com` | 只匹配这一个主机 |
-| `.mugsun.com` | 匹配 `mugsun.com` 和它的所有子域名 |
+| `docs.mugsun.com` | 精确匹配单个主机 |
+| `.mugsun.com` | 匹配 `mugsun.com` 及其所有子域名 |
 
-地址只能是 `http` 或 `https`。`javascript:`、`file:` 和 `data:` 这类地址一律拒绝，带用户名的地址（`https://a@b.com/`）也一样。
+仅允许 `http` 与 `https` 协议，自动拒绝 `javascript:`、`file:`、`data:` 以及包含认证信息（如 `https://a@b.com/`）的地址。`allow-any-host` 可跳过组件层白名单，仅建议在地址完全受控时使用。
 
-`allow-any-host` 可以跳过组件的白名单，请只在地址完全由你控制时使用。
+微信小程序另须在公众平台配置合法业务域名，工程的 `urlCheck` 建议保持开启。
 
-微信小程序还要在公众平台配置业务域名，工程的 `urlCheck` 建议保持 `true`。
+## 各平台说明
 
-## 各平台的情况
-
-- `src` 和 `load` 事件在 Web、微信小程序、App 和鸿蒙上都能用。
-- `message` 事件和网页加载失败时的 `error` 事件在 Web 上不触发。
-- Web 上点导航按钮只触发 `navigate` 事件，组件不操作网页。
+- `src` 与 `load` 事件在 Web、微信小程序、Android、iOS 与 HarmonyOS 均可用。
+- App 端支持原生导航控制与顶部加载进度条配色（`progress-color`），暴露 `back()`、`forward()`、`reload()`、`stop()`、`evalJS(js)` 与 `copyUrl()` 方法。
+- Web 端不触发 `message` 与网页加载失败的 `error` 事件，可通过 `load-timeout`（默认 `12000` ms）防止目标站点禁止嵌入时无限等待；导航按钮仅保留刷新并触发 `navigate` 事件。
+- 微信小程序 `<web-view>` 默认铺满页面，组件会自动隐藏会被覆盖的工具条与状态栏。
 
 ## 文档
 
-全部属性、事件和方法见 [components/ms-webview/LLM.md](./components/ms-webview/LLM.md)。
+全部属性、插槽、事件和方法见 [components/ms-webview/LLM.md](./components/ms-webview/LLM.md)。
 
-带演示的文档在 [docs.mugsun.com/uniappx/components/webview](https://docs.mugsun.com/uniappx/components/webview)。
+带演示的文档见 [docs.mugsun.com/uniappx/components/webview](https://docs.mugsun.com/uniappx/components/webview)。
