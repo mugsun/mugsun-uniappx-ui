@@ -31,10 +31,21 @@
 </div>
 
 <p align="center">
-  <img src="./docs/assets/showcase/preview.png" alt="Mugsun UI five-platform preview" width="100%" />
+  <img src="./docs/assets/showcase/showcase-platforms.png" alt="Mugsun UI real captures across 4 device platforms: iOS 26 native Liquid Glass, Android Vapor, HarmonyOS, and WeChat Mini Program" width="100%" />
 </p>
 
-<p align="center"><sub>Real captures: light home, dark home, iOS 26 native Liquid Glass (<code>ms-blur</code>), and interactive charts (<code>ms-chart</code>). Try every component live in the <a href="https://docs.mugsun.com/demo/">H5 Live Demo</a>.</sub></p>
+<p align="center"><sub>Real captures across 4 device platforms (iOS 26 native Liquid Glass, Android Vapor, HarmonyOS native, and WeChat Mini Program), plus the <a href="https://docs.mugsun.com/demo/">Web H5 Live Demo</a> to try every component online.</sub></p>
+
+<details>
+<summary>More captures: core differentiators (9 scene templates · AI streaming chat · native graphs · 60 FPS performance tiers)</summary>
+
+<p align="center">
+  <img src="./docs/assets/showcase/showcase-features.png" alt="Mugsun UI feature showcase: 9 production scene templates, AI streaming chat with reasoning, native graph layouts, and 60 FPS adaptive performance tiers" width="100%" />
+</p>
+
+<p align="center"><sub>Core differentiators: 9 production scene templates, AI streaming chat &amp; reasoning (<code>ms-chat</code> / <code>ms-thinking</code>), native graph layouts (<code>ms-graph</code>), and 60 FPS adaptive performance tiers (<code>perf-lab</code>).</sub></p>
+
+</details>
 
 ## Why Mugsun UI
 
@@ -43,16 +54,6 @@
 - **AI-Native & IDE first-class**: Ships with `llms.txt`, `llms-index.json` (≤ 30 KB), `llms-full.txt`, `registry.json`, `SKILL.md`, `web-types.json`, and `components.d.ts`, alongside 388 bundled offline font icons (zero external CDN) and 16 dual-tone SVG illustrations.
 - **Native polish with adaptive frame rates**: Built-in 3-tier light/dark surfaces, WCAG AA contrast, 4 brand presets, large-font scaling, and reduced-motion runtime. `ms-blur` taps iOS 26 native Liquid Glass (`<glass-effect-view>`), while `perf-tier` automatically steps down heavy effects on low-end hardware.
 - **Store-review friendly & 12 automated quality gates**: Core `ms-ui` requests zero sensitive permissions, isolating camera, charts, webview, and compliance flows into 9 opt-in packages. A built-in `consentGranted: false` gate delays OS device reads until consent, backed by 48 AST checks and state-machine proofs.
-
-## Multi-Platform & Feature Showcase
-
-![Real multi-platform captures: iOS 26 native Liquid Glass, Android Vapor device, HarmonyOS, and WeChat Mini Program](./docs/assets/showcase/showcase-platforms.png)
-
-<p align="center"><sub>Real five-platform captures: iOS 26 native Liquid Glass, Android Vapor device, HarmonyOS native output, and WeChat Mini Program.</sub></p>
-
-![Core feature showcase: 9 production scene templates, AI streaming chat with reasoning, native graph layouts, and 60 FPS adaptive performance tiers](./docs/assets/showcase/showcase-features.png)
-
-<p align="center"><sub>Core differentiators: 9 production scene templates, AI streaming chat &amp; reasoning panels, native graph layouts, and 60 FPS adaptive performance tiers.</sub></p>
 
 ## 60-Second Quick Start
 
@@ -105,16 +106,16 @@ Every `ms-*` component under `uni_modules` is auto-registered via easycom — us
 ```vue
 <template>
   <ms-config-provider theme="inherit" primary="#6155f5">
-    <ms-button theme="primary" @click="saveDraft">Save Draft</ms-button>
+    <ms-button theme="primary" @click="onSubmit">Submit</ms-button>
     <ms-button variant="outline" size="sm">Cancel</ms-button>
   </ms-config-provider>
 </template>
 
 <script setup lang="ts">
-const draftId = 'draft_c3c4ea22'
+import { showMsToast } from '@/uni_modules/ms-ui'
 
-function saveDraft(): void {
-  console.log('save', draftId)
+function onSubmit(): void {
+  showMsToast('Submitted')
 }
 </script>
 ```
@@ -142,16 +143,16 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .
 
 ```mermaid
 flowchart LR
-  n_15e9bf["Single Standard TS Source<br/>uni-app x Vapor · Style Isolation 2.0"]
-  n_828573["Core Package ms-ui<br/>137 Components · Zero Sensitive Permissions"]
-  n_1b12a2["9 Opt-In Extension Packages<br/>ms-kits / chart / markdown / blur / camera & more"]
-  n_c79fdd["5-Platform Native & Web Output<br/>Android · iOS · HarmonyOS · WeChat MP · Web"]
+  SRC["Single Standard TS Source<br/>uni-app x Vapor · Style Isolation 2.0"]
+  CORE["Core Package ms-ui<br/>137 Components · Zero Sensitive Permissions"]
+  EXT["9 Opt-In Extension Packages<br/>ms-kits / chart / markdown / blur / camera and more"]
+  PLAT["5-Platform Native and Web Output<br/>Android · iOS · HarmonyOS · WeChat MP · Web"]
 
-  n_15e9bf --> n_828573
-  n_15e9bf --> n_1b12a2
-  n_1b12a2 -.->|"auto-depends"| n_828573
-  n_828573 --> n_c79fdd
-  n_1b12a2 --> n_c79fdd
+  SRC --> CORE
+  SRC --> EXT
+  EXT -.->|"auto-depends"| CORE
+  CORE --> PLAT
+  EXT --> PLAT
 ```
 
 Core `ms-ui` intentionally avoids camera, location, payment, and sharing APIs. Heavier visualization and permission-bearing modules live in 9 standalone `uni_modules/ms-*` packages to keep main bundles lean and app-store reviews frictionless.
@@ -164,11 +165,11 @@ Core `ms-ui` intentionally avoids camera, location, payment, and sharing APIs. H
 | **iOS** | iOS 15.0+ | Native Vapor rendering (UTS compiled); native `<glass-effect-view>` Liquid Glass on iOS 26+ (`ms-blur`) |
 | **HarmonyOS NEXT** | HarmonyOS 6.0+ | Native Vapor rendering (UTS compiled); cached local SVG decoding & managed hardware back-stack |
 | **WeChat Mini Program** | Base library supporting uni-app x | Shared component source, zero sensitive permissions, subsetted offline icon font & compact main bundle |
-| **Web (H5)** | Modern desktop & mobile browsers | Shared component source; full Apache ECharts 6 `:option` support in `ms-chart` & keyboard `Escape` stack |
+| **Web (H5)** | Modern desktop & mobile browsers | Shared component source; zero-dep 2D Canvas in `ms-chart` with optional full Apache ECharts 6 `:option` opt-in, plus keyboard `Escape` stack |
 
 ## Components & Packages
 
-The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 primary showcase components** + **11 companion sub-components**), and **9 copy-ready production scene templates**. Browse complete props, events, and interactive previews in the [documentation](https://docs.mugsun.com/en/uniappx/) and [live demo](https://docs.mugsun.com/demo/).
+The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 primary components** + **8 companion sub-components** + **3 legacy-compat components**), and **9 copy-ready production scene templates**. Browse complete props, events, and interactive previews in the [documentation](https://docs.mugsun.com/en/uniappx/) and [live demo](https://docs.mugsun.com/demo/).
 
 ### 10 `uni_modules/ms-*` Sub-Packages
 
@@ -176,7 +177,7 @@ The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 
 | --- | ---: | --- |
 | [`ms-ui`](./uni_modules/ms-ui/README.md) | 137 | **Core library**: controls, forms, navigation, display, feedback, AI chat & media; zero sensitive permissions, 388 offline icons |
 | [`ms-kits`](./uni_modules/ms-kits/readme.md) | 6 | **Business & compliance kits**: privacy consent modal, Android permission banner, Chinese ID/plate input, checkout sheet, auth bar, share poster (depends on `ms-ui`) |
-| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **Cross-platform charts**: 8 shorthand types; zero-dep native 2D Canvas on all 5 platforms with optional Apache ECharts 6 opt-in on Web (depends on `ms-ui`) |
+| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **Cross-platform charts**: 8 shorthand types; zero-dep native 2D Canvas on all 5 platforms, with optional `echarts` opt-in for full Apache ECharts 6 on Web (depends on `ms-ui`) |
 | [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 1 | **Native Markdown**: renders without `<web-view>`, streaming AI cursor, code copy & long-doc `fastMode` (depends on `ms-ui`) |
 | [`ms-editor`](./uni_modules/ms-editor/readme.md) | 1 | **Markdown editor**: formatting toolbar, image callback, word counter & live preview (depends on `ms-ui`, `ms-markdown`) |
 | [`ms-graph`](./uni_modules/ms-graph/readme.md) | 1 | **Graph canvas**: native 2D Canvas renderer with tree, force-directed & layered DAG layouts (depends on `ms-ui`) |
@@ -203,15 +204,15 @@ The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 
 
 | Scene Template | Scenario |
 | --- | --- |
-| `app-shell.uvue` | Full app shell with tab bar, nav bar, theme switching & multi-page feedback host |
-| `form-login.uvue` | Phone/OTP sign-in, consent agreement gate & one-tap social sign-in |
-| `form-create.uvue` | Multi-section creation form with validation, uploads & sticky footer bar |
-| `feed-list.uvue` | Paginated feed with pull-to-refresh, load-more, skeletons & error retry states |
-| `content-waterfall.uvue` | Multi-column masonry content feed paired with category filter chips |
-| `nav-search-header.uvue` | Sticky search header, search history & dropdown multi-criteria filters |
-| `drawer-panel.uvue` | Side drawer combined with multi-detent draggable floating bottom panel |
-| `settings.uvue` | Settings page with live theme, 4 brand presets, large font & reduced motion toggles |
-| `perf-lab.uvue` | Performance lab showcasing device tier scoring, live FPS monitoring & auto-downgrade |
+| `app-shell.uvue` | Three-tab app shell (Workbench / Messages / Profile) with scroll-aware nav bar, KPI rolling-number card, app grid, todo list & tab bar |
+| `form-login.uvue` | Dual-mode OTP & password sign-in with countdown verification, consent agreement modal & third-party sign-in options |
+| `form-create.uvue` | Multi-section creation form with progress bar, validation, upload/signature/slide-verify, local draft persistence & sticky footer bar |
+| `feed-list.uvue` | Message inbox with pull-to-refresh, load-more, search & segmented filters, skeleton/empty states, unread badges, swipe actions & undo snackbar |
+| `content-waterfall.uvue` | Two-column masonry content feed with channel tabs, pull-to-refresh, skeleton placeholders, aspect-ratio sizing & like interactions |
+| `nav-search-header.uvue` | Full search flow with search header, history & clear modal, ranked hot keywords, live highlighted suggestions & segmented result sorting |
+| `drawer-panel.uvue` | Work-order sort & filter page with top sort bar, quick status tags & bottom sheet (`ms-popup`) multi-criteria draft filter panel |
+| `settings.uvue` | Settings page with account security card, security/notification switches, light/dark mode, 4 brand presets, large font, locale & confirm modals |
+| `perf-lab.uvue` | Performance lab with device tier & live FPS monitor, visual downgrade showcase, 4K-row list, 1K-card waterfall, 50K-char doc & 120Hz drag |
 
 </details>
 
@@ -243,7 +244,7 @@ See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation
 
 ## Local Development & Quality Gates
 
-Open the repository root in HBuilderX 5.38+ to run the demo app in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, changelog check, 4-platform video gate self-test, and state-machine property proofs):
+Open the repository root in HBuilderX 5.38+ to run the demo app in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, `peer-copy-check` (skipped under `--ci` without a local peer directory), changelog check, 4-platform video gate self-test, and state-machine property proofs):
 
 ```bash
 npm install
@@ -259,7 +260,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.0.0` | Vue 3.5 + Vite 7 + Element Plus admin console with dynamic permissions and light/dark themes |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central foundation (BOM + zero-Spring core tool + 16 Spring Boot 4 starters) |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | Self-hosted browser analytics SDK (`@mugsun/track-web`: events, Web Vitals, errors & replay) |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.1`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.3`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | Bilingual documentation site [docs.mugsun.com](https://docs.mugsun.com/en/) & `llms.txt` source |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 11 Agent Skills for AI coding workflows (planning, design, SQL migrations, TDD, patrol & review) |
 
@@ -269,5 +270,3 @@ npm run doctor
 
 - Please read the [Contributing Guide](./CONTRIBUTING.md) and [Commit Convention](./.github/COMMIT_CONVENTION.md) before opening a PR. Report security vulnerabilities privately via [SECURITY.md](./SECURITY.md) (or the org policy [SECURITY.md](https://github.com/mugsun/.github/blob/main/SECURITY.md)).
 - Released under the [MIT License](./LICENSE). Bundled icons are derived from [Remix Icon](https://remixicon.com/) 4.6.0 (Apache-2.0); see [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md) for subset details and attribution.
-
-<!-- doc-rev: r1-dc75293b -->

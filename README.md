@@ -31,10 +31,21 @@
 </div>
 
 <p align="center">
-  <img src="./docs/assets/showcase/preview.png" alt="Mugsun UI 五端界面预览" width="100%" />
+  <img src="./docs/assets/showcase/showcase-platforms.png" alt="Mugsun UI 四端真机实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、HarmonyOS 与微信小程序" width="100%" />
 </p>
 
-<p align="center"><sub>实拍预览：亮色首页、暗色首页、iOS 26 原生液态玻璃（<code>ms-blur</code>）与交互折线图（<code>ms-chart</code>）。打开 <a href="https://docs.mugsun.com/demo/">H5 在线演示</a> 即刻交互体验全部组件。</sub></p>
+<p align="center"><sub>四端真机实拍（iOS 26 原生液态玻璃 / Android 蒸汽真机 / HarmonyOS 原生直出 / 微信小程序），另支持 <a href="https://docs.mugsun.com/demo/">Web H5 在线体验</a> 全部组件。</sub></p>
+
+<details>
+<summary>展开更多实拍：核心差异化能力（9 套场景模板 · AI 流式对话 · 原生关系图 · 60 FPS 性能分级）</summary>
+
+<p align="center">
+  <img src="./docs/assets/showcase/showcase-features.png" alt="Mugsun UI 核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级" width="100%" />
+</p>
+
+<p align="center"><sub>核心差异化能力：9 套生产级场景模板、AI 流式对话与思考链（<code>ms-chat</code> / <code>ms-thinking</code>）、原生关系图（<code>ms-graph</code>）与 60 FPS 自适应性能分级（<code>perf-lab</code>）。</sub></p>
+
+</details>
 
 ## 为什么选择 Mugsun UI
 
@@ -43,16 +54,6 @@
 - **AI-Native 与 IDE 一等公民**：随包提供 `llms.txt`、`llms-index.json`（≤ 30 KB）、`llms-full.txt`、`registry.json`、`SKILL.md`、`web-types.json` 与 `components.d.ts`，外加 388 个离线字体图标（零外链 CDN）与 16 场景双色矢量插画。
 - **旗舰原生质感 + 自适应稳帧引擎**：内置亮/暗三层表面层次、WCAG AA 对比度、4 套品牌主题、大字号与减动效无障碍；`ms-blur` 在 iOS 26+ 支持原生 `<glass-effect-view>` 液态玻璃，`perf-tier` 按设备档位与帧率自动降级保流畅。
 - **上架过审省心 + 12 项自动化门禁**：核心包 `ms-ui` 零敏感系统权限，相机/图表/网页容器/合规拆为 9 个按需扩展包；内置 `consentGranted: false` 隐私授权前置门禁，全库通过 48 项 AST 检查与状态机属性证明。
-
-## 五端真机与核心能力实拍
-
-![五端真机与模拟器实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、HarmonyOS 与微信小程序](./docs/assets/showcase/showcase-platforms.png)
-
-<p align="center"><sub>五端同源实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、鸿蒙 HarmonyOS 原生直出与微信小程序。</sub></p>
-
-![核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级](./docs/assets/showcase/showcase-features.png)
-
-<p align="center"><sub>核心差异化能力：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级。</sub></p>
 
 ## 60 秒快速开始
 
@@ -105,16 +106,16 @@ onLaunch(() => {
 ```vue
 <template>
   <ms-config-provider theme="inherit" primary="#6155f5">
-    <ms-button theme="primary" @click="saveDraft">保存草稿</ms-button>
+    <ms-button theme="primary" @click="onSubmit">立即提交</ms-button>
     <ms-button variant="outline" size="sm">取消</ms-button>
   </ms-config-provider>
 </template>
 
 <script setup lang="ts">
-const draftId = 'draft_c3c4ea22'
+import { showMsToast } from '@/uni_modules/ms-ui'
 
-function saveDraft(): void {
-  console.log('save', draftId)
+function onSubmit(): void {
+  showMsToast('已提交')
 }
 </script>
 ```
@@ -142,16 +143,16 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .
 
 ```mermaid
 flowchart LR
-  n_15e9bf["单一标准 TS 源码<br/>uni-app x 蒸汽模式 · 样式隔离 2.0"]
-  n_828573["核心包 ms-ui<br/>137 个组件 · 零敏感权限 · CSS 变量"]
-  n_1b12a2["9 个按需扩展包<br/>ms-kits / chart / markdown / blur / camera 等"]
-  n_c79fdd["五端原生与 Web 输出<br/>Android · iOS · HarmonyOS · 微信小程序 · Web"]
+  SRC["单一标准 TS 源码<br/>uni-app x 蒸汽模式 · 样式隔离 2.0"]
+  CORE["核心包 ms-ui<br/>137 个组件 · 零敏感权限 · CSS 变量"]
+  EXT["9 个按需扩展包<br/>ms-kits / chart / markdown / blur / camera 等"]
+  PLAT["五端原生与 Web 输出<br/>Android · iOS · HarmonyOS · 微信小程序 · Web"]
 
-  n_15e9bf --> n_828573
-  n_15e9bf --> n_1b12a2
-  n_1b12a2 -.->|"自动依赖"| n_828573
-  n_828573 --> n_c79fdd
-  n_1b12a2 --> n_c79fdd
+  SRC --> CORE
+  SRC --> EXT
+  EXT -.->|"自动依赖"| CORE
+  CORE --> PLAT
+  EXT --> PLAT
 ```
 
 核心包 `ms-ui` 严格不触碰定位、相机、支付、分享等敏感系统能力；重型可视化与合规组件独立拆分为 9 个 `uni_modules/ms-*` 扩展包，确保主包体积轻量与各应用商店审核一次通过。
@@ -164,11 +165,11 @@ flowchart LR
 | **iOS** | iOS 15.0+ | 蒸汽模式原生渲染（UTS 编译）；iOS 26+ 支持原生 `<glass-effect-view>` 液态玻璃（`ms-blur`） |
 | **HarmonyOS NEXT** | HarmonyOS 6.0+ | 蒸汽模式原生渲染（UTS 编译）；内置鸿蒙本地缓存 SVG 解码与系统返回栈托管 |
 | **微信小程序** | 支持 uni-app x 的基础库 | 共用同一份源码，无敏感权限污染、内嵌精简字体子集与轻量主包控制 |
-| **Web (H5)** | 现代桌面 / 移动浏览器 | 共用同一份源码，`ms-chart` 支持完整 Apache ECharts 6 `:option` 配置与键盘 `Escape` 返回栈 |
+| **Web (H5)** | 现代桌面 / 移动浏览器 | 共用同一份源码，`ms-chart` 默认 2D Canvas 零依赖直出并可选接入完整 Apache ECharts 6 `:option`，支持键盘 `Escape` 返回栈 |
 
 ## 组件与扩展包
 
-全库共 **10 个 `uni_modules/ms-*` 组件包**、**151 个组件**（演示工程首页收录 **140 个主推组件** + **11 个配套子组件**）与 **9 套可整页复制的生产场景模板**。完整属性、事件与交互示例见 [在线文档](https://docs.mugsun.com/uniappx/) 与 [在线演示](https://docs.mugsun.com/demo/)。
+全库共 **10 个 `uni_modules/ms-*` 组件包**、**151 个组件**（**140 个主组件** + **8 个伴生子组件** + **3 个兼容组件**）与 **9 套可整页复制的生产场景模板**。完整属性、事件与交互示例见 [在线文档](https://docs.mugsun.com/uniappx/) 与 [在线演示](https://docs.mugsun.com/demo/)。
 
 ### 10 个 `uni_modules/ms-*` 组件包
 
@@ -176,7 +177,7 @@ flowchart LR
 | --- | ---: | --- |
 | [`ms-ui`](./uni_modules/ms-ui/README.md) | 137 | **核心包**：基础、表单、导航、展示、反馈、AI 对话与媒体组件，零敏感权限，内置 388 个离线图标 |
 | [`ms-kits`](./uni_modules/ms-kits/readme.md) | 6 | **业务合规套件**：隐私授权弹窗、Android 权限用途浮层、证件/车牌输入、收银台、登录协议栏、分享海报（依赖 `ms-ui`） |
-| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **跨端图表**：8 种常用图表简写；五端内置 2D Canvas 零依赖直出，Web 端可选按需接入 Apache ECharts 6（依赖 `ms-ui`） |
+| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **跨端图表**：8 种常用图表简写；五端内置 2D Canvas 零依赖直出，Web 端可选安装 `echarts` 接入完整 Apache ECharts 6（依赖 `ms-ui`） |
 | [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 1 | **原生 Markdown**：免 `<web-view>` 原生渲染，支持 AI 流式光标、代码复制与长文档 `fastMode`（依赖 `ms-ui`） |
 | [`ms-editor`](./uni_modules/ms-editor/readme.md) | 1 | **Markdown 编辑器**：带格式化工具条、插图回调、字数统计与实时预览（依赖 `ms-ui`、`ms-markdown`） |
 | [`ms-graph`](./uni_modules/ms-graph/readme.md) | 1 | **关系图画布**：原生 2D Canvas 树状、力导向与分层 DAG 布局（依赖 `ms-ui`） |
@@ -203,15 +204,15 @@ flowchart LR
 
 | 场景模板 | 覆盖场景 |
 | --- | --- |
-| `app-shell.uvue` | 完整应用壳：底部标签栏、导航栏、暗色切换与多页反馈托管 |
-| `form-login.uvue` | 手机号/验证码登录、协议勾选门禁与第三方一键登录入口 |
-| `form-create.uvue` | 复杂业务录入页：分组表单、联动校验、附件上传与吸底提交栏 |
-| `feed-list.uvue` | 信息流分页列表：下拉刷新、触底加载、骨架屏与多态空/错重试 |
-| `content-waterfall.uvue` | 双列不等高瀑布流内容广场与筛选标签联动 |
-| `nav-search-header.uvue` | 吸顶搜索栏、历史关键词与下拉多维筛选组合 |
-| `drawer-panel.uvue` | 侧边抽屉与底部多档停靠浮动面板嵌套交互 |
-| `settings.uvue` | 系统设置页：亮暗主题、4 套品牌预设、大字号与减动效即时预览 |
-| `perf-lab.uvue` | 性能实验室：设备档位检测、实时 FPS 监测与自动降级演示 |
+| `app-shell.uvue` | 三页签完整应用壳（工作台 / 消息 / 我的）：滚动渐变导航栏、KPI 滚动数据卡、应用宫格、待办列表与底部标签栏 |
+| `form-login.uvue` | 验证码与密码双方式登录：倒计时发码、协议勾选确认弹窗与第三方登录入口 |
+| `form-create.uvue` | 复杂业务录入页：七段分组表单、完成度进度条、联动校验、上传/签名/滑动验证、本地草稿与吸底提交栏 |
+| `feed-list.uvue` | 消息会话列表：下拉刷新、触底加载、搜索与分段筛选、骨架屏/空态、未读徽标、左滑操作与删除撤销提示条 |
+| `content-waterfall.uvue` | 双列不等高内容发现瀑布流：频道选项卡、下拉刷新、双列骨架屏、按比例防抖占位与点赞交互 |
+| `nav-search-header.uvue` | 搜索全流程页：导航搜索栏、搜索历史与清空确认、双列热门榜单、输入联想高亮与分段排序结果列表 |
+| `drawer-panel.uvue` | 工单排序与多维筛选页：顶部排序栏、状态快捷标签与底部弹出（`ms-popup`）草稿式多维筛选面板 |
+| `settings.uvue` | 系统设置页：账号安全等级卡、安全与通知开关、亮暗外观、4 套品牌预设、适老化大字、语言切换与确认弹窗 |
+| `perf-lab.uvue` | 性能压测实验室：设备档位与实时 FPS 监测、视效降级对照、4K 行列表、1K 卡片瀑布流、5 万字长文档与 120Hz 跟手拖拽 |
 
 </details>
 
@@ -243,7 +244,7 @@ page {
 
 ## 本地运行与质量门禁
 
-使用 HBuilderX 5.38+ 打开仓库根目录即可将演示工程运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 12 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、Changelog 校验、四端录屏门禁自测与状态机属性证明）：
+使用 HBuilderX 5.38+ 打开仓库根目录即可将演示工程运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 12 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、`peer-copy-check`（`--ci` 模式无对标目录时跳过）、Changelog 校验、四端录屏门禁自测与状态机属性证明）：
 
 ```bash
 npm install
@@ -259,7 +260,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.0.0` | Vue 3.5 + Vite 7 + Element Plus 管理后台，动态菜单权限与亮暗双主题 |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central 公共基座（BOM + 零 Spring 工具包 + 16 个 Spring Boot 4 Starter） |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | 自托管浏览器埋点 SDK（`@mugsun/track-web`，行为、Web Vitals、错误与会话回放） |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.1`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.3`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | 双语文档站 [docs.mugsun.com](https://docs.mugsun.com/) 与 `llms.txt` 源码 |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 11 套 Agent Skills 工程化协作技能包（规划、设计、多库迁移、TDD、巡检与审查） |
 
@@ -269,5 +270,3 @@ npm run doctor
 
 - 提交前请阅读[贡献指南](./CONTRIBUTING.md)与[提交规范](./.github/COMMIT_CONVENTION.md)；安全漏洞请按 [SECURITY.md](./SECURITY.md)（或组织安全策略 [SECURITY.md](https://github.com/mugsun/.github/blob/main/SECURITY.md)）私下报告，切勿开启公开 Issue。
 - 本项目采用 [MIT](./LICENSE) 协议开源。内置图标取自 [Remix Icon](https://remixicon.com/) 4.6.0（Apache-2.0），详见 [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md)。
-
-<!-- doc-rev: r1-dc75293b -->

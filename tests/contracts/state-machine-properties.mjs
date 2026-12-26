@@ -474,10 +474,10 @@ await test('[back-stack] empty getCurrentPages isolation & webEscStack page/IME/
 		// Duplicate handler id replaces prior entry and unmanaged handler auto-pops on handleMsBackPress
 		let closedDup = 0
 		const countBefore = bs.getMsBackStackCount(true)
-		bs.pushMsBackHandler('case_e02d0912', () => {
+		bs.pushMsBackHandler('confirm-sheet', () => {
 			closedDup++
 		})
-		bs.pushMsBackHandler('case_e02d0912', () => {
+		bs.pushMsBackHandler('confirm-sheet', () => {
 			closedDup++
 		})
 		assert(bs.getMsBackStackCount(true) === countBefore + 1, 'duplicate back handler id should replace prior entry')
