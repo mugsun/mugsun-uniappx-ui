@@ -35,6 +35,8 @@
 		modelValue?: string
 		/** 输入模式：phone 手机号 / idcard 身份证 / plate 车牌号 */
 		mode?: Mode
+		/** mode 兼容别名：支持按 <input type> 习惯传入 phone / idcard / plate */
+		type?: '' | Mode
 		/** 标签 */
 		label?: string
 		/** 是否必填（显示星号标记） */
@@ -70,6 +72,7 @@
 	const props = withDefaults(defineProps<Props>(), {
 		modelValue: '',
 		mode: 'phone',
+		type: '',
 		label: '',
 		required: false,
 		placeholder: '',
@@ -116,14 +119,21 @@
 		return parts.join(' ') + ' '
 	})
 
+	const effectiveMode = computed((): Mode => {
+		if (props.type == 'phone' || props.type == 'idcard' || props.type == 'plate') {
+			return props.type as Mode
+		}
+		return props.mode
+	})
+
 	const resolvedLabel = computed((): string => {
 		if (props.label.length > 0) {
 			return props.label
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			return msConfig.t('chinaIdcardLabel', '身份证号')
 		}
-		if (props.mode == 'plate') {
+		if (effectiveMode.value == 'plate') {
 			return msConfig.t('chinaPlateLabel', '车牌号码')
 		}
 		return msConfig.t('chinaPhoneLabel', '手机号码')
@@ -133,10 +143,10 @@
 		if (props.placeholder.length > 0) {
 			return props.placeholder
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			return msConfig.t('chinaIdcardPlaceholder', '点击输入 18 位身份证号')
 		}
-		if (props.mode == 'plate') {
+		if (effectiveMode.value == 'plate') {
 			return msConfig.t('chinaPlatePlaceholder', '点击输入车牌号（支持 8 位新能源）')
 		}
 		return msConfig.t('chinaPhonePlaceholder', '请输入 11 位手机号')
@@ -147,10 +157,10 @@
 		if (v.length == 0) {
 			return false
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			return validateChinaIdCard(v)
 		}
-		if (props.mode == 'plate') {
+		if (effectiveMode.value == 'plate') {
 			return validateChinaPlate(v)
 		}
 		return validateChinaPhone(v)
@@ -158,31 +168,31 @@
 
 	const isFullLength = computed((): boolean => {
 		const len = rawVal.value.length
-		if (props.mode == 'phone') {
+		if (effectiveMode.value == 'phone') {
 			return len >= 11
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			return len >= 18
 		}
 		return len >= 7
 	})
 
 	const canToggleMask = computed((): boolean => {
-		if (!props.maskable || props.mode == 'plate') {
+		if (!props.maskable || effectiveMode.value == 'plate') {
 			return false
 		}
-		if (props.mode == 'phone') {
+		if (effectiveMode.value == 'phone') {
 			return rawVal.value.length >= 7
 		}
 		return rawVal.value.length >= 14
 	})
 
 	const isNevPlate = computed((): boolean => {
-		return props.mode == 'plate' && rawVal.value.length >= 8
+		return effectiveMode.value == 'plate' && rawVal.value.length >= 8
 	})
 
 	const activePlateIndex = computed((): number => {
-		if (!kbOpen.value || props.mode != 'plate') {
+		if (!kbOpen.value || effectiveMode.value != 'plate') {
 			return -1
 		}
 		const len = rawVal.value.length
@@ -194,14 +204,14 @@
 		if (v.length == 0) {
 			return ''
 		}
-		if (props.mode == 'phone') {
+		if (effectiveMode.value == 'phone') {
 			if (masked.value && v.length >= 7) {
 				return v.slice(0, 3) + ' **** ' + v.slice(7)
 			}
 			// 聚焦编辑原生输入框时不强制插空格，避免中间编辑光标跳末尾；失焦后优雅展示 3-4-4 分段
 			return focused.value ? v : formatChinaPhone(v)
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			if (masked.value && v.length >= 14) {
 				return v.slice(0, 6) + ' ******** ' + v.slice(14)
 			}
@@ -248,7 +258,7 @@
 			if (props.error || formField.formStatus.value == 'error') {
 				return ''
 			}
-			if (props.mode == 'plate') {
+			if (effectiveMode.value == 'plate') {
 				return isNevPlate.value
 					? msConfig.t('chinaNewEnergyPlateValid', '新能源车牌格式有效')
 					: msConfig.t('chinaFuelPlateValid', '燃油车牌格式有效')
@@ -258,10 +268,10 @@
 		if (!shouldShowError.value) {
 			return ''
 		}
-		if (props.mode == 'phone') {
+		if (effectiveMode.value == 'phone') {
 			return msConfig.t('chinaPhoneInvalid', '请输入正确的 11 位大陆手机号')
 		}
-		if (props.mode == 'idcard') {
+		if (effectiveMode.value == 'idcard') {
 			return msConfig.t('chinaIdcardInvalid', '18 位身份证号或校验位有误')
 		}
 		return msConfig.t('chinaPlateInvalid', '请输入完整有效的 7 位或 8 位车牌号')
@@ -269,7 +279,7 @@
 
 	const boxClass = computed((): string => {
 		const parts: string[] = ['ms-china-input__box']
-		if (props.mode == 'idcard' && !effectiveDisabled.value) {
+		if (effectiveMode.value == 'idcard' && !effectiveDisabled.value) {
 			parts.push('ms-china-input__box--tap')
 		}
 		if (focused.value || kbOpen.value) {
@@ -309,9 +319,9 @@
 
 	function commit(next: string): void {
 		let clean = next
-		if (props.mode == 'phone') {
+		if (effectiveMode.value == 'phone') {
 			clean = cleanChinaPhone(next)
-		} else if (props.mode == 'idcard') {
+		} else if (effectiveMode.value == 'idcard') {
 			clean = next.toUpperCase().replace(/[^0-9X]/g, '').slice(0, 18)
 		} else {
 			clean = next.toUpperCase().replace(/[\s·•.-]+/g, '').slice(0, 8)
@@ -552,7 +562,7 @@
 		</view>
 
 		<!-- 手机号模式：按端选择数字键盘（MP-WEIXIN 用 number，避免 tel 退化为全字母键盘） -->
-		<view v-if="mode == 'phone'" :class="boxClass">
+		<view v-if="effectiveMode == 'phone'" :class="boxClass">
 			<text class="ms-china-input__prefix" flatten>+86</text>
 			<!-- #ifdef MP-WEIXIN -->
 			<input
@@ -621,7 +631,7 @@
 
 		<!-- 身份证号模式：6-8-4 分段展示 + 激活态聚焦边框 + 懒挂载安全键盘 -->
 		<view
-			v-else-if="mode == 'idcard'"
+			v-else-if="effectiveMode == 'idcard'"
 			:class="boxClass"
 			:ref="(el: any) => bindMsA11y(el, { tabindex: effectiveDisabled ? -1 : 0, role: 'button', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': resolvedLabel })"
 			:hover-class="effectiveDisabled ? 'none' : 'ms-china-input__press'"
@@ -681,12 +691,12 @@
 		</view>
 
 		<ms-keyboard
-			v-if="(mode == 'idcard' || mode == 'plate') && kbMounted"
+			v-if="(effectiveMode == 'idcard' || effectiveMode == 'plate') && kbMounted"
 			:visible="kbOpen"
 			:model-value="rawVal"
-			:type="mode == 'idcard' ? 'idcard' : 'car'"
-			:max-len="mode == 'idcard' ? 18 : 8"
-			:title="mode == 'idcard' ? msConfig.t('idCardKeyboard', '身份证安全键盘') : msConfig.t('plateKeyboard', '车牌号专用键盘')"
+			:type="effectiveMode == 'idcard' ? 'idcard' : 'car'"
+			:max-len="effectiveMode == 'idcard' ? 18 : 8"
+			:title="effectiveMode == 'idcard' ? msConfig.t('idCardKeyboard', '身份证安全键盘') : msConfig.t('plateKeyboard', '车牌号专用键盘')"
 			@update:visible="onKbVisibleChange"
 			@update:model-value="onKbUpdate"
 		/>

@@ -175,7 +175,7 @@ if (fs.existsSync(pagesPath)) {
 			'pages-feedback-dialog',
 			'pages.json 未注册 ms-feedback-dialog（将回退页内宿主或原生弹窗）',
 			'注册后 App / Web 端命令式弹窗可通过 uni.openDialogPage 覆盖 tabBar',
-			'在 pages.json 的 pages 数组中加入 { "path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog", "style": { "navigationStyle": "custom" } }',
+			'在 pages.json 的 pages 数组中加入 { "path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog", "style": { "navigationStyle": "custom", "disableScroll": true } }',
 		)
 	}
 }

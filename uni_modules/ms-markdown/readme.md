@@ -20,10 +20,10 @@
 ```vue
 <template>
   <ms-markdown
-    :content="doc"
+    :value="doc"
     copy-code
     preview-image
-    @link-click="onLink"
+    @link="onLink"
   />
 </template>
 

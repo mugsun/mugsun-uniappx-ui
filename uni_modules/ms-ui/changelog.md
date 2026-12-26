@@ -1,3 +1,5 @@
+## 1.0.3 (2026-12-27)
+- 完善 ms-ui-doctor.mjs 顶层弹窗页注册建议（补齐 disableScroll: true）并同步全部 IDE/AI 类型索引至 1.0.3。
 ## 1.0.2 (2026-12-27)
 - 修复 ms-feedback-host 在 Web/小程序端因无 z-index 的 position:fixed 建层叠上下文导致命令式弹窗被 ms-navbar 反压。
 - 为 ms-tag 补齐 variant="soft" 兼容别名与未知变体安全回退，避免暗黑态失明。

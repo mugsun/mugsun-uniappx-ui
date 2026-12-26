@@ -594,6 +594,81 @@ await test('[ms-tag] variant="soft" alias & safe fallback via resolvedVariant', 
 	assert(!/props\.variant\s*\+\s*'-'\s*\+\s*t/.test(src), 'ms-tag labelClass must use resolvedVariant, not raw props.variant')
 })
 
+// 13. All 12 READMEs (root zh/en + 10 uni_modules plugins) vue code snippets must only use real component props/emits from web-types.json
+await test('[README-AST] all 12 README vue snippets match real component props & emits in web-types.json', async () => {
+	const wt = JSON.parse(fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/web-types.json'), 'utf8'))
+	const list = wt.contributions.html['vue-components'] || wt.contributions.html.elements || []
+	const compMap = new Map()
+	for (const c of list) {
+		const rawProps = (c.props || c.attributes || []).map((p) => p.name)
+		const propsSet = new Set(rawProps)
+		for (const p of [...propsSet]) propsSet.add(p.replace(/([A-Z])/g, '-$1').toLowerCase())
+		const rawEmits = ((c.js && c.js.events) || c.events || []).map((e) => e.name)
+		compMap.set(c.name, { props: propsSet, emits: new Set(rawEmits) })
+	}
+	const files = [
+		'README.md',
+		'README.en.md',
+		'uni_modules/ms-ui/README.md',
+		...fs
+			.readdirSync(path.resolve(REPO, 'uni_modules'))
+			.filter((d) => d.startsWith('ms-') && d !== 'ms-ui')
+			.map((d) => `uni_modules/${d}/readme.md`),
+	]
+	const mismatches = []
+	for (const rel of files) {
+		const full = path.resolve(REPO, rel)
+		if (!fs.existsSync(full)) continue
+		const txt = fs.readFileSync(full, 'utf8')
+		for (const blkM of txt.matchAll(/```vue[\s\S]*?```/g)) {
+			for (const tagM of blkM[0].matchAll(/<(ms-[a-z0-9-]+)([\s\S]*?)(?:\/>|>)/g)) {
+				const tag = tagM[1]
+				const info = compMap.get(tag)
+				if (!info) {
+					mismatches.push(`${rel}: unknown <${tag}>`)
+					continue
+				}
+				const clean = tagM[2].replace(/"[^"]*"/g, '""').replace(/'[^']*'/g, "''")
+				for (const aM of clean.matchAll(/(?:^|\s)(v-model(?::([a-zA-Z0-9-]+))?|[:@]([a-zA-Z0-9-]+)|([a-zA-Z][a-zA-Z0-9-]*)(?=\s*=|\s|$))/g)) {
+					const attr = aM[1]
+					if (attr.startsWith('v-model')) {
+						const arg = aM[2] || 'modelValue'
+						if (!info.props.has(arg)) mismatches.push(`${rel}: <${tag} ${attr}>`)
+						continue
+					}
+					if (attr.startsWith('@')) {
+						const ev = aM[3]
+						if (!info.emits.has(ev)) mismatches.push(`${rel}: <${tag} @${ev}>`)
+						continue
+					}
+					const prop = aM[3] || aM[4]
+					if (!prop || ['class', 'style', 'id', 'ref', 'key', 'v-if', 'v-else', 'v-show'].includes(prop)) continue
+					if (!info.props.has(prop)) mismatches.push(`${rel}: <${tag} ${prop}>`)
+				}
+			}
+		}
+	}
+	assert(mismatches.length === 0, `README snippet prop/event mismatches: ${mismatches.join('; ')}`)
+})
+
+// 14. Version consistency & consumer-friendly aliases (ms-markdown, ms-china-input, ms-ui-doctor, MS_KITS_VERSION)
+await test('[consumer-ergonomics] MS_KITS_VERSION sync, ms-markdown/ms-china-input aliases & doctor disableScroll', async () => {
+	const kitsPkg = JSON.parse(fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-kits/package.json'), 'utf8'))
+	const kitsIdx = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-kits/index.ts'), 'utf8')
+	const verM = kitsIdx.match(/export\s+const\s+MS_KITS_VERSION\s*=\s*['"]([^'"]+)['"]/)
+	assert(verM && verM[1] === kitsPkg.version, `MS_KITS_VERSION (${verM ? verM[1] : 'missing'}) != ms-kits/package.json (${kitsPkg.version})`)
+
+	const mdSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-markdown/components/ms-markdown/ms-markdown.uvue'), 'utf8')
+	assert(/content\?:\s*string/.test(mdSrc) && /source\?:\s*string/.test(mdSrc), 'ms-markdown must support content & source aliases')
+	assert(/const\s+effectiveValue\s*=/.test(mdSrc), 'ms-markdown must resolve value via effectiveValue')
+
+	const ciSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-kits/components/ms-china-input/ms-china-input.uvue'), 'utf8')
+	assert(/type\?:\s*''\s*\|\s*Mode/.test(ciSrc) && /const\s+effectiveMode\s*=/.test(ciSrc), 'ms-china-input must support type alias via effectiveMode')
+
+	const docSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), 'utf8')
+	assert(/"disableScroll"\s*:\s*true/.test(docSrc), 'ms-ui-doctor must include "disableScroll": true for ms-feedback-dialog')
+})
+
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)
 if (failed > 0) {
 	process.exit(1)

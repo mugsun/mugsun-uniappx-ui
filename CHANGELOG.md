@@ -4,6 +4,19 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.0.3] - 2026-12-27
+
+### 修复与体验优化
+
+- **全量 151 组件零依赖空白工程实测修复**
+  - 修复 `ms-markdown` 文档快速上手示例的属性与事件名（`:value` / `@link`），
+    并在组件内新增 `content`、`source` 与 `link-click` 零破坏兼容别名
+  - 为 `ms-china-input` 补齐 `type` 兼容别名（映射 `mode`），避免按表单习惯
+    传 `type="idcard"` 或 `type="plate"` 时静默回落手机号模式
+  - 补齐 `ms-ui-doctor.mjs` 注册 `ms-feedback-dialog` 时的 `disableScroll`
+    配置并同步 `MS_KITS_VERSION`
+  - 新增 README 代码示例 AST 校验与版本号一致性永久回归门禁
+
 ## [1.0.2] - 2026-12-27
 
 ### 修复与体验优化

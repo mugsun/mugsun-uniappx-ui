@@ -43,8 +43,12 @@
 	}
 
 	type Props = {
-		/** 当前值 */
+		/** 当前 Markdown 文本（主属性） */
 		value?: string
+		/** value 兼容别名：Markdown 正文内容 */
+		content?: string
+		/** value 兼容别名：Markdown 源码内容 */
+		source?: string
 		/** 字号（px） */
 		fontSize?: number
 		/** 是否显示代码语言标签 */
@@ -69,6 +73,8 @@
 
 	const props = withDefaults(defineProps<Props>(), {
 		value: '',
+		content: '',
+		source: '',
 		fontSize: 14,
 		showCodeLang: true,
 		copyCode: true,
@@ -81,8 +87,19 @@
 		customClass: '',
 	})
 
-	const emit = defineEmits(['link', 'image', 'parsed', 'copy-code', 'task-toggle'])
+	const emit = defineEmits(['link', 'link-click', 'image', 'parsed', 'copy-code', 'task-toggle'])
 	const msConfig = useMsConfig()
+
+	const effectiveValue = computed((): string => {
+		if (props.value.length > 0) return props.value
+		if (props.content.length > 0) return props.content
+		return props.source
+	})
+
+	function emitLinkEvent(payload: Record<string, any>): void {
+		emit('link', payload)
+		emit('link-click', payload)
+	}
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-markdown', 'custom-class']
@@ -555,8 +572,8 @@
 		return blocks
 	}
 
-	const blocks = computed((): Block[] => parseBlocks(props.value))
-	const isEmpty = computed((): boolean => trim(props.value).length == 0)
+	const blocks = computed((): Block[] => parseBlocks(effectiveValue.value))
+	const isEmpty = computed((): boolean => trim(effectiveValue.value).length == 0)
 
 	const bodyStyle = computed((): Record<string, any> => {
 		if (props.fontSize <= 8 || props.fontSize == 14) {
@@ -751,7 +768,7 @@
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
-		emit('link', { text: seg.text, href: seg.href } as Record<string, any>)
+		emitLinkEvent({ text: seg.text, href: seg.href } as Record<string, any>)
 	}
 
 	function onTaskToggle(block: Block, bi: number): void {
@@ -1046,7 +1063,7 @@
 	})
 
 	watch(
-		(): string => props.value,
+		(): string => effectiveValue.value,
 		() => {
 			// 流式追加 token 时保留用户刚点复制的代码块反馈态
 			if (!props.streaming) {
@@ -1148,7 +1165,7 @@
 			if (isSafeRichUrl(href, false)) {
 				if (typeof evt.preventDefault == 'function') evt.preventDefault()
 				if (props.haptic) msConfig.triggerHaptic('light')
-				emit('link', { text: anchor.textContent ?? '', href } as Record<string, any>)
+				emitLinkEvent({ text: anchor.textContent ?? '', href } as Record<string, any>)
 			}
 			return
 		}
@@ -1178,7 +1195,7 @@
 			const payload: Record<string, any> = {}
 			payload['text'] = ''
 			payload['href'] = detail.href!
-			emit('link', payload)
+			emitLinkEvent(payload)
 		} else if (detail.src != null && isSafeRichUrl(detail.src!, true)) {
 			if (props.haptic) {
 				msConfig.triggerHaptic('light')
