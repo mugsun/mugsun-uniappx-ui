@@ -1,40 +1,68 @@
-# ms-editor
+# Mugsun UI 扩展：Markdown 源码编辑器（ms-editor）
 
-`ms-ui` 的可选 Markdown 源码编辑器：顶部是插入标记的工具条，中间是源码输入区，下方提供实时预览。
+本插件是 [Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 的官方 Markdown 源码编辑器，包含顶部格式化工具条、源码输入区与基于 `ms-markdown` 的实时预览区，全端统一体验并自动适配亮暗主题与软键盘交互。
 
-## 安装
+> **核心库**：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
+> **组件文档**：https://docs.mugsun.com/uniappx/components/editor
+> **在线演示**：https://docs.mugsun.com/demo/
+> **GitHub 源码**：https://github.com/mugsun/mugsun-uniappx-ui
 
-将 `ms-editor`、`ms-markdown` 和 `ms-ui` 三个目录一起放进工程的 `uni_modules/`（实时预览依赖 `ms-markdown`）。
+---
 
-## 使用
+## 核心特性
+
+- **开箱格式化工具条**：内置 `bold`、`italic`、`strike`、`code`、`h2`、`quote`、`list`、`link` 8 项常用命令，支持按需裁剪及追加 `'copy'`、插图按钮。
+- **源码 + 实时预览**：下方实时联动 `ms-markdown` 渲染预览，可关闭预览仅保留编辑区，或开启 `read-only` 作为展示态。
+- **完善控制方法**：支持光标位置精确插入（未聚焦时追加到末尾）、字数统计（`show-count`）、一键复制源码（`copyable`）以及主动收起键盘。
+- **全端蒸汽兼容**：绕开 App 蒸汽模式暂未开放的 `createEditorContextAsync` 限制，在 Web、微信小程序、Android、iOS 与 HarmonyOS 五端稳定运行。
+
+---
+
+## 快速上手
+
+点击右上角 **「使用 HBuilderX 导入插件」**（HBuilderX 会自动拉取依赖的 `ms-ui` 与 `ms-markdown`），在页面中直接使用：
 
 ```vue
 <template>
-  <ms-editor v-model="draft" :height="220" />
+  <ms-editor
+    v-model="draft"
+    :height="220"
+    show-count
+    copyable
+    @command="onCommand"
+  />
 </template>
 
 <script setup lang="ts">
 import { ref } from 'vue'
 
-const draft = ref('')
+const draft = ref('## 发布说明\n\n支持 **粗体** 与 *斜体* 实时预览。')
+
+function onCommand(payload: Record<string, any>): void {
+  console.log('toolbar command:', payload['name'])
+}
 </script>
 ```
 
-工具条默认包含 8 个常用命令，可通过 `toolbar` 按需裁剪（也支持加入 `'copy'`）：
+---
 
-```text
-bold  italic  strike  code  h2  quote  list  link
-```
+## 常用属性与方法
 
-- 设置 `read-only` 会隐藏工具条；将 `show-preview` 设为 `false` 可仅保留源码输入区；`show-count` 与 `copyable` 控制字数统计与一键复制源码。
-- 组件暴露 `insertText(text)`（在当前光标处插入，未聚焦时追加至末尾）、`getValue()`、`clear()`、`copy()` 与 `blur()` 方法。
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `v-model` | `string` | Markdown 源码内容 |
+| `height` | `number` | 源码输入区高度（px，默认 `220`） |
+| `toolbar` | `string[]` | 自定义工具条命令列表 |
+| `show-preview` | `boolean` | 是否显示实时预览区（默认 `true`） |
+| `read-only` / `show-count` / `copyable` | `boolean` | 只读模式、字数统计与复制源码按钮 |
+| `on-choose-image` | `() => Promise<string>` | 自定义插图/上传钩子（未传时按需调用 `uni.chooseImage`） |
+| `insertText(text)` / `getValue()` / `clear()` / `copy()` / `blur()` | 方法 | 编程式插入内容、取值、清空、复制与失焦收键盘 |
 
-## 为什么编辑的是源码
+---
 
-所见即所得编辑依赖 `uni.createEditorContextAsync`，该接口在 Android 与 iOS 蒸汽模式下暂未开放，因此组件采用 Markdown 源码编辑加实时预览的跨端方案。
+## 相关官方插件
 
-## 文档
+- 核心库：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
+- 渲染引擎：[Mugsun UI 扩展：原生 Markdown 渲染 (`ms-markdown`)](https://ext.dcloud.net.cn/plugin?name=ms-markdown)
 
-全部属性、事件和方法见 [components/ms-editor/LLM.md](./components/ms-editor/LLM.md)。
-
-带演示的文档见 [docs.mugsun.com/uniappx/components/editor](https://docs.mugsun.com/uniappx/components/editor)。
+MIT 开源许可 · 问题反馈：[GitHub Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)

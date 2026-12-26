@@ -1,17 +1,25 @@
-# ms-svg
+# Mugsun UI 扩展：SVG 矢量图着色（ms-svg）
 
-`ms-ui` 的可选矢量图组件，基于官方 `<image>` 渲染 SVG，支持传入静态文件路径或直接传入内联 SVG 源码并动态着色。
+本插件是 [Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 的官方矢量图组件。基于原生 `<image>` 渲染 SVG，支持静态文件路径与内联 SVG 源码 `currentColor` 动态着色，并内置 HarmonyOS 本地缓存解码，确保五端矢量渲染一致。
 
-## 安装
+> **核心库**：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
+> **组件文档**：https://docs.mugsun.com/uniappx/components/svg
+> **在线演示**：https://docs.mugsun.com/demo/
+> **GitHub 源码**：https://github.com/mugsun/mugsun-uniappx-ui
 
-将 `ms-svg` 目录和 `ms-ui` 一起放进工程的 `uni_modules/`。
+---
 
-## 使用
+## 快速上手
+
+点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 `ms-ui`），在页面中直接使用：
 
 ```vue
 <template>
+  <!-- 静态 SVG 文件 -->
   <ms-svg src="/static/logo.svg" :size="32" />
-  <ms-svg :source="star" :size="32" color="#2563eb" />
+
+  <!-- 内联 SVG 源码 + 动态着色 -->
+  <ms-svg :source="star" :size="32" color="#006ee6" />
 </template>
 
 <script setup lang="ts">
@@ -22,17 +30,26 @@ const star =
 </script>
 ```
 
-- 同时传入 `source` 和 `src` 时优先渲染 `source`；需要非正方形尺寸时可分别指定 `width` 与 `height`。
-- `color` 仅对 `source` 生效，会替换源码中的 `currentColor`，需要变色的路径请将描边或填充写成 `currentColor`。
+---
 
-## 各平台与限制
+## 常用属性与注意事项
 
-- Web、微信小程序、Android、iOS 下内联 `source` 直接编码为 `data:image/svg+xml` URI；HarmonyOS 下组件自动通过模块级缓存写入本地 `.svg` 临时文件供 `<image>` 渲染，无需业务侧特殊处理。
-- 不支持 SVG 动画，不支持对图形不同子路径分别着色。
-- `mode` 仅接受保矢量三档 `scaleToFill`、`aspectFit` 与 `aspectFill`，其他取值会回落到 `aspectFit`。
+| 属性 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `src` | `string` | `''` | 本地静态路径或网络 SVG 地址 |
+| `source` | `string` | `''` | 内联 SVG 源码，优先级高于 `src` |
+| `size` | `number` | `24` | 宽高边长（px）；非正方形可单独传 `width` / `height` |
+| `color` | `string` | `''` | 替换内联 `source` 中的 `currentColor` |
+| `mode` | `string` | `'aspectFit'` | 仅接受保矢量三档：`scaleToFill` / `aspectFit` / `aspectFill` |
+| `pressable` | `boolean` | `false` | 开启按压态反馈与点击事件 |
 
-## 文档
+- **HarmonyOS 自动兼容**：Web、微信小程序、Android、iOS 下内联源码直接编码为 `data:image/svg+xml` URI；HarmonyOS 端自动通过模块级缓存写入本地临时 `.svg` 文件渲染，业务侧无需区分平台。
+- 不支持 SVG 动画及对图形内部不同子路径单独着色。
 
-全部属性和事件见 [components/ms-svg/LLM.md](./components/ms-svg/LLM.md)。
+---
 
-带演示的文档见 [docs.mugsun.com/uniappx/components/svg](https://docs.mugsun.com/uniappx/components/svg)。
+## 相关官方插件
+
+- 核心库：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
+
+MIT 开源许可 · 问题反馈：[GitHub Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)
