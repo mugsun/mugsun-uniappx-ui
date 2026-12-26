@@ -37,7 +37,20 @@
 <p align="center"><sub>四端真机实拍（iOS 26 原生液态玻璃 / Android 蒸汽真机 / HarmonyOS 原生直出 / 微信小程序），另支持 <a href="https://docs.mugsun.com/demo/">Web H5 在线体验</a> 全部组件。</sub></p>
 
 <details>
-<summary>展开更多实拍：核心差异化能力（9 套场景模板 · AI 流式对话 · 原生关系图 · 60 FPS 性能分级）</summary>
+<summary>展开动态演示与核心差异化实拍（暗黑换肤动效 · 零依赖图表与 AI 思考链 · 9 套场景模板）</summary>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/assets/showcase/demo-theme-studio.gif" alt="实时暗黑切换、4 套品牌预设与工作台场景动态演示" width="280" /><br/>
+      <sub>实时明暗切换 · 4 套品牌气质（微信绿 / 科技靛蓝 / 黑曜石）· 工作台场景</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/assets/showcase/demo-chart-ai.gif" alt="零依赖 2D Canvas 图表切换、AI 深度思考与流式对话动态演示" width="280" /><br/>
+      <sub>零依赖 2D Canvas 图表交互 · AI 深度思考（<code>ms-thinking</code>）· 流式对话（<code>ms-chat</code>）</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="./docs/assets/showcase/showcase-features.png" alt="Mugsun UI 核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级" width="100%" />
@@ -242,6 +255,12 @@ page {
 
 完整主题 API 与局部覆写规范见 [`ms-ui` 说明](./uni_modules/ms-ui/README.md) 与 [在线文档](https://docs.mugsun.com/uniappx/)。
 
+## AI 编程助手与 TypeScript 补全
+
+- **Agent Skill 一键接入**：安装 [mugsun-skills](https://github.com/mugsun/mugsun-skills) 中的 [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md)（或直接复制本仓 [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) 至项目的 `.agents/skills/`、`.claude/skills/` 或 `.cursor/skills/`），AI 编程助手即可自动遵循蒸汽模式规范、精准检索 151 个组件 API 并调用 `ms-ui-doctor.mjs` 体检。
+- **结构化 AI 索引**：在线文档提供 [uniappx/llms.txt](https://docs.mugsun.com/uniappx/llms.txt) 与 [llms-full.txt](https://docs.mugsun.com/uniappx/llms-full.txt)，核心包随包附带 `llms-index.json`（≤ 30 KB）与 `registry.json`。
+- **TypeScript 模板补全**：在业务工程 `tsconfig.json` 的 `include` 中添加 `"uni_modules/ms-ui/types/components.d.ts"`（或在 `App.uvue` 引入 `@/uni_modules/ms-ui`），即可获得全部 151 个组件的属性、事件、插槽与 `defineExpose` 方法提示。
+
 ## 本地运行与质量门禁
 
 使用 HBuilderX 5.38+ 打开仓库根目录即可将演示工程运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 12 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、`peer-copy-check`（`--ci` 模式无对标目录时跳过）、Changelog 校验、四端录屏门禁自测与状态机属性证明）：
@@ -262,7 +281,7 @@ npm run doctor
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | 自托管浏览器埋点 SDK（`@mugsun/track-web`，行为、Web Vitals、错误与会话回放） |
 | **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.4`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | 双语文档站 [docs.mugsun.com](https://docs.mugsun.com/) 与 `llms.txt` 源码 |
-| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 11 套 Agent Skills 工程化协作技能包（规划、设计、多库迁移、TDD、巡检与审查） |
+| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、规划、多库迁移、TDD、巡检与审查） |
 
 > ⭐ **100% MIT 开源，无加密包、无商业墙。** 如果 Mugsun UI 帮你的 uni-app x 项目省下了搭建与适配时间，欢迎点亮右上角的 **Star**，或在 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues) 提出建议与需求。
 

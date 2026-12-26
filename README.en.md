@@ -37,7 +37,20 @@
 <p align="center"><sub>Real captures across 4 device platforms (iOS 26 native Liquid Glass, Android Vapor, HarmonyOS native, and WeChat Mini Program), plus the <a href="https://docs.mugsun.com/demo/">Web H5 Live Demo</a> to try every component online.</sub></p>
 
 <details>
-<summary>More captures: core differentiators (9 scene templates · AI streaming chat · native graphs · 60 FPS performance tiers)</summary>
+<summary>Live interactive GIFs &amp; core differentiators (dark/preset switching · zero-dep charts &amp; AI chat · 9 scene templates)</summary>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/assets/showcase/demo-theme-studio.gif" alt="Live light/dark mode, 4 brand presets, and workbench scene switching" width="280" /><br/>
+      <sub>Live Light/Dark Toggle · 4 Brand Presets (WeChat / Indigo / Obsidian) · Workbench Scene</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/assets/showcase/demo-chart-ai.gif" alt="Zero-dep 2D Canvas chart updates, AI reasoning accordion, and streaming chat" width="280" /><br/>
+      <sub>Zero-dep 2D Canvas Charts · AI Reasoning (<code>ms-thinking</code>) · Streaming Chat (<code>ms-chat</code>)</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="./docs/assets/showcase/showcase-features.png" alt="Mugsun UI feature showcase: 9 production scene templates, AI streaming chat with reasoning, native graph layouts, and 60 FPS adaptive performance tiers" width="100%" />
@@ -242,6 +255,12 @@ page {
 
 See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation](https://docs.mugsun.com/en/uniappx/) for complete theme APIs and scoped `<ms-config-provider>` examples.
 
+## AI Coding Assistant & TypeScript IntelliSense
+
+- **1-Step Agent Skill**: Install [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md) from [mugsun-skills](https://github.com/mugsun/mugsun-skills) (or copy [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) into `.agents/skills/`, `.claude/skills/`, or `.cursor/skills/`) so your AI assistant enforces Vapor guardrails, looks up exact APIs across all 151 components, and runs `ms-ui-doctor.mjs`.
+- **LLM-Ready Index**: Online docs expose [en/uniappx/llms.txt](https://docs.mugsun.com/en/uniappx/llms.txt) and [llms-full.txt](https://docs.mugsun.com/en/uniappx/llms-full.txt); `uni_modules/ms-ui` ships compact `llms-index.json` (≤ 30 KB) and `registry.json`.
+- **Full Template Typing**: Add `"uni_modules/ms-ui/types/components.d.ts"` to your `tsconfig.json` `include` array (or import `@/uni_modules/ms-ui` in `App.uvue`) for typed props, emits, slots, and `defineExpose` methods across all 151 components.
+
 ## Local Development & Quality Gates
 
 Open the repository root in HBuilderX 5.38+ to run the demo app in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, `peer-copy-check` (skipped under `--ci` without a local peer directory), changelog check, 4-platform video gate self-test, and state-machine property proofs):
@@ -262,7 +281,7 @@ npm run doctor
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | Self-hosted browser analytics SDK (`@mugsun/track-web`: events, Web Vitals, errors & replay) |
 | **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.4`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | Bilingual documentation site [docs.mugsun.com](https://docs.mugsun.com/en/) & `llms.txt` source |
-| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 11 Agent Skills for AI coding workflows (planning, design, SQL migrations, TDD, patrol & review) |
+| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 Agent Skills for AI coding workflows (including `mugsun-ui` Vapor UI, planning, SQL migrations, TDD, patrol & review) |
 
 > ⭐ **100% MIT open source — no paywalls, no encrypted bundles.** If Mugsun UI saves your team engineering time on uni-app x, give the repository a **Star** or open an [Issue](https://github.com/mugsun/mugsun-uniappx-ui/issues) with feedback and feature requests.
 

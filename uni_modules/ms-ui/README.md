@@ -23,6 +23,10 @@
 
 ![核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/showcase-features.png)
 
+![实时暗黑切换与 4 套品牌气质动态演示](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/demo-theme-studio.gif)
+
+![零依赖 2D Canvas 图表与 AI 深度思考/对话动态演示](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/demo-chart-ai.gif)
+
 ## 支持平台与环境
 
 需 **HBuilderX 5.38+**（推荐 **5.39+**，解锁 iOS 26 原生液态玻璃等最新蒸汽特性）。
