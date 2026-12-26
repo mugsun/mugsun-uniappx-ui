@@ -13,6 +13,7 @@
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://docs.mugsun.com/uniappx/">Docs</a> ·
     <a href="https://docs.mugsun.com/demo/">Live Demo</a> ·
+    <a href="https://ext.dcloud.net.cn/plugin?name=ms-ui">DCloud Market</a> ·
     <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
@@ -44,9 +45,9 @@ Requires [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38 or later**, wi
 
 ## Quick Start
 
-### 1. Copy the package
+### 1. Install the package
 
-Copy `uni_modules/ms-ui` from this repository into your project's `uni_modules/` directory. If you need business kits or optional packages such as charts or Markdown, copy those directories as well.
+Import `ms-ui` directly into HBuilderX from the [DCloud Plugin Market](https://ext.dcloud.net.cn/plugin?name=ms-ui) (all 9 optional packages are also published with dependency resolution), or copy `uni_modules/ms-ui` from this repository into your project's `uni_modules/` directory.
 
 Enable Vapor mode, Style Isolation 2.0, and standard TypeScript in your project's `manifest.json`:
 

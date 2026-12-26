@@ -1,0 +1,4 @@
+## 1.0.0 (2026-12-26)
+- 首个正式版本发布：提供 137 个 uni-app x 蒸汽模式核心组件（标准 TypeScript + 样式隔离 2.0），覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+。
+- 内置亮暗双色主题、4 套品牌预设、大字号模式（.ms-scale-lg）、减动效与低端机性能分级引擎、双语国际化及 Remix Icon 4.6.0（Apache-2.0）离线图标字体。
+- 支持隐私延迟采集网关（consentGranted / grantMsConsent）与全套 TypeScript / web-types 类型提示。

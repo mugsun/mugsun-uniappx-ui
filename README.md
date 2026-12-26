@@ -13,6 +13,7 @@
     &nbsp;&nbsp;|&nbsp;&nbsp;
     <a href="https://docs.mugsun.com/uniappx/">文档</a> ·
     <a href="https://docs.mugsun.com/demo/">在线演示</a> ·
+    <a href="https://ext.dcloud.net.cn/plugin?name=ms-ui">DCloud 插件市场</a> ·
     <a href="./CHANGELOG.md">更新日志</a>
   </p>
 </div>
@@ -44,9 +45,9 @@
 
 ## 快速开始
 
-### 1. 复制组件目录
+### 1. 安装组件目录
 
-将本仓库的 `uni_modules/ms-ui` 复制到你工程的 `uni_modules/` 目录。若需业务套件或图表、Markdown 等可选包，按需一并复制对应目录。
+推荐通过 [DCloud 插件市场](https://ext.dcloud.net.cn/plugin?name=ms-ui) 在 HBuilderX 中一键导入 `ms-ui`（其余可选扩展包均已同步上架，导入时会自动解析依赖），也可直接将本仓库的 `uni_modules/ms-ui` 复制到你工程的 `uni_modules/` 目录。
 
 确认工程根目录 `manifest.json` 已开启蒸汽模式、样式隔离 2.0 与标准 TypeScript：
 
