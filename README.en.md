@@ -4,7 +4,7 @@
   <p>A native Vapor UI library for uni-app x. 151 components, 9 copy-ready scene templates, standard TypeScript, and 100% MIT open source.</p>
   <p>
     <a href="https://github.com/mugsun/mugsun-uniappx-ui"><img src="https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star" alt="GitHub Stars" /></a>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.0-006ee6" alt="Version" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.1-006ee6" alt="Version" /></a>
     <a href="https://www.dcloud.io/hbuilderx.html"><img src="https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883" alt="HBuilderX" /></a>
     <a href="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml"><img src="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280" alt="License: MIT" /></a>

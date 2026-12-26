@@ -4,7 +4,7 @@
   <p>原生为 uni-app x 蒸汽模式打造的五端 UI 组件库：151 个组件、9 套整页场景模板，标准 TypeScript，100% MIT 开源。</p>
   <p>
     <a href="https://github.com/mugsun/mugsun-uniappx-ui"><img src="https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star" alt="GitHub Stars" /></a>
-    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.0-006ee6" alt="Version" /></a>
+    <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.1-006ee6" alt="Version" /></a>
     <a href="https://www.dcloud.io/hbuilderx.html"><img src="https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883" alt="HBuilderX" /></a>
     <a href="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml"><img src="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-6b7280" alt="License: MIT" /></a>
