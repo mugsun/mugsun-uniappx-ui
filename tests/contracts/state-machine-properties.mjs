@@ -470,6 +470,19 @@ await test('[back-stack] empty getCurrentPages isolation & webEscStack page/IME/
 			},
 		})
 		assert(escA === 1 && prevented, 'Page A Escape should close Page A popup and call preventDefault()')
+
+		// Duplicate handler id replaces prior entry and unmanaged handler auto-pops on handleMsBackPress
+		let closedDup = 0
+		const countBefore = bs.getMsBackStackCount(true)
+		bs.pushMsBackHandler('case_e02d0912', () => {
+			closedDup++
+		})
+		bs.pushMsBackHandler('case_e02d0912', () => {
+			closedDup++
+		})
+		assert(bs.getMsBackStackCount(true) === countBefore + 1, 'duplicate back handler id should replace prior entry')
+		assert(bs.handleMsBackPress() === true && closedDup === 1, 'unmanaged back handler should fire once and auto-pop')
+		assert(bs.getMsBackStackCount(true) === countBefore, 'unmanaged back handler should be removed after firing')
 	} finally {
 		env.cleanup()
 	}

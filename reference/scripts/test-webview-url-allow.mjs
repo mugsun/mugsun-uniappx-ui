@@ -28,6 +28,7 @@ const cases = [
   ['https://evil.com.example.com', EX, false],
   ['https://example.com.evil.com', EX, false],
   ['https://example.com/a?b#c', EX, true],
+  ['https://example.com/p/22419fa7-7c8c-4f92-a573-5bc5a529a156', EX, true],
   ['HTTPS://EXAMPLE.COM:8443/x', EX, true],
   ['https://a.mugsun.com', ['.mugsun.com'], true],
   ['https://mugsun.com', ['.mugsun.com'], true],
