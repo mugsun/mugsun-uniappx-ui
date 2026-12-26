@@ -1,0 +1,139 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">多模态附件条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-attachment-bar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">展示待发送图片缩略图与文档卡片，支持点击大图预览、上传进度、重试与移除。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-attachment-bar :items="defaultFiles" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">增删、上传中与失败重试</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-attachment-bar
+						id="probe-attach-main"
+						:items="files"
+						:max-count="6"
+						@add="onAdd"
+						@remove="onRemove"
+						@retry="onRetry"
+						@preview="onPreview"
+					/>
+				</ms-config-provider>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-attach-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<text id="demo-attach-status" class="demo-result">{{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图片上传遮罩与禁用态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-attachment-bar id="probe-attach-img" :items="imageStates" :show-add="false" @retry="onImageRetry" @preview="onPreview" />
+				</ms-config-provider>
+				<view class="demo-subsection">
+					<ms-attachment-bar id="probe-attach-disabled" :items="defaultFiles" :disabled="true" />
+				</view>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type FileItem = {
+		id: string
+		type: 'image' | 'file'
+		name: string
+		url?: string
+		sizeText?: string
+		status: 'ready' | 'uploading' | 'error'
+		progress?: number
+	}
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const defaultFiles = ref<FileItem[]>([
+		{ id: 'def-img', type: 'image', name: '设计稿.png', url: '/static/demo-cover-coast.jpg', sizeText: '1.2MB', status: 'ready' },
+		{ id: 'def-pdf', type: 'file', name: '产品方案.pdf', sizeText: '420KB', status: 'ready' },
+	])
+	const files = ref<FileItem[]>([
+		{ id: 'f2', type: 'file', name: '需求评审纪要.pdf', sizeText: '1.4MB', status: 'uploading', progress: 65 },
+		{ id: 'f3', type: 'file', name: '数据报表.xlsx', sizeText: '312KB', status: 'error' },
+		{ id: 'f1', type: 'image', name: '界面截图.png', url: '/static/demo-cover-coast.jpg', sizeText: '860KB', status: 'ready' },
+	])
+	const imageStates = ref<FileItem[]>([
+		{ id: 'im1', type: 'image', name: '海岸.jpg', url: '/static/demo-cover-coast.jpg', status: 'uploading', progress: 48 },
+		{ id: 'im2', type: 'image', name: '建筑.jpg', url: '/static/demo-cover-arch.jpg', status: 'error' },
+		{ id: 'im3', type: 'image', name: '城市.jpg', url: '/static/demo-cover-city.jpg', status: 'ready' },
+	])
+	const statusText = ref('共 3 个附件 · 点击失败项可重试，点 + 新增')
+	let seq = 4
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function onAdd(): void {
+		const id = 'f' + seq.toString()
+		seq = seq + 1
+		files.value.push({
+			id,
+			type: 'file',
+			name: '补充文档_' + seq.toString() + '.md',
+			sizeText: '48KB',
+			status: 'ready',
+		})
+		statusText.value = '已添加附件，当前共 ' + files.value.length.toString() + ' 项'
+	}
+
+	function onRemove(item: FileItem, idx: number): void {
+		files.value.splice(idx, 1)
+		statusText.value = '已移除「' + item.name + '」'
+	}
+
+	function onRetry(item: FileItem): void {
+		item.status = 'ready'
+		statusText.value = '「' + item.name + '」重试上传成功'
+	}
+
+	function onImageRetry(item: FileItem): void {
+		item.status = 'ready'
+		statusText.value = '图片「' + item.name + '」重试上传成功'
+	}
+
+	function onPreview(item: FileItem): void {
+		statusText.value = '已预览「' + item.name + '」'
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

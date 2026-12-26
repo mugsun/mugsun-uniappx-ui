@@ -1,0 +1,1668 @@
+<script setup lang="ts">
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		buildColMetas,
+		buildSummaryMap,
+		computeSelectionState,
+		isRowCheckable,
+		readTableString,
+		resolveRowKey,
+		sortTableRows,
+		splitColGroups,
+		toggleAllCheckable,
+		type TableColMeta,
+		type TableColGroups,
+		type TableSelectionState,
+	} from './table-util'
+
+	defineOptions({
+		name: 'MsTable',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	/** 与 tokens `$ms-table-col-min` / `$ms-table-cell-h` 保持同值（脚本侧无法读 SCSS） */
+	const COL_MIN = 76
+	const CHECK_W = 44
+	const VIRTUAL_THRESHOLD = 60
+	const VIRTUAL_OVERSCAN = 6
+
+	type PaneId = 'single' | 'left' | 'center' | 'right'
+
+	type TableCol = {
+		key: string
+		title: string
+		width: number
+		sortable: boolean
+		fixed: string
+		align: string
+		style: Record<string, any>
+		fixedStyle: Record<string, any>
+		index: number
+		sortIcon: string
+		sortTone: string
+		sortActive: boolean
+		headTextClass: string
+		headHoverClass: string
+		isPaneLast: boolean
+		raw: Record<string, any>
+	}
+
+	type TableCell = {
+		columnKey: string
+		text: string
+		rawValue: any
+		rawCol: Record<string, any>
+		align: string
+		style: Record<string, any>
+		fixedStyle: Record<string, any>
+		colIndex: number
+		isLast: boolean
+	}
+
+	type TableRow = {
+		rowKey: string
+		raw: Record<string, any>
+		stripe: boolean
+		isLast: boolean
+		baseRowClass: string
+		cells: TableCell[]
+		leftCells: TableCell[]
+		centerCells: TableCell[]
+		rightCells: TableCell[]
+		index: number
+		checkable: boolean
+		checkHoverClass: string
+	}
+
+	type TableSummaryCell = {
+		columnKey: string
+		text: string
+		align: string
+		isPaneLast: boolean
+		style: Record<string, any>
+		fixedStyle: Record<string, any>
+	}
+
+	type TablePaneConfig = {
+		id: PaneId
+		wrapClass: string
+		wrapStyle: Record<string, any>
+		hasHScroll: boolean
+		gridStyle: Record<string, any>
+		showCheck: boolean
+		cols: TableCol[]
+		summaryCells: TableSummaryCell[]
+		useFixedStyle: boolean
+		showVScrollbar: boolean
+		emitLower: boolean
+	}
+
+	type Props = {
+		/** 列配置（支持 key/title/width/sortable/fixed/align/formatter/sortMethod） */
+		columns?: Record<string, any>[]
+		/** 数据源 */
+		data?: Record<string, any>[]
+		/** 行主键字段名 */
+		rowKey?: string
+		/** 是否斑马纹 */
+		stripe?: boolean
+		/** 是否显示列间竖向边框 */
+		bordered?: boolean
+		/** 无外框纯平模式（嵌入外部卡片时可选） */
+		plain?: boolean
+		/** 是否显示头部 */
+		showHeader?: boolean
+		/** 空态文案 */
+		emptyText?: string
+		/** 加载中状态 */
+		loading?: boolean
+		/** 加载中文案 */
+		loadingText?: string
+		/** 开启行勾选列 */
+		selectable?: boolean
+		/** 受控选中行 key 列表 */
+		selectedKeys?: string[]
+		/** 受控排序列；空串表示无排序 */
+		sortKey?: string
+		/** none | asc | desc */
+		sortOrder?: string
+		/** 表格体最大高度（px）；> 0 时开启纵滚固定表头与大数据窗口化 */
+		maxHeight?: number
+		/** 纵滚/冻结列模式下的固定行高（px） */
+		rowHeight?: number
+		/** 透传内部 scroll-view 的 show-scrollbar */
+		showScrollbar?: boolean
+		/** 是否在表格底部渲染固定汇总行 */
+		showSummary?: boolean
+		/** 自动汇总行首列默认文案 */
+		summaryText?: string
+		/** 自定义汇总行数据对象（按 column.key 取值） */
+		summaryRow?: Record<string, any> | null
+		/** 排序、勾选与单元格点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		columns: (): Record<string, any>[] => [] as Record<string, any>[],
+		data: (): Record<string, any>[] => [] as Record<string, any>[],
+		rowKey: 'id',
+		stripe: false,
+		bordered: false,
+		plain: false,
+		showHeader: true,
+		emptyText: '暂无数据',
+		loading: false,
+		loadingText: '加载中…',
+		selectable: false,
+		selectedKeys: (): string[] => [] as string[],
+		sortKey: '',
+		sortOrder: 'none',
+		maxHeight: 0,
+		rowHeight: 44,
+		showScrollbar: false,
+		showSummary: false,
+		summaryText: '合计',
+		summaryRow: null,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'cell-click',
+		'row-click',
+		'sort-change',
+		'selection-change',
+		'scrolltolower',
+		'update:selectedKeys',
+		'update:sortKey',
+		'update:sortOrder',
+	])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
+	const selectAllAriaLabel = computed((): string => msConfig.t('selectAll', '全选'))
+
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const innerSortKey = ref<string>(props.sortKey)
+	const innerSortOrder = ref<string>(props.sortOrder)
+	const innerSelected = ref<string[]>(props.selectedKeys.slice())
+
+	const paneScrollTops = reactive<Record<string, number>>({
+		single: 0,
+		left: 0,
+		center: 0,
+		right: 0,
+	})
+	const paneLiveTop: Record<string, number> = {
+		single: 0,
+		left: 0,
+		center: 0,
+		right: 0,
+	}
+	const virtualScrollTop = ref<number>(0)
+	let activeScrollPane = ''
+	let scrollSyncTimer = -1
+	let lastLowerAt = 0
+	let isDestroy = false
+
+	const hasCellSlot = computed((): boolean => slots['cell'] != null)
+
+	const effectiveRowHeight = computed((): number => {
+		return props.rowHeight >= 32 ? props.rowHeight : 44
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-table', 'custom-class']
+		if (!props.plain) {
+			parts.push('ms-table--framed')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	function clearScrollSyncTimer(): void {
+		if (scrollSyncTimer != -1) {
+			clearTimeout(scrollSyncTimer)
+			scrollSyncTimer = -1
+		}
+	}
+
+	watch(
+		(): string => props.selectedKeys.join('\u0001'),
+		() => {
+			innerSelected.value = props.selectedKeys.slice()
+		},
+	)
+
+	watch(
+		(): string => props.sortKey + '|' + props.sortOrder,
+		() => {
+			innerSortKey.value = props.sortKey
+			innerSortOrder.value = props.sortOrder
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'table',
+		})
+	}
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	/* 列宽为基准，flex-grow 按列宽比例分余量：总宽不足容器时铺满、超出时由横滚兜底 */
+	function cellWidthStyle(px: number, lockHeight: boolean): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['width'] = px.toString() + 'px'
+		style['flex-grow'] = px.toString()
+		style['flex-shrink'] = '0'
+		if (lockHeight) {
+			style['height'] = effectiveRowHeight.value.toString() + 'px'
+		} else {
+			style['min-height'] = effectiveRowHeight.value.toString() + 'px'
+		}
+		return style
+	}
+
+	function fixedCellStyle(px: number): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['width'] = px.toString() + 'px'
+		style['flex-shrink'] = '0'
+		style['height'] = effectiveRowHeight.value.toString() + 'px'
+		return style
+	}
+
+	const activeSortKey = computed((): string => innerSortKey.value)
+	const activeSortOrder = computed((): string => innerSortOrder.value)
+
+	function isSortActive(key: string, sortable: boolean): boolean {
+		return sortable && activeSortKey.value == key && activeSortOrder.value != 'none'
+	}
+
+	function resolveSortIcon(key: string, sortable: boolean): string {
+		if (!sortable) {
+			return ''
+		}
+		if (activeSortKey.value != key || activeSortOrder.value == 'none') {
+			return 'swap-vertical'
+		}
+		if (activeSortOrder.value == 'asc') {
+			return 'arrow-up-s-line'
+		}
+		return 'arrow-down-s-line'
+	}
+
+	function resolveSortTone(key: string, sortable: boolean): string {
+		return isSortActive(key, sortable) ? 'primary' : 'secondary'
+	}
+
+	function buildHeadTextClass(align: string, active: boolean): string {
+		const parts: string[] = ['ms-table__text', 'ms-table__text--head']
+		if (active) {
+			parts.push('ms-table__text--sort-active')
+		}
+		if (align == 'center') {
+			parts.push('ms-table__text--center')
+		} else if (align == 'right') {
+			parts.push('ms-table__text--right')
+		}
+		return parts.join(' ')
+	}
+
+	function checkBoxClass(on: boolean, disabled: boolean, indeterminate: boolean = false): string {
+		const parts: string[] = ['ms-table__check']
+		if (disabled) {
+			parts.push('ms-table__check--disabled')
+			if (!on && !indeterminate) {
+				parts.push('ms-table__check--disabled-off')
+			}
+		}
+		if (on || indeterminate) {
+			parts.push('ms-table__check--on')
+		}
+		return parts.join(' ')
+	}
+
+	const colMetas = computed((): TableColMeta[] => {
+		return buildColMetas(props.columns, COL_MIN)
+	})
+
+	const colGroups = computed((): TableColGroups => {
+		return splitColGroups(colMetas.value)
+	})
+
+	const hasFixedCols = computed((): boolean => colGroups.value.hasFixed)
+	const isEmpty = computed((): boolean => props.data.length == 0)
+	const isVerticalScroll = computed((): boolean => props.maxHeight > 0 && !isEmpty.value)
+	const lockCellHeight = computed((): boolean => hasFixedCols.value || isVerticalScroll.value)
+
+	function toTableCol(meta: TableColMeta, isPaneLast: boolean): TableCol {
+		const active = isSortActive(meta.key, meta.sortable)
+		return {
+			key: meta.key,
+			title: meta.title,
+			width: meta.width,
+			sortable: meta.sortable,
+			fixed: meta.fixed,
+			align: meta.align,
+			style: cellWidthStyle(meta.width, lockCellHeight.value),
+			fixedStyle: fixedCellStyle(meta.width),
+			index: meta.index,
+			sortIcon: resolveSortIcon(meta.key, meta.sortable),
+			sortTone: resolveSortTone(meta.key, meta.sortable),
+			sortActive: active,
+			headTextClass: buildHeadTextClass(meta.align, active),
+			headHoverClass: meta.sortable ? 'ms-table__cell--pressed' : 'none',
+			isPaneLast: isPaneLast,
+			raw: meta.raw,
+		} as TableCol
+	}
+
+	function mapColGroup(metas: TableColMeta[]): TableCol[] {
+		const list: TableCol[] = [] as TableCol[]
+		const lastIdx = metas.length - 1
+		for (let i = 0; i < metas.length; i++) {
+			list.push(toTableCol(metas[i], i == lastIdx))
+		}
+		return list
+	}
+
+	const cols = computed((): TableCol[] => mapColGroup(colMetas.value))
+	const leftCols = computed((): TableCol[] => mapColGroup(colGroups.value.left))
+	const centerCols = computed((): TableCol[] => mapColGroup(colGroups.value.center))
+	const rightCols = computed((): TableCol[] => mapColGroup(colGroups.value.right))
+
+	const checkInLeftPane = computed((): boolean => props.selectable && leftCols.value.length > 0)
+	const checkInCenterPane = computed((): boolean => props.selectable && leftCols.value.length == 0)
+
+	const checkStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['width'] = CHECK_W.toString() + 'px'
+		style['flex-shrink'] = '0'
+		if (lockCellHeight.value) {
+			style['height'] = effectiveRowHeight.value.toString() + 'px'
+		} else {
+			style['min-height'] = effectiveRowHeight.value.toString() + 'px'
+		}
+		return style
+	})
+
+	function sumColsWidth(list: TableCol[], withCheck: boolean): number {
+		let sum = withCheck ? CHECK_W : 0
+		for (let i = 0; i < list.length; i++) {
+			sum = sum + list[i].width
+		}
+		return sum
+	}
+
+	const gridStyle = computed((): Record<string, string | number> => {
+		const w = sumColsWidth(cols.value, props.selectable)
+		return w > 0 ? { 'min-width': w.toString() + 'px' } : {}
+	})
+
+	const leftPaneStyle = computed((): Record<string, string | number> => ({
+		width: sumColsWidth(leftCols.value, checkInLeftPane.value).toString() + 'px',
+	}))
+
+	const centerGridStyle = computed((): Record<string, string | number> => {
+		const w = sumColsWidth(centerCols.value, checkInCenterPane.value)
+		return w > 0 ? { 'min-width': w.toString() + 'px' } : {}
+	})
+
+	const rightPaneStyle = computed((): Record<string, string | number> => ({
+		width: sumColsWidth(rightCols.value, false).toString() + 'px',
+	}))
+
+	const activeSortCol = computed((): TableColMeta | null => {
+		const key = activeSortKey.value
+		if (key.length == 0) {
+			return null
+		}
+		const metas = colMetas.value
+		for (let i = 0; i < metas.length; i++) {
+			if (metas[i].key == key) {
+				return metas[i]
+			}
+		}
+		return null
+	})
+
+	const displayData = computed((): Record<string, any>[] => {
+		const col = activeSortCol.value
+		const customSort =
+			col != null && typeof col.raw['sortMethod'] == 'function'
+				? (col.raw['sortMethod'] as (a: Record<string, any>, b: Record<string, any>) => number)
+				: null
+		return sortTableRows(props.data, activeSortKey.value, activeSortOrder.value, customSort)
+	})
+
+	const bodyViewportHeight = computed((): number => {
+		if (props.maxHeight <= 0) {
+			return 0
+		}
+		const cap = props.maxHeight < 80 ? 80 : props.maxHeight
+		const natural = displayData.value.length * effectiveRowHeight.value
+		return natural > 0 && natural < cap ? natural : cap
+	})
+
+	const bodyScrollStyle = computed((): Record<string, string | number> => {
+		return bodyViewportHeight.value > 0 ? { height: bodyViewportHeight.value.toString() + 'px' } : {}
+	})
+
+	const showSummaryRow = computed((): boolean => props.showSummary && !isEmpty.value)
+
+	/**
+	 * 微信小程序 enhanced horizontal <scroll-view> 无显式高度时默认撑高到 240px（导致少行表底出现 ~20px 白边）。
+	 * 在 MP-Weixin 下按真实表头 + 行高 + 汇总行计算紧贴高度，彻底消灭多余白带。
+	 */
+	const hScrollStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		const rh = effectiveRowHeight.value
+		const headH = props.showHeader ? rh : 0
+		const sumH = showSummaryRow.value ? rh : 0
+		if (isVerticalScroll.value) {
+			style['height'] = (headH + bodyViewportHeight.value + sumH).toString() + 'px'
+		} else if (!isEmpty.value && !hasCellSlot.value) {
+			style['height'] = (headH + displayData.value.length * rh + sumH).toString() + 'px'
+		} else if (isEmpty.value) {
+			style['height'] = headH.toString() + 'px'
+		}
+		// #endif
+		return style
+	})
+
+	/** 勾选态与 bodyRows 彻底解耦：勾选单行仅更新 selectedSet（O(1) 查表），不重建行/单元格对象 */
+	const selectedSet = computed((): Set<string> => new Set<string>(innerSelected.value))
+
+	function isRowSelected(rk: string): boolean {
+		return selectedSet.value.has(rk)
+	}
+
+	function rowClassFor(row: TableRow): string {
+		const parts: string[] = [row.baseRowClass, 'ms-table__row--body']
+		if (msConfig.reducedMotion.value) parts.push('ms-table__row--static')
+		if (isRowSelected(row.rowKey)) parts.push('ms-table__row--selected')
+		return parts.join(' ')
+	}
+
+	function rowCheckClassFor(row: TableRow): string {
+		return checkBoxClass(isRowSelected(row.rowKey), !row.checkable, false)
+	}
+
+	const bodyRows = computed((): TableRow[] => {
+		const rows: TableRow[] = [] as TableRow[]
+		const columns = cols.value
+		const source = displayData.value
+		const lastRowIdx = source.length - 1
+		const needPanes = hasFixedCols.value
+		for (let i = 0; i < source.length; i++) {
+			const row = source[i]
+			const rk = resolveRowKey(row, props.rowKey, i)
+			const cells: TableCell[] = [] as TableCell[]
+			const leftCells: TableCell[] = [] as TableCell[]
+			const centerCells: TableCell[] = [] as TableCell[]
+			const rightCells: TableCell[] = [] as TableCell[]
+			for (let j = 0; j < columns.length; j++) {
+				const col = columns[j]
+				const rawVal = row[col.key]
+				const formatter = col.raw['formatter']
+				const text =
+					typeof formatter == 'function'
+						? '' + (formatter as (v: any, r: Record<string, any>, idx: number) => any)(rawVal, row, i)
+						: readTableString(row, col.key)
+				const cell: TableCell = {
+					columnKey: col.key,
+					text,
+					rawValue: rawVal,
+					rawCol: col.raw,
+					align: col.align,
+					style: col.style,
+					fixedStyle: col.fixedStyle,
+					colIndex: col.index,
+					isLast: j == columns.length - 1,
+				} as TableCell
+				if (!needPanes) {
+					cells.push(cell)
+				} else if (col.fixed == 'left') {
+					leftCells.push({ ...cell, isLast: false } as TableCell)
+				} else if (col.fixed == 'right') {
+					rightCells.push({ ...cell, isLast: false } as TableCell)
+				} else {
+					centerCells.push({ ...cell, isLast: false } as TableCell)
+				}
+			}
+			if (leftCells.length > 0) leftCells[leftCells.length - 1].isLast = true
+			if (centerCells.length > 0) centerCells[centerCells.length - 1].isLast = true
+			if (rightCells.length > 0) rightCells[rightCells.length - 1].isLast = true
+			const stripeOn = props.stripe && i % 2 == 1
+			const checkable = isRowCheckable(row)
+			rows.push({
+				rowKey: rk,
+				raw: row,
+				stripe: stripeOn,
+				isLast: i == lastRowIdx,
+				baseRowClass: stripeOn ? 'ms-table__row ms-table__row--stripe' : 'ms-table__row',
+				cells,
+				leftCells,
+				centerCells,
+				rightCells,
+				index: i,
+				checkable,
+				checkHoverClass: checkable ? 'ms-table__cell--pressed' : 'none',
+			} as TableRow)
+		}
+		return rows
+	})
+
+	/** 行数缩减时自动钳制虚拟滚动位置，杜绝过滤后整表空白 */
+	watch(
+		(): number => bodyRows.value.length,
+		(len: number) => {
+			const maxTop = Math.max(0, len * effectiveRowHeight.value - bodyViewportHeight.value)
+			if (virtualScrollTop.value > maxTop) {
+				virtualScrollTop.value = maxTop
+			}
+			const ids: PaneId[] = ['single', 'left', 'center', 'right']
+			for (let i = 0; i < ids.length; i++) {
+				const pid = ids[i]
+				if (paneLiveTop[pid] > maxTop) {
+					paneLiveTop[pid] = maxTop
+					paneScrollTops[pid] = maxTop
+				}
+			}
+		},
+	)
+
+	/** 纵滚大表行窗口化：超过 60 行自动按可视区切片渲染，控制节点预算 */
+	const isVirtualized = computed((): boolean => {
+		return isVerticalScroll.value && bodyRows.value.length > VIRTUAL_THRESHOLD
+	})
+
+	const virtualWindow = computed((): { start: number; end: number; topPad: number; bottomPad: number } => {
+		const total = bodyRows.value.length
+		if (!isVirtualized.value || total == 0) {
+			return { start: 0, end: total, topPad: 0, bottomPad: 0 }
+		}
+		const rh = effectiveRowHeight.value
+		const viewH = bodyViewportHeight.value > 0 ? bodyViewportHeight.value : 320
+		const maxTop = Math.max(0, total * rh - viewH)
+		const st = Math.min(maxTop, Math.max(0, virtualScrollTop.value))
+		const rawStart = Math.floor(st / rh) - VIRTUAL_OVERSCAN
+		const start = Math.min(Math.max(0, rawStart), Math.max(0, total - 1))
+		const rawEnd = Math.ceil((st + viewH) / rh) + VIRTUAL_OVERSCAN
+		const end = Math.max(start, Math.min(total, rawEnd))
+		return {
+			start,
+			end,
+			topPad: start * rh,
+			bottomPad: (total - end) * rh,
+		}
+	})
+
+	const renderedRows = computed((): TableRow[] => {
+		if (!isVirtualized.value) {
+			return bodyRows.value
+		}
+		return bodyRows.value.slice(virtualWindow.value.start, virtualWindow.value.end)
+	})
+
+	const virtualTopStyle = computed((): Record<string, string | number> => ({
+		height: virtualWindow.value.topPad.toString() + 'px',
+	}))
+
+	const virtualBottomStyle = computed((): Record<string, string | number> => ({
+		height: virtualWindow.value.bottomPad.toString() + 'px',
+	}))
+
+	const selectionState = computed((): TableSelectionState => {
+		return computeSelectionState(props.data, props.rowKey, innerSelected.value)
+	})
+
+	const allSelected = computed((): boolean => selectionState.value.allSelected)
+	const indeterminate = computed((): boolean => selectionState.value.indeterminate)
+	const headCheckDisabled = computed((): boolean => selectionState.value.checkableKeys.length == 0)
+
+	const headCheckClass = computed((): string => {
+		return checkBoxClass(allSelected.value, headCheckDisabled.value, indeterminate.value)
+	})
+
+	const headCheckHoverClass = computed((): string => {
+		return headCheckDisabled.value ? 'none' : 'ms-table__cell--pressed'
+	})
+
+	const summaryMap = computed((): Record<string, string> => {
+		if (!showSummaryRow.value) {
+			return {}
+		}
+		return buildSummaryMap(colMetas.value, props.data, props.summaryRow, msConfig.tDefault(props.summaryText, '合计', 'tableSummary'))
+	})
+
+	function mapSummaryCells(list: TableCol[]): TableSummaryCell[] {
+		const map = summaryMap.value
+		const out: TableSummaryCell[] = [] as TableSummaryCell[]
+		for (let i = 0; i < list.length; i++) {
+			const col = list[i]
+			const val = map[col.key]
+			out.push({
+				columnKey: col.key,
+				text: val == null ? '' : val,
+				align: col.align,
+				isPaneLast: col.isPaneLast,
+				style: col.style,
+				fixedStyle: col.fixedStyle,
+			} as TableSummaryCell)
+		}
+		return out
+	}
+
+	const summaryCells = computed((): TableSummaryCell[] => mapSummaryCells(cols.value))
+	const leftSummaryCells = computed((): TableSummaryCell[] => mapSummaryCells(leftCols.value))
+	const centerSummaryCells = computed((): TableSummaryCell[] => mapSummaryCells(centerCols.value))
+	const rightSummaryCells = computed((): TableSummaryCell[] => mapSummaryCells(rightCols.value))
+
+	/** 统一单窗格与左/中/右三窗格配置，将原 6 份重复模板收口为单一窗格渲染管线 */
+	const activePanes = computed((): TablePaneConfig[] => {
+		if (!hasFixedCols.value) {
+			return [
+				{
+					id: 'single',
+					wrapClass: 'ms-table__single-pane',
+					wrapStyle: {},
+					hasHScroll: true,
+					gridStyle: gridStyle.value,
+					showCheck: props.selectable,
+					cols: cols.value,
+					summaryCells: summaryCells.value,
+					useFixedStyle: false,
+					showVScrollbar: props.showScrollbar,
+					emitLower: true,
+				},
+			]
+		}
+		const list: TablePaneConfig[] = []
+		if (leftCols.value.length > 0) {
+			list.push({
+				id: 'left',
+				wrapClass: 'ms-table__pane ms-table__pane--left',
+				wrapStyle: leftPaneStyle.value,
+				hasHScroll: false,
+				gridStyle: {},
+				showCheck: checkInLeftPane.value,
+				cols: leftCols.value,
+				summaryCells: leftSummaryCells.value,
+				useFixedStyle: true,
+				showVScrollbar: false,
+				emitLower: false,
+			})
+		}
+		list.push({
+			id: 'center',
+			wrapClass: 'ms-table__pane-center',
+			wrapStyle: {},
+			hasHScroll: true,
+			gridStyle: centerGridStyle.value,
+			showCheck: checkInCenterPane.value,
+			cols: centerCols.value,
+			summaryCells: centerSummaryCells.value,
+			useFixedStyle: false,
+			showVScrollbar: props.showScrollbar,
+			emitLower: true,
+		})
+		if (rightCols.value.length > 0) {
+			list.push({
+				id: 'right',
+				wrapClass: 'ms-table__pane ms-table__pane--right',
+				wrapStyle: rightPaneStyle.value,
+				hasHScroll: false,
+				gridStyle: {},
+				showCheck: false,
+				cols: rightCols.value,
+				summaryCells: rightSummaryCells.value,
+				useFixedStyle: true,
+				showVScrollbar: false,
+				emitLower: false,
+			})
+		}
+		return list
+	})
+
+	function rowCellsForPane(row: TableRow, paneId: PaneId): TableCell[] {
+		if (paneId == 'left') return row.leftCells
+		if (paneId == 'center') return row.centerCells
+		if (paneId == 'right') return row.rightCells
+		return row.cells
+	}
+
+	function checkCellClass(hasBottom: boolean, isSummary: boolean, hasRightCols: boolean, disabled: boolean): string {
+		const parts: string[] = ['ms-table__cell', 'ms-table__cell--check']
+		if (hasBottom) parts.push('ms-table__cell--row-border')
+		if (isSummary) parts.push('ms-table__cell--summary-border')
+		if (props.bordered && hasRightCols) parts.push('ms-table__cell--col-border')
+		if (!isSummary) {
+			if (disabled) {
+				parts.push('ms-table__cell--disabled')
+			} else {
+				parts.push('ms-table__cell--interactive')
+				parts.push('ms-table__cell--hoverable')
+				if (msConfig.reducedMotion.value) parts.push('ms-table__cell--static')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	function headCellClass(col: TableCol): string {
+		const parts: string[] = ['ms-table__cell', 'ms-table__cell--head', 'ms-table__cell--row-border']
+		if (col.align == 'center') parts.push('ms-table__cell--center')
+		else if (col.align == 'right') parts.push('ms-table__cell--right')
+		if (props.bordered && !col.isPaneLast) parts.push('ms-table__cell--col-border')
+		if (col.sortable) {
+			parts.push('ms-table__cell--interactive')
+			parts.push('ms-table__cell--hoverable')
+			if (msConfig.reducedMotion.value) parts.push('ms-table__cell--static')
+		}
+		return parts.join(' ')
+	}
+
+	function colAriaSort(col: TableCol): string | undefined {
+		if (!col.sortable) return undefined
+		if (activeSortKey.value == col.key && activeSortOrder.value == 'asc') return 'ascending'
+		if (activeSortKey.value == col.key && activeSortOrder.value == 'desc') return 'descending'
+		return 'none'
+	}
+
+	function rowVForKey(paneId: string, row: TableRow, rIdx: number): string {
+		// #ifdef APP-HARMONY
+		return paneId + '-r-' + rIdx.toString()
+		// #endif
+		// #ifndef APP-HARMONY
+		return paneId + '-' + row.rowKey
+		// #endif
+	}
+
+	function cellVForKey(paneId: string, row: TableRow, rIdx: number, colKey: string): string {
+		// #ifdef APP-HARMONY
+		return paneId + '-r-' + rIdx.toString() + '-' + colKey
+		// #endif
+		// #ifndef APP-HARMONY
+		return paneId + '-' + row.rowKey + '-' + colKey
+		// #endif
+	}
+
+	function bodyCellClass(cell: TableCell, rowIsLast: boolean): string {
+		const parts: string[] = ['ms-table__cell', 'ms-table__cell--interactive']
+		if (msConfig.reducedMotion.value) parts.push('ms-table__cell--static')
+		if (cell.align == 'center') parts.push('ms-table__cell--center')
+		else if (cell.align == 'right') parts.push('ms-table__cell--right')
+		if (!rowIsLast) parts.push('ms-table__cell--row-border')
+		if (props.bordered && !cell.isLast) parts.push('ms-table__cell--col-border')
+		return parts.join(' ')
+	}
+
+	function summaryCellClass(sc: TableSummaryCell): string {
+		const parts: string[] = ['ms-table__cell', 'ms-table__cell--summary-border']
+		if (sc.align == 'center') parts.push('ms-table__cell--center')
+		else if (sc.align == 'right') parts.push('ms-table__cell--right')
+		if (props.bordered && !sc.isPaneLast) parts.push('ms-table__cell--col-border')
+		return parts.join(' ')
+	}
+
+	function bodyTextClass(align: string): string {
+		if (align == 'center') return 'ms-table__text ms-table__text--body ms-table__text--center'
+		if (align == 'right') return 'ms-table__text ms-table__text--body ms-table__text--right'
+		return 'ms-table__text ms-table__text--body'
+	}
+
+	function summaryTextClass(align: string): string {
+		if (align == 'center') return 'ms-table__text ms-table__text--summary ms-table__text--center'
+		if (align == 'right') return 'ms-table__text ms-table__text--summary ms-table__text--right'
+		return 'ms-table__text ms-table__text--summary'
+	}
+
+	function onCellTap(row: TableRow, cell: TableCell): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('cell-click', row.rowKey, cell.columnKey, row.raw, row.index)
+		emit('row-click', row.raw, row.index, row.rowKey)
+	}
+
+	function nextOrder(current: string): string {
+		if (current == 'none') return 'asc'
+		if (current == 'asc') return 'desc'
+		return 'none'
+	}
+
+	function onHeadTap(col: TableCol): void {
+		if (!col.sortable) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		let order = 'asc'
+		if (activeSortKey.value == col.key) {
+			order = nextOrder(activeSortOrder.value)
+		}
+		const key = order == 'none' ? '' : col.key
+		innerSortKey.value = key
+		innerSortOrder.value = order
+		emit('update:sortKey', key)
+		emit('update:sortOrder', order)
+		emit('sort-change', key, order)
+	}
+
+	function emitSelection(next: string[]): void {
+		innerSelected.value = next
+		emit('update:selectedKeys', next)
+		emit('selection-change', next)
+	}
+
+	function onToggleRow(row: TableRow): void {
+		if (!props.selectable || !row.checkable) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next: string[] = [] as string[]
+		let found = false
+		const cur = innerSelected.value
+		for (let i = 0; i < cur.length; i++) {
+			if (cur[i] == row.rowKey) {
+				found = true
+			} else {
+				next.push(cur[i])
+			}
+		}
+		if (!found) {
+			next.push(row.rowKey)
+		}
+		emitSelection(next)
+	}
+
+	function onToggleAll(): void {
+		if (!props.selectable || headCheckDisabled.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next = toggleAllCheckable(props.data, props.rowKey, innerSelected.value)
+		emitSelection(next)
+	}
+
+	function onHeadKeydown(evt: any, col: TableCol): void {
+		if (!col.sortable) return
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onHeadTap(col)
+		}
+	}
+
+	function onToggleAllKeydown(evt: any): void {
+		if (!props.selectable || headCheckDisabled.value) return
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onToggleAll()
+		}
+	}
+
+	function onToggleRowKeydown(evt: any, row: TableRow): void {
+		if (!props.selectable || !row.checkable) return
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onToggleRow(row)
+		}
+	}
+
+	function clampScrollTop(rawTop: number): number {
+		const maxTop = Math.max(0, bodyRows.value.length * effectiveRowHeight.value - bodyViewportHeight.value)
+		if (rawTop < 0) return 0
+		if (rawTop > maxTop) return maxTop
+		return rawTop
+	}
+
+	function pushPaneScrollTop(paneId: PaneId, target: number): void {
+		if (Math.abs(paneLiveTop[paneId] - target) < 1) {
+			return
+		}
+		paneLiveTop[paneId] = target
+		// 若响应式值恰好与目标相等（因该窗格曾被用户直接滚走），先微调再回落以保证原生层收到同步指令
+		if (paneScrollTops[paneId] == target) {
+			paneScrollTops[paneId] = target == 0 ? 0.1 : target - 0.1
+			nextTick(() => {
+				if (!isDestroy) {
+					paneScrollTops[paneId] = target
+				}
+			})
+		} else {
+			paneScrollTops[paneId] = target
+		}
+	}
+
+	function onPaneBodyScroll(paneId: PaneId, e: UniScrollEvent): void {
+		const clamped = clampScrollTop(e.detail.scrollTop)
+		if (paneId == 'single') {
+			paneLiveTop['single'] = clamped
+			if (isVirtualized.value) {
+				virtualScrollTop.value = clamped
+			}
+			return
+		}
+		// 严格先校验主控窗格，杜绝回声事件污染 virtualScrollTop 与兄弟窗格
+		if (activeScrollPane.length > 0 && activeScrollPane != paneId) {
+			return
+		}
+		activeScrollPane = paneId
+		paneLiveTop[paneId] = clamped
+		if (isVirtualized.value) {
+			virtualScrollTop.value = clamped
+		}
+		clearScrollSyncTimer()
+		const siblings: PaneId[] = ['left', 'center', 'right']
+		for (let i = 0; i < siblings.length; i++) {
+			if (siblings[i] != paneId) {
+				pushPaneScrollTop(siblings[i], clamped)
+			}
+		}
+		scrollSyncTimer = setTimeout(() => {
+			scrollSyncTimer = -1
+			if (!isDestroy) {
+				activeScrollPane = ''
+			}
+		}, 80)
+	}
+
+	function onBodyScrollToLower(pane: TablePaneConfig): void {
+		if (!pane.emitLower) {
+			return
+		}
+		const now = Date.now()
+		if (now - lastLowerAt < 180) {
+			return
+		}
+		lastLowerAt = now
+		emit('scrolltolower')
+	}
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearScrollSyncTimer()
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'table' }) }" :class="rootClass">
+		<view :class="hasFixedCols ? 'ms-table__panes' : 'ms-table__single-wrap'">
+			<view
+				v-for="pane in activePanes"
+				:key="pane.id"
+				:class="pane.wrapClass"
+				:style="pane.wrapStyle"
+			>
+				<scroll-view
+					v-if="pane.hasHScroll"
+					class="ms-table__scroll"
+					direction="horizontal"
+					:style="hScrollStyle"
+					:show-scrollbar="showScrollbar"
+				>
+					<view class="ms-table__grid" :style="pane.gridStyle">
+						<view v-if="showHeader" class="ms-table__row ms-table__row--head">
+							<view
+								v-if="pane.showCheck"
+								:class="checkCellClass(true, false, pane.cols.length > 0, headCheckDisabled)"
+								:style="checkStyle"
+								:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: headCheckDisabled ? -1 : 0, 'aria-label': selectAllAriaLabel, 'aria-checked': allSelected ? 'true' : indeterminate ? 'mixed' : 'false', 'aria-disabled': headCheckDisabled ? 'true' : 'false' })"
+								:hover-class="headCheckHoverClass"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onToggleAll"
+								@keydown="onToggleAllKeydown"
+							>
+								<view :class="headCheckClass">
+									<view v-show="allSelected" class="ms-table__check-icon">
+										<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+									</view>
+									<view v-show="!allSelected && indeterminate" class="ms-table__check-dash" />
+								</view>
+							</view>
+							<view
+								v-for="col in pane.cols"
+								:key="pane.id + '-h-' + col.key"
+								:class="headCellClass(col)"
+								:style="pane.useFixedStyle ? col.fixedStyle : col.style"
+								:ref="(el: any) => bindMsA11y(el, { role: 'columnheader', tabindex: col.sortable ? 0 : -1, 'aria-sort': colAriaSort(col) })"
+								:hover-class="col.headHoverClass"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onHeadTap(col)"
+								@keydown="onHeadKeydown($event, col)"
+							>
+								<text :class="col.headTextClass">{{ col.title }}</text>
+								<view v-if="col.sortable" class="ms-table__sort-icon">
+									<ms-icon :name="col.sortIcon" size="xs" :tone="col.sortTone" :pressable="false" />
+								</view>
+							</view>
+						</view>
+
+						<scroll-view
+							v-if="isVerticalScroll"
+							class="ms-table__body-scroll"
+							direction="vertical"
+							:scroll-top="paneScrollTops[pane.id]"
+							:style="bodyScrollStyle"
+							:show-scrollbar="pane.showVScrollbar"
+							@scroll="onPaneBodyScroll(pane.id, $event)"
+							@scrolltolower="onBodyScrollToLower(pane)"
+						>
+							<view v-if="virtualWindow.topPad > 0" :style="virtualTopStyle" />
+							<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+								<view
+									v-if="pane.showCheck"
+									:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
+									:style="checkStyle"
+									:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: row.checkable ? 0 : -1, 'aria-checked': isRowSelected(row.rowKey) ? 'true' : 'false', 'aria-disabled': !row.checkable ? 'true' : 'false' })"
+									:hover-class="row.checkHoverClass"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onToggleRow(row)"
+									@keydown="onToggleRowKeydown($event, row)"
+								>
+									<view :class="rowCheckClassFor(row)">
+										<view v-show="isRowSelected(row.rowKey)" class="ms-table__check-icon">
+											<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+										</view>
+									</view>
+								</view>
+								<view
+									v-for="cell in rowCellsForPane(row, pane.id)"
+									:key="cellVForKey(pane.id, row, rIdx, cell.columnKey)"
+									:class="bodyCellClass(cell, row.isLast)"
+									:style="pane.useFixedStyle ? cell.fixedStyle : cell.style"
+									hover-class="ms-table__cell--pressed"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onCellTap(row, cell)"
+								>
+									<slot
+										name="cell"
+										:row="row.raw"
+										:column="cell.rawCol"
+										:value="cell.rawValue"
+										:rowIndex="row.index"
+										:colIndex="cell.colIndex"
+									>
+										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+									</slot>
+								</view>
+							</view>
+							<view v-if="virtualWindow.bottomPad > 0" :style="virtualBottomStyle" />
+						</scroll-view>
+
+						<view v-else-if="!isEmpty" class="ms-table__body">
+							<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+								<view
+									v-if="pane.showCheck"
+									:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
+									:style="checkStyle"
+									:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: row.checkable ? 0 : -1, 'aria-checked': isRowSelected(row.rowKey) ? 'true' : 'false', 'aria-disabled': !row.checkable ? 'true' : 'false' })"
+									:hover-class="row.checkHoverClass"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onToggleRow(row)"
+									@keydown="onToggleRowKeydown($event, row)"
+								>
+									<view :class="rowCheckClassFor(row)">
+										<view v-show="isRowSelected(row.rowKey)" class="ms-table__check-icon">
+											<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+										</view>
+									</view>
+								</view>
+								<view
+									v-for="cell in rowCellsForPane(row, pane.id)"
+									:key="cellVForKey(pane.id, row, rIdx, cell.columnKey)"
+									:class="bodyCellClass(cell, row.isLast)"
+									:style="pane.useFixedStyle ? cell.fixedStyle : cell.style"
+									hover-class="ms-table__cell--pressed"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onCellTap(row, cell)"
+								>
+									<slot
+										name="cell"
+										:row="row.raw"
+										:column="cell.rawCol"
+										:value="cell.rawValue"
+										:rowIndex="row.index"
+										:colIndex="cell.colIndex"
+									>
+										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+									</slot>
+								</view>
+							</view>
+						</view>
+
+						<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
+							<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
+								<text class="ms-table__text ms-table__text--summary"></text>
+							</view>
+							<view
+								v-for="sc in pane.summaryCells"
+								:key="pane.id + '-sum-' + sc.columnKey"
+								:class="summaryCellClass(sc)"
+								:style="pane.useFixedStyle ? sc.fixedStyle : sc.style"
+							>
+								<text :class="summaryTextClass(sc.align)">{{ sc.text }}</text>
+							</view>
+						</view>
+					</view>
+				</scroll-view>
+
+				<!-- 左/右冻结窗格（无横滚容器） -->
+				<template v-else>
+					<view v-if="showHeader" class="ms-table__row ms-table__row--head">
+						<view
+							v-if="pane.showCheck"
+							:class="checkCellClass(true, false, pane.cols.length > 0, headCheckDisabled)"
+							:style="checkStyle"
+							:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: headCheckDisabled ? -1 : 0, 'aria-label': selectAllAriaLabel, 'aria-checked': allSelected ? 'true' : indeterminate ? 'mixed' : 'false', 'aria-disabled': headCheckDisabled ? 'true' : 'false' })"
+							:hover-class="headCheckHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onToggleAll"
+							@keydown="onToggleAllKeydown"
+						>
+							<view :class="headCheckClass">
+								<view v-show="allSelected" class="ms-table__check-icon">
+									<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+								</view>
+								<view v-show="!allSelected && indeterminate" class="ms-table__check-dash" />
+							</view>
+						</view>
+						<view
+							v-for="col in pane.cols"
+							:key="pane.id + '-h-' + col.key"
+							:class="headCellClass(col)"
+							:style="col.fixedStyle"
+							:ref="(el: any) => bindMsA11y(el, { role: 'columnheader', tabindex: col.sortable ? 0 : -1, 'aria-sort': colAriaSort(col) })"
+							:hover-class="col.headHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onHeadTap(col)"
+							@keydown="onHeadKeydown($event, col)"
+						>
+							<text :class="col.headTextClass">{{ col.title }}</text>
+							<view v-if="col.sortable" class="ms-table__sort-icon">
+								<ms-icon :name="col.sortIcon" size="xs" :tone="col.sortTone" :pressable="false" />
+							</view>
+						</view>
+					</view>
+
+					<scroll-view
+						v-if="isVerticalScroll"
+						class="ms-table__body-scroll"
+						direction="vertical"
+						:scroll-top="paneScrollTops[pane.id]"
+						:style="bodyScrollStyle"
+						:show-scrollbar="false"
+						@scroll="onPaneBodyScroll(pane.id, $event)"
+					>
+						<view v-if="virtualWindow.topPad > 0" :style="virtualTopStyle" />
+						<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+							<view
+								v-if="pane.showCheck"
+								:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
+								:style="checkStyle"
+								:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: row.checkable ? 0 : -1, 'aria-checked': isRowSelected(row.rowKey) ? 'true' : 'false', 'aria-disabled': !row.checkable ? 'true' : 'false' })"
+								:hover-class="row.checkHoverClass"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onToggleRow(row)"
+								@keydown="onToggleRowKeydown($event, row)"
+							>
+								<view :class="rowCheckClassFor(row)">
+									<view v-show="isRowSelected(row.rowKey)" class="ms-table__check-icon">
+										<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+									</view>
+								</view>
+							</view>
+							<view
+								v-for="cell in rowCellsForPane(row, pane.id)"
+								:key="cellVForKey(pane.id, row, rIdx, cell.columnKey)"
+								:class="bodyCellClass(cell, row.isLast)"
+								:style="cell.fixedStyle"
+								hover-class="ms-table__cell--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onCellTap(row, cell)"
+							>
+								<slot
+									name="cell"
+									:row="row.raw"
+									:column="cell.rawCol"
+									:value="cell.rawValue"
+									:rowIndex="row.index"
+									:colIndex="cell.colIndex"
+								>
+									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+								</slot>
+							</view>
+						</view>
+						<view v-if="virtualWindow.bottomPad > 0" :style="virtualBottomStyle" />
+					</scroll-view>
+
+					<view v-else-if="!isEmpty" class="ms-table__body">
+						<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+							<view
+								v-if="pane.showCheck"
+								:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
+								:style="checkStyle"
+								:ref="(el: any) => bindMsA11y(el, { role: 'checkbox', tabindex: row.checkable ? 0 : -1, 'aria-checked': isRowSelected(row.rowKey) ? 'true' : 'false', 'aria-disabled': !row.checkable ? 'true' : 'false' })"
+								:hover-class="row.checkHoverClass"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onToggleRow(row)"
+								@keydown="onToggleRowKeydown($event, row)"
+							>
+								<view :class="rowCheckClassFor(row)">
+									<view v-show="isRowSelected(row.rowKey)" class="ms-table__check-icon">
+										<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+									</view>
+								</view>
+							</view>
+							<view
+								v-for="cell in rowCellsForPane(row, pane.id)"
+								:key="cellVForKey(pane.id, row, rIdx, cell.columnKey)"
+								:class="bodyCellClass(cell, row.isLast)"
+								:style="cell.fixedStyle"
+								hover-class="ms-table__cell--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onCellTap(row, cell)"
+							>
+								<slot
+									name="cell"
+									:row="row.raw"
+									:column="cell.rawCol"
+									:value="cell.rawValue"
+									:rowIndex="row.index"
+									:colIndex="cell.colIndex"
+								>
+									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+								</slot>
+							</view>
+						</view>
+					</view>
+
+					<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
+						<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
+							<text class="ms-table__text ms-table__text--summary"></text>
+						</view>
+						<view
+							v-for="sc in pane.summaryCells"
+							:key="pane.id + '-sum-' + sc.columnKey"
+							:class="summaryCellClass(sc)"
+							:style="sc.fixedStyle"
+						>
+							<text :class="summaryTextClass(sc.align)">{{ sc.text }}</text>
+						</view>
+					</view>
+				</template>
+			</view>
+		</view>
+
+		<!-- 空态放在横滚容器外，确保超宽表头下空态仍在视口正中可见 -->
+		<view v-if="isEmpty && !loading" class="ms-table__empty">
+			<slot name="empty">
+				<text class="ms-table__empty-text">{{ _i18nEmptyText }}</text>
+			</slot>
+		</view>
+
+		<!-- 空表加载中占位，避免加载遮罩被压扁在 44px 表头内 -->
+		<view v-if="isEmpty && loading" class="ms-table__loading-holder" />
+
+		<!-- 加载态遮罩 -->
+		<view v-if="loading" class="ms-table__loading">
+			<ms-loading size="sm" :text="_i18nLoadingText" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-table {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-table--framed {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+	}
+
+	.ms-table__single-wrap,
+	.ms-table__single-pane {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-table__scroll {
+		width: 100%;
+		flex-direction: row;
+	}
+
+	.ms-table__grid {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-table__panes {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	.ms-table__pane {
+		flex-direction: column;
+		flex-shrink: 0;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-table__pane--left {
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-table__pane--right {
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-table__pane-center {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+	}
+
+	.ms-table__body {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-table__body-scroll {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-table__row {
+		flex-direction: row;
+		align-items: stretch;
+	}
+
+	.ms-table__row--head {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-table__row--stripe {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-table__row--selected {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	/* #ifdef WEB */
+	.ms-table__row--body {
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-table__row--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-table__row--body:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-table__row--selected:hover {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+	/* #endif */
+
+	.ms-table__row--summary {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-table__cell {
+		min-height: $ms-table-cell-h;
+		padding-left: $ms-table-cell-pad-x;
+		padding-right: $ms-table-cell-pad-x;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		flex-shrink: 0;
+		opacity: 1;
+		box-sizing: border-box;
+	}
+
+	.ms-table__cell--check {
+		padding-left: 0;
+		padding-right: 0;
+		justify-content: center;
+	}
+
+	.ms-table__cell--center {
+		justify-content: center;
+	}
+
+	.ms-table__cell--right {
+		justify-content: flex-end;
+	}
+
+	.ms-table__cell--row-border {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-table__cell--col-border {
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-table__cell--summary-border {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-table__cell--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-table__cell--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-table__cell--hoverable:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-table__cell--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -4px;
+		border-radius: $ms-radius-md;
+	}
+	/* #endif */
+
+	.ms-table__cell--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-table__cell--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-table__sort-icon {
+		margin-left: 4px;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-table__text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		flex-shrink: 1;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-table__text--body {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-table__text--center {
+		text-align: center;
+	}
+
+	.ms-table__text--right {
+		text-align: right;
+	}
+
+	.ms-table__text--head {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-table__text--sort-active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-table__text--summary {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-table__check {
+		width: 18px;
+		height: 18px;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		border-radius: 4px;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+	}
+
+	.ms-table__check-icon {
+		width: 12px;
+		height: 12px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-table__check--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-table__check--disabled-off {
+		opacity: $ms-opacity-disabled;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-table__check--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-table__check-dash {
+		width: 8px;
+		height: 2px;
+		border-radius: 1px;
+		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-table__empty {
+		width: 100%;
+		padding-top: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		padding-left: $ms-table-cell-pad-x;
+		padding-right: $ms-table-cell-pad-x;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+	}
+
+	.ms-table__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-table__loading-holder {
+		width: 100%;
+		height: 96px;
+	}
+
+	.ms-table__loading {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		align-items: center;
+		justify-content: center;
+		z-index: 4;
+	}
+</style>

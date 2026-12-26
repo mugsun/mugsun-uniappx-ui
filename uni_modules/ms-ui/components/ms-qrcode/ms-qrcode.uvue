@@ -1,0 +1,1091 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
+	// #endif
+	/**
+	 * 单 Canvas 2D 高性能二维码渲染（全端 1 个 canvas 节点替代上千个 view 码点）：
+	 * 蒸汽模式下单页节点暴降 25×+；按行合并连续深色模块一次 fillRect 合批绘制并做像素对齐防接缝。
+	 * 原生能力：App 端 takeSnapshot 导出与 saveImageToPhotosAlbum 存相册；Web/微信小程序支持 Canvas PNG 导出；全端剪贴板复制。
+	 * cite: unielement.md#animate · unielement.md#takesnapshot · save-image-to-photos-album · set-clipboard-data
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msNextTick } from '../../common/next-tick'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { encodeQrMatrix } from './qrcode-matrix'
+	import { cancelMsAnim } from '../../common/dom-util'
+
+	defineOptions({
+		name: 'MsQrcode',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 当前值 */
+		value?: string
+		/** 尺寸 */
+		size?: string
+		/** 纠错级别 */
+		level?: string
+		/** 中心 Logo 图地址 */
+		logo?: string
+		/** 状态 */
+		status?: string
+		/** 非 active 时覆盖层文案；空则用内置 */
+		statusText?: string
+		/** 是否保留静区（quiet zone） */
+		margin?: boolean
+		/** 点击二维码时是否自动复制码值到剪贴板 */
+		copyable?: boolean
+		/** 刷新、复制与保存相册时是否触发轻触觉 */
+		haptic?: boolean
+		/** 前景码点颜色（默认 #000000） */
+		color?: string
+		/** 背景底色（默认 #ffffff） */
+		bgColor?: string
+		/** 更新码值时是否重播淡入动画（默认 false，防动态收款码高频闪烁） */
+		animated?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: '',
+		size: 'md',
+		level: 'M',
+		logo: '',
+		status: 'active',
+		statusText: '',
+		margin: true,
+		copyable: false,
+		haptic: true,
+		color: '#000000',
+		bgColor: '#ffffff',
+		animated: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['refresh', 'click', 'copy', 'save', 'error'])
+	const msConfig = useMsConfig()
+
+	const isExpired = computed((): boolean => {
+		return props.status == 'expired'
+	})
+
+	const isLoading = computed((): boolean => {
+		return props.status == 'loading'
+	})
+
+	const isScanned = computed((): boolean => {
+		return props.status == 'scanned'
+	})
+
+	function copyValue(): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			if (props.value.length == 0) {
+				resolve(false)
+				return
+			}
+			uni.setClipboardData({
+				data: props.value,
+				success: () => {
+					if (isDestroy) {
+						resolve(false)
+						return
+					}
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					emit('copy', props.value)
+					resolve(true)
+				},
+				fail: () => {
+					if (!isDestroy && props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					resolve(false)
+				},
+			})
+		})
+	}
+
+	function onBoardTap(): void {
+		emit('click')
+		if (props.copyable && props.status == 'active' && props.value.length > 0) {
+			copyValue()
+		}
+	}
+
+	function onBoardKeydown(): void {
+		if (isBoardInteractive.value) {
+			onBoardTap()
+		}
+	}
+
+	function onMaskTap(): void {
+		if (props.status == 'expired') {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			emit('refresh')
+		}
+	}
+
+	const isBoardInteractive = computed((): boolean => {
+		return props.copyable && props.status == 'active' && props.value.length > 0
+	})
+
+	const rootClass = computed((): string => {
+		const size = props.size == 'sm' || props.size == 'lg' ? props.size : 'md'
+		const parts: string[] = ['ms-qrcode', 'ms-qrcode--' + size]
+		if (isBoardInteractive.value) {
+			parts.push('ms-qrcode--interactive')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const boardClass = computed((): string => {
+		const parts: string[] = ['ms-qrcode__board']
+		if (!props.margin) {
+			parts.push('ms-qrcode__board--sharp')
+		}
+		if (isBoardInteractive.value) {
+			parts.push('ms-qrcode__board--interactive')
+		}
+		if (showMask.value) {
+			parts.push('ms-qrcode__board--masked')
+		}
+		return parts.join(' ')
+	})
+
+	/** 带中心 Logo 时自动抬高至 H 级纠错（30% 容错），防止中间遮挡导致扫码失败 */
+	const effectiveLevel = computed((): string => {
+		if (props.logo.length > 0 && (props.level == 'L' || props.level == 'M')) {
+			return 'H'
+		}
+		return props.level
+	})
+
+	const qrMatrix = computed((): boolean[][] => {
+		return encodeQrMatrix(props.value, effectiveLevel.value)
+	})
+
+	const hasCode = computed((): boolean => {
+		return qrMatrix.value.length > 0
+	})
+
+	const showLogo = computed((): boolean => {
+		return props.logo.length > 0 && props.status == 'active' && hasCode.value
+	})
+
+	const showMask = computed((): boolean => {
+		return props.status == 'expired' || props.status == 'loading' || props.status == 'scanned'
+	})
+
+	const maskLabel = computed((): string => {
+		if (props.statusText.length > 0) {
+			return props.statusText
+		}
+		if (props.status == 'expired') {
+			return msConfig.t('expired', '已过期')
+		}
+		if (props.status == 'loading') {
+			return msConfig.t('loading', '加载中…')
+		}
+		if (props.status == 'scanned') {
+			return msConfig.t('scanned', '已扫描')
+		}
+		return ''
+	})
+
+	const refreshActionText = computed((): string => {
+		return msConfig.t('clickToRefresh', '点击刷新')
+	})
+
+	const logoClass = computed((): string => {
+		const size = props.size == 'sm' || props.size == 'lg' ? props.size : 'md'
+		return 'ms-qrcode__logo ms-qrcode__logo--' + size
+	})
+
+	const FADE_MS = 180
+	const instance = getCurrentInstance()
+	const idPrefix = 'msqr' + Math.floor(Math.random() * 100000000).toString()
+	const canvasId = idPrefix + '-cv'
+	let fadeTimer = -1
+	let canvasRetryTimer = -1
+	let canvasRetryCount = 0
+	let animSeq = 0
+	let isDestroy = false
+	let qrCtx: CanvasRenderingContext2D | null = null
+	let qrCanvas: UniCanvasElement | null = null
+	let canvasReady = false
+	let canvasInitPending = false
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	function rootElId(): string {
+		return idPrefix + '-root'
+	}
+
+	function sizePx(): number {
+		if (props.size == 'sm') {
+			return 120
+		}
+		if (props.size == 'lg') {
+			return 200
+		}
+		return 160
+	}
+
+	const mpPreviewUrl = ref('')
+	const mpLogoBaked = ref(false)
+	let logoDrawSeq = 0
+
+	function drawQrOnCanvas(): void {
+		if (isDestroy || qrCtx == null || qrCanvas == null) {
+			return
+		}
+		const matrix = qrMatrix.value
+		if (props.value.length > 0 && matrix.length == 0) {
+			emit('error', { reason: 'encode_failed', value: props.value })
+		}
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const fallbackSize = sizePx()
+		const cssW = qrCanvas!.offsetWidth > 0 ? qrCanvas!.offsetWidth : fallbackSize
+		const cssH = qrCanvas!.offsetHeight > 0 ? qrCanvas!.offsetHeight : fallbackSize
+		const pxW = Math.round(cssW * dpr)
+		const pxH = Math.round(cssH * dpr)
+		if (qrCanvas!.width != pxW || qrCanvas!.height != pxH) {
+			qrCanvas!.width = pxW
+			qrCanvas!.height = pxH
+		}
+		const fgColor = props.color.length > 0 ? props.color : '#000000'
+		const bgCol = props.bgColor.length > 0 ? props.bgColor : '#ffffff'
+		const ctx = qrCtx!
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.fillStyle = bgCol
+		ctx.fillRect(0, 0, pxW, pxH)
+		if (matrix.length > 0) {
+			// 遵循 ISO/IEC 18004 二维码 4 模块静区规范
+			const quiet = props.margin ? 4 : 0
+			const n = matrix.length
+			const total = n + quiet * 2
+			const side = pxW < pxH ? pxW : pxH
+			const ox = Math.floor((pxW - side) / 2)
+			const oy = Math.floor((pxH - side) / 2)
+			ctx.fillStyle = fgColor
+			// 按行合批连续深色模块，减少 fillRect 调用次数并避免子像素白缝
+			for (let r = 0; r < n; r++) {
+				const line = matrix[r]
+				const y0 = oy + Math.floor(((r + quiet) * side) / total)
+				const y1 = oy + Math.floor(((r + quiet + 1) * side) / total)
+				const h = y1 - y0 > 0 ? y1 - y0 : 1
+				let c = 0
+				while (c < n) {
+					if (!line[c]) {
+						c++
+						continue
+					}
+					let end = c + 1
+					while (end < n && line[end]) {
+						end++
+					}
+					const x0 = ox + Math.floor(((c + quiet) * side) / total)
+					const x1 = ox + Math.floor(((end + quiet) * side) / total)
+					const w = x1 - x0 > 0 ? x1 - x0 : 1
+					ctx.fillRect(x0, y0, w, h)
+					c = end
+				}
+			}
+		}
+		ctx.restore()
+		// #ifdef MP-WEIXIN
+		mpLogoBaked.value = false
+		const syncMpPreview = (): void => {
+			if (isDestroy || qrCanvas == null) {
+				return
+			}
+			try {
+				const rawCanvas = qrCanvas as any
+				if (typeof rawCanvas.toDataURL == 'function') {
+					const dataUrl = rawCanvas.toDataURL('image/png') as string
+					if (typeof dataUrl == 'string' && dataUrl.length > 0) {
+						mpPreviewUrl.value = dataUrl
+					}
+				}
+			} catch (_e) {
+				// 忽略不支持 toDataURL 的旧基础库
+			}
+		}
+		if (props.logo.length > 0 && matrix.length > 0) {
+			const seq = ++logoDrawSeq
+			const paintLogoOnCanvas = (resolvedSrc: string): void => {
+				if (isDestroy || seq != logoDrawSeq || qrCtx == null || qrCanvas == null) {
+					return
+				}
+				try {
+					const rawCanvas = qrCanvas as any
+					if (typeof rawCanvas.createImage != 'function') {
+						syncMpPreview()
+						return
+					}
+					const img = rawCanvas.createImage()
+					img.onload = () => {
+						if (isDestroy || seq != logoDrawSeq || qrCtx == null || qrCanvas == null) {
+							return
+						}
+						const side = pxW < pxH ? pxW : pxH
+						const logoPx = Math.round(side * 0.22)
+						const pad = Math.max(4, Math.round(side * 0.025))
+						const framePx = logoPx + pad * 2
+						const fx = Math.round((pxW - framePx) / 2)
+						const fy = Math.round((pxH - framePx) / 2)
+						const r = Math.max(4, Math.round(framePx * 0.14))
+						const c2 = qrCtx!
+						c2.save()
+						c2.setTransform(1, 0, 0, 1, 0, 0)
+						c2.fillStyle = bgCol
+						c2.beginPath()
+						c2.moveTo(fx + r, fy)
+						c2.lineTo(fx + framePx - r, fy)
+						c2.quadraticCurveTo(fx + framePx, fy, fx + framePx, fy + r)
+						c2.lineTo(fx + framePx, fy + framePx - r)
+						c2.quadraticCurveTo(fx + framePx, fy + framePx, fx + framePx - r, fy + framePx)
+						c2.lineTo(fx + r, fy + framePx)
+						c2.quadraticCurveTo(fx, fy + framePx, fx, fy + framePx - r)
+						c2.lineTo(fx, fy + r)
+						c2.quadraticCurveTo(fx, fy, fx + r, fy)
+						c2.closePath()
+						c2.fill()
+						c2.drawImage(img, fx + pad, fy + pad, logoPx, logoPx)
+						c2.restore()
+						mpLogoBaked.value = true
+						syncMpPreview()
+					}
+					img.onerror = () => {
+						if (!isDestroy && seq == logoDrawSeq) {
+							syncMpPreview()
+						}
+					}
+					img.src = resolvedSrc
+				} catch (_e) {
+					syncMpPreview()
+				}
+			}
+			uni.getImageInfo({
+				src: props.logo,
+				success: (info) => {
+					const p = info.path != null && info.path.length > 0 ? info.path : props.logo
+					paintLogoOnCanvas(p)
+				},
+				fail: () => {
+					paintLogoOnCanvas(props.logo)
+				},
+			})
+		} else {
+			syncMpPreview()
+		}
+		// #endif
+	}
+
+	function initQrCanvas(): void {
+		if (isDestroy || canvasReady || canvasInitPending || instance == null || instance.proxy == null) {
+			return
+		}
+		canvasInitPending = true
+		const retryInit = (): void => {
+			canvasInitPending = false
+			if (!isDestroy && canvasRetryCount < 4) {
+				canvasRetryCount = canvasRetryCount + 1
+				clearCanvasRetryTimer()
+				canvasRetryTimer = setTimeout(() => {
+					canvasRetryTimer = -1
+					initQrCanvas()
+				}, 160)
+			}
+		}
+		// #ifdef MP-WEIXIN
+		uni.createSelectorQuery()
+			.in(instance.proxy)
+			.select('#' + canvasId)
+			.fields({ node: true, size: true } as any, (res: any) => {
+				canvasInitPending = false
+				if (isDestroy) {
+					return
+				}
+				const node = res != null ? res.node : null
+				if (node == null) {
+					retryInit()
+					return
+				}
+				const local = node.getContext('2d') as CanvasRenderingContext2D | null
+				if (local == null) {
+					retryInit()
+					return
+				}
+				qrCtx = local
+				qrCanvas = node
+				canvasReady = true
+				drawQrOnCanvas()
+				fadeInBoard()
+			})
+			.exec()
+		// #endif
+		// #ifndef MP-WEIXIN
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: instance.proxy,
+			success: (context) => {
+				canvasInitPending = false
+				if (isDestroy) {
+					return
+				}
+				const local = context.getContext('2d')
+				if (local == null) {
+					return
+				}
+				qrCtx = local
+				qrCanvas = local.canvas
+				canvasReady = true
+				drawQrOnCanvas()
+				fadeInBoard()
+			},
+			fail: () => {
+				retryInit()
+			},
+		})
+		// #endif
+	}
+
+	function clearCanvasRetryTimer(): void {
+		if (canvasRetryTimer != -1) {
+			clearTimeout(canvasRetryTimer)
+			canvasRetryTimer = -1
+		}
+	}
+
+	let fadeAnim: UniAnimation | null = null
+
+	function clearFadeTimer(): void {
+		fadeAnim = cancelMsAnim(fadeAnim)
+		if (fadeTimer != -1) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+	const boardRef = ref<UniElement | null>(null)
+
+	const maskClass = computed((): string => {
+		const parts: string[] = ['ms-qrcode__mask']
+		if (isExpired.value) {
+			parts.push('ms-qrcode__mask--interactive')
+		}
+		if (!msConfig.allowGlass.value) {
+			parts.push('ms-qrcode__mask--no-blur')
+		}
+		return parts.join(' ')
+	})
+
+	/** cite: unielement.md#animate —— 点阵就绪后淡入（带 animSeq 防竞态；显式写 '1' 严守蒸汽红线） */
+	function fadeInBoard(): void {
+		if (!hasCode.value) {
+			return
+		}
+		clearFadeTimer()
+		const dur = msConfig.motionDuration(FADE_MS)
+		if (dur <= 0) {
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			return
+		}
+		animSeq = animSeq + 1
+		const seq = animSeq
+		// #ifdef MP-WEIXIN
+		msNextTick(() => {
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				return
+			}
+			mpFadePlay(fadeJob, el, ['0', '1'], dur, 'ease-out', false, null)
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				return
+			}
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', '0')
+			}
+			try {
+				fadeAnim = cancelMsAnim(fadeAnim)
+				fadeAnim = el.animate(
+					[
+						{ opacity: '0' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: dur,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						// #ifdef APP
+						fill: 'forwards',
+						// #endif
+					} as UniAnimationOption,
+				)
+			} catch (_e) {
+				/* ignore */
+			}
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, dur + 24) as number
+		})
+		// #endif
+	}
+
+	/** 跨端导出 PNG：App 端对码板走原生 takeSnapshot，Web 端离屏 Canvas 栅格化，微信小程序走 Canvas 2D 临时文件导出 */
+	function exportFile(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (!hasCode.value) {
+				resolve('')
+				return
+			}
+			// #ifdef APP
+			const el = boardRef.value ?? rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => {
+					resolve(isDestroy ? '' : res.tempFilePath)
+				},
+				fail: () => {
+					resolve('')
+				},
+			})
+			// #endif
+			// #ifdef WEB
+			try {
+				const matrix = encodeQrMatrix(props.value, effectiveLevel.value)
+				if (matrix.length == 0) {
+					resolve('')
+					return
+				}
+				const quiet = props.margin ? 4 : 0
+				const n = matrix.length
+				const total = n + quiet * 2
+				const targetPx = props.size == 'sm' ? 240 : props.size == 'lg' ? 400 : 320
+				const cell = Math.max(4, Math.floor(targetPx / total))
+				const px = cell * total
+				const canvas = document.createElement('canvas')
+				canvas.width = px
+				canvas.height = px
+				const ctx = canvas.getContext('2d')
+				if (ctx == null) {
+					resolve('')
+					return
+				}
+				const fgColor = props.color.length > 0 ? props.color : '#000000'
+				const bgCol = props.bgColor.length > 0 ? props.bgColor : '#ffffff'
+				ctx.fillStyle = bgCol
+				ctx.fillRect(0, 0, px, px)
+				ctx.fillStyle = fgColor
+				for (let r = 0; r < n; r++) {
+					const line = matrix[r]
+					for (let c = 0; c < n; c++) {
+						if (line[c]) {
+							ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell)
+						}
+					}
+				}
+				// 预先保存纯净无污染的码图 DataURL，防止跨域 Logo 污染 canvas 后二次 toDataURL 抛错挂起
+				const cleanDataUrl = canvas.toDataURL('image/png')
+				if (showLogo.value && props.logo.length > 0) {
+					const logoImg = new window.Image()
+					if (props.logo.startsWith('http://') || props.logo.startsWith('https://')) {
+						logoImg.crossOrigin = 'anonymous'
+					}
+					logoImg.onload = () => {
+						if (isDestroy) {
+							resolve('')
+							return
+						}
+						try {
+							const logoPx = Math.round(px * 0.22)
+							const pad = Math.max(4, Math.round(px * 0.025))
+							const framePx = logoPx + pad * 2
+							const fx = Math.round((px - framePx) / 2)
+							const r = Math.max(4, Math.round(framePx * 0.14))
+							ctx.fillStyle = bgCol
+							ctx.beginPath()
+							ctx.moveTo(fx + r, fx)
+							ctx.lineTo(fx + framePx - r, fx)
+							ctx.quadraticCurveTo(fx + framePx, fx, fx + framePx, fx + r)
+							ctx.lineTo(fx + framePx, fx + framePx - r)
+							ctx.quadraticCurveTo(fx + framePx, fx + framePx, fx + framePx - r, fx + framePx)
+							ctx.lineTo(fx + r, fx + framePx)
+							ctx.quadraticCurveTo(fx, fx + framePx, fx, fx + framePx - r)
+							ctx.lineTo(fx, fx + r)
+							ctx.quadraticCurveTo(fx, fx, fx + r, fx)
+							ctx.closePath()
+							ctx.fill()
+							ctx.drawImage(logoImg, fx + pad, fx + pad, logoPx, logoPx)
+							resolve(canvas.toDataURL('image/png'))
+						} catch (_drawErr) {
+							resolve(cleanDataUrl)
+						}
+					}
+					logoImg.onerror = () => {
+						resolve(isDestroy ? '' : cleanDataUrl)
+					}
+					logoImg.src = props.logo
+					return
+				}
+				resolve(cleanDataUrl)
+			} catch (_e) {
+				resolve('')
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (qrCanvas == null) {
+				resolve('')
+				return
+			}
+			const proxy = instance != null ? instance.proxy : null
+			exportMpCanvasPng(qrCanvas, proxy, 'ms_qr').then((fp: string) => {
+				resolve(isDestroy ? '' : fp)
+			})
+			// #endif
+			// #ifndef APP || WEB || MP-WEIXIN
+			resolve('')
+			// #endif
+		})
+	}
+
+	function saveToAlbum(filename: string = 'qrcode.png'): Promise<boolean> {
+		return exportFile().then((filePath: string): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (isDestroy || filePath.length == 0) {
+					if (!isDestroy) {
+						if (props.haptic) {
+							msConfig.triggerHaptic('medium')
+						}
+						const payload: Record<string, any> = {}
+						payload['ok'] = false
+						emit('save', payload)
+					}
+					resolve(false)
+					return
+				}
+				// #ifdef WEB
+				try {
+					const link = document.createElement('a')
+					link.href = filePath
+					link.download = filename.length > 0 ? filename : 'qrcode.png'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					const payload: Record<string, any> = {}
+					payload['ok'] = true
+					payload['path'] = filePath
+					emit('save', payload)
+					resolve(true)
+				} catch (_e) {
+					if (props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					const payload: Record<string, any> = {}
+					payload['ok'] = false
+					emit('save', payload)
+					resolve(false)
+				}
+				// #endif
+				// #ifndef WEB
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						if (isDestroy) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) {
+							msConfig.triggerHaptic('light')
+						}
+						const payload: Record<string, any> = {}
+						payload['ok'] = true
+						payload['path'] = filePath
+						emit('save', payload)
+						resolve(true)
+					},
+					fail: (err) => {
+						if (isDestroy) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) {
+							msConfig.triggerHaptic('medium')
+						}
+						const payload: Record<string, any> = {}
+						payload['ok'] = false
+						payload['errMsg'] = err.errMsg
+						emit('save', payload)
+						resolve(false)
+					},
+				})
+				// #endif
+			})
+		})
+	}
+
+	watch(
+		(): string => props.value + '\n' + props.level + '\n' + props.size + '\n' + props.logo + '\n' + (props.margin ? '1' : '0') + '\n' + props.color + '\n' + props.bgColor,
+		() => {
+			if (canvasReady) {
+				nextTick(() => {
+					drawQrOnCanvas()
+					if (props.animated) {
+						fadeInBoard()
+					}
+				})
+			} else {
+				initQrCanvas()
+			}
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: isBoardInteractive.value ? 'button' : 'img',
+			'aria-label': msConfig.t('a11yQrcode', '二维码'),
+		})
+	}
+
+	watch(
+		(): string => (isBoardInteractive.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+		// #ifdef MP-WEIXIN
+		clearCanvasRetryTimer()
+		canvasRetryTimer = setTimeout(() => {
+			canvasRetryTimer = -1
+			initQrCanvas()
+		}, 120)
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			initQrCanvas()
+		})
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearFadeTimer()
+		clearCanvasRetryTimer()
+	})
+
+	defineExpose({
+		exportFile,
+		saveToAlbum,
+		copyValue,
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: isBoardInteractive ? 0 : -1 }) }"
+		:id="rootElId()"
+		:class="rootClass"
+		:hover-class="isBoardInteractive ? 'ms-qrcode--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onBoardTap"
+		@keydown.enter.prevent="onBoardKeydown"
+		@keydown.space.prevent="onBoardKeydown"
+	>
+		<view ref="boardRef" :class="boardClass">
+			<!-- #ifdef MP-WEIXIN -->
+			<canvas
+				:id="canvasId"
+				type="2d"
+				:class="(showMask || showLogo) && mpPreviewUrl.length > 0 ? 'ms-qrcode__canvas ms-qrcode__canvas--offscreen' : 'ms-qrcode__canvas'"
+			/>
+			<image
+				v-if="(showMask || showLogo) && mpPreviewUrl.length > 0"
+				:src="mpPreviewUrl"
+				class="ms-qrcode__canvas"
+				mode="aspectFit"
+			/>
+			<view v-if="showLogo && !(mpLogoBaked && mpPreviewUrl.length > 0)" class="ms-qrcode__logo-wrap">
+				<view class="ms-qrcode__logo-frame" flatten>
+					<image :class="logoClass" :src="logo" mode="aspectFit" flatten />
+				</view>
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef MP-WEIXIN -->
+			<canvas :id="canvasId" type="2d" class="ms-qrcode__canvas" />
+			<view v-if="showLogo" class="ms-qrcode__logo-wrap">
+				<view class="ms-qrcode__logo-frame" flatten>
+					<image :class="logoClass" :src="logo" mode="aspectFit" flatten />
+				</view>
+			</view>
+			<!-- #endif -->
+			<view
+				v-if="showMask"
+				:class="maskClass"
+				:ref="(el: any) => bindMsA11y(el, { role: isExpired ? 'button' : undefined, tabindex: isExpired ? 0 : -1, 'aria-label': isExpired ? maskLabel + ' ' + refreshActionText : maskLabel })"
+				:hover-class="isExpired ? 'ms-qrcode__mask--pressed' : 'none'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onMaskTap"
+				@keydown.enter.prevent.stop="onMaskTap"
+				@keydown.space.prevent.stop="onMaskTap"
+			>
+				<ms-loading v-if="isLoading" size="sm" text="" />
+				<ms-icon
+					v-else-if="isExpired"
+					name="refresh"
+					size="md"
+					tone="primary"
+					:pressable="false"
+				/>
+				<ms-icon
+					v-else-if="isScanned"
+					name="checkmark-circle-fill"
+					size="md"
+					tone="success"
+					:pressable="false"
+				/>
+				<text class="ms-qrcode__mask-text">{{ maskLabel }}</text>
+				<text v-if="isExpired && statusText.length == 0" class="ms-qrcode__mask-action">{{ refreshActionText }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-qrcode {
+		flex-direction: column;
+		opacity: 1;
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-qrcode--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-qrcode--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-qrcode--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-qrcode--sm {
+		width: $ms-qrcode-size-sm;
+		height: $ms-qrcode-size-sm;
+	}
+
+	.ms-qrcode--md {
+		width: $ms-qrcode-size-md;
+		height: $ms-qrcode-size-md;
+	}
+
+	.ms-qrcode--lg {
+		width: $ms-qrcode-size-lg;
+		height: $ms-qrcode-size-lg;
+	}
+
+	.ms-qrcode__board {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		box-sizing: border-box;
+		padding: 4px;
+		flex-direction: column;
+		background-color: var(--ms-color-code-bg, #{$ms-color-code-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		/* #ifdef WEB */
+		background-clip: padding-box;
+		/* #endif */
+		transition-property: border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-qrcode__board--masked {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	/* #ifdef WEB */
+	.ms-qrcode__board--interactive:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	/* #endif */
+
+	.ms-qrcode__board--sharp {
+		padding: 0;
+		border-radius: 0;
+	}
+
+	.ms-qrcode__canvas {
+		width: 100%;
+		height: 100%;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-qrcode__canvas--offscreen {
+		position: absolute;
+		left: -9999px;
+		top: -9999px;
+		width: 100%;
+		height: 100%;
+	}
+	/* #endif */
+
+	.ms-qrcode__logo-wrap {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-qrcode__logo-frame {
+		padding: 3px;
+		background-color: var(--ms-color-code-bg, #{$ms-color-code-bg});
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-qrcode__logo {
+		background-color: var(--ms-color-code-bg, #{$ms-color-code-bg});
+		border-radius: 4px;
+	}
+
+	.ms-qrcode__logo--sm {
+		width: $ms-qrcode-logo-sm;
+		height: $ms-qrcode-logo-sm;
+	}
+
+	.ms-qrcode__logo--md {
+		width: $ms-qrcode-logo-md;
+		height: $ms-qrcode-logo-md;
+	}
+
+	.ms-qrcode__logo--lg {
+		width: $ms-qrcode-logo-lg;
+		height: $ms-qrcode-logo-lg;
+	}
+
+	.ms-qrcode__mask {
+		position: absolute;
+		left: -1px;
+		top: -1px;
+		right: -1px;
+		bottom: -1px;
+		z-index: 2;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		/* #ifdef WEB */
+		backdrop-filter: blur(4px);
+		/* #endif */
+	}
+
+	.ms-qrcode__mask--no-blur {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		/* #ifdef WEB */
+		backdrop-filter: none;
+		-webkit-backdrop-filter: none;
+		/* #endif */
+	}
+
+	.ms-qrcode__mask--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-qrcode__mask--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-qrcode__mask--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-qrcode__mask-text {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-qrcode__mask-action {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

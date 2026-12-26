@@ -1,0 +1,851 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 日历选择：
+	 * - 预建 disabledSet / marksMap（同时支持 prefix/suffix 与 text 字段），静态月份网格与选中态完全分离；
+	 * - 修复非法 minDate/maxDate 跳公元 0 年、range 跨越禁用日未拦截、goToday 与弹窗滚动竞态、内联漏 showClear；
+	 * - 同时支持逗号字符串与 string[] 双向绑定，支持快捷区间 shortcuts 与自定义 dayFormatter。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import CalendarPanel, {
+		type BaseCalDay,
+		type BaseCalMonth,
+		type CalendarShortcut,
+	} from './calendar-panel.uvue'
+
+	defineOptions({
+		name: 'MsCalendar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type CalendarValue = string | string[]
+
+	type Props = {
+		/** 选择模式：single / multiple / range */
+		type?: string
+		/** 选中值：支持逗号分隔字符串或 string[]（兼容 v-model:value） */
+		value?: CalendarValue
+		/** 选中值：支持逗号分隔字符串或 string[]（兼容 v-model） */
+		modelValue?: CalendarValue | null
+		/** 可选最小日期（YYYY-MM-DD） */
+		minDate?: string
+		/** 可选最大日期（YYYY-MM-DD） */
+		maxDate?: string
+		/** 连续月份渲染上限（默认 36 个月，最高 120 个月） */
+		maxMonths?: number
+		/** 一周起始：0=周日 … 6=周六 */
+		firstDayOfWeek?: number
+		/** 禁用日期列表（YYYY-MM-DD） */
+		disabledDates?: string[]
+		/** 日期标记（含 date 与 prefix/suffix 或 text 字段） */
+		marks?: Record<string, any>[]
+		/** 自定义日期标记格式化回调 */
+		dayFormatter?: ((dateKey: string, day: number) => { prefix?: string; suffix?: string } | null) | null
+		/** 头部切换：none 连续月份；month 按月切换 */
+		switchMode?: string
+		/** 标题；空时按月模式展示当前年月，连续模式展示「请选择日期」 */
+		title?: string
+		/** 星期栏文案；空则用默认日一二… */
+		weekdays?: string[]
+		/** 快捷选项（如「今天」「近 7 天」） */
+		shortcuts?: CalendarShortcut[]
+		/** 是否只读 */
+		readonly?: boolean
+		/** range 模式下是否允许起止同一天 */
+		allowSameDay?: boolean
+		/** 是否显示底部确认按钮 */
+		showConfirm?: boolean
+		/** 确认按钮文案 */
+		confirmText?: string
+		/** 弹层是否显示（usePopup 时） */
+		visible?: boolean
+		/** 是否包在弹出层内展示 */
+		usePopup?: boolean
+		/** 确认/选完后是否自动关闭弹层 */
+		autoClose?: boolean
+		/** 多选模式最大可选天数或区间模式最大跨度天数；-1 不限 */
+		maxDays?: number
+		/** 是否在头部展示清空按钮（弹窗与内联均生效） */
+		showClear?: boolean
+		/** 弹层层级 */
+		zIndex?: number
+		/** 是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		type: 'single',
+		value: '',
+		modelValue: null,
+		minDate: '',
+		maxDate: '',
+		maxMonths: 36,
+		firstDayOfWeek: 0,
+		disabledDates: () => [] as string[],
+		marks: () => [] as Record<string, any>[],
+		dayFormatter: null,
+		switchMode: 'none',
+		title: '',
+		weekdays: () => [] as string[],
+		shortcuts: () => [] as CalendarShortcut[],
+		readonly: false,
+		allowSameDay: false,
+		showConfirm: true,
+		confirmText: '确定',
+		visible: false,
+		usePopup: true,
+		autoClose: true,
+		maxDays: -1,
+		showClear: false,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effReadonly = computed((): boolean => props.readonly || _formField.formReadonly.value || _formField.formDisabled.value)
+
+	const emit = defineEmits([
+		'update:visible',
+		'update:value',
+		'update:modelValue',
+		'select',
+		'change',
+		'confirm',
+		'cancel',
+		'close',
+		'panel-change',
+		'overlimit',
+		'disabled-range',
+		'clear',
+	])
+	const msConfig = useMsConfig()
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+
+	const instance = getCurrentInstance()
+	const draft = ref<string[]>([] as string[])
+	const viewYear = ref<number>(2026)
+	const viewMonth = ref<number>(1)
+	const anchorBase = 'mscal' + (instance != null ? instance.uid : 0).toString()
+	const scrollAnchor = ref<string>('')
+	let scrollTimer = 0
+	let isDestroy = false
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-calendar-host', 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	function pad(n: number): string {
+		return n < 10 ? '0' + n.toString() : n.toString()
+	}
+
+	function todayKey(): string {
+		const now = new Date()
+		return now.getFullYear().toString() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
+	}
+
+	function daysInMonth(y: number, m: number): number {
+		if (m == 2) {
+			const leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+			return leap ? 29 : 28
+		}
+		if (m == 4 || m == 6 || m == 9 || m == 11) return 30
+		return 31
+	}
+
+	/** 严格日期解析：非法格式返回 null，杜绝跳公元 0 年 */
+	function parseValidKey(raw: string): number[] | null {
+		const trimmed = raw.trim()
+		if (trimmed.length < 8) return null
+		const parts = trimmed.split('-')
+		if (parts.length < 3) return null
+		const y = parseInt(parts[0])
+		const m = parseInt(parts[1])
+		const d = parseInt(parts[2])
+		if (isNaN(y) || isNaN(m) || isNaN(d)) return null
+		if (y < 1900 || y > 2200 || m < 1 || m > 12) return null
+		const maxD = daysInMonth(y, m)
+		if (d < 1 || d > maxD) return null
+		return [y, m, d]
+	}
+
+	function keyOf(y: number, m: number, d: number): string {
+		return y.toString() + '-' + pad(m) + '-' + pad(d)
+	}
+
+	function addMonths(y: number, m: number, delta: number): number[] {
+		let mm = m + delta
+		let yy = y
+		while (mm > 12) {
+			mm = mm - 12
+			yy = yy + 1
+		}
+		while (mm < 1) {
+			mm = mm + 12
+			yy = yy - 1
+		}
+		return [yy, mm]
+	}
+
+	function compareKey(a: string, b: string): number {
+		if (a == b) return 0
+		return a < b ? -1 : 1
+	}
+
+	function diffDaysInclusive(startKey: string, endKey: string): number {
+		const a = parseValidKey(startKey)
+		const b = parseValidKey(endKey)
+		if (a == null || b == null) return 1
+		const t1 = Date.UTC(a[0], a[1] - 1, a[2])
+		const t2 = Date.UTC(b[0], b[1] - 1, b[2])
+		return Math.round(Math.abs(t2 - t1) / 86400000) + 1
+	}
+
+	const resolvedMinKey = computed((): string => {
+		const parsed = parseValidKey(props.minDate)
+		if (parsed != null) return keyOf(parsed[0], parsed[1], parsed[2])
+		const todayParts = parseValidKey(todayKey())!
+		// 按月切换模式单次只渲染 1 个月，放开至百年前以开箱支持生日/历史账单；连续滚月模式默认向前开放 6 个月
+		if (props.switchMode == 'month') {
+			return keyOf(Math.max(1900, todayParts[0] - 100), 1, 1)
+		}
+		const maxParsed = parseValidKey(props.maxDate)
+		let anchorY = todayParts[0]
+		let anchorM = todayParts[1]
+		if (maxParsed != null && compareKey(keyOf(maxParsed[0], maxParsed[1], maxParsed[2]), todayKey()) < 0) {
+			anchorY = maxParsed[0]
+			anchorM = maxParsed[1]
+		}
+		const prev = addMonths(anchorY, anchorM, -6)
+		return keyOf(prev[0], prev[1], 1)
+	})
+
+	const resolvedMaxKey = computed((): string => {
+		const parsed = parseValidKey(props.maxDate)
+		if (parsed != null) {
+			const maxK = keyOf(parsed[0], parsed[1], parsed[2])
+			return compareKey(maxK, resolvedMinKey.value) >= 0 ? maxK : resolvedMinKey.value
+		}
+		const todayParts = parseValidKey(todayKey())!
+		if (props.switchMode == 'month' && parseValidKey(props.minDate) == null) {
+			return keyOf(Math.min(2200, todayParts[0] + 20), 12, 31)
+		}
+		const baseParts = parseValidKey(props.minDate) ?? todayParts
+		const next = addMonths(baseParts[0], baseParts[1], 6)
+		return keyOf(next[0], next[1], daysInMonth(next[0], next[1]))
+	})
+
+	/** 预建 O(1) 禁用日期 Set 与标记 Map */
+	const disabledSet = computed((): Set<string> => {
+		const s = new Set<string>()
+		for (let i = 0; i < props.disabledDates.length; i++) {
+			const k = props.disabledDates[i].trim()
+			if (k.length > 0) s.add(k)
+		}
+		return s
+	})
+
+	const marksMap = computed((): Map<string, { prefix: string; suffix: string }> => {
+		const m = new Map<string, { prefix: string; suffix: string }>()
+		for (let i = 0; i < props.marks.length; i++) {
+			const row = props.marks[i]
+			if (row == null) continue
+			const dateKey = row['date'] == null ? '' : String(row['date']).trim()
+			if (dateKey.length == 0) continue
+			const prefix = row['prefix'] == null ? '' : String(row['prefix'])
+			let suffix = row['suffix'] == null ? '' : String(row['suffix'])
+			if (suffix.length == 0 && row['text'] != null) {
+				suffix = String(row['text'])
+			}
+			m.set(dateKey, { prefix, suffix })
+		}
+		return m
+	})
+
+	function isDisabledKey(key: string): boolean {
+		if (compareKey(key, resolvedMinKey.value) < 0 || compareKey(key, resolvedMaxKey.value) > 0) return true
+		return disabledSet.value.has(key)
+	}
+
+	/** range 区间跨禁用日校验：逐日查 O(1) disabledSet */
+	function rangeContainsDisabled(startKey: string, endKey: string): boolean {
+		if (disabledSet.value.size == 0) return false
+		const a = parseValidKey(startKey)
+		const b = parseValidKey(endKey)
+		if (a == null || b == null) return false
+		let cursor = Date.UTC(a[0], a[1] - 1, a[2])
+		const endTs = Date.UTC(b[0], b[1] - 1, b[2])
+		let guard = 0
+		while (cursor <= endTs && guard < 4000) {
+			const dt = new Date(cursor)
+			const k = keyOf(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate())
+			if (disabledSet.value.has(k)) return true
+			cursor = cursor + 86400000
+			guard = guard + 1
+		}
+		return false
+	}
+
+	const isArrayMode = computed((): boolean => {
+		return Array.isArray(props.modelValue) || (props.modelValue == null && Array.isArray(props.value))
+	})
+
+	const currentRawVal = computed((): CalendarValue => {
+		return props.modelValue != null ? props.modelValue : props.value
+	})
+
+	function parseValueList(raw: CalendarValue): string[] {
+		if (Array.isArray(raw)) {
+			const out: string[] = []
+			for (let i = 0; i < raw.length; i++) {
+				const s = String(raw[i]).trim()
+				if (s.length > 0) out.push(s)
+			}
+			return out
+		}
+		const text = String(raw).trim()
+		if (text.length == 0) return [] as string[]
+		const parts = text.split(',')
+		const out: string[] = []
+		for (let i = 0; i < parts.length; i++) {
+			const item = parts[i].trim()
+			if (item.length > 0) out.push(item)
+		}
+		return out
+	}
+
+	function formatEmitValue(list: string[]): CalendarValue {
+		if (isArrayMode.value) return list.slice()
+		return list.join(',')
+	}
+
+	const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as string[]
+
+	function formatMonthTitle(y: number, m: number): string {
+		const mName = m >= 1 && m <= 12 ? EN_MONTHS[m - 1] : m.toString()
+		return msConfig.tf('monthTitleFmt', { y: y, m: m, mName: mName }, y.toString() + '年' + m.toString() + '月')
+	}
+
+	/** 静态月份网格：不依赖 draft，点击任意日期零网格重建！ */
+	function buildBaseMonth(y: number, m: number, today: string): BaseCalMonth {
+		const firstWeekday = new Date(y, m - 1, 1).getDay()
+		const startDow = ((props.firstDayOfWeek % 7) + 7) % 7
+		const offset = (firstWeekday - startDow + 7) % 7
+		const total = daysInMonth(y, m)
+		const flat: BaseCalDay[] = []
+		for (let i = 0; i < offset; i++) {
+			flat.push({
+				key: 'e-' + y.toString() + '-' + m.toString() + '-' + i.toString(),
+				day: 0,
+				empty: true,
+				disabled: false,
+				isToday: false,
+				prefix: '',
+				suffix: '',
+			})
+		}
+		const mMap = marksMap.value
+		for (let d = 1; d <= total; d++) {
+			const k = keyOf(y, m, d)
+			let prefix = ''
+			let suffix = ''
+			const mk = mMap.get(k)
+			if (mk != null) {
+				prefix = mk.prefix
+				suffix = mk.suffix
+			}
+			if (props.dayFormatter != null) {
+				const custom = props.dayFormatter(k, d)
+				if (custom != null) {
+					if (custom.prefix != null) prefix = custom.prefix
+					if (custom.suffix != null) suffix = custom.suffix
+				}
+			}
+			flat.push({
+				key: k,
+				day: d,
+				empty: false,
+				disabled: isDisabledKey(k),
+				isToday: k == today,
+				prefix,
+				suffix,
+			})
+		}
+		while (flat.length % 7 != 0) {
+			flat.push({
+				key: 't-' + y.toString() + '-' + m.toString() + '-' + flat.length.toString(),
+				day: 0,
+				empty: true,
+				disabled: false,
+				isToday: false,
+				prefix: '',
+				suffix: '',
+			})
+		}
+		const weeks: BaseCalDay[][] = []
+		for (let i = 0; i < flat.length; i += 7) {
+			weeks.push(flat.slice(i, i + 7))
+		}
+		return {
+			id: 'm-' + y.toString() + '-' + m.toString(),
+			title: formatMonthTitle(y, m),
+			year: y,
+			month: m,
+			weeks,
+		}
+	}
+
+	const baseMonths = computed((): BaseCalMonth[] => {
+		const today = todayKey()
+		if (props.switchMode == 'month') {
+			return [buildBaseMonth(viewYear.value, viewMonth.value, today)]
+		}
+		const minParts = parseValidKey(resolvedMinKey.value)!
+		const maxParts = parseValidKey(resolvedMaxKey.value)!
+		const limit = props.maxMonths > 0 ? Math.min(120, props.maxMonths) : 36
+		let y = minParts[0]
+		let m = minParts[1]
+		const out: BaseCalMonth[] = []
+		let guard = 0
+		while (guard < limit) {
+			out.push(buildBaseMonth(y, m, today))
+			if (y > maxParts[0] || (y == maxParts[0] && m >= maxParts[1])) break
+			const next = addMonths(y, m, 1)
+			y = next[0]
+			m = next[1]
+			guard = guard + 1
+		}
+		return out
+	})
+
+	/** O(1) 选中态视图，与静态网格完全分离 */
+	const selectedSet = computed((): Set<string> => new Set<string>(draft.value))
+	const rangeStart = computed((): string => (props.type == 'range' && draft.value.length >= 1 ? draft.value[0] : ''))
+	const rangeEnd = computed((): string => (props.type == 'range' && draft.value.length >= 2 ? draft.value[1] : ''))
+
+	const weekdayLabels = computed((): string[] => {
+		if (props.weekdays.length == 7) return props.weekdays
+		const base: string[] = [
+			msConfig.t('weekSun', '日'),
+			msConfig.t('weekMon', '一'),
+			msConfig.t('weekTue', '二'),
+			msConfig.t('weekWed', '三'),
+			msConfig.t('weekThu', '四'),
+			msConfig.t('weekFri', '五'),
+			msConfig.t('weekSat', '六'),
+		]
+		const start = ((props.firstDayOfWeek % 7) + 7) % 7
+		const out: string[] = []
+		for (let i = 0; i < 7; i++) out.push(base[(start + i) % 7])
+		return out
+	})
+
+	const showSwitch = computed((): boolean => props.switchMode == 'month')
+	const panelTitle = computed((): string => formatMonthTitle(viewYear.value, viewMonth.value))
+
+	const headerTitle = computed((): string => {
+		if (props.title.trim().length > 0) return props.title
+		if (showSwitch.value) return panelTitle.value
+		return props.usePopup ? msConfig.t('selectDate', '请选择日期') : ''
+	})
+
+	const canPrev = computed((): boolean => {
+		const min = parseValidKey(resolvedMinKey.value)!
+		return viewYear.value > min[0] || (viewYear.value == min[0] && viewMonth.value > min[1])
+	})
+
+	const canNext = computed((): boolean => {
+		const max = parseValidKey(resolvedMaxKey.value)!
+		return viewYear.value < max[0] || (viewYear.value == max[0] && viewMonth.value < max[1])
+	})
+
+	const confirmDisabled = computed((): boolean => _effReadonly.value || (props.type == 'range' && draft.value.length == 1))
+
+	function monthAnchorId(id: string): string {
+		return anchorBase + '-' + id
+	}
+
+	function clearScrollTimer(): void {
+		if (scrollTimer != 0) {
+			clearTimeout(scrollTimer)
+			scrollTimer = 0
+		}
+	}
+
+	function scheduleScrollTo(year: number, month: number, delayMs: number): void {
+		clearScrollTimer()
+		const target = monthAnchorId('m-' + year.toString() + '-' + month.toString())
+		scrollAnchor.value = ''
+		if (delayMs <= 0) {
+			nextTick(() => {
+				if (!isDestroy) scrollAnchor.value = target
+			})
+			return
+		}
+		scrollTimer = setTimeout(() => {
+			scrollTimer = 0
+			if (!isDestroy) scrollAnchor.value = target
+		}, delayMs) as number
+	}
+
+	function syncDraftFromValue(): void {
+		draft.value = parseValueList(currentRawVal.value)
+		let defaultSeed = todayKey()
+		if (compareKey(defaultSeed, resolvedMinKey.value) < 0) {
+			defaultSeed = resolvedMinKey.value
+		} else if (compareKey(defaultSeed, resolvedMaxKey.value) > 0) {
+			defaultSeed = resolvedMaxKey.value
+		}
+		const seed = draft.value.length > 0 ? draft.value[0] : defaultSeed
+		const parts = parseValidKey(seed) ?? parseValidKey(resolvedMinKey.value)!
+		viewYear.value = parts[0]
+		viewMonth.value = parts[1]
+		scheduleScrollTo(parts[0], parts[1], props.usePopup ? 80 : 0)
+	}
+
+	function onPopupOpen(): void {
+		scheduleScrollTo(viewYear.value, viewMonth.value, 60)
+	}
+
+	function closeWith(trigger: string): void {
+		if (props.usePopup) emit('update:visible', false)
+		emit('close', trigger)
+	}
+
+	function onPopupVisible(open: boolean): void {
+		if (!open) {
+			syncDraftFromValue()
+			emit('update:visible', false)
+			emit('close', 'overlay')
+		}
+	}
+
+	function emitSelection(list: string[], emitConfirm: boolean): void {
+		const out = formatEmitValue(list)
+		emit('update:value', out)
+		emit('update:modelValue', out)
+		if (emitConfirm) emit('confirm', out)
+		emit('change', out)
+		_formField.notifyChange()
+	}
+
+	function onDayTap(day: BaseCalDay): void {
+		if (_effReadonly.value || day.empty || day.disabled) return
+		emit('select', day.key)
+		const list = draft.value.slice(0)
+		if (props.type == 'single') {
+			draft.value = [day.key]
+			if (props.haptic) msConfig.triggerHaptic('light')
+			if (!props.showConfirm) {
+				emitSelection(draft.value, false)
+				if (props.autoClose) closeWith('auto-close')
+			}
+			return
+		}
+		if (props.type == 'multiple') {
+			const idx = list.indexOf(day.key)
+			if (idx >= 0) {
+				list.splice(idx, 1)
+			} else {
+				if (props.maxDays > 0 && list.length >= props.maxDays) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('overlimit', props.maxDays)
+					return
+				}
+				list.push(day.key)
+				list.sort()
+			}
+			draft.value = list
+			if (props.haptic) msConfig.triggerHaptic('light')
+			if (!props.showConfirm) emitSelection(draft.value, false)
+			return
+		}
+		// range
+		if (list.length == 0 || list.length >= 2) {
+			draft.value = [day.key]
+			if (props.haptic) msConfig.triggerHaptic('light')
+			return
+		}
+		const start = list[0]
+		const cmp = compareKey(day.key, start)
+		if (cmp == 0) {
+			if (props.allowSameDay) {
+				draft.value = [start, start]
+				if (props.haptic) msConfig.triggerHaptic('light')
+				if (!props.showConfirm) {
+					emitSelection(draft.value, false)
+					if (props.autoClose) closeWith('auto-close')
+				}
+			} else {
+				draft.value = [day.key]
+				if (props.haptic) msConfig.triggerHaptic('light')
+			}
+			return
+		}
+		if (cmp < 0) {
+			draft.value = [day.key]
+			if (props.haptic) msConfig.triggerHaptic('light')
+			return
+		}
+		if (rangeContainsDisabled(start, day.key)) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('disabled-range', [start, day.key])
+			return
+		}
+		if (props.maxDays > 0 && diffDaysInclusive(start, day.key) > props.maxDays) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('overlimit', props.maxDays)
+			return
+		}
+		draft.value = [start, day.key]
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (!props.showConfirm) {
+			emitSelection(draft.value, false)
+			if (props.autoClose) closeWith('auto-close')
+		}
+	}
+
+	function onShortcut(sc: CalendarShortcut): void {
+		if (_effReadonly.value) return
+		const rawList = parseValueList(sc.value)
+		if (rawList.length == 0) return
+		const minK = resolvedMinKey.value
+		const maxK = resolvedMaxKey.value
+		// 按范围与禁用规则校验快捷选项，防止突破 minDate/maxDate 或落入禁用日
+		const valid: string[] = []
+		for (let i = 0; i < rawList.length; i++) {
+			const k = rawList[i]
+			if (compareKey(k, minK) < 0 || compareKey(k, maxK) > 0) continue
+			if (disabledSet.value.has(k)) continue
+			if (valid.indexOf(k) < 0) valid.push(k)
+		}
+		if (valid.length == 0) return
+		let nextDraft: string[] = valid
+		if (props.type == 'single') {
+			nextDraft = [valid[0]]
+		} else if (props.type == 'range') {
+			if (valid.length >= 2) {
+				let s = valid[0]
+				let e = valid[1]
+				if (compareKey(s, e) > 0) {
+					const tmp = s
+					s = e
+					e = tmp
+				}
+				if (s == e && !props.allowSameDay) return
+				if (rangeContainsDisabled(s, e)) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('disabled-range', [s, e])
+					return
+				}
+				nextDraft = [s, e]
+			} else {
+				nextDraft = [valid[0]]
+			}
+		} else if (props.type == 'multiple' && props.maxDays > 0 && valid.length > props.maxDays) {
+			nextDraft = valid.slice(0, props.maxDays)
+			emit('overlimit', props.maxDays)
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		draft.value = nextDraft
+		const parts = parseValidKey(nextDraft[0])
+		if (parts != null) {
+			viewYear.value = parts[0]
+			viewMonth.value = parts[1]
+			scheduleScrollTo(parts[0], parts[1], 0)
+		}
+		if (!props.showConfirm) {
+			emitSelection(draft.value, false)
+			if (props.autoClose) closeWith('shortcut')
+		}
+	}
+
+	function onConfirm(): void {
+		if (confirmDisabled.value) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			return
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emitSelection(draft.value, true)
+		if (props.autoClose) closeWith('confirm-btn')
+	}
+
+	function onCancel(): void {
+		syncDraftFromValue()
+		emit('cancel')
+		closeWith('close-btn')
+	}
+
+	function onPrev(): void {
+		if (!canPrev.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const next = addMonths(viewYear.value, viewMonth.value, -1)
+		viewYear.value = next[0]
+		viewMonth.value = next[1]
+		emit('panel-change', viewYear.value.toString() + '-' + pad(viewMonth.value))
+	}
+
+	function onNext(): void {
+		if (!canNext.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const next = addMonths(viewYear.value, viewMonth.value, 1)
+		viewYear.value = next[0]
+		viewMonth.value = next[1]
+		emit('panel-change', viewYear.value.toString() + '-' + pad(viewMonth.value))
+	}
+
+	function clear(): void {
+		if (_effReadonly.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		draft.value = [] as string[]
+		emit('clear')
+		if (!props.showConfirm) emitSelection([] as string[], false)
+	}
+
+	function goToday(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		let target = todayKey()
+		if (compareKey(target, resolvedMinKey.value) < 0) target = resolvedMinKey.value
+		else if (compareKey(target, resolvedMaxKey.value) > 0) target = resolvedMaxKey.value
+		const parts = parseValidKey(target)!
+		viewYear.value = parts[0]
+		viewMonth.value = parts[1]
+		scheduleScrollTo(parts[0], parts[1], 0)
+		emit('panel-change', viewYear.value.toString() + '-' + pad(viewMonth.value))
+	}
+
+	const { isWide, sheetMaxWidth } = useWindowSize()
+	const hostStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (!props.usePopup && isWide.value) {
+			style['max-width'] = sheetMaxWidth.value
+			style['align-self'] = 'center'
+		}
+		return style
+	})
+
+	defineExpose({
+		getValue(): CalendarValue {
+			return formatEmitValue(draft.value)
+		},
+		confirm: onConfirm,
+		cancel: onCancel,
+		prev: onPrev,
+		next: onNext,
+		reset: syncDraftFromValue,
+		clear,
+		goToday,
+	})
+
+	watch(
+		(): boolean => props.visible,
+		(v: boolean) => {
+			if (v) syncDraftFromValue()
+		},
+	)
+
+	watch(
+		(): string => parseValueList(currentRawVal.value).join(','),
+		(nextJoined: string) => {
+			if (nextJoined == draft.value.join(',')) return
+			if (!props.usePopup || props.visible) syncDraftFromValue()
+		},
+	)
+
+	syncDraftFromValue()
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearScrollTimer()
+	})
+</script>
+
+<template>
+	<view :class="rootClass" :style="hostStyle">
+		<ms-popup
+			v-if="usePopup"
+			:visible="visible"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@open="onPopupOpen"
+			@update:visible="onPopupVisible"
+		>
+			<CalendarPanel
+				:inline="false"
+				:type="type"
+				:header-title="headerTitle"
+				:panel-title="panelTitle"
+				:show-switch="showSwitch"
+				:show-clear="showClear"
+				:has-draft="draft.length > 0"
+				:readonly="_effReadonly"
+				:can-prev="canPrev"
+				:can-next="canNext"
+				:weekday-labels="weekdayLabels"
+				:months="baseMonths"
+				:anchor-base="anchorBase"
+				:scroll-anchor="scrollAnchor"
+				:selected-set="selectedSet"
+				:range-start="rangeStart"
+				:range-end="rangeEnd"
+				:show-confirm="showConfirm"
+				:confirm-text="_i18nConfirmText"
+				:confirm-disabled="confirmDisabled"
+				:shortcuts="shortcuts"
+				@day-tap="onDayTap"
+				@confirm="onConfirm"
+				@cancel="onCancel"
+				@prev="onPrev"
+				@next="onNext"
+				@clear="clear"
+				@shortcut="onShortcut"
+			/>
+		</ms-popup>
+		<CalendarPanel
+			v-else
+			:inline="true"
+			:type="type"
+			:header-title="headerTitle"
+			:panel-title="panelTitle"
+			:show-switch="showSwitch"
+			:show-clear="showClear"
+			:has-draft="draft.length > 0"
+			:readonly="_effReadonly"
+			:can-prev="canPrev"
+			:can-next="canNext"
+			:weekday-labels="weekdayLabels"
+			:months="baseMonths"
+			:anchor-base="anchorBase"
+			:scroll-anchor="scrollAnchor"
+			:selected-set="selectedSet"
+			:range-start="rangeStart"
+			:range-end="rangeEnd"
+			:show-confirm="showConfirm"
+			:confirm-text="_i18nConfirmText"
+			:confirm-disabled="confirmDisabled"
+			:shortcuts="shortcuts"
+			@day-tap="onDayTap"
+			@confirm="onConfirm"
+			@cancel="onCancel"
+			@prev="onPrev"
+			@next="onNext"
+			@clear="clear"
+			@shortcut="onShortcut"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	.ms-calendar-host {
+		width: 100%;
+	}
+</style>

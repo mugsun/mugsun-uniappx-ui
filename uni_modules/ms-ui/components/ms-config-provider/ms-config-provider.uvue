@@ -1,0 +1,467 @@
+<script setup lang="ts">
+	import { msActiveDark, msBrandVars } from '../../common/brand'
+	import { parseMsHexRgb } from '../../common/color'
+	import { isMsConsentGranted, onMsConsentGranted } from '../../common/consent'
+	import { isMsReducedMotion, msReducedMotion } from '../../common/motion'
+	import { getMsPerfTier, msPerfTier, type MsPerfTier } from '../../common/perf-tier'
+	import { attachMsThemeObserver } from '../../common/theme-observer'
+
+	/**
+	 * 全局配置与局部主题容器：
+	 * - theme="inherit"（默认）继承外层并感知暗色上下文，单传品牌色也能按暗底精确派生色阶；
+	 * - theme="light" / "dark" 显式注入对应完整 CSS 变量集（支持暗页嵌亮卡、亮页嵌暗卡）；
+	 * - 快捷支持四语义品牌色（primary / danger / success / warning）、非法 var() 拦截与键名归一化；
+	 * - 通过 provide('msConfig') 向下传递全局配置（size / haptic / locale / zIndexBase / theme / isDark）。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/css/common/function.html#customvar
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsConfigProvider',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type ThemeMode = 'inherit' | 'light' | 'dark'
+	type ScaleMode = '' | 'default' | 'lg'
+	type PerfTierProp = 'inherit' | 'auto' | 'high' | 'balanced' | 'low'
+
+	export type MsConfigContext = {
+		theme: ThemeMode
+		isDark: boolean
+		size: string
+		haptic: boolean
+		locale: string
+		zIndexBase: number
+		reducedMotion?: boolean
+		perfTier?: MsPerfTier
+	}
+
+	type Props = {
+		/** 这一段里要换的 CSS 变量。键支持 '--ms-x' / 'ms-x' / 'x'；含 var() 或 null 自动跳过 */
+		themeVars?: Record<string, any> | null
+		/** 快捷换品牌主色（#rgb / #rrggbb） */
+		primary?: string
+		/** 快捷换危险色 */
+		danger?: string
+		/** 快捷换成功色 */
+		success?: string
+		/** 快捷换警告色 */
+		warning?: string
+		/** 亮暗模式：inherit 跟随外层 / light 显式亮色 / dark 显式暗色 */
+		theme?: ThemeMode
+		/** 是否为显式 light/dark 铺设容器底色（设为 true 可透明仅透传变量） */
+		transparent?: boolean
+		/** 宽度是否撑满父容器 */
+		block?: boolean
+		/** 局部字号缩放档位（lg 启用适老化大字模式） */
+		scale?: ScaleMode
+		/** 向下透传的默认组件尺寸 */
+		size?: string
+		/** 向下透传的触觉开关（null 继承父级或默认 true） */
+		haptic?: boolean | null
+		/** 向下透传的语言区域（如 zh-CN / en-US） */
+		locale?: string
+		/** 向下透传的弹层 zIndex 基准值 */
+		zIndexBase?: number | null
+		/** 局部减弱动态效果覆盖（null 继承父级或全局设置） */
+		reducedMotion?: boolean | null
+		/** 局部性能分级覆盖（inherit 继承父级/全局；auto 跟随全局探测；high / balanced / low 固定档位） */
+		perfTier?: PerfTierProp
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		themeVars: null,
+		primary: '',
+		danger: '',
+		success: '',
+		warning: '',
+		theme: 'inherit',
+		transparent: false,
+		block: true,
+		scale: '',
+		size: '',
+		haptic: null,
+		locale: '',
+		zIndexBase: null,
+		reducedMotion: null,
+		perfTier: 'inherit',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change'])
+
+	const parentConfig = inject<ComputedRef<MsConfigContext> | null>('msConfig', null)
+	const rootRef = ref<UniElement | null>(null)
+	const hostDark = ref(false)
+	let hostWatchAttached = false
+	let isDestroyed = false
+	let unsubscribeConsent: (() => void) | null = null
+	let stopThemeObserver: (() => void) | null = null
+
+	// #ifdef WEB
+	function parseColorLuminance(raw: string): number | null {
+		const rgb = parseMsHexRgb(raw)
+		let r = -1
+		let g = -1
+		let b = -1
+		if (rgb != null) {
+			r = rgb[0]
+			g = rgb[1]
+			b = rgb[2]
+		} else {
+			const m = raw.trim().match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/)
+			if (m != null) {
+				r = parseInt(m[1], 10)
+				g = parseInt(m[2], 10)
+				b = parseInt(m[3], 10)
+			}
+		}
+		if (r < 0 || g < 0 || b < 0 || !Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+			return null
+		}
+		return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+	}
+	// #endif
+
+	function detectHostDark(): boolean {
+		// #ifdef WEB
+		try {
+			const rawEl = rootRef.value as any
+			const domEl: HTMLElement | null =
+				rawEl != null && rawEl.$el != null
+					? (rawEl.$el as HTMLElement)
+					: rawEl instanceof HTMLElement
+						? rawEl
+						: null
+			const parentEl = domEl != null ? domEl.parentElement : null
+			if (parentEl != null) {
+				let cur: HTMLElement | null = parentEl
+				let hops = 0
+				while (cur != null && hops < 24) {
+					if (cur.classList.contains('ms-theme-dark')) return true
+					if (cur.classList.contains('ms-theme-light')) return false
+					cur = cur.parentElement
+					hops++
+				}
+			}
+			if (document.documentElement.classList.contains('ms-theme-dark')) return true
+			// 通过父级实际生效的 --ms-color-bg 亮度判断，避免 OS 暗色 + 宿主强制亮色被 matchMedia 误判
+			const probeEl = parentEl ?? document.documentElement
+			const cs = getComputedStyle(probeEl)
+			const bgVar = cs.getPropertyValue('--ms-color-bg')
+			const lum = parseColorLuminance(bgVar)
+			if (lum != null) {
+				return lum < 0.45
+			}
+			if (window.matchMedia != null && window.matchMedia('(prefers-color-scheme: dark)').matches) return true
+		} catch (_e) {}
+		return false
+		// #endif
+		// #ifdef APP
+		if (!isMsConsentGranted()) return false
+		try {
+			const base = uni.getAppBaseInfo() as Record<string, any>
+			if (base != null && base['appTheme'] == 'dark') return true
+			if (base != null && base['appTheme'] == 'light') return false
+			const info = uni.getDeviceInfo({ filter: ['osTheme'] })
+			return info.osTheme == 'dark'
+		} catch (_e) {
+			return false
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		if (!isMsConsentGranted()) return false
+		try {
+			const base = uni.getAppBaseInfo() as Record<string, any>
+			return base != null && (base['theme'] == 'dark' || base['hostTheme'] == 'dark')
+		} catch (_e) {
+			return false
+		}
+		// #endif
+	}
+
+	function refreshHostDark(): void {
+		if (isDestroyed) return
+		const next = detectHostDark()
+		if (next != hostDark.value) {
+			hostDark.value = next
+		}
+	}
+
+	const normTheme = computed((): ThemeMode => {
+		if (props.theme == 'dark' || props.theme == 'light') {
+			return props.theme
+		}
+		return 'inherit'
+	})
+
+	/** 最终是否处于暗色上下文：显式 dark/light 优先，inherit 依次继承父 Provider / 宿主页面主题 */
+	const effectiveDark = computed((): boolean => {
+		if (normTheme.value == 'dark') return true
+		if (normTheme.value == 'light') return false
+		if (parentConfig != null) return parentConfig.value.isDark
+		return msActiveDark.value || hostDark.value
+	})
+
+	const effectivePerfTier = computed((): MsPerfTier => {
+		if (props.perfTier == 'high' || props.perfTier == 'balanced' || props.perfTier == 'low') {
+			return props.perfTier
+		}
+		if (props.perfTier == 'auto') {
+			getMsPerfTier()
+			return msPerfTier.value
+		}
+		if (parentConfig != null && parentConfig.value.perfTier != null) {
+			return parentConfig.value.perfTier!
+		}
+		getMsPerfTier()
+		return msPerfTier.value
+	})
+
+	const providedConfig = computed((): MsConfigContext => {
+		const p = parentConfig != null ? parentConfig.value : null
+		return {
+			theme: normTheme.value == 'inherit' && p != null ? p.theme : normTheme.value,
+			isDark: effectiveDark.value,
+			size: props.size.length > 0 ? props.size : p != null ? p.size : '',
+			haptic: props.haptic != null ? props.haptic : p != null ? p.haptic : true,
+			locale: props.locale.length > 0 ? props.locale : p != null ? p.locale : '',
+			zIndexBase: props.zIndexBase != null && props.zIndexBase > 0 ? props.zIndexBase : p != null ? p.zIndexBase : 0,
+			reducedMotion:
+				props.reducedMotion != null
+					? props.reducedMotion!
+					: p != null && p.reducedMotion != null
+						? p.reducedMotion!
+						: isMsReducedMotion() && msReducedMotion.value,
+			perfTier: effectivePerfTier.value,
+		} as MsConfigContext
+	})
+
+	provide('msConfig', providedConfig)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-config-provider', 'custom-class']
+		if (props.block) {
+			parts.push('ms-config-provider--block')
+		}
+		if (normTheme.value == 'dark') {
+			parts.push('ms-config-provider--dark', 'ms-theme-dark')
+			if (!props.transparent) parts.push('ms-config-provider--surface')
+		} else if (normTheme.value == 'light') {
+			parts.push('ms-config-provider--light', 'ms-theme-light')
+			if (!props.transparent) parts.push('ms-config-provider--surface')
+		}
+		if (props.scale == 'lg') {
+			parts.push('ms-scale-lg')
+		}
+		if (effectivePerfTier.value == 'low') {
+			parts.push('ms-perf-low')
+		} else if (effectivePerfTier.value == 'balanced') {
+			parts.push('ms-perf-balanced')
+		} else if (props.perfTier == 'high' || props.perfTier == 'auto') {
+			parts.push('ms-perf-high')
+		}
+		if (providedConfig.value.reducedMotion == true) {
+			parts.push('ms-reduced-motion')
+		} else if (props.reducedMotion == false && effectivePerfTier.value == 'high') {
+			parts.push('ms-motion-normal')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	function normalizeKey(key: string): string {
+		const k = key.trim()
+		if (k.length == 0) return ''
+		if (k.startsWith('--')) return k
+		if (k.startsWith('ms-')) return '--' + k
+		return '--ms-' + k
+	}
+
+	function isSafeVarValue(val: string): boolean {
+		// App 蒸汽不支持 CSS 变量引用变量（--a: var(--b)），运行时直接拦截防止整条失效
+		return val.toLowerCase().indexOf('var(') < 0
+	}
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const hasBrand =
+			props.primary.length > 0 ||
+			props.danger.length > 0 ||
+			props.success.length > 0 ||
+			props.warning.length > 0
+		if (hasBrand) {
+			const colors: Record<string, string> = {}
+			if (props.primary.length > 0) colors['primary'] = props.primary
+			if (props.danger.length > 0) colors['danger'] = props.danger
+			if (props.success.length > 0) colors['success'] = props.success
+			if (props.warning.length > 0) colors['warning'] = props.warning
+			const derived = msBrandVars(colors, effectiveDark.value)
+			const dKeys = Object.keys(derived)
+			for (let i = 0; i < dKeys.length; i++) {
+				const dk = dKeys[i]
+				const dv = derived[dk]
+				if (dv == null) continue
+				const valStr = '' + dv
+				const norm = normalizeKey(dk)
+				if (norm.length > 0 && isSafeVarValue(valStr)) {
+					style[norm] = valStr
+				}
+			}
+		}
+		const vars = props.themeVars
+		if (vars != null) {
+			const keys = Object.keys(vars)
+			for (let i = 0; i < keys.length; i++) {
+				const raw = vars[keys[i]]
+				if (raw == null) continue
+				const valStr = '' + raw
+				const norm = normalizeKey(keys[i])
+				if (norm.length > 0 && isSafeVarValue(valStr)) {
+					style[norm] = valStr
+				}
+			}
+		}
+		return style
+	})
+
+	/** 按排序键生成稳定签名，避免仅键序不同误发 change */
+	function computeFingerprint(): string {
+		const style = rootStyle.value
+		const keys = Object.keys(style).sort()
+		const cfg = providedConfig.value
+		const parts: string[] = [
+			normTheme.value,
+			effectiveDark.value ? '1' : '0',
+			cfg.size,
+			cfg.locale,
+			props.scale,
+			cfg.haptic ? '1' : '0',
+			cfg.zIndexBase.toString(),
+			cfg.reducedMotion == true ? '1' : '0',
+			cfg.perfTier != null ? cfg.perfTier! : '',
+		]
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			parts.push(k + ':' + style[k])
+		}
+		return parts.join('|')
+	}
+
+	let lastFingerprint = ''
+
+	watch(
+		(): string => computeFingerprint(),
+		(nextFp: string) => {
+			if (lastFingerprint.length == 0) {
+				lastFingerprint = nextFp
+				return
+			}
+			if (nextFp == lastFingerprint) return
+			lastFingerprint = nextFp
+			const cfg = providedConfig.value
+			emit('change', {
+				count: Object.keys(rootStyle.value).length,
+				theme: normTheme.value,
+				isDark: effectiveDark.value,
+				locale: cfg.locale,
+				scale: props.scale,
+				reducedMotion: cfg.reducedMotion == true,
+				perfTier: effectivePerfTier.value,
+			})
+		},
+	)
+
+	function ensureHostWatch(): void {
+		if (isDestroyed || hostWatchAttached || normTheme.value != 'inherit' || parentConfig != null) {
+			return
+		}
+		// #ifndef WEB
+		if (!isMsConsentGranted()) {
+			if (unsubscribeConsent == null) {
+				unsubscribeConsent = onMsConsentGranted(() => {
+					if (!isDestroyed && normTheme.value == 'inherit' && parentConfig == null) {
+						ensureHostWatch()
+					}
+				})
+			}
+			return
+		}
+		// #endif
+		hostWatchAttached = true
+		refreshHostDark()
+		stopThemeObserver = attachMsThemeObserver(rootRef, () => refreshHostDark(), { skipSelf: true })
+	}
+
+	watch(
+		(): ThemeMode => normTheme.value,
+		(next: ThemeMode) => {
+			if (next == 'inherit') {
+				ensureHostWatch()
+			}
+		},
+	)
+
+	onMounted(() => {
+		ensureHostWatch()
+		lastFingerprint = computeFingerprint()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		if (unsubscribeConsent != null) {
+			unsubscribeConsent()
+			unsubscribeConsent = null
+		}
+		if (stopThemeObserver != null) {
+			stopThemeObserver()
+			stopThemeObserver = null
+		}
+	})
+
+	defineExpose({
+		getConfig(): MsConfigContext {
+			return providedConfig.value
+		},
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<slot></slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+	@import '../../styles/theme-vars.scss';
+	@import '../../styles/scale.scss';
+	@import '../../styles/perf.scss';
+	@import '../../styles/motion.scss';
+
+	.ms-config-provider {
+		flex-direction: column;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-config-provider--block {
+		width: 100%;
+	}
+
+	.ms-config-provider--light {
+		@include ms-theme-vars-light;
+	}
+
+	.ms-config-provider--dark {
+		@include ms-theme-vars-dark;
+	}
+
+	.ms-config-provider--surface {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+</style>

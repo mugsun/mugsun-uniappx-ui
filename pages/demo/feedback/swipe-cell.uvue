@@ -1,0 +1,276 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">滑动单元格</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-swipe-cell</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">左右滑动列表项露出操作按钮，支持双侧动作与命令式控制。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础左滑</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-swipe-cell id="probe-swipe-cell" v-model:opened="singleOpened" @open="onOpen" @close="onClose">
+					<template #actions>
+						<view class="demo-swipe-action demo-swipe-action--danger" hover-class="demo-swipe-action--pressed" :hover-start-time="0" :hover-stay-time="70" @click="onAction('删除')">
+							<text class="demo-swipe-action-text demo-swipe-action-text--danger">删除</text>
+						</view>
+					</template>
+					<view class="demo-swipe-body">
+						<text class="demo-swipe-title">单操作行 · 左滑删除</text>
+					</view>
+				</ms-swipe-cell>
+				<ms-swipe-cell id="probe-swipe-second" :bordered="false">
+					<template #actions>
+						<view class="demo-swipe-action demo-swipe-action--primary" hover-class="demo-swipe-action--pressed" :hover-start-time="0" :hover-stay-time="70" @click="onAction('收藏')">
+							<text class="demo-swipe-action-text">收藏</text>
+						</view>
+						<view class="demo-swipe-action demo-swipe-action--danger" hover-class="demo-swipe-action--pressed" :hover-start-time="0" :hover-stay-time="70" @click="onAction('删除')">
+							<text class="demo-swipe-action-text demo-swipe-action-text--danger">删除</text>
+						</view>
+					</template>
+					<view class="demo-swipe-body">
+						<text class="demo-swipe-title">双操作行</text>
+						<text class="demo-swipe-note">左滑露出收藏与删除，自动互斥收起他行</text>
+					</view>
+				</ms-swipe-cell>
+			</ms-sheet>
+			<view class="demo-wrap demo-ctrl-row">
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-swipe-toggle" size="sm" variant="outline" theme="primary" @click="toggleSingle">
+						{{ singleOpened ? '收起首行' : '展开首行' }}
+					</ms-button>
+				</view>
+				<view class="demo-wrap-cell demo-swipe-status-cell">
+					<text id="demo-swipe-action-status" class="demo-swipe-status">最近操作：{{ lastAction }}</text>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">双侧动作与命令式控制</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-swipe-cell id="probe-swipe-cmd" ref="cmdSwipe" :bordered="false" @open="onOpenSide">
+					<template #left>
+						<view class="demo-swipe-action demo-swipe-action--primary" hover-class="demo-swipe-action--pressed" :hover-start-time="0" :hover-stay-time="70" @click="onAction('收藏')">
+							<text class="demo-swipe-action-text">收藏</text>
+						</view>
+					</template>
+					<template #actions>
+						<view class="demo-swipe-action demo-swipe-action--danger" hover-class="demo-swipe-action--pressed" :hover-start-time="0" :hover-stay-time="70" @click="onAction('删除')">
+							<text class="demo-swipe-action-text demo-swipe-action-text--danger">删除</text>
+						</view>
+					</template>
+					<view class="demo-swipe-body">
+						<text class="demo-swipe-title">左右均可滑动</text>
+						<text class="demo-swipe-note">右滑收藏 · 左滑删除</text>
+					</view>
+				</ms-swipe-cell>
+			</ms-sheet>
+			<view class="demo-wrap demo-ctrl-row">
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-swipe-open-left" size="sm" variant="outline" theme="primary" @click="onCmdOpenLeft">展开左侧</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-swipe-open-right" size="sm" variant="outline" theme="primary" @click="onCmdOpen">展开右侧</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-swipe-close" size="sm" variant="outline" @click="onCmdClose">收起</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用状态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-swipe-cell :bordered="false" disabled>
+					<template #actions>
+						<view class="demo-swipe-action demo-swipe-action--danger">
+							<text class="demo-swipe-action-text demo-swipe-action-text--danger">删除</text>
+						</view>
+					</template>
+					<view class="demo-swipe-body">
+						<text class="demo-swipe-title">禁用滑动的行</text>
+					</view>
+				</ms-swipe-cell>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('idle')
+	const singleOpened = ref(false)
+	const lastAction = ref('—')
+	const cmdSwipe = ref<MsSwipeCellComponentPublicInstance | null>(null)
+
+	function onOpen(): void {
+		lastClick.value = 'ms-swipe-cell open'
+	}
+
+	function onOpenSide(side: string): void {
+		lastClick.value = 'ms-swipe-cell open ' + side
+	}
+
+	function onClose(): void {
+		lastClick.value = 'ms-swipe-cell close'
+	}
+
+	function onAction(text: string): void {
+		lastAction.value = text
+		lastClick.value = 'ms-swipe-cell action ' + text
+		showMsToast('点击了：' + text)
+	}
+
+	function toggleSingle(): void {
+		singleOpened.value = !singleOpened.value
+	}
+
+	function onCmdOpen(): void {
+		cmdSwipe.value?.open()
+		lastClick.value = 'ms-swipe-cell cmd open'
+	}
+
+	function onCmdOpenLeft(): void {
+		cmdSwipe.value?.openLeft()
+		lastClick.value = 'ms-swipe-cell cmd openLeft'
+	}
+
+	function onCmdClose(): void {
+		cmdSwipe.value?.close()
+		lastClick.value = 'ms-swipe-cell cmd close'
+	}
+
+	function swipeOpen(): void {
+		singleOpened.value = true
+		lastClick.value = 'ms-swipe-cell open'
+	}
+
+	function swipeClose(): void {
+		singleOpened.value = false
+		lastClick.value = 'ms-swipe-cell close'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getSwipeOpened(): boolean {
+				return singleOpened.value
+			},
+			getSwipeActionText(): string {
+				return lastAction.value
+			},
+			swipeOpen: swipeOpen,
+			swipeClose: swipeClose,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-swipe-body {
+		flex-direction: column;
+		justify-content: center;
+		min-height: 56px;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.demo-swipe-status-cell {
+		justify-content: center;
+	}
+
+	.demo-swipe-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-swipe-title {
+		width: 100%;
+		text-align: left;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-swipe-note {
+		width: 100%;
+		text-align: left;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-swipe-action {
+		width: $ms-swipe-cell-action-width;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-swipe-action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.demo-swipe-action--danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.demo-swipe-action--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-swipe-action-text {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-swipe-cell-action-font});
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.demo-swipe-action-text--danger {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+</style>

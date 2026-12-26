@@ -1,0 +1,959 @@
+<script setup lang="ts">
+	/**
+	 * 分页器：
+	 * - 修复 showTotal 渲染条件 Bug（严格遵循 showTotal && !simple && total > 0）；
+	 * - showPrevNext 改为与页码同行的紧凑箭头按钮（视觉一体，零孤立顶行）；
+	 * - 固定省略号按钮总数（总页 > 7 时恒定 7 枚页码槽位，翻页零宽度跳动）；
+	 * - 屏蔽当前页按压态 hover；语义 key 替代数组下标；跳页严格正整数解析 + confirm-type="go" + 确认收起键盘 + 暗色占位；
+	 * - 支持 pageSizeOptions 每页条数切换、align 对齐、size 档位、role="navigation" 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msPlaceholderStyle } from '../../common/brand'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsPagination',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Align = 'left' | 'center' | 'right'
+	type Size = 'sm' | 'md'
+	type Mode = 'simple' | 'full'
+
+	type DerivedPageItem = {
+		key: string
+		label: string
+		page: number
+		ellipsis: boolean
+		isActive: boolean
+		btnClass: string
+		labelClass: string
+		hoverClass: string
+	}
+
+	type Props = {
+		/** 当前页码（从 1 起，兼容 v-model:value） */
+		value?: number
+		/** 当前页码（兼容默认 v-model） */
+		modelValue?: number | null
+		/** 总条数 */
+		total?: number
+		/** 每页条数 */
+		pageSize?: number
+		/** 可选每页条数列表（传入后显示每页条数切换胶囊） */
+		pageSizeOptions?: number[]
+		/** 省略号模式下中间最多页码按钮数（最小 3） */
+		maxButtons?: number
+		/** 总页较少时全部展开的页码上限 */
+		minButtons?: number
+		/** 展示形态：simple（默认移动端极简翻页条）| full（完整页码与跳页） */
+		mode?: Mode
+		/** 简洁模式（兼容旧用法：显式传入时覆盖 mode） */
+		simple?: boolean | null
+		/** 是否显示总条数（默认 true） */
+		showTotal?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 完整模式两侧紧凑上一页/下一页 */
+		showPrevNext?: boolean
+		/** 跳转到指定页 */
+		showJumper?: boolean
+		/** 仅有一页或无数据时自动隐藏 */
+		hideOnSinglePage?: boolean
+		/** 对齐方式 */
+		align?: Align
+		/** 按钮尺寸 */
+		size?: Size
+		/** 上一页按钮文案（简洁模式使用） */
+		prevText?: string
+		/** 下一页按钮文案（简洁模式使用） */
+		nextText?: string
+		/** 跳页输入框键盘弹起时是否自动上推页面 */
+		adjustPosition?: boolean
+		/** 跳页输入框光标与键盘间距（px） */
+		cursorSpacing?: number
+		/** 翻页时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: 1,
+		modelValue: null,
+		total: 0,
+		pageSize: 10,
+		pageSizeOptions: (): number[] => [],
+		maxButtons: 3,
+		minButtons: 7,
+		mode: 'simple',
+		simple: null,
+		showTotal: true,
+		disabled: false,
+		showPrevNext: false,
+		showJumper: false,
+		hideOnSinglePage: false,
+		align: 'left',
+		prevText: '上一页',
+		nextText: '下一页',
+		adjustPosition: true,
+		cursorSpacing: 16,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'change',
+		'update:value',
+		'update:modelValue',
+		'update:pageSize',
+		'page-size-change',
+		'keyboardheightchange',
+	])
+	const msConfig = useMsConfig()
+	const _i18nPrevText = computed((): string => msConfig.tDefault(props.prevText, '上一页', 'prevPage'))
+	const _i18nNextText = computed((): string => msConfig.tDefault(props.nextText, '下一页', 'nextPage'))
+	const { width: winWidth } = useWindowSize()
+	const isNarrow = computed((): boolean => winWidth.value > 0 && winWidth.value <= 360)
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md']))
+
+	const rootRef = ref<UniElement | null>(null)
+	const jumperInputRef = ref<UniElement | null>(null)
+
+	const currentVal = computed((): number => {
+		return props.modelValue != null ? props.modelValue! : props.value
+	})
+
+	const innerValue = ref<number>(currentVal.value)
+	const innerPageSize = ref<number>(props.pageSize > 0 ? props.pageSize : 10)
+	const jumpDraft = ref<string>('')
+
+	watch(currentVal, (next: number) => {
+		if (next != innerValue.value) innerValue.value = next
+	})
+
+	watch(
+		(): number => props.pageSize,
+		(next: number) => {
+			if (next > 0 && next != innerPageSize.value) innerPageSize.value = next
+		},
+	)
+
+	const totalPages = computed((): number => {
+		if (innerPageSize.value <= 0 || props.total <= 0) return 0
+		const pages = Math.ceil(props.total / innerPageSize.value)
+		return pages < 1 ? 0 : pages
+	})
+
+	const current = computed((): number => {
+		if (totalPages.value <= 0) return 0
+		if (innerValue.value < 1) return 1
+		if (innerValue.value > totalPages.value) return totalPages.value
+		return innerValue.value
+	})
+
+	const hidden = computed((): boolean => {
+		if (totalPages.value <= 0) return true
+		return props.hideOnSinglePage && totalPages.value <= 1
+	})
+
+	const atFirst = computed((): boolean => current.value <= 1 || totalPages.value <= 0)
+	const atLast = computed((): boolean => current.value >= totalPages.value || totalPages.value <= 0)
+	const isSimple = computed((): boolean => {
+		if (props.simple != null) {
+			return props.simple!
+		}
+		return props.mode != 'full'
+	})
+
+	const totalText = computed((): string => {
+		const n = Math.max(0, props.total)
+		return msConfig.tf('paginationTotal', { n: n }, '共 ' + n.toString() + ' 条')
+	})
+	const jumpLabel = computed((): string => msConfig.t('jumpTo', '前往'))
+	const jumpPlaceholder = computed((): string => msConfig.t('pagePlaceholder', '页码'))
+	const jumpAction = computed((): string => msConfig.t('jump', '跳转'))
+	const perPageSuffix = computed((): string => msConfig.t('paginationPerPage', '条/页'))
+
+	const simpleText = computed((): string => {
+		if (totalPages.value <= 0) return '0 / 0'
+		return props.showTotal ? current.value.toString() + ' / ' + totalPages.value.toString() : current.value.toString()
+	})
+
+	const wrapClass = computed((): string => {
+		const parts: string[] = ['ms-pagination-wrap', 'custom-class', 'ms-pagination-wrap--align-' + props.align]
+		if (effectiveSize.value == 'sm') parts.push('ms-pagination-wrap--sm')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const pagesRowClass = computed((): string => {
+		const base = 'ms-pagination ms-pagination--pages ms-pagination--align-' + props.align
+		return props.showPrevNext || isNarrow.value ? base + ' ms-pagination--with-arrows' : base
+	})
+
+	const isReducedMotion = computed((): boolean => msConfig.reducedMotion.value)
+	const pressedHoverClass = computed((): string =>
+		isReducedMotion.value ? 'ms-pagination__btn--pressed-static' : 'ms-pagination__btn--pressed',
+	)
+
+	const jumperPlaceholderStyle = computed((): string => msPlaceholderStyle(13))
+
+	function buildDerivedItem(key: string, label: string, page: number, ellipsis: boolean): DerivedPageItem {
+		const isActive = !ellipsis && page == current.value
+		const sizeCls = effectiveSize.value == 'sm' ? ' ms-pagination__btn--sm' : (props.showPrevNext || isNarrow.value) ? ' ms-pagination__btn--compact' : ''
+		let btnClass = 'ms-pagination__btn' + sizeCls
+		let labelClass = 'ms-pagination__label'
+		if (ellipsis) {
+			btnClass += props.disabled ? ' ms-pagination__btn--ellipsis ms-pagination__btn--ellipsis-disabled' : ' ms-pagination__btn--ellipsis'
+			labelClass += ' ms-pagination__label--ellipsis'
+		} else if (props.disabled) {
+			btnClass += ' ms-pagination__btn--disabled'
+			labelClass += ' ms-pagination__label--disabled'
+		} else if (isActive) {
+			btnClass += ' ms-pagination__btn--active'
+			labelClass += ' ms-pagination__label--active'
+		} else {
+			btnClass += ' ms-pagination__btn--idle'
+			labelClass += ' ms-pagination__label--idle'
+		}
+		if (isReducedMotion.value) {
+			btnClass += ' ms-pagination__motion--static'
+		}
+		const hoverClass = props.disabled || isActive ? 'none' : pressedHoverClass.value
+		return { key, label, page, ellipsis, isActive, btnClass, labelClass, hoverClass }
+	}
+
+	/**
+	 * 恒定槽位分页算法：
+	 * 当总页数 > slotCount（默认 7，对应 [1, …, c-1, c, c+1, …, N]）时，
+	 * 无论当前页位于开头、中间还是结尾，输出按钮总数恒定为 slotCount，彻底消除宽度伸缩跳动。
+	 */
+	const items = computed((): DerivedPageItem[] => {
+		const list: DerivedPageItem[] = []
+		const pages = totalPages.value
+		if (pages <= 0) return list
+		const narrow = isNarrow.value
+		const midCount = narrow ? 1 : Math.max(3, props.maxButtons)
+		const slotCount = narrow ? 5 : Math.max(midCount + 4, props.minButtons)
+		const effectiveMid = slotCount - 4
+		const cur = current.value
+
+		if (pages <= slotCount) {
+			for (let i = 1; i <= pages; i++) {
+				list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
+			}
+			return list
+		}
+
+		const half = Math.floor(effectiveMid / 2)
+		const edgeWindow = slotCount - 2
+
+		if (cur <= edgeWindow - 1) {
+			for (let i = 1; i <= edgeWindow; i++) {
+				list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
+			}
+			const fastForward = Math.min(pages, cur + Math.max(2, effectiveMid))
+			list.push(buildDerivedItem('el-next', '···', fastForward, true))
+			list.push(buildDerivedItem('p-' + pages.toString(), pages.toString(), pages, false))
+			return list
+		}
+
+		if (cur >= pages - edgeWindow + 2) {
+			list.push(buildDerivedItem('p-1', '1', 1, false))
+			const fastBack = Math.max(1, cur - Math.max(2, effectiveMid))
+			list.push(buildDerivedItem('el-prev', '···', fastBack, true))
+			for (let i = pages - edgeWindow + 1; i <= pages; i++) {
+				list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
+			}
+			return list
+		}
+
+		// 中间态：[1, ···, cur-half .. cur+half, ···, pages] — 恒定 slotCount 枚
+		list.push(buildDerivedItem('p-1', '1', 1, false))
+		list.push(buildDerivedItem('el-prev', '···', Math.max(1, cur - Math.max(2, effectiveMid)), true))
+		const start = cur - half
+		const end = start + effectiveMid - 1
+		for (let i = start; i <= end; i++) {
+			list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
+		}
+		list.push(buildDerivedItem('el-next', '···', Math.min(pages, cur + Math.max(2, effectiveMid)), true))
+		list.push(buildDerivedItem('p-' + pages.toString(), pages.toString(), pages, false))
+		return list
+	})
+
+	function navBtnClass(edge: boolean, compact: boolean): string {
+		const parts: string[] = ['ms-pagination__btn']
+		if (effectiveSize.value == 'sm') parts.push('ms-pagination__btn--sm')
+		else if (compact) parts.push('ms-pagination__btn--compact')
+		parts.push(compact ? 'ms-pagination__btn--arrow' : 'ms-pagination__btn--nav')
+		if (props.disabled || edge) parts.push('ms-pagination__btn--disabled')
+		else parts.push('ms-pagination__btn--idle')
+		if (isReducedMotion.value) parts.push('ms-pagination__motion--static')
+		return parts.join(' ')
+	}
+
+	function navLabelClass(edge: boolean): string {
+		return props.disabled || edge
+			? 'ms-pagination__label ms-pagination__label--disabled'
+			: 'ms-pagination__label ms-pagination__label--idle'
+	}
+
+	function go(page: number): void {
+		if (props.disabled || totalPages.value <= 0) return
+		let target = Math.round(page)
+		if (target < 1) target = 1
+		if (target > totalPages.value) target = totalPages.value
+		if (target == current.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		innerValue.value = target
+		emit('update:value', target)
+		emit('update:modelValue', target)
+		emit('change', target, innerPageSize.value)
+	}
+
+	function onItemTap(item: DerivedPageItem): void {
+		if (item.isActive) return
+		go(item.page)
+	}
+
+	function onPrev(): void {
+		if (atFirst.value) return
+		go(current.value - 1)
+	}
+
+	function onNext(): void {
+		if (atLast.value) return
+		go(current.value + 1)
+	}
+
+	function onSelectPageSize(size: number): void {
+		if (props.disabled || size <= 0 || size == innerPageSize.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const prevPage = current.value
+		innerPageSize.value = size
+		emit('update:pageSize', size)
+		emit('page-size-change', size)
+		const maxP = props.total > 0 ? Math.ceil(props.total / size) : 0
+		if (maxP > 0 && prevPage > maxP) {
+			innerValue.value = maxP
+			emit('update:value', maxP)
+			emit('update:modelValue', maxP)
+			emit('change', maxP, size)
+		}
+	}
+
+	function syncNativeJumperInput(val: string): void {
+		// #ifdef WEB
+		const rawEl = jumperInputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+		if (inner instanceof HTMLInputElement && inner.value != val) {
+			inner.value = val
+		}
+		// #endif
+	}
+
+	function onJumpInput(evt: UniInputEvent): string {
+		// 仅保留数字字符，阻断 Web 端 e/+/- 干扰并强制同步原生输入框，防止非法字符残留
+		const raw = evt.detail.value
+		const cleaned = raw.replace(/[^0-9]/g, '')
+		jumpDraft.value = cleaned
+		if (raw != cleaned) {
+			syncNativeJumperInput(cleaned)
+		}
+		return cleaned
+	}
+
+	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
+
+	function dismissKeyboard(): void {
+		// #ifndef WEB
+		try {
+			uni.hideKeyboard()
+		} catch (_e) {}
+		// #endif
+		// #ifdef WEB
+		const rawEl = jumperInputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+		if (inner instanceof HTMLInputElement) inner.blur()
+		// #endif
+	}
+
+	function onJumpConfirm(): void {
+		if (props.disabled || totalPages.value <= 0) return
+		const clean = jumpDraft.value.trim()
+		if (!/^\d+$/.test(clean)) {
+			jumpDraft.value = ''
+			syncNativeJumperInput('')
+			dismissKeyboard()
+			return
+		}
+		const n = parseInt(clean, 10)
+		if (isNaN(n) || n < 1) {
+			jumpDraft.value = ''
+			syncNativeJumperInput('')
+			dismissKeyboard()
+			return
+		}
+		go(n)
+		jumpDraft.value = ''
+		syncNativeJumperInput('')
+		dismissKeyboard()
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		emit('keyboardheightchange', evt)
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		fn()
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'navigation', 'aria-label': msConfig.t('a11yPagination', '分页导航') })
+	}
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<view v-if="!hidden" :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'navigation', 'aria-label': msConfig.t('a11yPagination', '分页导航') }) }" :class="wrapClass">
+		<view v-if="!isSimple && total > 0 && (showTotal || pageSizeOptions.length > 0)" class="ms-pagination__meta">
+			<text v-if="showTotal" class="ms-pagination__total">{{ totalText }}</text>
+			<view v-if="pageSizeOptions.length > 0" class="ms-pagination__sizes">
+				<view
+					v-for="opt in pageSizeOptions"
+					:key="opt"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled || opt == innerPageSize ? -1 : 0, 'aria-pressed': opt == innerPageSize ? 'true' : 'false', 'aria-disabled': disabled ? 'true' : 'false' })"
+					:class="
+						(opt == innerPageSize
+							? 'ms-pagination__size-pill ms-pagination__size-pill--active'
+							: (disabled ? 'ms-pagination__size-pill ms-pagination__size-pill--disabled' : 'ms-pagination__size-pill ms-pagination__size-pill--idle')) +
+						(isReducedMotion ? ' ms-pagination__motion--static' : '')
+					"
+					:hover-class="disabled || opt == innerPageSize ? 'none' : pressedHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSelectPageSize(opt)"
+					@keydown="(e: any) => onKeyAction(e, () => onSelectPageSize(opt))"
+				>
+					<text
+						:class="
+							opt == innerPageSize
+								? 'ms-pagination__size-text ms-pagination__size-text--active'
+								: 'ms-pagination__size-text'
+						"
+						flatten
+					>{{ opt }}{{ perPageSuffix }}</text>
+				</view>
+			</view>
+		</view>
+
+		<!-- 完整模式：上一页/下一页与页码同行紧凑排布 -->
+		<view v-if="!isSimple && totalPages > 0" :class="pagesRowClass">
+			<view
+				v-if="showPrevNext"
+				:class="navBtnClass(atFirst, true)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: atFirst || disabled ? -1 : 0, 'aria-label': _i18nPrevText, 'aria-disabled': atFirst || disabled ? 'true' : 'false' })"
+				:hover-class="atFirst || disabled ? 'none' : pressedHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onPrev"
+				@keydown="(e: any) => onKeyAction(e, onPrev)"
+			>
+				<ms-icon name="arrow-left-s-line" size="md" :tone="atFirst || disabled ? 'tertiary' : 'secondary'" :pressable="false" />
+			</view>
+			<view
+				v-for="(item, slotIdx) in items"
+				:key="'slot-' + slotIdx"
+				:class="item.btnClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled || item.isActive ? -1 : 0, 'aria-label': item.ellipsis ? msConfig.t('jumpTo', '前往') + ' ' + item.page.toString() : item.label, 'aria-current': item.isActive ? 'page' : undefined, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="item.hoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onItemTap(item)"
+				@keydown="(e: any) => onKeyAction(e, () => onItemTap(item))"
+			>
+				<text :class="item.labelClass" flatten>{{ item.label }}</text>
+			</view>
+			<view
+				v-if="showPrevNext"
+				:class="navBtnClass(atLast, true)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: atLast || disabled ? -1 : 0, 'aria-label': _i18nNextText, 'aria-disabled': atLast || disabled ? 'true' : 'false' })"
+				:hover-class="atLast || disabled ? 'none' : pressedHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onNext"
+				@keydown="(e: any) => onKeyAction(e, onNext)"
+			>
+				<ms-icon name="arrow-right-s-line" size="md" :tone="atLast || disabled ? 'tertiary' : 'secondary'" :pressable="false" />
+			</view>
+		</view>
+
+		<!-- 简洁模式（移动端默认） -->
+		<view v-if="isSimple" class="ms-pagination ms-pagination--simple">
+			<view
+				:class="navBtnClass(atFirst, false)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: atFirst || disabled ? -1 : 0, 'aria-label': _i18nPrevText, 'aria-disabled': atFirst || disabled ? 'true' : 'false' })"
+				:hover-class="atFirst || disabled ? 'none' : pressedHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onPrev"
+				@keydown="(e: any) => onKeyAction(e, onPrev)"
+			>
+				<ms-icon name="arrow-left-s-line" size="md" :tone="atFirst || disabled ? 'tertiary' : 'secondary'" :pressable="false" />
+				<text :class="navLabelClass(atFirst)" flatten>{{ _i18nPrevText }}</text>
+			</view>
+			<text :class="disabled ? 'ms-pagination__simple-text ms-pagination__simple-text--disabled' : 'ms-pagination__simple-text'" flatten>{{ simpleText }}</text>
+			<view
+				:class="navBtnClass(atLast, false)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: atLast || disabled ? -1 : 0, 'aria-label': _i18nNextText, 'aria-disabled': atLast || disabled ? 'true' : 'false' })"
+				:hover-class="atLast || disabled ? 'none' : pressedHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onNext"
+				@keydown="(e: any) => onKeyAction(e, onNext)"
+			>
+				<text :class="navLabelClass(atLast)" flatten>{{ _i18nNextText }}</text>
+				<ms-icon name="arrow-right-s-line" size="md" :tone="atLast || disabled ? 'tertiary' : 'secondary'" :pressable="false" />
+			</view>
+		</view>
+
+		<!-- 跳页栏 -->
+		<view v-if="showJumper && !isSimple && totalPages > 0" class="ms-pagination__jumper">
+			<text class="ms-pagination__jumper-label" flatten>{{ jumpLabel }}</text>
+			<!-- #ifdef WEB -->
+			<input
+				ref="jumperInputRef"
+				:class="
+					(disabled
+						? 'ms-pagination__jumper-input ms-pagination__jumper-input--disabled'
+						: 'ms-pagination__jumper-input') +
+					(isReducedMotion ? ' ms-pagination__motion--static' : '')
+				"
+				type="tel"
+				inputmode="numeric"
+				confirm-type="go"
+				:value="jumpDraft"
+				:disabled="disabled"
+				:placeholder-style="jumperPlaceholderStyle"
+				:placeholder="jumpPlaceholder"
+				:aria-label="jumpPlaceholder"
+				@input="onJumpInput"
+				@confirm="onJumpConfirm"
+			/>
+			<!-- #endif -->
+			<!-- #ifndef WEB -->
+			<input
+				ref="jumperInputRef"
+				:class="
+					(disabled
+						? 'ms-pagination__jumper-input ms-pagination__jumper-input--disabled'
+						: 'ms-pagination__jumper-input') +
+					(isReducedMotion ? ' ms-pagination__motion--static' : '')
+				"
+				type="number"
+				confirm-type="go"
+				:value="jumpDraft"
+				:disabled="disabled"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="safeCursorSpacing"
+				:placeholder-style="jumperPlaceholderStyle"
+				:placeholder="jumpPlaceholder"
+				@input="onJumpInput"
+				@confirm="onJumpConfirm"
+				@keyboardheightchange="onKeyboardHeightChange"
+			/>
+			<!-- #endif -->
+			<view
+				:class="navBtnClass(false, false)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': jumpAction, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : pressedHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onJumpConfirm"
+				@keydown="(e: any) => onKeyAction(e, onJumpConfirm)"
+			>
+				<text :class="navLabelClass(false)" flatten>{{ jumpAction }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-pagination-wrap {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-pagination-wrap--align-center {
+		align-items: center;
+	}
+
+	.ms-pagination-wrap--align-right {
+		align-items: flex-end;
+	}
+
+	.ms-pagination__meta {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		width: 100%;
+		margin-bottom: $ms-space-2;
+		/* #ifdef WEB || MP-WEIXIN */
+		column-gap: $ms-space-2;
+		row-gap: $ms-space-2;
+		/* #endif */
+	}
+
+	.ms-pagination__sizes {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		column-gap: $ms-space-1;
+		row-gap: $ms-space-1;
+		/* #endif */
+	}
+
+	.ms-pagination__size-pill {
+		min-height: 36px;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		/* #ifdef APP */
+		margin-right: $ms-space-1;
+		margin-bottom: $ms-space-1;
+		/* #endif */
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		transform: scale(1);
+		transition-property: background-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-pagination__size-pill--idle:hover {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-pagination__size-pill--idle:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-pagination__size-pill--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-pagination__size-pill--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-pagination__size-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-pagination__size-text--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-pagination {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+		width: 100%;
+	}
+
+	.ms-pagination--pages {
+		/* #ifdef WEB || MP-WEIXIN */
+		column-gap: 6px;
+		row-gap: $ms-pagination-gap;
+		/* #endif */
+	}
+
+	.ms-pagination--with-arrows {
+		/* #ifdef WEB || MP-WEIXIN */
+		column-gap: 4px;
+		/* #endif */
+	}
+
+	.ms-pagination--align-left {
+		justify-content: flex-start;
+	}
+
+	.ms-pagination--align-center {
+		justify-content: center;
+	}
+
+	.ms-pagination--align-right {
+		justify-content: flex-end;
+	}
+
+	.ms-pagination--simple {
+		justify-content: center;
+	}
+
+	.ms-pagination__total {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef APP */
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-1;
+		/* #endif */
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-pagination__btn {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		min-width: $ms-pagination-btn-size;
+		height: $ms-pagination-btn-size;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef APP */
+		margin-right: 6px;
+		margin-bottom: $ms-pagination-gap;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-pagination__btn--sm {
+		min-width: 28px;
+		height: 28px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+	}
+
+	/* 带左右箭头同行时自动微收按钮宽与间距，保持 >=36px 触控高度，使 9 枚按钮在 375–390px 手机单行完整排布不折行 */
+	.ms-pagination__btn--compact {
+		min-width: 30px;
+		height: $ms-pagination-btn-size;
+		padding-left: 4px;
+		padding-right: 4px;
+		/* #ifdef APP */
+		margin-right: 4px;
+		/* #endif */
+	}
+
+	.ms-pagination__btn--arrow {
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-pagination__btn--nav {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		margin-right: 0;
+		margin-bottom: 0;
+	}
+
+	.ms-pagination__btn--idle {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		transition-property: background-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/* #ifdef WEB */
+	.ms-pagination__btn--idle:hover {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-pagination__btn--ellipsis:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-pagination__btn--idle:focus-visible,
+	.ms-pagination__btn--ellipsis:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-pagination__btn--ellipsis {
+		min-width: 22px;
+		padding-left: 0;
+		padding-right: 0;
+		background-color: transparent;
+	}
+
+	.ms-pagination__btn--ellipsis-disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-pagination__btn--active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-pagination__btn--disabled {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-pagination__btn--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.96);
+	}
+
+	.ms-pagination__btn--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-pagination__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-pagination__label--idle {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-pagination__label--ellipsis {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-pagination__label--active {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-pagination__label--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-pagination__simple-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-pagination__simple-text--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-pagination__jumper {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-pagination__jumper-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-right: $ms-space-2;
+	}
+
+	.ms-pagination__jumper-input {
+		width: 64px;
+		min-height: $ms-pagination-btn-size;
+		height: $ms-pagination-btn-size;
+		margin-right: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		box-sizing: border-box;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		transition-property: border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-pagination__jumper-input:focus-visible {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-pagination__jumper-input--disabled {
+		opacity: $ms-opacity-disabled;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-pagination__motion--static {
+		transition-duration: 0ms;
+	}
+</style>

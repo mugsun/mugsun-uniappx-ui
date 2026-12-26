@@ -1,0 +1,455 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">图标</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-icon</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">内置 Remix Icon 统一线性图标，支持实心款、自定义字体与图片。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">线性与实心</text>
+			</view>
+			<ms-sheet id="demo-section-common" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认（直接传入图标名）</text>
+				<view class="demo-control-row">
+					<view class="demo-control-item" v-for="item in pairIcons" :key="pairName(item)">
+						<ms-icon :name="pairName(item)" />
+						<text class="demo-control-caption">{{ pairLabel(item) }}</text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">实心款与品牌色</text>
+					<view class="demo-control-row">
+						<view class="demo-control-item" v-for="item in pairIcons" :key="pairName(item)">
+							<ms-icon :name="pairName(item) + '-fill'" size="24" tone="primary" />
+							<text class="demo-control-caption">{{ pairLabel(item) }}</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row demo-icon-align-end">
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="settings" size="xs" tone="secondary" />
+						<text class="demo-control-caption">xs · 12px</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="settings" size="sm" tone="secondary" />
+						<text class="demo-control-caption">sm · 14px</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="settings" size="md" tone="secondary" />
+						<text class="demo-control-caption">md · 16px</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="settings" size="lg" tone="secondary" />
+						<text class="demo-control-caption">lg · 18px</text>
+					</view>
+				</view>
+				<view id="demo-section-size-px" class="demo-subsection">
+					<view class="demo-control-row demo-icon-align-end">
+						<view class="demo-control-item demo-icon-col-4">
+							<ms-icon name="settings" size="20" tone="secondary" />
+							<text class="demo-control-caption">20px</text>
+						</view>
+						<view class="demo-control-item demo-icon-col-4">
+							<ms-icon name="settings" size="24" tone="secondary" />
+							<text class="demo-control-caption">24px</text>
+						</view>
+						<view class="demo-control-item demo-icon-col-4">
+							<ms-icon name="settings" size="32" tone="secondary" />
+							<text class="demo-control-caption">32px</text>
+						</view>
+						<view class="demo-control-item demo-icon-col-4">
+							<ms-icon name="settings" size="xl" tone="secondary" />
+							<text class="demo-control-caption">xl · 48px</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">旋转与语义色</text>
+			</view>
+			<ms-sheet id="demo-section-rotate" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row">
+					<view
+						id="probe-rotate-icon"
+						class="demo-control-item demo-icon-col-4 demo-control-item--interactive"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': '点击旋转图标' })"
+						hover-class="demo-icon-tile--hover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="stepRotate"
+						@keydown="onRotateKeydown"
+					>
+						<ms-icon name="chevron-up" size="20" tone="primary" :rotate="angle" :pressable="false" />
+						<text class="demo-control-caption">点转 {{ angle }}°</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="chevron-up" size="20" tone="primary" :rotate="90" />
+						<text class="demo-control-caption">90°</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="sync" size="20" tone="primary" :spin="true" />
+						<text class="demo-control-caption">旋转</text>
+					</view>
+					<view class="demo-control-item demo-icon-col-4">
+						<ms-icon name="refresh" size="20" tone="secondary" :spin="true" :spin-duration="3000" />
+						<text class="demo-control-caption">慢转</text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">可点击与触觉反馈（支持键盘回车触发）</text>
+					<view class="demo-control-row">
+						<view class="demo-control-item">
+							<view class="demo-icon-stage">
+								<ms-icon
+									id="probe-click-icon"
+									name="share"
+									size="24"
+									tone="primary"
+									haptic
+									aria-label="分享图标"
+									@click="onIconClick"
+								/>
+							</view>
+							<text id="demo-icon-click-note" class="demo-control-caption">点击 {{ iconTapCount }} 次</text>
+						</view>
+						<view class="demo-control-item">
+							<view class="demo-icon-stage">
+								<ms-icon
+									name="heart-fill"
+									size="24"
+									tone="danger"
+									haptic
+									aria-label="收藏图标"
+									@click="onIconClick"
+								/>
+							</view>
+							<text class="demo-control-caption">危险</text>
+						</view>
+						<view class="demo-control-item">
+							<view class="demo-icon-stage">
+								<ms-icon name="checkmark-circle-fill" size="24" tone="success" />
+							</view>
+							<text class="demo-control-caption">成功</text>
+						</view>
+						<view class="demo-control-item">
+							<view class="demo-icon-stage">
+								<ms-icon name="warning" size="24" tone="warning" />
+							</view>
+							<text class="demo-control-caption">警告</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图片、品牌与自定义字体</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row">
+					<view class="demo-control-item">
+						<ms-icon name="/static/logo.png" size="24" />
+						<text class="demo-control-caption">图片</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-icon name="logo-wechat" size="24" tone="success" />
+						<text class="demo-control-caption">微信</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-icon name="logo-alipay" size="24" tone="primary" />
+						<text class="demo-control-caption">支付宝</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-icon font-family="ms-icons" code="e900" size="24" tone="primary" />
+						<text class="demo-control-caption">码点</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">全部图标</text>
+			</view>
+			<ms-sheet id="demo-section-all" radius="lg" padding="md" class="demo-section">
+				<ms-segmented id="demo-icon-style" :options="styleOptions" :value="styleIndex" :block="true" @change="onStyleChange" />
+				<view class="demo-icon-search">
+					<ms-search id="demo-icon-search" v-model="keyword" placeholder="搜索图标，如 home、search" shape="round" :clearable="true" />
+				</view>
+				<text id="demo-icon-count" class="demo-result">{{ galleryHint }}</text>
+				<view class="demo-icon-grid">
+					<view
+						class="demo-icon-tile"
+						hover-class="demo-icon-tile--hover"
+						:hover-start-time="0"
+						:hover-stay-time="120"
+						v-for="name in shownNames"
+						:key="name"
+						@click="copyName(name)"
+					>
+						<ms-icon :name="name" size="24" :pressable="false" />
+						<text class="demo-icon-name">{{ name }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { bindMsA11y } from '@/uni_modules/ms-ui/common/a11y'
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { getIconNames } from '@/uni_modules/ms-ui/components/ms-icon/icons'
+
+	const FILL = '-fill'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const angle = ref(0)
+	const iconTapCount = ref(0)
+
+	function stepRotate(): void {
+		angle.value = (angle.value + 90) % 360
+		lastClick.value = 'rotate:' + angle.value.toString()
+	}
+
+	function onRotateKeydown(evt: any): void {
+		// #ifdef WEB
+		const k = evt != null ? evt.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			stepRotate()
+		}
+		// #endif
+	}
+
+	const pairIcons = [
+		{ name: 'home', label: '首页' },
+		{ name: 'search', label: '搜索' },
+		{ name: 'heart', label: '喜欢' },
+		{ name: 'person', label: '我的' },
+	] as Record<string, any>[]
+
+	function pairName(item: Record<string, any>): string {
+		const v = item['name']
+		return v == null ? '' : (v as string)
+	}
+
+	function pairLabel(item: Record<string, any>): string {
+		const v = item['label']
+		return v == null ? '' : (v as string)
+	}
+
+	const styleOptions = [
+		{ label: '线性' } as Record<string, any>,
+		{ label: '实心' } as Record<string, any>,
+	] as Record<string, any>[]
+	const styleIndex = ref(0)
+	const keyword = ref('')
+
+	const allNames = getIconNames()
+
+	function isFill(name: string): boolean {
+		return name.length > FILL.length && name.lastIndexOf(FILL) == name.length - FILL.length
+	}
+
+	function isLogo(name: string): boolean {
+		return name.indexOf('logo-') == 0
+	}
+
+	const shownNames = computed((): string[] => {
+		const wantFill = styleIndex.value == 1
+		const kw = keyword.value.trim().toLowerCase()
+		const out: string[] = []
+		for (let i = 0; i < allNames.length; i++) {
+			const name = allNames[i]
+			if (!isLogo(name) && isFill(name) != wantFill) {
+				continue
+			}
+			if (kw.length > 0 && name.indexOf(kw) < 0) {
+				continue
+			}
+			out.push(name)
+		}
+		return out
+	})
+
+	const galleryHint = computed((): string => {
+		const count = shownNames.value.length
+		if (keyword.value.trim().length == 0) {
+			return '共 ' + count.toString() + ' 个'
+		}
+		if (count == 0) {
+			return '未找到「' + keyword.value.trim() + '」'
+		}
+		return '找到 ' + count.toString() + ' 个'
+	})
+
+	function onStyleChange(index: number): void {
+		styleIndex.value = index
+	}
+
+	function copyName(name: string): void {
+		lastClick.value = 'copy ' + name
+		uni.setClipboardData({
+			data: name,
+			showToast: false,
+			success: () => {
+				showMsToast('已复制 ' + name)
+			},
+		})
+	}
+
+	function onIconClick(): void {
+		iconTapCount.value = iconTapCount.value + 1
+		lastClick.value = '已点击图标'
+		showMsToast('已点击图标')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			iconClick: onIconClick,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-control-row {
+		margin-right: 0;
+		margin-bottom: 0;
+	}
+
+	.demo-icon-align-end {
+		align-items: flex-end;
+	}
+
+	.demo-control-item {
+		width: 25%;
+		margin-right: 0;
+		margin-bottom: 0;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		overflow: visible;
+	}
+
+	.demo-control-item--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.demo-control-item--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.demo-icon-stage {
+		height: 36px;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.demo-icon-col-4 {
+		width: 25%;
+	}
+
+	.demo-control-caption {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-icon-search {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-icon-grid {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		width: 100%;
+		padding-top: $ms-space-2;
+	}
+
+	.demo-icon-tile {
+		width: 33.333%;
+		flex-direction: column;
+		align-items: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: 4px;
+		padding-right: 4px;
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-icon-tile--hover {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+	}
+
+	.demo-icon-name {
+		width: 100%;
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 15px;
+		/* #ifdef WEB */
+		line-height: 1.3;
+		/* #endif */
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+</style>

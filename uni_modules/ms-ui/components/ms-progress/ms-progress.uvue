@@ -1,0 +1,993 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { cancelMsAnim } from '../../common/dom-util'
+	/**
+	 * 进度条：
+	 * - line / plump 改用父级 overflow:hidden + translateX(-(100-p)%)，全百分比下端头圆角零畸变且 plump 内嵌文案与进度条完全同步滑动；
+	 * - status="active" / indeterminate 具备流光脉冲动画（非小程序 UniElement.animate，小程序 CSS @keyframes）；
+	 * - 环形双半圆常驻挂载平滑连续旋转（零跨 50% 瞬显/瞬灭）、补齐 xl 档位、自定义 color/trackColor/format 与统一插槽。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsProgress',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Variant = 'line' | 'plump' | 'circle'
+	type Status = 'default' | 'success' | 'warning' | 'error' | 'active'
+	type CircleSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+
+	type Props = {
+		/** 进度百分比 0–100 */
+		percentage?: number
+		/** 样式变体 */
+		variant?: Variant
+		/** 状态 */
+		status?: Status
+		/** 轨道粗细（px） */
+		strokeWidth?: number
+		/** 标签文案（传 false 隐藏，传字符串自定义） */
+		label?: boolean | string
+		/** 环形尺寸档位：xs / sm / md / lg / xl */
+		size?: CircleSize
+		/** 自定义进度填充色 */
+		color?: string
+		/** 自定义轨道背景色 */
+		trackColor?: string
+		/** 自定义格式化函数 */
+		format?: ((percent: number) => string) | null
+		/** 不定长循环进度（仅 line / plump 有效） */
+		indeterminate?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		percentage: 0,
+		variant: 'line',
+		status: 'default',
+		strokeWidth: 0,
+		label: true,
+		color: '',
+		trackColor: '',
+		format: null,
+		indeterminate: false,
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): CircleSize => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const rootRef = ref<UniElement | null>(null)
+	const shimmerRef = ref<UniElement | null>(null)
+	const indetRef = ref<UniElement | null>(null)
+	let shimmerAnim: UniAnimation | null = null
+	let indetAnim: UniAnimation | null = null
+	let animSeq = 0
+	let destroyed = false
+
+	const BAR_MS = 350
+	const PLUMP_INSIDE_THRESHOLD = 18
+
+	const clampedPercent = computed((): number => {
+		const raw = props.percentage
+		if (!Number.isFinite(raw) || raw <= 0) {
+			return 0
+		}
+		if (raw >= 100) {
+			return 100
+		}
+		return raw
+	})
+
+	const resolvedStatus = computed((): Status => {
+		if (!props.indeterminate && clampedPercent.value == 100 && props.status == 'default') {
+			return 'success'
+		}
+		return props.status
+	})
+
+	const isPlumpInside = computed((): boolean => {
+		return !props.indeterminate && clampedPercent.value >= PLUMP_INSIDE_THRESHOLD
+	})
+
+	const rootClass = computed((): string => {
+		const parts = [
+			'ms-progress',
+			'ms-progress--' + props.variant,
+			'ms-progress--' + resolvedStatus.value,
+			'custom-class',
+		]
+		if (props.variant == 'circle') {
+			parts.push('ms-progress--' + effectiveSize.value)
+		}
+		if (props.variant == 'plump') {
+			parts.push(isPlumpInside.value ? 'ms-progress--over-ten' : 'ms-progress--under-ten')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const lineInnerClass = computed((): string => {
+		return 'ms-progress__inner ms-progress__inner--line ms-progress__inner--status-' + resolvedStatus.value
+	})
+
+	const plumpInnerClass = computed((): string => {
+		return 'ms-progress__inner ms-progress__inner--plump ms-progress__inner--status-' + resolvedStatus.value
+	})
+
+	const circleClass = computed((): string => {
+		return 'ms-progress__circle ms-progress__circle--' + effectiveSize.value
+	})
+
+	const circleLabelClass = computed((): string => {
+		return 'ms-progress__label ms-progress__label--circle ms-progress__label--circle-' + effectiveSize.value
+	})
+
+	const barHeight = computed((): number => {
+		if (props.strokeWidth > 0) {
+			return props.strokeWidth
+		}
+		if (props.variant == 'plump') {
+			return 24
+		}
+		if (props.variant == 'circle') {
+			if (effectiveSize.value == 'xs') return 4
+			if (effectiveSize.value == 'sm') return 5
+			if (effectiveSize.value == 'lg') return 8
+			if (effectiveSize.value == 'xl') return 10
+			return 7
+		}
+		return 6
+	})
+
+	const circleSizePx = computed((): number => {
+		if (effectiveSize.value == 'xs') return 48
+		if (effectiveSize.value == 'sm') return 72
+		if (effectiveSize.value == 'lg') return 140
+		if (effectiveSize.value == 'xl') return 168
+		return 112
+	})
+
+	const circleIconSize = computed((): string => {
+		if (effectiveSize.value == 'xs') return 'md'
+		if (effectiveSize.value == 'sm') return 'lg'
+		return 'xl'
+	})
+
+	const showLabel = computed((): boolean => {
+		if (typeof props.label == 'boolean') {
+			return props.label
+		}
+		return true
+	})
+
+	const labelText = computed((): string => {
+		if (typeof props.label == 'string' && props.label.length > 0) {
+			return props.label
+		}
+		if (props.format != null) {
+			return props.format(clampedPercent.value)
+		}
+		return Math.round(clampedPercent.value).toString() + '%'
+	})
+
+	const showStatusIcon = computed((): boolean => {
+		if (typeof props.label == 'string' && props.label.length > 0) return false
+		if (props.format != null) return false
+		const st = resolvedStatus.value
+		if (st != 'success' && st != 'warning' && st != 'error') return false
+		return props.variant == 'line' || props.variant == 'circle'
+	})
+
+	const statusIconName = computed((): string => {
+		const st = resolvedStatus.value
+		if (st == 'success') return 'checkmark'
+		if (st == 'warning') return 'warning'
+		if (st == 'error') return 'close-circle'
+		return ''
+	})
+
+	const statusIconTone = computed((): string => {
+		const st = resolvedStatus.value
+		if (st == 'success') return 'success'
+		if (st == 'warning') return 'warning'
+		if (st == 'error') return 'danger'
+		return 'primary'
+	})
+
+	/** 用 translateX(-(100-p)%) 替代 scaleX：全百分比下圆角永不压扁，且 plump 内文案随同一层同步平移 */
+	const innerStyle = computed((): Record<string, string | number> => {
+		const shift = -(100 - clampedPercent.value)
+		const st: Record<string, string | number> = {
+			transform: 'translateX(' + shift.toFixed(2) + '%)',
+			borderRadius: barHeight.value.toString() + 'px',
+			transitionDuration: msConfig.motionDuration(BAR_MS).toString() + 'ms',
+		}
+		if (props.color.length > 0) {
+			st['backgroundColor'] = props.color
+		}
+		return st
+	})
+
+	const barStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {
+			height: barHeight.value.toString() + 'px',
+			borderRadius: barHeight.value.toString() + 'px',
+		}
+		if (props.trackColor.length > 0) {
+			st['backgroundColor'] = props.trackColor
+		}
+		return st
+	})
+
+	const plumpLabelClass = computed((): string => {
+		if (props.color.length > 0) {
+			return 'ms-progress__label ms-progress__label--plump ms-progress__label--plump-overlay'
+		}
+		const st = resolvedStatus.value
+		if (st == 'success') return 'ms-progress__label ms-progress__label--plump ms-progress__label--plump-success'
+		if (st == 'warning') return 'ms-progress__label ms-progress__label--plump ms-progress__label--plump-warning'
+		if (st == 'error') return 'ms-progress__label ms-progress__label--plump ms-progress__label--plump-error'
+		return 'ms-progress__label ms-progress__label--plump ms-progress__label--plump-primary'
+	})
+
+	const plumpOutsideStyle = computed((): Record<string, string | number> => {
+		const leftPct = Math.min(72, Math.max(2, clampedPercent.value + 3))
+		return {
+			left: leftPct.toFixed(1) + '%',
+		}
+	})
+
+	const circleTrackStyle = computed((): Record<string, string | number> => {
+		const s = circleSizePx.value.toString() + 'px'
+		const r = (circleSizePx.value / 2).toString() + 'px'
+		const st: Record<string, string | number> = {
+			width: s,
+			height: s,
+			borderWidth: barHeight.value.toString() + 'px',
+			borderRadius: r,
+		}
+		if (props.trackColor.length > 0) {
+			st['borderColor'] = props.trackColor
+		}
+		return st
+	})
+
+	const halfClipStyle = computed((): Record<string, string | number> => ({
+		width: (circleSizePx.value / 2).toString() + 'px',
+		height: circleSizePx.value.toString() + 'px',
+	}))
+
+	const rightArcDeg = computed((): number => {
+		const p = clampedPercent.value
+		const halfP = p > 50 ? 50 : p
+		return -135 + (halfP / 50) * 180
+	})
+
+	const leftArcDeg = computed((): number => {
+		const p = clampedPercent.value
+		const restP = p > 50 ? p - 50 : 0
+		return -135 + (restP / 50) * 180
+	})
+
+	const rightArcClass = computed((): string => {
+		return 'ms-progress__arc ms-progress__arc--right ms-progress__arc--right-' + resolvedStatus.value
+	})
+
+	const leftArcClass = computed((): string => {
+		return 'ms-progress__arc ms-progress__arc--left ms-progress__arc--left-' + resolvedStatus.value
+	})
+
+	const rightArcStyle = computed((): Record<string, string | number> => {
+		const s = circleSizePx.value.toString() + 'px'
+		const r = (circleSizePx.value / 2).toString() + 'px'
+		const st: Record<string, string | number> = {
+			width: s,
+			height: s,
+			borderWidth: barHeight.value.toString() + 'px',
+			borderRadius: r,
+			transform: 'rotate(' + rightArcDeg.value.toFixed(1) + 'deg)',
+			transitionDuration: msConfig.motionDuration(BAR_MS).toString() + 'ms',
+			opacity: clampedPercent.value > 0 ? '1' : '0',
+		}
+		if (props.color.length > 0) {
+			st['borderTopColor'] = props.color
+			st['borderRightColor'] = props.color
+		}
+		return st
+	})
+
+	const leftArcStyle = computed((): Record<string, string | number> => {
+		const s = circleSizePx.value.toString() + 'px'
+		const r = (circleSizePx.value / 2).toString() + 'px'
+		const st: Record<string, string | number> = {
+			width: s,
+			height: s,
+			borderWidth: barHeight.value.toString() + 'px',
+			borderRadius: r,
+			transform: 'rotate(' + leftArcDeg.value.toFixed(1) + 'deg)',
+			transitionDuration: msConfig.motionDuration(BAR_MS).toString() + 'ms',
+			opacity: clampedPercent.value > 50 ? '1' : '0',
+		}
+		if (props.color.length > 0) {
+			st['borderBottomColor'] = props.color
+			st['borderLeftColor'] = props.color
+		}
+		return st
+	})
+
+	// #ifdef WEB || MP-WEIXIN
+	const conicClass = computed((): string => {
+		return 'ms-progress__conic ms-progress__conic--' + resolvedStatus.value
+	})
+
+	const conicRingStyle = computed((): Record<string, string | number> => {
+		const s = circleSizePx.value.toString() + 'px'
+		const r = (circleSizePx.value / 2).toString() + 'px'
+		const deg = ((clampedPercent.value / 100) * 360).toFixed(2) + 'deg'
+		const st: Record<string, string | number> = {
+			width: s,
+			height: s,
+			borderRadius: r,
+			'--p-deg': deg,
+		}
+		if (props.trackColor.length > 0) {
+			st['backgroundColor'] = props.trackColor
+		}
+		if (props.color.length > 0) {
+			st['backgroundImage'] = 'conic-gradient(' + props.color + ' 0deg ' + deg + ', transparent ' + deg + ' 360deg)'
+		}
+		return st
+	})
+
+	const conicHoleStyle = computed((): Record<string, string | number> => {
+		const inner = Math.max(8, circleSizePx.value - barHeight.value * 2)
+		const s = inner.toString() + 'px'
+		const r = (inner / 2).toString() + 'px'
+		return {
+			width: s,
+			height: s,
+			borderRadius: r,
+		}
+	})
+	// #endif
+
+	const showActiveShimmer = computed((): boolean => {
+		return (
+			!props.indeterminate &&
+			resolvedStatus.value == 'active' &&
+			clampedPercent.value > 0 &&
+			clampedPercent.value < 100 &&
+			msConfig.allowAmbientMotion.value
+		)
+	})
+
+	const shimmerClipStyle = computed((): Record<string, string | number> => ({
+		width: clampedPercent.value.toString() + '%',
+	}))
+
+	function cancelAnimsOnly(): void {
+		shimmerAnim = cancelMsAnim(shimmerAnim)
+		indetAnim = cancelMsAnim(indetAnim)
+	}
+
+	function stopAnims(): void {
+		animSeq = animSeq + 1
+		cancelAnimsOnly()
+	}
+
+	function syncAnims(): void {
+		stopAnims()
+		if (destroyed || props.variant == 'circle' || msConfig.reducedMotion.value) return
+		// #ifndef MP-WEIXIN
+		const seq = animSeq
+		nextTick(() => {
+			if (destroyed || seq != animSeq) return
+			cancelAnimsOnly()
+			if (showActiveShimmer.value) {
+				const el = shimmerRef.value
+				if (el != null && typeof (el as any).animate == 'function') {
+					try {
+						shimmerAnim = el.animate(
+							[
+								{ transform: 'translateX(-100%)', opacity: '0.15' },
+								{ transform: 'translateX(230%)', opacity: '0.45' },
+							] as UniAnimationKeyframe[],
+							{ duration: 1500, iterations: Infinity, easing: 'ease-in-out' } as UniAnimationEffectTiming,
+						)
+					} catch (_) {
+						shimmerAnim = null
+					}
+				}
+			}
+			if (props.indeterminate) {
+				const el = indetRef.value
+				if (el != null && typeof (el as any).animate == 'function') {
+					try {
+						indetAnim = el.animate(
+							[
+								{ transform: 'translateX(-100%)' },
+								{ transform: 'translateX(260%)' },
+							] as UniAnimationKeyframe[],
+							{ duration: 1300, iterations: Infinity, easing: 'ease-in-out' } as UniAnimationEffectTiming,
+						)
+					} catch (_) {
+						indetAnim = null
+					}
+				}
+			}
+		})
+		// #endif
+	}
+
+	const ariaValuetext = computed((): string => {
+		return props.indeterminate ? msConfig.t('a11yLoading', '加载中') : labelText.value
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'progressbar',
+			'aria-valuemin': '0',
+			'aria-valuemax': '100',
+			'aria-valuenow': props.indeterminate ? null : Math.round(clampedPercent.value).toString(),
+			'aria-valuetext': ariaValuetext.value,
+		})
+	}
+
+	watch(
+		(): string =>
+			(showActiveShimmer.value ? '1' : '0') +
+			':' +
+			(props.indeterminate ? '1' : '0') +
+			':' +
+			props.variant +
+			':' +
+			(msConfig.reducedMotion.value ? '1' : '0') +
+			':' +
+			(msConfig.allowAmbientMotion.value ? '1' : '0'),
+		() => {
+			syncAnims()
+		},
+	)
+
+	watch(
+		(): string =>
+			clampedPercent.value.toString() +
+			':' +
+			resolvedStatus.value +
+			':' +
+			(props.indeterminate ? '1' : '0') +
+			':' +
+			ariaValuetext.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		syncAnims()
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		stopAnims()
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': indeterminate ? undefined : Math.round(clampedPercent), 'aria-valuetext': ariaValuetext }) }"
+		:class="rootClass"
+	>
+		<view v-if="variant == 'line'" class="ms-progress__line">
+			<view class="ms-progress__track" :style="barStyle">
+				<view
+					v-if="indeterminate"
+					ref="indetRef"
+					:class="msConfig.reducedMotion.value ? 'ms-progress__indet ms-progress__indet--static' : 'ms-progress__indet'"
+					:style="color.length > 0 ? { backgroundColor: color } : {}"
+				/>
+				<view v-else :class="lineInnerClass" :style="innerStyle">
+					<view v-if="showActiveShimmer" class="ms-progress__shimmer-clip" :style="shimmerClipStyle">
+						<view
+							ref="shimmerRef"
+							:class="msConfig.reducedMotion.value ? 'ms-progress__shimmer ms-progress__shimmer--static' : 'ms-progress__shimmer'"
+						/>
+					</view>
+				</view>
+			</view>
+			<view v-if="showLabel && !indeterminate" class="ms-progress__info ms-progress__info--line">
+				<slot name="label" :percentage="clampedPercent" :status="resolvedStatus">
+					<slot :percentage="clampedPercent" :status="resolvedStatus">
+						<ms-icon
+							v-if="showStatusIcon"
+							:name="statusIconName"
+							size="sm"
+							:tone="statusIconTone"
+							:pressable="false"
+						/>
+						<text v-else class="ms-progress__label ms-progress__label--line">{{ labelText }}</text>
+					</slot>
+				</slot>
+			</view>
+		</view>
+
+		<view v-else-if="variant == 'plump'" class="ms-progress__track ms-progress__track--plump" :style="barStyle">
+			<view
+				v-if="indeterminate"
+				ref="indetRef"
+				:class="msConfig.reducedMotion.value ? 'ms-progress__indet ms-progress__indet--static' : 'ms-progress__indet'"
+				:style="color.length > 0 ? { backgroundColor: color } : {}"
+			/>
+			<view v-else :class="plumpInnerClass" :style="innerStyle">
+				<view v-if="showActiveShimmer" class="ms-progress__shimmer-clip" :style="shimmerClipStyle">
+					<view
+						ref="shimmerRef"
+						:class="msConfig.reducedMotion.value ? 'ms-progress__shimmer ms-progress__shimmer--static' : 'ms-progress__shimmer'"
+					/>
+				</view>
+				<view v-if="showLabel && isPlumpInside" class="ms-progress__info ms-progress__info--inset">
+					<slot name="label" :percentage="clampedPercent" :status="resolvedStatus">
+						<slot :percentage="clampedPercent" :status="resolvedStatus">
+							<text :class="plumpLabelClass" flatten>{{ labelText }}</text>
+						</slot>
+					</slot>
+				</view>
+			</view>
+			<view
+				v-if="showLabel && !indeterminate && !isPlumpInside"
+				class="ms-progress__info ms-progress__info--outside"
+				:style="plumpOutsideStyle"
+			>
+				<slot name="label" :percentage="clampedPercent" :status="resolvedStatus">
+					<slot :percentage="clampedPercent" :status="resolvedStatus">
+						<text class="ms-progress__label ms-progress__label--plump-outside" flatten>{{ labelText }}</text>
+					</slot>
+				</slot>
+			</view>
+		</view>
+
+		<view v-else :class="circleClass">
+			<!-- #ifdef WEB || MP-WEIXIN -->
+			<view :class="conicClass" :style="conicRingStyle">
+				<view class="ms-progress__conic-hole" :style="conicHoleStyle" />
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef WEB || MP-WEIXIN -->
+			<view class="ms-progress__circle-track" :style="circleTrackStyle" />
+			<view class="ms-progress__half ms-progress__half--right" :style="halfClipStyle">
+				<view :class="rightArcClass" :style="rightArcStyle" />
+			</view>
+			<view class="ms-progress__half ms-progress__half--left" :style="halfClipStyle">
+				<view :class="leftArcClass" :style="leftArcStyle" />
+			</view>
+			<!-- #endif -->
+			<view v-if="showLabel" class="ms-progress__info ms-progress__info--circle">
+				<slot :percentage="clampedPercent" :status="resolvedStatus">
+					<slot name="label" :percentage="clampedPercent" :status="resolvedStatus">
+						<ms-icon
+							v-if="showStatusIcon"
+							:name="statusIconName"
+							:size="circleIconSize"
+							:tone="statusIconTone"
+							:pressable="false"
+						/>
+						<text v-else :class="circleLabelClass">{{ labelText }}</text>
+					</slot>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-progress {
+		width: 100%;
+	}
+
+	.ms-progress--circle {
+		width: auto;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-progress__line {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.ms-progress__track {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-progress__track--plump {
+		position: relative;
+		flex: none;
+		flex-shrink: 0;
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-progress__inner {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		transition-property: transform;
+		transition-timing-function: $ms-motion-ease-out;
+		transition-duration: var(--ms-motion-duration-slow, #{$ms-motion-duration-slow});
+	}
+
+	.ms-progress__inner--line {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-progress__inner--plump {
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-progress__shimmer-clip {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.ms-progress__shimmer {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 45%;
+		/* #ifdef WEB || MP-WEIXIN */
+		background-color: transparent;
+		background-image: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0));
+		/* #endif */
+		/* #ifdef APP */
+		background-image: linear-gradient(to right, rgba(255, 255, 255, 0), rgba(255, 255, 255, 0.28));
+		/* #endif */
+		/* #ifdef MP-WEIXIN */
+		animation: ms-progress-shimmer-kf 1500ms ease-in-out infinite;
+		/* #endif */
+	}
+
+	.ms-progress__indet {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 38%;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef MP-WEIXIN */
+		animation: ms-progress-indet-kf 1300ms ease-in-out infinite;
+		/* #endif */
+	}
+
+	.ms-progress__shimmer--static {
+		/* #ifdef MP-WEIXIN */
+		animation: none;
+		/* #endif */
+	}
+
+	.ms-progress__indet--static {
+		/* #ifdef MP-WEIXIN */
+		animation: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB || MP-WEIXIN */
+	.ms-progress__conic {
+		position: absolute;
+		top: 0;
+		left: 0;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		background-image: conic-gradient(
+			var(--ms-color-primary, #{$ms-color-primary}) 0deg var(--p-deg, 0deg),
+			transparent var(--p-deg, 0deg) 360deg
+		);
+	}
+
+	.ms-progress__conic--success {
+		background-image: conic-gradient(
+			var(--ms-color-success, #{$ms-color-success}) 0deg var(--p-deg, 0deg),
+			transparent var(--p-deg, 0deg) 360deg
+		);
+	}
+
+	.ms-progress__conic--warning {
+		background-image: conic-gradient(
+			var(--ms-color-warning, #{$ms-color-warning}) 0deg var(--p-deg, 0deg),
+			transparent var(--p-deg, 0deg) 360deg
+		);
+	}
+
+	.ms-progress__conic--error {
+		background-image: conic-gradient(
+			var(--ms-color-danger, #{$ms-color-danger}) 0deg var(--p-deg, 0deg),
+			transparent var(--p-deg, 0deg) 360deg
+		);
+	}
+
+	.ms-progress__conic-hole {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+	/* #endif */
+
+	/* #ifdef MP-WEIXIN */
+	@keyframes ms-progress-shimmer-kf {
+		0% {
+			transform: translateX(-100%);
+			opacity: 0.15;
+		}
+		100% {
+			transform: translateX(220%);
+			opacity: 0.4;
+		}
+	}
+
+	@keyframes ms-progress-indet-kf {
+		0% {
+			transform: translateX(-100%);
+		}
+		100% {
+			transform: translateX(260%);
+		}
+	}
+	/* #endif */
+
+	.ms-progress__inner--status-success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-progress__inner--status-warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-progress__inner--status-error {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-progress__inner--status-active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-progress__info {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* 线形右侧信息区定最小宽：百分比与状态图标切换时轨道右端不跳 */
+	.ms-progress__info--line {
+		min-width: 36px;
+		justify-content: flex-end;
+	}
+
+	.ms-progress__info--inset {
+		margin-left: 0;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-progress__info--outside {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		z-index: 1;
+		margin-left: 0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-progress__info--circle {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		margin-left: 0;
+	}
+
+	.ms-progress__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-progress__label--plump {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-progress__label--plump-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-progress__label--plump-success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-progress__label--plump-warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-progress__label--plump-error {
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-progress__label--plump-overlay {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-progress__label--plump-outside {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-progress__label--circle {
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-progress__label--circle-xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-progress__label--circle-sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-progress__label--circle-md {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-progress__label--circle-lg {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-progress__label--circle-xl {
+		font-size: var(--ms-font-4xl, #{$ms-font-4xl});
+	}
+
+	.ms-progress__circle {
+		position: relative;
+		width: 112px;
+		height: 112px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-progress__circle--xs {
+		width: 48px;
+		height: 48px;
+	}
+
+	.ms-progress__circle--sm {
+		width: 72px;
+		height: 72px;
+	}
+
+	.ms-progress__circle--lg {
+		width: 140px;
+		height: 140px;
+	}
+
+	.ms-progress__circle--xl {
+		width: 168px;
+		height: 168px;
+	}
+
+	.ms-progress__circle-track {
+		position: absolute;
+		top: 0;
+		left: 0;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-pill;
+		box-sizing: border-box;
+	}
+
+	.ms-progress__half {
+		position: absolute;
+		top: 0;
+		overflow: hidden;
+	}
+
+	.ms-progress__half--right {
+		right: 0;
+	}
+
+	.ms-progress__half--left {
+		left: 0;
+	}
+
+	.ms-progress__arc {
+		position: absolute;
+		top: 0;
+		border-style: solid;
+		border-color: transparent;
+		border-radius: $ms-radius-pill;
+		transition-property: transform, opacity;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+		box-sizing: border-box;
+	}
+
+	.ms-progress__arc--right {
+		right: 0;
+	}
+
+	.ms-progress__arc--left {
+		left: 0;
+	}
+
+	.ms-progress__arc--right-default,
+	.ms-progress__arc--right-active {
+		border-top-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-right-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-progress__arc--right-success {
+		border-top-color: var(--ms-color-success, #{$ms-color-success});
+		border-right-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-progress__arc--right-warning {
+		border-top-color: var(--ms-color-warning, #{$ms-color-warning});
+		border-right-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-progress__arc--right-error {
+		border-top-color: var(--ms-color-danger, #{$ms-color-danger});
+		border-right-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-progress__arc--left-default,
+	.ms-progress__arc--left-active {
+		border-bottom-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-left-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-progress__arc--left-success {
+		border-bottom-color: var(--ms-color-success, #{$ms-color-success});
+		border-left-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-progress__arc--left-warning {
+		border-bottom-color: var(--ms-color-warning, #{$ms-color-warning});
+		border-left-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-progress__arc--left-error {
+		border-bottom-color: var(--ms-color-danger, #{$ms-color-danger});
+		border-left-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

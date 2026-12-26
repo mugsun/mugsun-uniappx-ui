@@ -1,0 +1,878 @@
+<template>
+	<view :class="pageClass">
+		<!-- 顶部不跟内容滚：搜索入口、发布按钮、频道 -->
+		<view class="cw-head">
+			<view class="cw-head-row">
+				<view
+					id="cw-search"
+					class="cw-search"
+					hover-class="cw-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSearch"
+				>
+					<ms-icon name="search" size="sm" tone="secondary" :pressable="false" />
+					<text class="cw-search-text">搜索笔记、作者</text>
+				</view>
+				<view
+					id="cw-post"
+					class="cw-post"
+					hover-class="cw-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onPost"
+				>
+					<ms-icon name="add" size="20" tone="on-primary" :pressable="false" />
+				</view>
+			</view>
+			<ms-tabs id="cw-tabs" :items="tabItems" :value="tabIndex" :space-evenly="false" @change="onTabChange" />
+		</view>
+
+		<ms-pull-refresh id="cw-refresh" v-model="refreshing" fill @refresh="onRefresh" @scrolltolower="onLoadMore">
+			<!-- 数据没回来之前：两列占位卡（v-show 预热避免 Android 切频道单帧空白） -->
+			<view v-show="loading" id="cw-skeleton" class="cw-feed">
+				<view class="cw-columns">
+					<view class="cw-column">
+						<view class="cw-card">
+							<view class="cw-bone cw-bone--tall"></view>
+							<view class="cw-bone-body">
+								<ms-skeleton theme="text" :row="2" animation="flashed" />
+							</view>
+						</view>
+						<view class="cw-card">
+							<view class="cw-bone cw-bone--short"></view>
+							<view class="cw-bone-body">
+								<ms-skeleton theme="text" :row="2" animation="flashed" />
+							</view>
+						</view>
+					</view>
+					<view class="cw-column cw-column--next">
+						<view class="cw-card">
+							<view class="cw-bone cw-bone--short"></view>
+							<view class="cw-bone-body">
+								<ms-skeleton theme="text" :row="2" animation="flashed" />
+							</view>
+						</view>
+						<view class="cw-card">
+							<view class="cw-bone cw-bone--tall"></view>
+							<view class="cw-bone-body">
+								<ms-skeleton theme="text" :row="2" animation="flashed" />
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<view v-show="!loading && visibleNotes.length == 0" id="cw-empty" class="cw-empty">
+				<ms-empty
+					icon="people-outline"
+					title="还没有关注的人"
+					description="关注以后，他们的新内容会出现在这里"
+					action-text="看看推荐"
+					@action="onGoRecommend"
+				/>
+			</view>
+
+			<view v-show="!loading && visibleNotes.length > 0" id="cw-feed" class="cw-feed">
+				<view class="cw-columns">
+					<view id="cw-col-left" class="cw-column">
+						<view
+							v-for="note in leftNotes"
+							:id="'cw-card-' + note.id"
+							:key="note.id"
+							class="cw-card"
+							hover-class="cw-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOpen(note.id)"
+						>
+							<view :class="'cw-cover cw-tone--' + note.tone" :style="coverStyle(note.ratio)">
+								<image v-if="note.image.length > 0" class="cw-cover-image" :src="note.image" mode="aspectFill" />
+								<view v-else class="cw-cover-mark">
+									<ms-icon :name="note.icon" size="32" tone="inverse" :pressable="false" />
+								</view>
+								<view v-if="note.badge.length > 0" class="cw-badge">
+									<text class="cw-badge-text">{{ note.badge }}</text>
+								</view>
+							</view>
+							<text class="cw-title">{{ note.title }}</text>
+							<view class="cw-meta">
+								<view :class="'cw-face cw-tone--' + note.face">
+									<text class="cw-face-text">{{ note.initial }}</text>
+								</view>
+								<text class="cw-author">{{ note.author }}</text>
+								<view
+									:id="'cw-like-' + note.id"
+									class="cw-like"
+									hover-class="cw-press"
+									:hover-stop-propagation="true"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click.stop="onLike(note.id)"
+								>
+									<ms-icon
+										:name="note.liked ? 'heart-fill' : 'heart'"
+										size="sm"
+										:tone="note.liked ? 'danger' : 'secondary'"
+										:pressable="false"
+									/>
+									<text :class="note.liked ? 'cw-like-text cw-like-text--on' : 'cw-like-text'">{{ likeText(note.likes) }}</text>
+								</view>
+							</view>
+						</view>
+					</view>
+					<view id="cw-col-right" class="cw-column cw-column--next">
+						<view
+							v-for="note in rightNotes"
+							:id="'cw-card-' + note.id"
+							:key="note.id"
+							class="cw-card"
+							hover-class="cw-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOpen(note.id)"
+						>
+							<view :class="'cw-cover cw-tone--' + note.tone" :style="coverStyle(note.ratio)">
+								<image v-if="note.image.length > 0" class="cw-cover-image" :src="note.image" mode="aspectFill" />
+								<view v-else class="cw-cover-mark">
+									<ms-icon :name="note.icon" size="32" tone="inverse" :pressable="false" />
+								</view>
+								<view v-if="note.badge.length > 0" class="cw-badge">
+									<text class="cw-badge-text">{{ note.badge }}</text>
+								</view>
+							</view>
+							<text class="cw-title">{{ note.title }}</text>
+							<view class="cw-meta">
+								<view :class="'cw-face cw-tone--' + note.face">
+									<text class="cw-face-text">{{ note.initial }}</text>
+								</view>
+								<text class="cw-author">{{ note.author }}</text>
+								<view
+									:id="'cw-like-' + note.id"
+									class="cw-like"
+									hover-class="cw-press"
+									:hover-stop-propagation="true"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click.stop="onLike(note.id)"
+								>
+									<ms-icon
+										:name="note.liked ? 'heart-fill' : 'heart'"
+										size="sm"
+										:tone="note.liked ? 'danger' : 'secondary'"
+										:pressable="false"
+									/>
+									<text :class="note.liked ? 'cw-like-text cw-like-text--on' : 'cw-like-text'">{{ likeText(note.likes) }}</text>
+								</view>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view id="cw-foot" class="cw-foot" @click="onLoadMore">
+					<ms-loading v-if="loadingMore" text="加载中…" layout="horizontal" size="sm" />
+					<text v-else id="cw-foot-text" class="cw-foot-text">{{ footText }}</text>
+				</view>
+			</view>
+		</ms-pull-refresh>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar, useWindowSize } from '@/uni_modules/ms-ui'
+
+	type Note = {
+		id: string
+		/** 属于哪个频道：频道数组的下标 */
+		channel: number
+		title: string
+		author: string
+		/** 作者名的第一个字，画在头像里 */
+		initial: string
+		/** 封面图地址；空串时用 tone 的渐变底加 icon */
+		image: string
+		tone: string
+		icon: string
+		/** 头像的底色 */
+		face: string
+		/** 封面的高宽比：服务端给图片尺寸，前端据此占位，图片没加载完卡片也不跳 */
+		ratio: number
+		likes: number
+		liked: boolean
+		/** 封面右上角的小标，比如视频时长、图片张数；没有就空串 */
+		badge: string
+	}
+
+	type NoteColumn = {
+		key: string
+		notes: Note[]
+	}
+
+	/** 第 0 个频道是「关注」，第 1 个是「推荐」（不分频道，全部都出） */
+	const channels: string[] = ['关注', '推荐', '摄影', '设计', '旅行', '美食', '手作']
+	const TAB_FOLLOW = 0
+	const TAB_ALL = 1
+
+	const PAGE_SIZE = 8
+	/** 下拉刷新一次换上来几条 */
+	const REFRESH_STEP = 2
+	/** 左右留白、两列之间的缝，要和样式里的 $cw-gutter、$cw-gap 一致 */
+	const GUTTER = 12
+	const GAP = 8
+	/** 估卡片高度用：标题字号、行高、左右内边距，和标题以外固定占的高度（标题上边距 + 作者行） */
+	const TITLE_FONT = 14
+	const TITLE_LINE = 20
+	const TITLE_PAD = 10
+	const CARD_REST = 54
+	/* 示例里用定时器代替请求（毫秒），换成真接口后删掉 */
+	const FIRST_MS = 600
+	const SWITCH_MS = 350
+	const REFRESH_MS = 800
+	const MORE_MS = 700
+
+	function makeNote(
+		id: string,
+		channel: number,
+		title: string,
+		author: string,
+		tone: string,
+		face: string,
+		icon: string,
+		ratio: number,
+		likes: number,
+		badge: string,
+		image: string = '',
+	): Note {
+		return {
+			id: id,
+			channel: channel,
+			title: title,
+			author: author,
+			initial: author.substring(0, 1),
+			image: image,
+			tone: tone,
+			icon: icon,
+			face: face,
+			ratio: ratio,
+			likes: likes,
+			liked: false,
+			badge: badge,
+		} as Note
+	}
+
+	/** 示例数据：顺序就是「推荐」里的顺序，各频道穿插着排 */
+	function seedNotes(): Note[] {
+		return [
+			makeNote('p1', 2, '蓝调时刻只有十分钟，我在天桥等到了', '光影手记', 'indigo', 'blue', 'moon-outline', 1.2, 2381, '', '/static/demo-cover-city.jpg'),
+			makeNote('d1', 3, '极简建筑里的光线与弧度美学', '像素工坊', 'pink', 'purple', 'shapes-outline', 0.95, 968, '6 图', '/static/demo-cover-arch.jpg'),
+			makeNote('t1', 4, '环岛三天，不赶路的海岸慢行攻略', '在路上', 'teal', 'green', 'bicycle-outline', 0.85, 12400, '', '/static/demo-cover-coast.jpg'),
+			makeNote('f1', 5, '午后手冲咖啡：阳光与慢时光', '一人食', 'orange', 'amber', 'restaurant-outline', 1.1, 5310, '精选', '/static/demo-cover-coffee.jpg'),
+			makeNote('h1', 6, '用边角木料做一个手机支架', '木头与线', 'amber', 'orange', 'construct-outline', 1, 642, '', '/static/demo-cover-arch.jpg'),
+			makeNote('p2', 2, '一支定焦走完老城区', '慢门', 'blue', 'indigo', 'camera-outline', 0.75, 1790, '9 图', '/static/demo-cover-city.jpg'),
+			makeNote('d2', 3, '一套配色从亮色到暗色', 'Mugsun 设计', 'purple', 'pink', 'color-palette-outline', 1.15, 3204, '', '/static/demo-cover-arch.jpg'),
+			makeNote('t2', 4, '高原小城的清晨集市', '山野笔记', 'green', 'teal', 'sunny-outline', 1.05, 876, '', '/static/demo-cover-coast.jpg'),
+			makeNote('f2', 5, '周末做一锅番茄牛腩，汤能拌两碗饭', '厨房日常', 'pink', 'orange', 'flame-outline', 1, 7420, '', '/static/demo-cover-coffee.jpg'),
+			makeNote('h2', 6, '第一次钩针：一朵小花', '周末手作', 'teal', 'blue', 'leaf-outline', 1.15, 1136, '视频 2:05', '/static/demo-cover-coast.jpg'),
+			makeNote('p3', 2, '雨天拍倒影的三个机位', '光影手记', 'teal', 'blue', 'rainy-outline', 1, 2049, '', '/static/demo-cover-city.jpg'),
+			makeNote('d3', 3, '卡片圆角到底该用多大', '像素工坊', 'blue', 'purple', 'layers-outline', 0.78, 4512, '', '/static/demo-cover-arch.jpg'),
+			makeNote('t3', 4, '一个人坐夜车去看海', '在路上', 'indigo', 'green', 'navigate-outline', 1.2, 9630, '视频 1:12', '/static/demo-cover-coast.jpg'),
+			makeNote('f3', 5, '手冲咖啡入门：先买秤再买壶', '一人食', 'amber', 'amber', 'cafe-outline', 1.1, 1588, '', '/static/demo-cover-coffee.jpg'),
+			makeNote('h3', 6, '旧牛仔裤改成收纳袋', '木头与线', 'indigo', 'orange', 'bag-handle-outline', 0.8, 733, '5 图', '/static/demo-cover-arch.jpg'),
+			makeNote('p4', 2, '胶片扫描后怎么调色', '慢门', 'orange', 'indigo', 'contrast-outline', 1.1, 1264, '', '/static/demo-cover-city.jpg'),
+			makeNote('d4', 3, '字号只用四档，页面反而更清楚', 'Mugsun 设计', 'green', 'pink', 'text-outline', 1, 2877, '', '/static/demo-cover-arch.jpg'),
+			makeNote('t4', 4, '山里住两晚，行李清单在这', '山野笔记', 'amber', 'teal', 'map-outline', 1, 1902, '7 图', '/static/demo-cover-coast.jpg'),
+			makeNote('f4', 5, '空气炸锅版烤红薯', '厨房日常', 'orange', 'orange', 'timer-outline', 0.8, 3345, '', '/static/demo-cover-coffee.jpg'),
+			makeNote('h4', 6, '皮具打孔不歪的小技巧', '周末手作', 'purple', 'blue', 'build-outline', 1.15, 1021, '', '/static/demo-cover-arch.jpg'),
+			makeNote('p5', 2, '手机也能拍的星轨，参数都在这', '光影手记', 'purple', 'blue', 'sparkles-outline', 1.2, 15800, '视频 0:56', '/static/demo-cover-city.jpg'),
+			makeNote('d5', 3, '动效时长怎么定：先快后慢', '像素工坊', 'teal', 'purple', 'pulse-outline', 1.1, 1447, '', '/static/demo-cover-arch.jpg'),
+			makeNote('t5', 4, '古镇人少的时间表', '在路上', 'pink', 'green', 'time-outline', 1, 2260, '', '/static/demo-cover-coast.jpg'),
+			makeNote('p6', 2, '逆光人像别怕过曝', '慢门', 'amber', 'indigo', 'partly-sunny-outline', 1, 918, '', '/static/demo-cover-coffee.jpg'),
+		] as Note[]
+	}
+
+	function makeTabs(): Record<string, any>[] {
+		const list: Record<string, any>[] = []
+		for (let index = 0; index < channels.length; index++) {
+			list.push({ label: channels[index] } as Record<string, any>)
+		}
+		return list
+	}
+
+	const tabItems: Record<string, any>[] = makeTabs()
+
+	const pageClass = computed((): string => {
+		return msThemeClass('cw-page')
+	})
+
+	const notes = ref<Note[]>(seedNotes())
+	const tabIndex = ref(TAB_ALL)
+	/** 当前频道已经翻到第几页 */
+	const pageCount = ref(1)
+	const loading = ref(true)
+	const loadingMore = ref(false)
+	const refreshing = ref(false)
+	/** 窗口宽度：算卡片宽度用，onReady 里取真实值 */
+	const { width: windowWidth, refresh: refreshWin } = useWindowSize()
+
+	let firstTimer = 0
+	let switchTimer = 0
+	let refreshTimer = 0
+	let moreTimer = 0
+
+	const cardWidth = computed((): number => {
+		return (windowWidth.value - GUTTER * 2 - GAP) / 2
+	})
+
+	/** 当前频道的全部内容 */
+	const channelNotes = computed((): Note[] => {
+		const list: Note[] = []
+		if (tabIndex.value == TAB_FOLLOW) {
+			return list
+		}
+		for (let index = 0; index < notes.value.length; index++) {
+			const note = notes.value[index]
+			if (tabIndex.value == TAB_ALL || note.channel == tabIndex.value) {
+				list.push(note)
+			}
+		}
+		return list
+	})
+
+	/** 已经翻出来的部分 */
+	const visibleNotes = computed((): Note[] => {
+		const size = pageCount.value * PAGE_SIZE
+		if (channelNotes.value.length <= size) {
+			return channelNotes.value
+		}
+		return channelNotes.value.slice(0, size)
+	})
+
+	const hasMore = computed((): boolean => {
+		return visibleNotes.value.length < channelNotes.value.length
+	})
+
+	const footText = computed((): string => {
+		return hasMore.value ? '上滑加载更多' : '没有更多了'
+	})
+
+	function coverHeight(ratio: number): number {
+		return Math.round(cardWidth.value * ratio)
+	}
+
+	function coverStyle(ratio: number): Record<string, any> {
+		const style: Record<string, any> = {}
+		style['height'] = coverHeight(ratio) + 'px'
+		return style
+	}
+
+	/** 估一张卡片有多高：封面 + 标题行数 + 固定部分。只用来决定放哪一列，差几像素没关系 */
+	function estimateHeight(note: Note): number {
+		let lineChars = Math.floor((cardWidth.value - TITLE_PAD * 2) / TITLE_FONT)
+		if (lineChars < 1) {
+			lineChars = 1
+		}
+		const lines = Math.ceil(note.title.length / lineChars)
+		return coverHeight(note.ratio) + lines * TITLE_LINE + CARD_REST
+	}
+
+	/**
+	 * 分两列：按顺序把每一条放进当前较短的一列。
+	 * 前面的条目放哪一列只看它之前的条目，翻页追加时已经排好的卡片不会换列。
+	 */
+	const columns = computed((): NoteColumn[] => {
+		const left: Note[] = []
+		const right: Note[] = []
+		let leftHeight = 0
+		let rightHeight = 0
+		const list = visibleNotes.value
+		for (let index = 0; index < list.length; index++) {
+			const note = list[index]
+			const height = estimateHeight(note) + GAP
+			if (leftHeight <= rightHeight) {
+				left.push(note)
+				leftHeight = leftHeight + height
+			} else {
+				right.push(note)
+				rightHeight = rightHeight + height
+			}
+		}
+		return [{ key: 'left', notes: left } as NoteColumn, { key: 'right', notes: right } as NoteColumn] as NoteColumn[]
+	})
+
+	const leftNotes = computed((): Note[] => {
+		return columns.value[0].notes
+	})
+
+	const rightNotes = computed((): Note[] => {
+		return columns.value[1].notes
+	})
+
+	/** 点赞数：上万以后写成「1.2万」 */
+	function likeText(count: number): string {
+		if (count >= 10000) {
+			return (Math.round(count / 1000) / 10).toString() + '万'
+		}
+		return count.toString()
+	}
+
+	function tip(text: string): void {
+		showMsToast(text)
+	}
+
+	function findNote(id: string): number {
+		for (let index = 0; index < notes.value.length; index++) {
+			if (notes.value[index].id == id) {
+				return index
+			}
+		}
+		return -1
+	}
+
+	function onSearch(): void {
+		uni.navigateTo({ url: '/pages/scene/nav-search-header' })
+	}
+
+	/** 这里接发布页：示例里只提示一下 */
+	function onPost(): void {
+		tip('这里接发布页')
+	}
+
+	/** 这里接详情页：示例里只提示一下 */
+	function onOpen(id: string): void {
+		const index = findNote(id)
+		if (index >= 0) {
+			tip('打开：' + notes.value[index].title)
+		}
+	}
+
+	/** 点赞或取消：换成新对象、新数组，列表按 id 复用节点 */
+	function onLike(id: string): void {
+		const index = findNote(id)
+		if (index < 0) {
+			return
+		}
+		const old = notes.value[index]
+		const list = notes.value.slice()
+		list[index] = {
+			id: old.id,
+			channel: old.channel,
+			title: old.title,
+			author: old.author,
+			initial: old.initial,
+			image: old.image,
+			tone: old.tone,
+			icon: old.icon,
+			face: old.face,
+			ratio: old.ratio,
+			likes: old.liked ? old.likes - 1 : old.likes + 1,
+			liked: !old.liked,
+			badge: old.badge,
+		} as Note
+		notes.value = list
+	}
+
+	function clearSwitchTimer(): void {
+		if (switchTimer != 0) {
+			clearTimeout(switchTimer)
+			switchTimer = 0
+		}
+	}
+
+	function clearMoreTimer(): void {
+		if (moreTimer != 0) {
+			clearTimeout(moreTimer)
+			moreTimer = 0
+		}
+		loadingMore.value = false
+	}
+
+	/** 换频道：回到第一页，先出占位卡再出内容 */
+	function showChannel(index: number): void {
+		if (index == tabIndex.value) {
+			return
+		}
+		clearSwitchTimer()
+		clearMoreTimer()
+		tabIndex.value = index
+		pageCount.value = 1
+		loading.value = true
+		switchTimer = setTimeout(() => {
+			switchTimer = 0
+			loading.value = false
+		}, SWITCH_MS)
+	}
+
+	function onTabChange(index: number): void {
+		showChannel(index)
+	}
+
+	function onGoRecommend(): void {
+		showChannel(TAB_ALL)
+	}
+
+	/** 下拉刷新：示例里把当前频道最后几条换到最前面，当作新内容 */
+	function onRefresh(): void {
+		clearMoreTimer()
+		refreshTimer = setTimeout(() => {
+			refreshTimer = 0
+			const pool = channelNotes.value
+			if (pool.length <= REFRESH_STEP) {
+				refreshing.value = false
+				tip('暂时没有新内容')
+				return
+			}
+			const fresh: Note[] = pool.slice(pool.length - REFRESH_STEP)
+			const list: Note[] = []
+			for (let index = 0; index < fresh.length; index++) {
+				list.push(fresh[index])
+			}
+			for (let index = 0; index < notes.value.length; index++) {
+				const note = notes.value[index]
+				let moved = false
+				for (let freshIndex = 0; freshIndex < fresh.length; freshIndex++) {
+					if (fresh[freshIndex].id == note.id) {
+						moved = true
+					}
+				}
+				if (!moved) {
+					list.push(note)
+				}
+			}
+			notes.value = list
+			pageCount.value = 1
+			refreshing.value = false
+			tip('更新了 ' + REFRESH_STEP + ' 条内容')
+		}, REFRESH_MS)
+	}
+
+	/** 滚到底、或者点列表尾：再翻一页 */
+	function onLoadMore(): void {
+		if (loading.value || loadingMore.value || refreshing.value || !hasMore.value) {
+			return
+		}
+		loadingMore.value = true
+		moreTimer = setTimeout(() => {
+			moreTimer = 0
+			pageCount.value = pageCount.value + 1
+			loadingMore.value = false
+		}, MORE_MS)
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		refreshWin()
+		firstTimer = setTimeout(() => {
+			firstTimer = 0
+			loading.value = false
+		}, FIRST_MS)
+	})
+
+	onUnload(() => {
+		if (firstTimer != 0) {
+			clearTimeout(firstTimer)
+			firstTimer = 0
+		}
+		if (refreshTimer != 0) {
+			clearTimeout(refreshTimer)
+			refreshTimer = 0
+		}
+		clearSwitchTimer()
+		clearMoreTimer()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	/* 左右留白和两列之间的缝：改这里时，脚本里的 GUTTER、GAP 要一起改 */
+	$cw-gutter: 12px;
+	$cw-gap: 8px;
+	$cw-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+
+	/* 封面和头像的渐变色：只在这一页用。每组两个颜色，从左上到右下 */
+	$cw-on-tint: #ffffff;
+	$cw-mark-bg: rgba(255, 255, 255, 0.2);
+	$cw-badge-bg: rgba(0, 0, 0, 0.32);
+	$cw-blue-a: #5ab0ff;
+	$cw-blue-b: #0a7bff;
+	$cw-indigo-a: #8e8bff;
+	$cw-indigo-b: #5146e0;
+	$cw-purple-a: #d58bf0;
+	$cw-purple-b: #9a2bb5;
+	$cw-pink-a: #ff8fa8;
+	$cw-pink-b: #f0325c;
+	$cw-orange-a: #ffb057;
+	$cw-orange-b: #f07010;
+	$cw-green-a: #5fd08a;
+	$cw-green-b: #129f40;
+	$cw-teal-a: #4fd1d9;
+	$cw-teal-b: #0a8f9c;
+	$cw-amber-a: #ffd35a;
+	$cw-amber-b: #f0a000;
+
+	.cw-page {
+		flex: 1;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.cw-press {
+		opacity: 0.82;
+	}
+
+	/* —— 顶部：搜索入口、发布、频道 —— */
+	.cw-head {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.cw-head-row {
+		flex-direction: row;
+		align-items: center;
+		padding: $ms-space-2 $cw-gutter $ms-space-1;
+	}
+
+	.cw-search {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		height: 36px;
+		padding: 0 $ms-space-3;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.cw-search-text {
+		margin-left: 6px;
+		font-size: 15px;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.cw-post {
+		flex-shrink: 0;
+		width: 36px;
+		height: 36px;
+		margin-left: 10px;
+		border-radius: 18px;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* —— 双列 —— */
+	.cw-feed {
+		padding: $cw-gap $cw-gutter 0;
+	}
+
+	.cw-columns {
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	.cw-column {
+		flex: 1;
+	}
+
+	.cw-column--next {
+		margin-left: $cw-gap;
+	}
+
+	.cw-card {
+		margin-bottom: $cw-gap;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $cw-card-shadow;
+		overflow: hidden;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.cw-cover {
+		position: relative;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	.cw-cover-image {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.cw-cover-mark {
+		width: 64px;
+		height: 64px;
+		border-radius: 32px;
+		align-items: center;
+		justify-content: center;
+		background-color: $cw-mark-bg;
+	}
+
+	.cw-badge {
+		position: absolute;
+		top: $ms-space-2;
+		right: $ms-space-2;
+		height: 20px;
+		padding: 0 $ms-space-2;
+		border-radius: 10px;
+		justify-content: center;
+		background-color: $cw-badge-bg;
+	}
+
+	.cw-badge-text {
+		font-size: 11px;
+		line-height: 14px;
+		color: $cw-on-tint;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.cw-title {
+		padding: 10px 10px 0;
+		font-size: 14px;
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.cw-meta {
+		flex-direction: row;
+		align-items: center;
+		padding: 6px 4px 6px 10px;
+	}
+
+	.cw-face {
+		flex-shrink: 0;
+		width: 20px;
+		height: 20px;
+		border-radius: 10px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.cw-face-text {
+		font-size: 11px;
+		line-height: 14px;
+		font-weight: $ms-font-weight-semibold;
+		color: $cw-on-tint;
+	}
+
+	.cw-author {
+		flex: 1;
+		margin-left: 6px;
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* 点赞：可点的范围比图标大一圈 */
+	.cw-like {
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		height: 32px;
+		padding: 0 6px;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.cw-like-text {
+		margin-left: 3px;
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.cw-like-text--on {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	/* —— 渐变底：封面和头像共用 —— */
+	.cw-tone--blue {
+		background-image: linear-gradient(to bottom right, $cw-blue-a, $cw-blue-b);
+	}
+
+	.cw-tone--indigo {
+		background-image: linear-gradient(to bottom right, $cw-indigo-a, $cw-indigo-b);
+	}
+
+	.cw-tone--purple {
+		background-image: linear-gradient(to bottom right, $cw-purple-a, $cw-purple-b);
+	}
+
+	.cw-tone--pink {
+		background-image: linear-gradient(to bottom right, $cw-pink-a, $cw-pink-b);
+	}
+
+	.cw-tone--orange {
+		background-image: linear-gradient(to bottom right, $cw-orange-a, $cw-orange-b);
+	}
+
+	.cw-tone--green {
+		background-image: linear-gradient(to bottom right, $cw-green-a, $cw-green-b);
+	}
+
+	.cw-tone--teal {
+		background-image: linear-gradient(to bottom right, $cw-teal-a, $cw-teal-b);
+	}
+
+	.cw-tone--amber {
+		background-image: linear-gradient(to bottom right, $cw-amber-a, $cw-amber-b);
+	}
+
+	/* —— 占位卡 —— */
+	.cw-bone {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.cw-bone--tall {
+		height: 220px;
+	}
+
+	.cw-bone--short {
+		height: 150px;
+	}
+
+	.cw-bone-body {
+		padding: 10px;
+	}
+
+	/* —— 空状态和列表尾 —— */
+	.cw-empty {
+		padding-top: 72px;
+	}
+
+	.cw-foot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: 56px;
+	}
+
+	.cw-foot-text {
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

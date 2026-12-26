@@ -1,0 +1,65 @@
+<script setup lang="ts">
+	import { setupMsUI } from '@/uni_modules/ms-ui'
+
+	// #ifdef APP-ANDROID || APP-HARMONY
+	let firstBackTime = 0
+	// #endif
+
+	onLaunch(() => {
+		console.log('App Launch')
+		// 一行零摩擦初始化：主题、品牌预设、适老化大字、国际化、微触觉与内置图标字体自动就绪
+		let savedLocale = ''
+		try {
+			const raw = uni.getStorageSync('ms-demo-locale')
+			if (typeof raw == 'string' && raw.length > 0) savedLocale = raw
+		} catch (_e) {}
+		setupMsUI({
+			themeStorageKey: 'ms-demo-theme',
+			locale: savedLocale.length > 0 ? savedLocale : undefined,
+		})
+	})
+
+	onAppShow(() => {
+		console.log('App Show')
+	})
+
+	onAppHide(() => {
+		console.log('App Hide')
+	})
+
+	// #ifdef APP-ANDROID || APP-HARMONY
+	onLastPageBackPress(() => {
+		console.log('App LastPageBackPress')
+		if (firstBackTime == 0) {
+			uni.showToast({
+				title: '再按一次退出应用',
+				position: 'bottom',
+			})
+			firstBackTime = Date.now()
+			setTimeout(() => {
+				firstBackTime = 0
+			}, 2000)
+		} else if (Date.now() - firstBackTime < 2000) {
+			firstBackTime = Date.now()
+			uni.exit()
+		}
+	})
+
+	onExit(() => {
+		console.log('App Exit')
+	})
+	// #endif
+</script>
+
+<style lang="scss">
+	/*每个页面公共css */
+	.uni-row {
+		flex-direction: row;
+	}
+
+	.uni-column {
+		flex-direction: column;
+	}
+
+	@import './uni_modules/ms-ui/styles/index.scss';
+</style>

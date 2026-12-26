@@ -1,0 +1,465 @@
+<script setup lang="ts">
+	/**
+	 * 详情页底栏：左侧快捷图标入口（客服 / 收藏 / 购物车等）+ 右侧主次操作按钮组。
+	 *
+	 * - fixed=true 时默认自动占位防遮挡，并自动适配底部安全区；支持毛玻璃半透明背景与胶囊主按钮。
+	 */
+	import type { MsActionBarButton, MsActionBarIcon } from '../../types'
+	import { useMsConfig } from '../../common/config-context'
+	import { getMsSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsActionBar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 左侧图标入口列表 */
+		icons?: MsActionBarIcon[]
+		/** 右侧操作按钮列表 */
+		buttons?: MsActionBarButton[]
+		/** 是否固定在页面底部 */
+		fixed?: boolean
+		/** fixed=true 时是否在文档流内生成等高占位 */
+		placeholder?: boolean
+		/** 是否预留底部安全区 */
+		safeAreaInsetBottom?: boolean
+		/** 是否显示顶部分割线 */
+		bordered?: boolean
+		/** 是否启用毛玻璃半透明背景 */
+		blur?: boolean
+		/** 右侧按钮是否采用胶囊圆角 */
+		pill?: boolean
+		/** 固定定位层级 */
+		zIndex?: number
+		/** 点击交互是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		icons: (): MsActionBarIcon[] => [] as MsActionBarIcon[],
+		buttons: (): MsActionBarButton[] => [] as MsActionBarButton[],
+		fixed: false,
+		placeholder: true,
+		safeAreaInsetBottom: true,
+		bordered: true,
+		blur: false,
+		pill: true,
+		zIndex: 500,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['icon-click', 'button-click'])
+	const msConfig = useMsConfig()
+
+	const slots = useSlots()
+	const barRef = ref<UniElement | null>(null)
+	const hasLeftSlot = computed((): boolean => slots['left'] != null)
+	const winSize = useWindowSize()
+	const safeBottom = ref(getMsSafeArea().bottom)
+	let isDestroyed = false
+
+	const BAR_HEIGHT = 60
+
+	const insetBottom = computed((): number => (props.fixed && props.safeAreaInsetBottom ? safeBottom.value : 0))
+
+	const effectiveBlur = computed((): boolean => props.blur && msConfig.allowGlass.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-action-bar', 'custom-class']
+		if (props.fixed) parts.push('ms-action-bar--fixed')
+		if (props.bordered) {
+			parts.push(props.fixed || effectiveBlur.value ? 'ms-action-bar--bordered-elevated' : 'ms-action-bar--bordered')
+		}
+		if (effectiveBlur.value) parts.push('ms-action-bar--blur')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.fixed) {
+			style['z-index'] = props.zIndex.toString()
+		}
+		if (insetBottom.value > 0) {
+			style['padding-bottom'] = insetBottom.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const placeholderStyle = computed((): Record<string, string | number> => {
+		return {
+			height: (BAR_HEIGHT + insetBottom.value).toString() + 'px',
+		}
+	})
+
+	function iconNameOf(item: MsActionBarIcon): string {
+		if (item.active == true && item.activeIcon != null && item.activeIcon.length > 0) {
+			return item.activeIcon
+		}
+		return item.icon
+	}
+
+	function badgeLabelOf(item: MsActionBarIcon): string {
+		if (item.badge == null) return ''
+		if (typeof item.badge == 'number') return ''
+		return item.badge.toString()
+	}
+
+	function badgeCountOf(item: MsActionBarIcon): number {
+		if (item.count != null && item.count > 0) return item.count
+		if (typeof item.badge == 'number' && item.badge > 0) return item.badge
+		return 0
+	}
+
+	const resolvedAriaLabel = computed((): string => msConfig.t('actionBar', '操作栏'))
+
+	function onIconTap(item: MsActionBarIcon, idx: number): void {
+		if (item.disabled == true) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('icon-click', item, idx)
+	}
+
+	function onIconKeydown(evt: any, item: MsActionBarIcon, idx: number): void {
+		if (item.disabled == true) return
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onIconTap(item, idx)
+		}
+	}
+
+	function onButtonTap(btn: MsActionBarButton, idx: number): void {
+		if (btn.disabled == true || btn.loading == true) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('button-click', btn, idx)
+	}
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (isDestroyed) return
+			const latest = getMsSafeArea().bottom
+			if (latest != safeBottom.value) {
+				safeBottom.value = latest
+			}
+		},
+	)
+
+	const compactLayout = computed((): boolean => props.icons.length >= 3 && props.buttons.length >= 2)
+	const isNarrowViewport = computed((): boolean => winSize.width.value > 0 && winSize.width.value <= 350)
+	const narrowCompact = computed((): boolean => compactLayout.value && isNarrowViewport.value)
+	const buttonSize = computed((): 'sm' | 'md' => {
+		if (compactLayout.value || (isNarrowViewport.value && props.icons.length > 0)) return 'sm'
+		return 'md'
+	})
+	const ctaCustomClass = computed((): string => {
+		return narrowCompact.value ? 'ms-action-bar__cta ms-action-bar__cta--narrow' : 'ms-action-bar__cta'
+	})
+
+	function applyA11y(): void {
+		syncMsA11y(barRef.value, { role: 'toolbar', 'aria-label': resolvedAriaLabel.value })
+	}
+
+	watch([barRef, resolvedAriaLabel], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		isDestroyed = false
+		safeBottom.value = getMsSafeArea().bottom
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+	})
+</script>
+
+<template>
+	<view class="ms-action-bar-wrap">
+		<view :ref="(el: any) => { barRef = el; bindMsA11y(el, { role: 'toolbar', 'aria-label': resolvedAriaLabel }) }" :class="rootClass" :style="rootStyle">
+			<view v-if="effectiveBlur" class="ms-action-bar__bg" />
+			<view :class="narrowCompact ? 'ms-action-bar__inner ms-action-bar__inner--narrow' : 'ms-action-bar__inner'">
+				<view v-if="icons.length > 0 || hasLeftSlot" :class="narrowCompact ? 'ms-action-bar__left ms-action-bar__left--narrow' : 'ms-action-bar__left'">
+					<slot name="left">
+						<view
+							v-for="(item, idx) in icons"
+							:key="item.key"
+							:class="[
+								'ms-action-bar__icon-btn',
+								compactLayout ? 'ms-action-bar__icon-btn--compact' : '',
+								narrowCompact ? 'ms-action-bar__icon-btn--narrow' : '',
+								item.disabled == true ? 'ms-action-bar__icon-btn--disabled' : '',
+								msConfig.reducedMotion.value ? 'ms-action-bar__icon-btn--static' : '',
+							]"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: item.disabled == true ? -1 : 0, 'aria-label': item.label, 'aria-disabled': item.disabled == true ? 'true' : 'false' })"
+							:hover-class="item.disabled == true ? 'none' : 'ms-action-bar__icon-btn--pressed'"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onIconTap(item, idx)"
+							@keydown="onIconKeydown($event, item, idx)"
+						>
+							<view class="ms-action-bar__icon-slot">
+								<ms-badge
+									:count="badgeCountOf(item)"
+									:label="badgeLabelOf(item)"
+									:dot="item.dot == true"
+									:offset="item.dot == true ? [-2, -1] : [-6, -3]"
+									bordered
+									size="sm"
+								>
+									<ms-icon
+										:name="iconNameOf(item)"
+										size="md"
+										:tone="item.active == true ? 'primary' : 'secondary'"
+										:pressable="false"
+									/>
+								</ms-badge>
+								<text
+									:class="item.active == true ? 'ms-action-bar__icon-label ms-action-bar__icon-label--active' : 'ms-action-bar__icon-label'"
+								>{{ item.label }}</text>
+							</view>
+						</view>
+					</slot>
+				</view>
+
+				<view class="ms-action-bar__right">
+					<slot name="right">
+						<view
+							v-for="(btn, idx) in buttons"
+							:key="btn.key"
+							:class="[
+								'ms-action-bar__btn-cell',
+								idx < buttons.length - 1 ? (narrowCompact ? 'ms-action-bar__btn-cell--gap-narrow' : 'ms-action-bar__btn-cell--gap') : '',
+							]"
+						>
+							<ms-button
+								:theme="btn.theme != null ? btn.theme : 'primary'"
+								:variant="btn.variant != null ? btn.variant : 'solid'"
+								:shape="pill ? 'round' : 'rectangle'"
+								:loading="btn.loading == true"
+								:disabled="btn.disabled == true"
+								:open-type="btn.openType != null ? btn.openType : ''"
+								:haptic="false"
+								:size="buttonSize"
+								:custom-class="ctaCustomClass"
+								block
+								@click="onButtonTap(btn, idx)"
+							>{{ btn.text }}</ms-button>
+						</view>
+					</slot>
+				</view>
+			</view>
+		</view>
+		<view v-if="fixed && placeholder" class="ms-action-bar__placeholder" :style="placeholderStyle" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-action-bar-wrap {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-action-bar {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+	}
+
+	.ms-action-bar--fixed {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+	}
+
+	.ms-action-bar--bordered {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-action-bar--bordered-elevated {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-action-bar--blur {
+		background-color: transparent;
+	}
+
+	.ms-action-bar__bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 0;
+		pointer-events: none;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		/* #ifdef WEB || MP-WEIXIN */
+		backdrop-filter: blur(18px);
+		-webkit-backdrop-filter: blur(18px);
+		/* #endif */
+	}
+
+	.ms-action-bar__inner {
+		position: relative;
+		z-index: 1;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-direction: row;
+		align-items: center;
+		overflow: visible;
+		box-sizing: border-box;
+	}
+
+	.ms-action-bar__inner--narrow {
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-action-bar__left {
+		flex-direction: row;
+		align-items: center;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-action-bar__left--narrow {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-action-bar__icon-btn {
+		min-width: 48px;
+		min-height: 48px;
+		padding-top: 4px;
+		padding-bottom: 2px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-action-bar__icon-btn--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-action-bar__icon-btn:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-action-bar__icon-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-action-bar__icon-btn--compact {
+		min-width: 44px;
+		padding-left: 2px;
+		padding-right: 2px;
+	}
+
+	.ms-action-bar__icon-btn--narrow {
+		min-width: 34px;
+		padding-left: 1px;
+		padding-right: 1px;
+	}
+
+	.ms-action-bar__icon-btn--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-action-bar__icon-btn--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-action-bar__icon-slot {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.ms-action-bar__icon-label {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+	}
+
+	.ms-action-bar__icon-label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-action-bar__right {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-action-bar__btn-cell {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-action-bar__btn-cell--gap {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-action-bar__btn-cell--gap-narrow {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-action-bar__cta {
+		min-height: 40px;
+	}
+
+	.ms-action-bar__cta--narrow {
+		padding-left: 6px;
+		padding-right: 6px;
+	}
+
+	.ms-action-bar__placeholder {
+		width: 100%;
+	}
+</style>

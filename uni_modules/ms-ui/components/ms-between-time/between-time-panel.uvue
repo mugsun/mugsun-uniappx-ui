@@ -1,0 +1,818 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	/**
+	 * ms-between-time 共用面板子组件：弹窗与内联共用同一份模板，
+	 * 消除 190 行双份重复模板与行为分叉，支持 Web 键盘上下键步进与完整无障碍语义。
+	 */
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		pickerElevatedMaskBottomStyle,
+		pickerElevatedMaskStyle,
+		pickerElevatedMaskTopStyle,
+		pickerIndicatorStyle,
+		pickerMaskBottomStyle,
+		pickerMaskStyle,
+		pickerMaskTopStyle,
+	} from '../ms-picker/picker-view-style'
+	import type { ResolvedShortcut } from './between-time-util'
+
+	defineOptions({
+		name: 'MsBetweenTimePanel',
+		styleIsolation: 'isolated',
+	})
+
+	export type BetweenStaticOption = {
+		label: string
+		value: number
+		index: number
+	}
+
+	export type BetweenStaticColumn = {
+		type: string
+		items: BetweenStaticOption[]
+	}
+
+	type ActiveTab = 'start' | 'end'
+
+	type Props = {
+		inline: boolean
+		disabled: boolean
+		formItemDisabled?: boolean
+		showHeader: boolean
+		title: string
+		cancelText: string
+		confirmText: string
+		startLabel: string
+		endLabel: string
+		rangeSeparator: string
+		clearText: string
+		invertedNoticeText: string
+		correctedNoticeText: string
+		showShortcuts: boolean
+		shortcuts: ResolvedShortcut[]
+		activeShortcutKey: string
+		activeTab: ActiveTab
+		draftStartText: string
+		draftEndText: string
+		isDraftInverted: boolean
+		orderCorrected: boolean
+		pickerMounted: boolean
+		columns: BetweenStaticColumn[]
+		pickedIndexes: number[]
+		wheelValue: number[]
+		disabledFlags: boolean[][]
+		itemHeight: number
+		visibleCount: number
+		draftSpanText: string
+		clearable: boolean
+		rolling: boolean
+	}
+
+	const props = defineProps<Props>()
+	const emit = defineEmits(['cancel', 'confirm', 'shortcut', 'tab', 'pick-start', 'pick-end', 'pick-change', 'clear', 'step-wheel'])
+	const msConfig = useMsConfig()
+
+	const panelRef = ref<UniElement | null>(null)
+	const panelAriaLabel = computed((): string => {
+		return props.title.length > 0 ? props.title : msConfig.t('a11yBetweenTime', '时间区间选择器')
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-between-time']
+		if (props.inline) parts.push('ms-between-time--inline')
+		if (props.disabled) {
+			parts.push('ms-between-time--disabled')
+			if (!props.formItemDisabled) parts.push('ms-between-time--disabled-fade')
+		}
+		if (msConfig.reducedMotion.value) parts.push('ms-between-time--no-motion')
+		return parts.join(' ')
+	})
+
+	const viewStyle = computed((): Record<string, string | number> => ({
+		height: (props.itemHeight * props.visibleCount).toString() + 'px',
+	}))
+
+	const itemStyle = computed((): Record<string, string | number> => ({
+		height: props.itemHeight.toString() + 'px',
+	}))
+
+	const indicatorStyle = computed((): string => pickerIndicatorStyle(props.itemHeight))
+	const isCompactColumns = computed((): boolean => props.columns.length >= 5)
+
+	function shortcutClass(key: string): string {
+		return key == props.activeShortcutKey
+			? 'ms-between-time__shortcut ms-between-time__shortcut--active'
+			: 'ms-between-time__shortcut'
+	}
+
+	function shortcutTextClass(key: string): string {
+		return key == props.activeShortcutKey
+			? 'ms-between-time__shortcut-text ms-between-time__shortcut-text--active'
+			: 'ms-between-time__shortcut-text'
+	}
+
+	function tabClass(tab: ActiveTab): string {
+		return props.activeTab == tab ? 'ms-between-time__tab ms-between-time__tab--active' : 'ms-between-time__tab'
+	}
+
+	function tabLabelClass(tab: ActiveTab): string {
+		return props.activeTab == tab
+			? 'ms-between-time__tab-label ms-between-time__tab-label--active'
+			: 'ms-between-time__tab-label'
+	}
+
+	function tabValueClass(tab: ActiveTab): string {
+		const parts: string[] = ['ms-between-time__tab-value']
+		if (isCompactColumns.value) parts.push('ms-between-time__tab-value--compact')
+		if (props.activeTab == tab) parts.push('ms-between-time__tab-value--active')
+		return parts.join(' ')
+	}
+
+	function labelClass(colIdx: number, optIdx: number): string {
+		const parts: string[] = ['ms-between-time__label']
+		if (isCompactColumns.value) parts.push('ms-between-time__label--compact')
+		const flags = props.disabledFlags[colIdx]
+		if (flags != null && flags[optIdx] == true) {
+			parts.push('ms-between-time__label--disabled')
+			return parts.join(' ')
+		}
+		if (props.pickedIndexes[colIdx] == optIdx) {
+			parts.push('ms-between-time__label--picked')
+		} else {
+			parts.push('ms-between-time__label--idle')
+		}
+		return parts.join(' ')
+	}
+
+	function onActionKeydown(e: any, action: 'cancel' | 'confirm' | 'clear'): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit(action)
+		}
+	}
+
+	function onShortcutKeydown(e: any, item: ResolvedShortcut): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('shortcut', item)
+		}
+	}
+
+	function onTabKeydown(e: any, tab: ActiveTab): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('tab', tab)
+		} else if (key == 'ArrowRight' || key == 'ArrowLeft') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('tab', tab == 'start' ? 'end' : 'start')
+		}
+	}
+
+	function onWheelKeydown(e: any): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'ArrowUp') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('step-wheel', -1)
+		} else if (key == 'ArrowDown') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('step-wheel', 1)
+		} else if (key == 'ArrowLeft') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('tab', 'start')
+		} else if (key == 'ArrowRight') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			emit('tab', 'end')
+		}
+	}
+
+	function syncPanelA11y(): void {
+		syncMsA11y(panelRef.value, {
+			role: 'group',
+			'aria-label': panelAriaLabel.value,
+		})
+	}
+
+	watch(
+		(): string => panelAriaLabel.value,
+		() => {
+			syncPanelA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncPanelA11y()
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { panelRef = el; bindMsA11y(el, { role: 'group', 'aria-label': panelAriaLabel }) }" :class="rootClass">
+		<view v-if="showHeader" :class="inline ? 'ms-between-time__header ms-between-time__header--inline' : 'ms-between-time__header'">
+			<view
+				class="ms-between-time__action-wrap ms-between-time__action-wrap--left"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': cancelText })"
+				:hover-class="disabled ? 'none' : 'ms-between-time__action-wrap--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="emit('cancel')"
+				@keydown="onActionKeydown($event, 'cancel')"
+			>
+				<text class="ms-between-time__action">{{ cancelText }}</text>
+			</view>
+			<text class="ms-between-time__title">{{ title }}</text>
+			<view
+				:class="rolling ? 'ms-between-time__action-wrap ms-between-time__action-wrap--right ms-between-time__action-wrap--busy' : 'ms-between-time__action-wrap ms-between-time__action-wrap--right'"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled || rolling ? -1 : 0, 'aria-label': confirmText })"
+				:hover-class="disabled || rolling ? 'none' : 'ms-between-time__action-wrap--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="emit('confirm')"
+				@keydown="onActionKeydown($event, 'confirm')"
+			>
+				<text class="ms-between-time__action ms-between-time__action--primary">{{ confirmText }}</text>
+			</view>
+		</view>
+
+		<scroll-view
+			v-if="showShortcuts && shortcuts.length > 0"
+			class="ms-between-time__shortcuts-scroll"
+			direction="horizontal"
+			:show-scrollbar="false"
+		>
+			<view class="ms-between-time__shortcuts">
+				<view
+					v-for="item in shortcuts"
+					:key="item.key"
+					:class="shortcutClass(item.key)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-pressed': item.key == activeShortcutKey ? 'true' : 'false' })"
+					:hover-class="disabled ? 'none' : 'ms-between-time__shortcut--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('shortcut', item)"
+					@keydown="onShortcutKeydown($event, item)"
+				>
+					<text :class="shortcutTextClass(item.key)">{{ item.label }}</text>
+				</view>
+			</view>
+		</scroll-view>
+
+		<view class="ms-between-time__tabs" :ref="(el: any) => bindMsA11y(el, { role: 'tablist' })">
+			<view class="ms-between-time__tabs-bar">
+				<view
+					:class="tabClass('start')"
+					:ref="(el: any) => bindMsA11y(el, { role: 'tab', tabindex: disabled ? -1 : 0, 'aria-selected': activeTab == 'start' ? 'true' : 'false' })"
+					:hover-class="disabled ? 'none' : 'ms-between-time__shortcut--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('tab', 'start')"
+					@keydown="onTabKeydown($event, 'start')"
+				>
+					<text :class="tabLabelClass('start')">{{ startLabel }}</text>
+					<text :class="tabValueClass('start')">{{ draftStartText }}</text>
+				</view>
+				<view class="ms-between-time__tab-sep-badge">
+					<text class="ms-between-time__tab-sep">{{ rangeSeparator }}</text>
+				</view>
+				<view
+					:class="tabClass('end')"
+					:ref="(el: any) => bindMsA11y(el, { role: 'tab', tabindex: disabled ? -1 : 0, 'aria-selected': activeTab == 'end' ? 'true' : 'false' })"
+					:hover-class="disabled ? 'none' : 'ms-between-time__shortcut--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('tab', 'end')"
+					@keydown="onTabKeydown($event, 'end')"
+				>
+					<text :class="tabLabelClass('end')">{{ endLabel }}</text>
+					<text :class="tabValueClass('end')">{{ draftEndText }}</text>
+				</view>
+			</view>
+		</view>
+
+		<view v-if="isDraftInverted || orderCorrected" class="ms-between-time__notice">
+			<ms-icon name="swap-horizontal" size="sm" tone="primary" :pressable="false" />
+			<text class="ms-between-time__notice-text">
+				{{ isDraftInverted ? invertedNoticeText : correctedNoticeText }}
+			</text>
+		</view>
+
+		<view
+			class="ms-between-time__wheel-wrap"
+			:ref="(el: any) => bindMsA11y(el, { role: 'listbox', tabindex: disabled ? -1 : 0, 'aria-label': panelAriaLabel })"
+			@keydown="onWheelKeydown"
+		>
+			<picker-view
+				v-if="pickerMounted"
+				class="ms-between-time__view"
+				:style="viewStyle"
+				:value="wheelValue"
+				:indicator-style="indicatorStyle"
+				indicator-class="ms-between-time__indicator"
+				:mask-style="inline ? pickerMaskStyle : pickerElevatedMaskStyle"
+				:mask-top-style="inline ? pickerMaskTopStyle : pickerElevatedMaskTopStyle"
+				:mask-bottom-style="inline ? pickerMaskBottomStyle : pickerElevatedMaskBottomStyle"
+				:immediate-change="true"
+				@pickstart="emit('pick-start')"
+				@pickend="emit('pick-end')"
+				@change="emit('pick-change', $event)"
+			>
+				<picker-view-column v-for="(col, ci) in columns" :key="col.type">
+					<view v-for="opt in col.items" :key="opt.index" class="ms-between-time__opt" :style="itemStyle">
+						<text :class="labelClass(ci, opt.index)">{{ opt.label }}</text>
+					</view>
+				</picker-view-column>
+			</picker-view>
+			<view
+				v-if="disabled"
+				class="ms-between-time__wheel-lock"
+				@touchstart.stop.prevent
+				@touchmove.stop.prevent
+				@wheel.stop.prevent
+				@click.stop
+			/>
+		</view>
+
+		<view :class="inline ? 'ms-between-time__footer ms-between-time__footer--inline' : 'ms-between-time__footer'">
+			<view class="ms-between-time__span-chip">
+				<text class="ms-between-time__span">{{ draftSpanText }}</text>
+			</view>
+			<view
+				v-if="clearable && !disabled"
+				class="ms-between-time__footer-btn"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': clearText })"
+				hover-class="ms-between-time__action-wrap--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="emit('clear')"
+				@keydown="onActionKeydown($event, 'clear')"
+			>
+				<view class="ms-between-time__footer-chip">
+					<ms-icon name="close" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-between-time__footer-text">{{ clearText }}</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-between-time {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-between-time--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-between-time--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-between-time--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-between-time__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-between-time__header--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-between-time__title {
+		flex: 1;
+		min-width: 0;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-between-time__action-wrap {
+		flex-shrink: 0;
+		min-width: 76px;
+		min-height: 44px;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-between-time__action-wrap--left {
+		align-items: flex-start;
+	}
+
+	.ms-between-time__action-wrap--right {
+		align-items: flex-end;
+	}
+
+	.ms-between-time__action-wrap--busy {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-between-time__action-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-between-time__action {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-between-time__action--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-between-time__shortcuts-scroll {
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-between-time__shortcuts {
+		flex-direction: row;
+		flex-wrap: nowrap;
+		align-items: center;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-between-time__shortcut {
+		flex-shrink: 0;
+		height: 30px;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		transition-property: opacity, border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-between-time__action-wrap:focus-visible,
+	.ms-between-time__shortcut:focus-visible,
+	.ms-between-time__tab:focus-visible,
+	.ms-between-time__footer-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-between-time__wheel-wrap:focus-visible {
+		outline-style: none;
+	}
+
+	.ms-between-time__wheel-wrap:focus-visible::after {
+		content: '';
+		position: absolute;
+		top: 2px;
+		right: 4px;
+		bottom: 2px;
+		left: 4px;
+		border-radius: $ms-radius-sm;
+		border-width: 2px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		pointer-events: none;
+		z-index: 6;
+	}
+
+	.ms-between-time__shortcut:hover,
+	.ms-between-time__tab:hover,
+	.ms-between-time__action-wrap:hover,
+	.ms-between-time__footer-btn:hover {
+		opacity: 0.85;
+	}
+	/* #endif */
+
+	.ms-between-time__shortcut--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-between-time__shortcut--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-between-time__shortcut-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		white-space: nowrap;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-between-time__shortcut-text--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-between-time__tabs {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-between-time__tabs-bar {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		padding: 4px;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		box-sizing: border-box;
+	}
+
+	.ms-between-time__tab {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding-top: 7px;
+		padding-bottom: 7px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		background-color: transparent;
+		transition-property: opacity, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-between-time__tab--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		box-shadow: $ms-shadow-sm;
+	}
+
+	.ms-between-time__tab-label {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 15px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		margin-bottom: 2px;
+	}
+
+	.ms-between-time__tab-label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-between-time__tab-value {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-medium;
+		text-align: center;
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__tab-value--compact {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 16px;
+	}
+
+	.ms-between-time__tab-value--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-between-time__tab-sep-badge {
+		flex-shrink: 0;
+		width: 24px;
+		height: 24px;
+		margin-left: 4px;
+		margin-right: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-between-time__tab-sep {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 14px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-between-time__notice {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		margin-bottom: $ms-space-1;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-between-time__notice-text {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-between-time__wheel-wrap {
+		position: relative;
+		width: 100%;
+	}
+
+	.ms-between-time__wheel-lock {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-between-time__view {
+		width: 100%;
+	}
+
+	/* #ifdef APP */
+	.ms-between-time__indicator {
+		border-radius: $ms-radius-sm;
+		/* #ifdef APP-ANDROID */
+		border-radius: 0;
+		/* #endif */
+		background-color: var(--ms-color-picker-indicator, #{$ms-color-picker-indicator});
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+	/* #ifndef APP */
+	.ms-between-time__indicator::before,
+	.ms-between-time__indicator::after {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-between-time__opt {
+		align-items: center;
+		justify-content: center;
+		padding-left: 2px;
+		padding-right: 2px;
+		box-sizing: border-box;
+	}
+
+	.ms-between-time__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__label--compact {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+	}
+
+	.ms-between-time__label--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-between-time__label--picked {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-between-time__label--disabled {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-between-time__footer {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: 48px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: transparent;
+	}
+
+	.ms-between-time__footer--inline {
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-between-time__span-chip {
+		padding-left: 10px;
+		padding-right: 10px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-between-time__span {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__footer-btn {
+		min-height: 40px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-between-time__footer-chip {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: 26px;
+		padding-left: 10px;
+		padding-right: 10px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-between-time__footer-text {
+		margin-left: 3px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

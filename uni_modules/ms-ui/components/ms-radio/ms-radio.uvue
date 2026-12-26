@@ -1,0 +1,576 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsFormField } from '../../common/form-field'
+
+	/**
+	 * 单选：纯 CSS 过渡（无闪烁 animate / 定时器），按压 hover-start=0 + opacity，Web 手型光标。
+	 */
+	defineOptions({
+		name: 'MsRadio',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type RadioValue = string | number | null
+	type IconShape = 'circle' | 'line' | 'dot' | 'none'
+	type Placement = 'left' | 'right'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: boolean
+		/** 在 radio-group 中的选项值（支持 string | number，空串 '' 与数字 0 均为有效值） */
+		value?: RadioValue
+		/** 标签文案 */
+		label?: string
+		/** 次要说明文案 */
+		content?: string
+		/** 点内容区不切换；仅点图标切换 */
+		contentDisabled?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 图标形状（不传时继承 ms-radio-group 配置，默认 circle） */
+		icon?: IconShape | ''
+		/** 图标相对文案位置（不传时继承 ms-radio-group 配置，默认 left） */
+		placement?: Placement | ''
+		/** 是否通栏（null 时继承 ms-radio-group 配置） */
+		block?: boolean | null
+		/** 再次点击已选项是否取消选中 */
+		allowUncheck?: boolean
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: false,
+		value: null,
+		label: '',
+		content: '',
+		contentDisabled: false,
+		disabled: false,
+		icon: '',
+		placement: '',
+		block: null,
+		allowUncheck: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
+	const rootRef = ref<UniElement | null>(null)
+
+	const innerChecked = ref(props.modelValue)
+
+	const inGroupFlag = inject<boolean>('msRadioInGroup', false)
+	const groupChecked = inject<(value: RadioValue) => boolean>(
+		'msRadioChecked',
+		(_value: RadioValue): boolean => false,
+	)
+	const groupDisabled = inject<(value: RadioValue) => boolean>(
+		'msRadioDisabled',
+		(_value: RadioValue): boolean => false,
+	)
+	const groupReadonly = inject('msRadioReadonly', computed((): boolean => false))
+	const groupPick = inject<(value: RadioValue) => void>('msRadioPick', (_value: RadioValue): void => {})
+	const groupRegister = inject<((getValue: () => RadioValue, getDisabled: () => boolean) => () => void) | null>(
+		'msRadioRegister',
+		null,
+	)
+	const groupInline = inject('msRadioInline', computed((): boolean => false))
+	const groupConfig = inject(
+		'msRadioGroupConfig',
+		computed(() => ({ icon: '', placement: '', block: null as boolean | null })),
+	)
+
+	const inGroup = computed((): boolean => inGroupFlag)
+
+	const resolvedIcon = computed((): IconShape => {
+		if (props.icon.length > 0) return props.icon as IconShape
+		if (inGroupFlag && groupConfig.value.icon.length > 0) return groupConfig.value.icon as IconShape
+		return 'circle'
+	})
+
+	const resolvedPlacement = computed((): Placement => {
+		if (props.placement.length > 0) return props.placement as Placement
+		if (inGroupFlag && groupConfig.value.placement.length > 0) return groupConfig.value.placement as Placement
+		return 'left'
+	})
+
+	const resolvedBlock = computed((): boolean => {
+		if (props.block != null) return props.block
+		if (inGroupFlag && groupConfig.value.block != null) return groupConfig.value.block
+		return false
+	})
+
+	const checked = computed((): boolean => {
+		return inGroup.value ? groupChecked(props.value) : innerChecked.value
+	})
+
+	const formField = useMsFormField()
+	const isDisabled = computed((): boolean => {
+		if (props.disabled || formField.formDisabled.value) return true
+		return inGroup.value ? groupDisabled(props.value) : false
+	})
+
+	const isReadonly = computed((): boolean => (inGroup.value && groupReadonly.value) || formField.formReadonly.value)
+	const isBlocked = computed((): boolean => isDisabled.value || isReadonly.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-radio', 'custom-class']
+		parts.push('ms-radio--' + resolvedPlacement.value)
+		if (groupInline.value) parts.push('ms-radio--inline')
+		if (groupInline.value && formField.inFormItem) parts.push('ms-radio--form-inline')
+		if (resolvedBlock.value) parts.push('ms-radio--block')
+		if (props.content.length > 0) parts.push('ms-radio--with-content')
+		if (isDisabled.value) {
+			parts.push('ms-radio--disabled')
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-radio--disabled-fade')
+			}
+		}
+		if (isReadonly.value) parts.push('ms-radio--readonly')
+		if (checked.value) parts.push('ms-radio--checked')
+		if (msConfig.reducedMotion.value) parts.push('ms-radio--no-motion')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-radio__box']
+		parts.push('ms-radio__box--' + resolvedIcon.value)
+		if (checked.value) parts.push('ms-radio__box--' + resolvedIcon.value + '-active')
+		if (props.content.length > 0) parts.push('ms-radio__box--aligned')
+		if (msConfig.reducedMotion.value) parts.push('ms-radio__box--no-motion')
+		return parts.join(' ')
+	})
+
+	const bodyClass = computed((): string => {
+		return props.contentDisabled ? 'ms-radio__body ms-radio__body--content-disabled' : 'ms-radio__body'
+	})
+
+	/* 框在右侧时文字贴内容区左缘；icon=none 时无选框不留左右内缩 */
+	const flushClass = computed((): string => {
+		if (resolvedIcon.value == 'none') return ' ms-radio__text--bare'
+		return resolvedPlacement.value == 'right' ? ' ms-radio__text--flush' : ''
+	})
+
+	const labelClass = computed((): string => {
+		const base = isDisabled.value ? 'ms-radio__label ms-radio__label--disabled' : 'ms-radio__label'
+		return base + flushClass.value
+	})
+
+	const showCheck = computed((): boolean => checked.value && resolvedIcon.value == 'line')
+	const showInnerDot = computed((): boolean => checked.value && resolvedIcon.value == 'circle')
+	const showDot = computed((): boolean => checked.value && resolvedIcon.value == 'dot')
+	const iconTone = computed((): string => (resolvedIcon.value == 'line' ? 'primary' : 'on-primary'))
+
+	const boxHoverClass = computed((): string => {
+		if (isBlocked.value) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-radio__box--pressed-static' : 'ms-radio__box--pressed'
+	})
+
+	const innerDotClass = computed((): string => {
+		const parts: string[] = ['ms-radio__inner-dot']
+		if (showInnerDot.value) parts.push('ms-radio__inner-dot--on')
+		if (msConfig.reducedMotion.value) parts.push('ms-radio__inner-dot--no-motion')
+		return parts.join(' ')
+	})
+
+	const dotClass = computed((): string => {
+		const parts: string[] = ['ms-radio__dot']
+		if (showDot.value) parts.push('ms-radio__dot--on')
+		if (msConfig.reducedMotion.value) parts.push('ms-radio__dot--no-motion')
+		return parts.join(' ')
+	})
+
+	const checkGlyphClass = computed((): string => {
+		const parts: string[] = ['ms-radio__check']
+		if (showCheck.value) parts.push('ms-radio__check--on')
+		if (msConfig.reducedMotion.value) parts.push('ms-radio__check--no-motion')
+		return parts.join(' ')
+	})
+
+	function onTap(): void {
+		if (isBlocked.value) return
+		if (inGroup.value) {
+			groupPick(props.value)
+			return
+		}
+		if (innerChecked.value && !props.allowUncheck) {
+			return
+		}
+		const next = !innerChecked.value
+		innerChecked.value = next
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function onBodyTap(): void {
+		if (props.contentDisabled) {
+			return
+		}
+		onTap()
+	}
+
+	function onKeydown(e: any): void {
+		if (isBlocked.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onTap()
+		}
+	}
+
+	let unregisterFromGroup: (() => void) | null = null
+
+	onMounted(() => {
+		if (inGroupFlag && groupRegister != null) {
+			unregisterFromGroup = groupRegister(
+				(): RadioValue => props.value,
+				(): boolean => isDisabled.value,
+			)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		if (unregisterFromGroup != null) {
+			unregisterFromGroup()
+			unregisterFromGroup = null
+		}
+	})
+
+	watch(
+		(): boolean => props.modelValue,
+		(next: boolean) => {
+			innerChecked.value = next
+		},
+	)
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'radio',
+			'aria-checked': checked.value ? 'true' : 'false',
+			'aria-disabled': isDisabled.value ? 'true' : 'false',
+			'aria-label': props.label.length > 0 ? props.label : undefined,
+		})
+	}
+
+	watch(
+		(): string => checked.value.toString() + '|' + isDisabled.value.toString(),
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'radio', tabindex: isBlocked ? -1 : 0, 'aria-checked': checked ? 'true' : 'false', 'aria-disabled': isDisabled ? 'true' : 'false', 'aria-label': label.length > 0 ? label : undefined }) }"
+		:class="rootClass"
+		@keydown="onKeydown"
+	>
+		<view
+			v-if="resolvedIcon != 'none' && resolvedPlacement == 'left'"
+			:class="boxClass"
+			:hover-class="boxHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTap"
+		>
+			<view v-if="resolvedIcon == 'line'" :class="checkGlyphClass">
+				<ms-icon name="check-line" size="md" :tone="iconTone" :pressable="false" />
+			</view>
+			<view v-if="resolvedIcon == 'circle'" :class="innerDotClass" />
+			<view v-if="resolvedIcon == 'dot'" :class="dotClass" />
+		</view>
+		<view
+			:class="bodyClass"
+			:hover-class="isBlocked || contentDisabled ? 'none' : 'ms-radio--pressed'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onBodyTap"
+		>
+			<text v-if="label.length > 0" :class="labelClass">{{ label }}</text>
+			<text
+				v-if="content.length > 0"
+				:class="'ms-radio__content' + flushClass">{{ content }}</text>
+			<view v-if="hasDefaultSlot" :class="'ms-radio__slot' + flushClass">
+				<slot :checked="checked" :value="props.value" :disabled="isDisabled" />
+			</view>
+		</view>
+		<view
+			v-if="resolvedIcon != 'none' && resolvedPlacement == 'right'"
+			:class="boxClass"
+			:hover-class="boxHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTap"
+		>
+			<view v-if="resolvedIcon == 'line'" :class="checkGlyphClass">
+				<ms-icon name="check-line" size="md" :tone="iconTone" :pressable="false" />
+			</view>
+			<view v-if="resolvedIcon == 'circle'" :class="innerDotClass" />
+			<view v-if="resolvedIcon == 'dot'" :class="dotClass" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-radio {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 9px;
+		padding-bottom: 9px;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-radio--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-radio:hover:not(.ms-radio--disabled):not(.ms-radio--readonly) {
+		opacity: 0.88;
+	}
+
+	.ms-radio:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-radio--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* Web/MP 由 ms-radio-group--horizontal 的 column-gap 承载横排间距；App 端用子项右间距避免负边距跨端换行偏移 */
+	.ms-radio--inline {
+		flex-shrink: 0;
+		/* #ifdef APP */
+		margin-right: $ms-space-5;
+		/* #endif */
+	}
+
+	.ms-radio--form-inline {
+		min-height: 28px;
+		padding-top: 2px;
+		padding-bottom: 2px;
+	}
+
+	.ms-radio--readonly {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-radio--with-content {
+		align-items: flex-start;
+	}
+
+	.ms-radio--right {
+		justify-content: space-between;
+	}
+
+	.ms-radio--block {
+		width: 100%;
+	}
+
+	.ms-radio--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-radio--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-radio__body {
+		flex-direction: column;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-radio__body--content-disabled {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-radio__box {
+		width: $ms-checkbox-size;
+		height: $ms-checkbox-size;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: transparent;
+		transform: scale(1);
+		transition-property: border-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-radio__box--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.92);
+	}
+
+	.ms-radio__box--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-radio__box--aligned {
+		margin-top: 2px;
+	}
+
+	.ms-radio__box--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* line 式未选保留基础浅描边占位（同 ms-checkbox line 式修复）；选中走 --line-active 透明边 + 线条勾 */
+
+	.ms-radio__box--circle-active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-radio__inner-dot {
+		width: 8px;
+		height: 8px;
+		flex-shrink: 0;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		opacity: 0;
+		transform: scale(0.72);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-radio__inner-dot--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-radio__inner-dot--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-radio__box--line-active {
+		background-color: transparent;
+		border-color: transparent;
+	}
+
+	.ms-radio__check {
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+		opacity: 0;
+		transform: scale(0.8);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-radio__check--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-radio__check--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-radio__box--dot-active {
+		border-width: 2px;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-radio__dot {
+		width: 10px;
+		height: 10px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		opacity: 0;
+		transform: scale(0.72);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-radio__dot--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-radio__dot--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-radio__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-left: $ms-space-2;
+	}
+
+	.ms-radio__label--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 自定义标签与 label 同内缩 */
+	.ms-radio__slot {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-radio__content {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-left: $ms-space-2;
+		margin-top: $ms-space-1;
+		line-height: 1.4;
+	}
+
+	/* 文字只留左距（与选框的间隔），不带尾距：横排靠右时右缘齐、不因尾距折行。
+	 * 选框在右（文字在前）时改用右距隔开选框 */
+	.ms-radio__text--flush {
+		margin-left: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.ms-radio__text--bare {
+		margin-left: 0;
+		margin-right: 0;
+	}
+</style>

@@ -1,0 +1,421 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { msTF } from '../../common/i18n'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	/**
+	 * 头像组：横排重叠（或平铺）展示一组 ms-avatar，超限时末位自绘同尺寸溢出槽（+N）。
+	 * 蒸汽约束：仅用 flex + 负 margin 重叠，禁 transform / 关系选择器 / CSS gap。
+	 */
+	defineOptions({
+		name: 'MsAvatarGroup',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Shape = 'circle' | 'round'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Tone = 'default' | 'primary' | 'success' | 'warning' | 'danger'
+
+	type NormalizedAvatar = {
+		index: number
+		key: string
+		src: string
+		text: string
+		icon: string
+		tone: Tone
+		raw: any
+	}
+
+	type Props = {
+		/** 头像数据项数组，支持 string[]（头像地址）或 { src?, text?, icon?, tone? }[] */
+		list?: (string | Record<string, any>)[]
+		/** 最大槽位数（含溢出槽）；< 0 表示不限制 */
+		maxCount?: number
+		/** 尺寸档位：xs / sm / md / lg / xl */
+		size?: Size
+		/** 外形：circle / round */
+		shape?: Shape
+		/** 图片裁剪模式（透传给 ms-avatar） */
+		mode?: string
+		/** 是否平铺排布（默认 false 叠放，true 为间距平铺并支持换行） */
+		flat?: boolean
+		/** 是否启用头像点击反馈与触觉（纯展示默认 false） */
+		clickable?: boolean
+		/** 点击头像项与溢出槽时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): (string | Record<string, any>)[] => [] as (string | Record<string, any>)[],
+		maxCount: -1,
+		shape: 'circle',
+		mode: 'aspectFill',
+		flat: false,
+		clickable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'error'])
+	const msConfig = useMsConfig()
+	const overflowRef = ref<UniElement | null>(null)
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		if (value == null) {
+			return ''
+		}
+		return typeof value == 'string' ? value : value.toString()
+	}
+
+	function readTone(row: Record<string, any>): Tone {
+		const t = readString(row, 'tone')
+		if (t == 'primary' || t == 'success' || t == 'warning' || t == 'danger') {
+			return t as Tone
+		}
+		return 'default'
+	}
+
+	const hasOverflow = computed((): boolean => {
+		return props.maxCount >= 0 && props.list.length > props.maxCount
+	})
+
+	const visibleCount = computed((): number => {
+		if (!hasOverflow.value) {
+			return props.list.length
+		}
+		if (props.maxCount <= 1) {
+			return 0
+		}
+		return props.maxCount - 1
+	})
+
+	const overflowCount = computed((): number => {
+		if (!hasOverflow.value) {
+			return 0
+		}
+		return props.list.length - visibleCount.value
+	})
+
+	const visibleItems = computed((): NormalizedAvatar[] => {
+		const out: NormalizedAvatar[] = []
+		const limit = visibleCount.value
+		for (let i = 0; i < limit && i < props.list.length; i++) {
+			const raw = props.list[i]
+			if (typeof raw == 'string') {
+				const s = (raw as string).trim()
+				out.push({
+					index: i,
+					key: 'av-' + i.toString() + '-' + s,
+					src: s,
+					text: '',
+					icon: '',
+					tone: 'default',
+					raw,
+				} as NormalizedAvatar)
+				continue
+			}
+			const row = (raw ?? {}) as Record<string, any>
+			const src = readString(row, 'src')
+			const text = readString(row, 'text')
+			out.push({
+				index: i,
+				key: 'av-' + i.toString() + '-' + (src.length > 0 ? src : text),
+				src,
+				text,
+				icon: readString(row, 'icon'),
+				tone: readTone(row),
+				raw: row,
+			} as NormalizedAvatar)
+		}
+		return out
+	})
+
+	const rootClass = computed((): string => {
+		const base = props.flat ? 'ms-avatar-group ms-avatar-group--flat custom-class' : 'ms-avatar-group custom-class'
+		return props.customClass.length > 0 ? base + ' ' + props.customClass : base
+	})
+
+	function itemWrapClass(index: number): string {
+		const parts: string[] = [
+			'ms-avatar-group__item',
+			'ms-avatar-group__item--' + props.shape,
+		]
+		if (props.flat) {
+			parts.push('ms-avatar-group__item--flat')
+		} else if (index > 0) {
+			parts.push('ms-avatar-group__item--overlap-' + effectiveSize.value)
+		}
+		return parts.join(' ')
+	}
+
+	const overflowClass = computed((): string => {
+		const parts: string[] = [
+			'ms-avatar-group__overflow',
+			'ms-avatar-group__overflow--' + effectiveSize.value,
+			'ms-avatar-group__overflow--' + props.shape,
+		]
+		if (props.clickable) {
+			parts.push('ms-avatar-group__overflow--clickable')
+		}
+		if (props.flat) {
+			parts.push('ms-avatar-group__item--flat')
+		} else if (visibleItems.value.length > 0) {
+			parts.push('ms-avatar-group__item--overlap-' + effectiveSize.value)
+		}
+		return parts.join(' ')
+	})
+
+	const overflowTextClass = computed((): string => {
+		return 'ms-avatar-group__overflow-text ms-avatar-group__overflow-text--' + effectiveSize.value
+	})
+
+	const overflowLabel = computed((): string => {
+		const n = overflowCount.value
+		return n > 99 ? '99+' : '+' + n.toString()
+	})
+
+	function onAvatarClick(item: NormalizedAvatar): void {
+		const payload: Record<string, any> = {
+			index: item.index,
+			item: item.raw,
+			overflow: false,
+		}
+		emit('click', payload)
+	}
+
+	function onOverflowClick(): void {
+		if (props.haptic && props.clickable) {
+			msConfig.triggerHaptic('light')
+		}
+		const firstHiddenIdx = visibleCount.value
+		const firstHidden =
+			firstHiddenIdx < props.list.length ? props.list[firstHiddenIdx] : ({} as Record<string, any>)
+		const payload: Record<string, any> = {
+			index: firstHiddenIdx,
+			item: firstHidden,
+			overflow: true,
+		}
+		emit('click', payload)
+	}
+
+	function onOverflowKeydown(evt: any): void {
+		if (!props.clickable) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onOverflowClick()
+		}
+	}
+
+	function syncOverflowA11y(): void {
+		if (overflowRef.value == null) return
+		syncMsA11y(overflowRef.value, {
+			role: props.clickable ? 'button' : 'img',
+			'aria-label': msTF('moreCount', { n: overflowCount.value }, '还有 ' + overflowCount.value.toString() + ' 项'),
+		})
+	}
+
+	watch(
+		(): string => (hasOverflow.value ? overflowCount.value.toString() : '0') + '|' + (props.clickable ? '1' : '0'),
+		() => {
+			nextTick(() => syncOverflowA11y())
+		},
+	)
+
+	onMounted(() => {
+		syncOverflowA11y()
+	})
+
+	function onAvatarError(index: number): void {
+		const payload: Record<string, any> = { index }
+		emit('error', payload)
+	}
+</script>
+
+<template>
+	<view v-if="list.length > 0" :class="rootClass">
+		<view
+			v-for="item in visibleItems"
+			:key="item.key"
+			:class="itemWrapClass(item.index)"
+		>
+			<ms-avatar
+				:src="item.src"
+				:text="item.text"
+				:icon="item.icon"
+				:tone="item.tone"
+				:size="effectiveSize"
+				:shape="shape"
+				:mode="mode"
+				:haptic="clickable && haptic"
+				:clickable="clickable"
+				@click="onAvatarClick(item)"
+				@error="onAvatarError(item.index)"
+			/>
+		</view>
+		<view
+			v-if="hasOverflow"
+			:ref="(el: any) => { overflowRef = el; bindMsA11y(el, { tabindex: clickable ? 0 : -1 }) }"
+			:class="overflowClass"
+			:hover-class="clickable ? 'ms-avatar-group__overflow--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="100"
+			@click="onOverflowClick"
+			@keydown="onOverflowKeydown"
+		>
+			<slot name="overflow" :count="overflowCount">
+				<text :class="overflowTextClass" flatten>{{ overflowLabel }}</text>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-avatar-group {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-avatar-group--flat {
+		flex-wrap: wrap;
+		margin-right: -$ms-space-2;
+		margin-bottom: -$ms-space-2;
+	}
+
+	.ms-avatar-group__item {
+		flex-shrink: 0;
+		border-width: 2px;
+		border-style: solid;
+		border-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.ms-avatar-group__item--flat {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-avatar-group__item--circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-avatar-group__item--round {
+		border-radius: $ms-radius-md + 2px;
+	}
+
+	.ms-avatar-group__item--overlap-xs {
+		margin-left: -6px;
+	}
+
+	.ms-avatar-group__item--overlap-sm {
+		margin-left: -8px;
+	}
+
+	.ms-avatar-group__item--overlap-md {
+		margin-left: -12px;
+	}
+
+	.ms-avatar-group__item--overlap-lg {
+		margin-left: -16px;
+	}
+
+	.ms-avatar-group__item--overlap-xl {
+		margin-left: -20px;
+	}
+
+	.ms-avatar-group__overflow {
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		border-width: 2px;
+		border-style: solid;
+		border-color: var(--ms-color-bg, #{$ms-color-bg});
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		overflow: hidden;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB || MP-WEIXIN */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.ms-avatar-group__overflow--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-avatar-group__overflow--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-avatar-group__overflow--xs {
+		width: 28px;
+		height: 28px;
+	}
+
+	.ms-avatar-group__overflow--sm {
+		width: 36px;
+		height: 36px;
+	}
+
+	.ms-avatar-group__overflow--md {
+		width: 52px;
+		height: 52px;
+	}
+
+	.ms-avatar-group__overflow--lg {
+		width: 68px;
+		height: 68px;
+	}
+
+	.ms-avatar-group__overflow--xl {
+		width: 84px;
+		height: 84px;
+	}
+
+	.ms-avatar-group__overflow--circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-avatar-group__overflow--round {
+		border-radius: $ms-radius-md + 2px;
+	}
+
+	.ms-avatar-group__overflow-text {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-weight: $ms-font-weight-semibold;
+		line-height: 1.2;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-avatar-group__overflow-text--xs {
+		font-size: var(--ms-font-xs, 11px);
+	}
+
+	.ms-avatar-group__overflow-text--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-avatar-group__overflow-text--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-avatar-group__overflow-text--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-avatar-group__overflow-text--xl {
+		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
+	}
+</style>

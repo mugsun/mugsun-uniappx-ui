@@ -1,0 +1,699 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { getMsConfig, msNavigateBack } from '../../common/config'
+	import { msActiveDark, msPrimaryHex } from '../../common/brand'
+	import { msThemeClass } from '../../common/theme'
+	import { useSafeArea } from '../../common/safe-area'
+	import { useKeyboard } from '../../common/keyboard'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+
+	/**
+	 * 统一页面骨架容器 v2：
+	 * - 集成导航栏、页面四态（加载/内容/空态/出错重试）、底部固定区安全适配与键盘避让；
+	 * - 解耦静态弹层依赖（不再在每个页面静态拉入 ms-toast / ms-modal / ms-action-sheet），
+	 *   App/Web 命令式反馈自动走 openDialogPage，小程序或需自定义页内宿主时按需在 #overlay 挂载 <ms-feedback-host />；
+	 * - 新增 #overlay 独立弹层槽（位于 scroll-view 与四态 v-if 之外）、autoTheme 自动主题类、
+	 *   beforeBack 返回拦截钩子（同步/异步）与 activateFeedbackHost() 暴露方法。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsPage',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type PageStatus = 'ready' | 'loading' | 'empty' | 'error'
+	type Surface = 'page' | 'card'
+	type NavbarTheme = 'light' | 'brand'
+
+	type Props = {
+		/** 页面标题（传入非空标题且未显式关闭 showNavbar 时自动渲染导航栏） */
+		title?: string
+		/** 是否渲染内置顶部导航栏（不传时：有 title 自动开启，无 title 关闭） */
+		showNavbar?: boolean | null
+		/** 导航栏左侧是否显示返回箭头 */
+		leftArrow?: boolean
+		/** leftArrow 别名：显式传 false 可隐藏左侧返回/首页钮 */
+		showBack?: boolean | null
+		/** 导航栏是否自动判断栈深返回或回首页 */
+		autoBack?: boolean
+		/** 返回前拦截钩子（支持同步 boolean 或 Promise<boolean>，返回 false 阻止返回，适合表单未保存二次确认） */
+		beforeBack?: (() => boolean | Promise<boolean>) | null
+		/** 首页路径（autoBack 时栈深为 1 跳转用） */
+		homeUrl?: string
+		/** 导航栏主题 */
+		navbarTheme?: NavbarTheme
+		/** 导航栏是否显示底部分割线 */
+		navbarBorder?: boolean
+		/** 导航栏是否预留顶部安全区 */
+		navbarSafeAreaTop?: boolean
+		/** 导航栏透明模式（透明时悬浮于内容之上） */
+		navbarTransparent?: boolean
+		/** 导航栏是否固定定位（不传时随 navbarTransparent） */
+		navbarFixed?: boolean | null
+		/** 页面背景层：page（灰底）/ card（卡片白底） */
+		surface?: Surface
+		/** 自动在页面根节点挂载 msThemeClass()（暗色、品牌预设、适老化大字），免去外包 <view>；默认 false 保持旧页 100% 兼容 */
+		autoTheme?: boolean
+		/** 内容区是否内置纵向滚动 */
+		scrollable?: boolean
+		/** 纵向滚动位置（scrollable=true 时生效） */
+		scrollTop?: number
+		/** 滚动到指定子元素 id（scrollable=true 时生效） */
+		scrollIntoView?: string
+		/** 设置 scrollTop / scrollIntoView 时是否开启动画 */
+		scrollWithAnimation?: boolean
+		/** 是否显示滚动条 */
+		showScrollbar?: boolean
+		/** 是否开启越界回弹（不传时仅在 refresherEnabled=true 时开启，杜绝普通页面网页感上下拉空） */
+		bounces?: boolean | null
+		/** 是否开启下拉刷新（scrollable=true 时生效） */
+		refresherEnabled?: boolean
+		/** 下拉刷新触发态（受控） */
+		refresherTriggered?: boolean
+		/** Android 蒸汽原生下拉刷新圆环颜色（不传默认随当前品牌主色） */
+		refresherColor?: string
+		/** 页面四态：ready / loading / empty / error */
+		status?: PageStatus
+		/** 空状态主文案 */
+		emptyTitle?: string
+		/** 空状态说明文案 */
+		emptyDescription?: string
+		/** 错误状态主文案 */
+		errorTitle?: string
+		/** 错误状态说明文案 */
+		errorDescription?: string
+		/** 错误重试按钮文案 */
+		retryText?: string
+		/** 底部是否预留安全区 */
+		safeAreaInsetBottom?: boolean
+		/** 软键盘弹起时底部自动避让 */
+		keyboardAvoid?: boolean
+		/**
+		 * 兼容保留字段（v2 起已将内置弹窗宿主拆分为按需挂载的 <ms-feedback-host />，
+		 * App/Web 默认走 openDialogPage，小程序默认走原生兜底或按需在 #overlay 中挂载 <ms-feedback-host />）
+		 */
+		feedbackHost?: boolean
+		/** 是否开启网络断连监听并在顶部自动展示断网提示条 */
+		networkWatch?: boolean
+		/** 手动控制断网提示条显隐（或覆盖实时检测，便于调试与自定义兜底） */
+		offline?: boolean
+		/** 断网提示条文案 */
+		offlineText?: string
+		/** 错误重试按钮点击时是否触发轻触觉 */
+		haptic?: boolean
+		/** 宽屏（折叠屏/平板 >=600px）时是否自动限宽居中内容区 */
+		responsive?: boolean
+		/** 宿主追加样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		showNavbar: null,
+		leftArrow: true,
+		showBack: null,
+		autoBack: true,
+		beforeBack: null,
+		homeUrl: '',
+		navbarTheme: 'light',
+		navbarBorder: true,
+		navbarSafeAreaTop: true,
+		navbarTransparent: false,
+		navbarFixed: null,
+		surface: 'page',
+		autoTheme: false,
+		scrollable: true,
+		scrollTop: 0,
+		scrollIntoView: '',
+		scrollWithAnimation: false,
+		showScrollbar: false,
+		bounces: null,
+		refresherEnabled: false,
+		refresherTriggered: false,
+		refresherColor: '',
+		status: 'ready',
+		emptyTitle: '暂无内容',
+		emptyDescription: '',
+		errorTitle: '加载失败',
+		errorDescription: '请检查网络后重试',
+		retryText: '重新加载',
+		safeAreaInsetBottom: true,
+		keyboardAvoid: false,
+		feedbackHost: false,
+		networkWatch: false,
+		offline: false,
+		offlineText: '当前网络不可用，请检查网络连接',
+		haptic: true,
+		responsive: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['go-back', 'go-home', 'retry', 'scroll', 'scrolltolower', 'refresherrefresh', 'network-change'])
+	const msConfig = useMsConfig()
+
+	const _i18nEmptyTitle = computed((): string => msConfig.tDefault(props.emptyTitle, '暂无内容', 'emptyContent'))
+	const _i18nErrorTitle = computed((): string => msConfig.tDefault(props.errorTitle, '加载失败', 'loadFailed'))
+	const _i18nErrorDesc = computed((): string => msConfig.tDefault(props.errorDescription, '请检查网络后重试', 'checkNetworkRetry'))
+	const _i18nRetryText = computed((): string => msConfig.tDefault(props.retryText, '重新加载', 'reload'))
+	const _i18nOfflineText = computed((): string => msConfig.tDefault(props.offlineText, '当前网络不可用，请检查网络连接', 'offlineBanner'))
+
+	const slots = useSlots()
+	const effectiveLeftArrow = computed((): boolean => (props.showBack != null ? props.showBack! : props.leftArrow))
+	const effectiveAutoBack = computed((): boolean => props.autoBack && effectiveLeftArrow.value)
+	const hasFooter = computed((): boolean => slots['footer'] != null)
+	const hasNavbarRight = computed((): boolean => slots['navbar-right'] != null)
+
+	const feedbackActivators: (() => void)[] = []
+	provide('ms-page-register-feedback-host', (activator: () => void): (() => void) => {
+		if (feedbackActivators.indexOf(activator) < 0) {
+			feedbackActivators.push(activator)
+		}
+		return (): void => {
+			const idx = feedbackActivators.indexOf(activator)
+			if (idx >= 0) {
+				feedbackActivators.splice(idx, 1)
+			}
+		}
+	})
+
+	/** 置顶激活本页挂载的 <ms-feedback-host />（多 TabBar 页在 onPageShow 调用） */
+	function activateFeedbackHost(): void {
+		for (let i = 0; i < feedbackActivators.length; i++) {
+			feedbackActivators[i]()
+		}
+	}
+
+	const { metrics, refresh: refreshSafeArea } = useSafeArea()
+	const kb = useKeyboard()
+	const winSize = useWindowSize()
+
+	const effectiveBounces = computed((): boolean => {
+		return props.bounces != null ? props.bounces! : props.refresherEnabled
+	})
+
+	const effectiveShowNavbar = computed((): boolean => {
+		if (props.showNavbar != null) {
+			return props.showNavbar!
+		}
+		return props.title.length > 0
+	})
+
+	const effectiveNavbarFixed = computed((): boolean => {
+		if (props.navbarFixed != null) {
+			return props.navbarFixed!
+		}
+		return props.navbarTransparent
+	})
+
+	const resolvedHomeUrl = computed((): string => {
+		return props.homeUrl.length > 0 ? props.homeUrl : getMsConfig().homeUrl
+	})
+
+	const resolvedRefresherColor = computed((): string => {
+		return props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex(msActiveDark.value)
+	})
+
+	const responsiveBodyStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.responsive && winSize.isWide.value) {
+			style['max-width'] = winSize.contentMaxWidth.value
+			style['width'] = '100%'
+			style['align-self'] = 'center'
+			// #ifdef WEB
+			style['margin-left'] = 'auto'
+			style['margin-right'] = 'auto'
+			// #endif
+		}
+		return style
+	})
+
+	const innerScrollTop = ref(props.scrollTop)
+	const detectedOffline = ref(false)
+	const networkType = ref('unknown')
+	let networkSubscribed = false
+	let scrollSeq = 0
+	let backChecking = false
+	let bypassNextBack = false
+	let bypassTimer = -1
+	let isDestroyed = false
+
+	function clearBypassTimer(): void {
+		if (bypassTimer != -1) {
+			clearTimeout(bypassTimer)
+			bypassTimer = -1
+		}
+	}
+
+	function armBypassNextBack(): void {
+		bypassNextBack = true
+		clearBypassTimer()
+		bypassTimer = setTimeout(() => {
+			bypassTimer = -1
+			bypassNextBack = false
+		}, 350)
+	}
+
+	watch(
+		(): number => props.scrollTop,
+		(next: number) => {
+			innerScrollTop.value = next
+		},
+	)
+
+	const showOfflineBanner = computed((): boolean => {
+		return props.offline || (props.networkWatch && detectedOffline.value)
+	})
+
+	const handleNetworkChange = (res: OnNetworkStatusChangeCallbackResult): void => {
+		if (isDestroyed) {
+			return
+		}
+		const connected = res.isConnected
+		detectedOffline.value = !connected
+		networkType.value = res.networkType
+		const payload: Record<string, any> = {}
+		payload['isConnected'] = connected
+		payload['networkType'] = res.networkType
+		emit('network-change', payload)
+	}
+
+	function refreshNetwork(): void {
+		try {
+			uni.getNetworkType({
+				success: (res) => {
+					if (isDestroyed) {
+						return
+					}
+					const nt = res.networkType
+					networkType.value = nt
+					const connected = nt != 'none'
+					detectedOffline.value = !connected
+				},
+			})
+		} catch (_e) {
+			/* ignore */
+		}
+	}
+
+	function startNetworkWatch(): void {
+		if (networkSubscribed || isDestroyed) {
+			return
+		}
+		networkSubscribed = true
+		refreshNetwork()
+		try {
+			uni.onNetworkStatusChange(handleNetworkChange)
+		} catch (_e) {
+			networkSubscribed = false
+		}
+	}
+
+	function stopNetworkWatch(): void {
+		if (!networkSubscribed) {
+			return
+		}
+		networkSubscribed = false
+		try {
+			uni.offNetworkStatusChange(handleNetworkChange)
+		} catch (_e) {
+			/* ignore */
+		}
+	}
+
+	watch(
+		(): boolean => props.networkWatch,
+		(next: boolean) => {
+			if (next) {
+				startNetworkWatch()
+			} else {
+				stopNetworkWatch()
+				detectedOffline.value = false
+			}
+		},
+	)
+
+	const rootClass = computed((): string => {
+		const base = props.surface == 'card' ? 'ms-page ms-page--card custom-class' : 'ms-page ms-page--page custom-class'
+		const full = props.customClass.length > 0 ? base + ' ' + props.customClass : base
+		return props.autoTheme ? msThemeClass(full) : full
+	})
+
+	const footerWrapStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.keyboardAvoid && kb.height.value > 0) {
+			style['padding-bottom'] = kb.height.value.toString() + 'px'
+		} else if (props.safeAreaInsetBottom && metrics.value.bottom > 0) {
+			style['padding-bottom'] = metrics.value.bottom.toString() + 'px'
+		} else {
+			style['padding-bottom'] = '0px'
+		}
+		return style
+	})
+
+	function onGoBack(): void {
+		armBypassNextBack()
+		emit('go-back')
+	}
+
+	function onGoHome(): void {
+		emit('go-home')
+	}
+
+	/**
+	 * 供页面 onBackPress(options) 接入 beforeBack 拦截钩子：
+	 * - options.from == 'navigateBack' 或刚由导航栏/异步放行触发返回时立即放行（返回 false），避免重入死循环；
+	 * - 无 beforeBack 时返回 false（不拦截系统返回）；
+	 * - beforeBack 同步返回 false 时返回 true（拦截返回）；
+	 * - beforeBack 返回 Promise 时先拦截本次系统返回，等待 Promise 结果为 true 后置位一次性放行标记并调用 msNavigateBack。
+	 */
+	function handleBackPress(options: { from?: string } | null = null): boolean {
+		if (options != null && options.from == 'navigateBack') {
+			return false
+		}
+		if (bypassNextBack) {
+			bypassNextBack = false
+			clearBypassTimer()
+			return false
+		}
+		if (props.beforeBack == null) {
+			return false
+		}
+		if (backChecking) {
+			return true
+		}
+		let res: boolean | Promise<boolean>
+		try {
+			res = props.beforeBack()
+		} catch (_e) {
+			return false
+		}
+		if (typeof res == 'boolean') {
+			return !res
+		}
+		backChecking = true
+		Promise.resolve(res)
+			.then((allow: boolean) => {
+				backChecking = false
+				if (!isDestroyed && allow != false) {
+					armBypassNextBack()
+					emit('go-back')
+					msNavigateBack(resolvedHomeUrl.value)
+				}
+			})
+			.catch(() => {
+				backChecking = false
+			})
+		return true
+	}
+
+	function onRetry(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('retry')
+	}
+
+	function scrollToTop(): void {
+		if (isDestroyed) {
+			return
+		}
+		scrollSeq = scrollSeq + 1
+		const seq = scrollSeq
+		innerScrollTop.value = 1
+		nextTick(() => {
+			if (isDestroyed || seq != scrollSeq) {
+				return
+			}
+			innerScrollTop.value = 0
+		})
+	}
+
+	function onScroll(event: UniScrollEvent): void {
+		emit('scroll', event)
+	}
+
+	function onScrollToLower(event: UniScrollToLowerEvent): void {
+		emit('scrolltolower', event)
+	}
+
+	function onRefresherRefresh(event: any): void {
+		emit('refresherrefresh', event)
+	}
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			refreshSafeArea()
+		},
+	)
+
+	onMounted(() => {
+		if (props.networkWatch) {
+			startNetworkWatch()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		scrollSeq = scrollSeq + 1
+		bypassNextBack = false
+		clearBypassTimer()
+		stopNetworkWatch()
+	})
+
+	defineExpose({
+		scrollToTop,
+		refreshNetwork,
+		activateFeedbackHost,
+		handleBackPress,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<slot name="backdrop" />
+		<slot name="navbar">
+			<ms-navbar
+				v-if="effectiveShowNavbar"
+				:title="title"
+				:left-arrow="effectiveLeftArrow"
+				:auto-back="effectiveAutoBack"
+				:before-back="beforeBack"
+				:home-url="resolvedHomeUrl"
+				:theme="navbarTheme"
+				:border="navbarBorder"
+				:safe-area-inset-top="navbarSafeAreaTop"
+				:transparent="navbarTransparent"
+				:fixed="effectiveNavbarFixed"
+				:placeholder="false"
+				@go-back="onGoBack"
+				@go-home="onGoHome"
+			>
+				<template v-if="hasNavbarRight" #right>
+					<slot name="navbar-right" />
+				</template>
+			</ms-navbar>
+		</slot>
+
+		<slot name="header" />
+
+		<view v-if="showOfflineBanner" class="ms-page__offline" :ref="(el: any) => bindMsA11y(el, { role: 'alert', 'aria-live': 'assertive' })">
+			<ms-icon name="error-warning-line" size="sm" tone="warning" :pressable="false" />
+			<text class="ms-page__offline-text">{{ _i18nOfflineText }}</text>
+		</view>
+
+		<view v-if="status == 'loading'" class="ms-page__state">
+			<slot name="loading">
+				<view class="ms-page__skeleton-wrap">
+					<ms-skeleton theme="card" animation="flashed" :row="3" />
+					<view class="ms-page__skeleton-gap" />
+					<ms-skeleton theme="paragraph" animation="flashed" :row="4" />
+				</view>
+			</slot>
+		</view>
+
+		<view v-else-if="status == 'empty'" class="ms-page__state ms-page__state--center">
+			<slot name="empty">
+				<ms-empty status="empty" :title="_i18nEmptyTitle" :description="emptyDescription" />
+			</slot>
+		</view>
+
+		<view v-else-if="status == 'error'" class="ms-page__state ms-page__state--center">
+			<slot name="error">
+				<ms-empty status="error" :title="_i18nErrorTitle" :description="_i18nErrorDesc">
+					<template #action>
+						<ms-button size="sm" @click="onRetry">{{ _i18nRetryText }}</ms-button>
+					</template>
+				</ms-empty>
+			</slot>
+		</view>
+
+		<template v-else-if="scrollable">
+			<!-- #ifdef APP-ANDROID -->
+			<scroll-view
+				class="ms-page__scroll"
+				direction="vertical"
+				:scroll-top="innerScrollTop"
+				:scroll-into-view="scrollIntoView"
+				:scroll-with-animation="scrollWithAnimation && !msConfig.reducedMotion.value"
+				:show-scrollbar="showScrollbar"
+				:bounces="effectiveBounces"
+				:refresher-enabled="refresherEnabled"
+				:refresher-triggered="refresherTriggered"
+				:android-refresher-color="resolvedRefresherColor"
+				@scroll="onScroll"
+				@scrolltolower="onScrollToLower"
+				@refresherrefresh="onRefresherRefresh"
+			>
+				<view v-if="responsive" :style="responsiveBodyStyle">
+					<slot />
+				</view>
+				<slot v-else />
+				<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+			</scroll-view>
+			<!-- #endif -->
+			<!-- #ifndef APP-ANDROID -->
+			<scroll-view
+				class="ms-page__scroll"
+				direction="vertical"
+				:scroll-top="innerScrollTop"
+				:scroll-into-view="scrollIntoView"
+				:scroll-with-animation="scrollWithAnimation && !msConfig.reducedMotion.value"
+				:show-scrollbar="showScrollbar"
+				:bounces="effectiveBounces"
+				:refresher-enabled="refresherEnabled"
+				:refresher-triggered="refresherTriggered"
+				@scroll="onScroll"
+				@scrolltolower="onScrollToLower"
+				@refresherrefresh="onRefresherRefresh"
+			>
+				<view v-if="responsive" :style="responsiveBodyStyle">
+					<slot />
+				</view>
+				<slot v-else />
+				<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+			</scroll-view>
+			<!-- #endif -->
+		</template>
+
+		<view v-else class="ms-page__body" :style="responsiveBodyStyle">
+			<slot />
+			<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+		</view>
+
+		<view v-if="hasFooter" class="ms-page__footer" :style="footerWrapStyle">
+			<slot name="footer" />
+		</view>
+
+		<!-- 页面级独立弹层槽：位于 scroll-view 与四态 v-if 之外，杜绝 App 裁剪与切态销毁弹窗 -->
+		<slot name="overlay" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+	@import '../../styles/theme-vars.scss';
+
+	/* 样式隔离 2.0 / 小程序 Shadow DOM 下 autoTheme 需在组件内声明暗色/品牌预设/大字变量，确保 CSS 变量向下继承至全部插槽内容 */
+	.ms-theme-dark {
+		@include ms-theme-vars-dark;
+	}
+
+	@import '../../styles/theme-presets.scss';
+	@import '../../styles/scale.scss';
+	@import '../../styles/motion.scss';
+
+	.ms-page {
+		position: relative;
+		flex: 1;
+		flex-direction: column;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-page--page {
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.ms-page--card {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-page__scroll {
+		position: relative;
+		flex: 1;
+		width: 100%;
+	}
+
+	.ms-page__body {
+		position: relative;
+		flex: 1;
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-page__state {
+		flex: 1;
+		flex-direction: column;
+		width: 100%;
+		padding-top: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.ms-page__state--center {
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-page__skeleton-wrap {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-page__skeleton-gap {
+		height: $ms-space-4;
+	}
+
+	.ms-page__footer {
+		width: 100%;
+		flex-shrink: 0;
+	}
+
+	.ms-page__offline {
+		width: 100%;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		padding-top: $ms-space-2;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-4;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-page__offline-text {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-medium;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+</style>

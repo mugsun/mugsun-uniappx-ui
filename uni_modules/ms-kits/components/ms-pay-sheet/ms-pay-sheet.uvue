@@ -1,0 +1,953 @@
+<script setup lang="ts">
+	/**
+	 * 底部安全收银台：金额千分位等宽排版 + 多支付渠道单选（支持禁用项/空态保护）+ 可选协议勾选 + 6 位支付密码安全键盘与异步校验闭环。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { msT } from '../../../ms-ui/common/i18n'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { syncMsA11y } from '../../../ms-ui/common/a11y'
+	import { pushMsWebEsc, removeMsWebEsc } from '../../../ms-ui/common/back-stack'
+
+	defineOptions({
+		name: 'MsPaySheet',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	export type PayChannel = {
+		key: string
+		label: string
+		desc?: string
+		description?: string
+		icon?: string
+		disabled?: boolean
+	}
+
+	export type PayConfirmPayload = {
+		channel: string
+		amount: number
+		pin: string
+	}
+
+	type Props = {
+		/** 是否打开收银台（支持 v-model:visible / v-model） */
+		visible?: boolean
+		/** 兼容 v-model */
+		modelValue?: boolean
+		/** 支付金额（元，负值自动钳位为 0） */
+		amount?: number
+		/** 货币符号 */
+		currency?: string
+		/** 订单说明（缺省为空，绝不暴露假账单文案） */
+		subject?: string
+		/** 支付渠道列表 */
+		channels?: PayChannel[] | null
+		/** 是否需要 6 位安全密码确认步骤 */
+		requirePin?: boolean
+		/** 输满 6 位密码后是否自动关闭；异步验密场景设 false，由宿主校验后调用 close() 或 clearPin() */
+		autoCloseOnPin?: boolean
+		/** 提交中加载态 */
+		loading?: boolean
+		/** 密码错误或支付失败提示 */
+		errorMessage?: string
+		/** 可选协议勾选文案（非空时展示协议勾选行） */
+		agreementText?: string
+		/** 协议是否默认勾选 */
+		defaultAgreed?: boolean
+		/** 可选确认前异步钩子（返回 false 阻止关闭并留在当前步） */
+		beforeConfirm?: ((payload: PayConfirmPayload) => boolean | Promise<boolean>) | null
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 弹层层级 z-index（0 使用全局弹层栈自动分配） */
+		zIndex?: number
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const defaultChannels = computed((): PayChannel[] => [
+		{ key: 'wechat', label: msT('payWechat', '微信支付'), desc: msT('payWechatDesc', '使用微信零钱或已绑定银行卡'), icon: 'wechat-line' },
+		{ key: 'alipay', label: msT('payAlipay', '支付宝'), desc: msT('payAlipayDesc', '支持余额与快捷支付'), icon: 'alipay-line' },
+		{ key: 'card', label: msT('payBankCard', '银行卡支付'), desc: msT('payBankCardDesc', '快捷银行卡付款'), icon: 'bank-card-line' },
+	])
+
+	const KEYPAD_ROWS: string[][] = [
+		['1', '2', '3'],
+		['4', '5', '6'],
+		['7', '8', '9'],
+		['', '0', 'del'],
+	]
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: false,
+		amount: 0,
+		currency: '¥',
+		subject: '',
+		channels: null,
+		requirePin: true,
+		autoCloseOnPin: true,
+		loading: false,
+		errorMessage: '',
+		agreementText: '',
+		defaultAgreed: false,
+		beforeConfirm: null,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'confirm', 'close', 'agreement-click'])
+	const msConfig = useMsConfig()
+
+	const winSize = useWindowSize()
+	const sheetRef = ref<UniElement | null>(null)
+	const shown = ref(props.visible || props.modelValue)
+	const channelList = computed((): PayChannel[] => (props.channels != null ? props.channels : defaultChannels.value))
+
+	function firstEnabledChannel(list: PayChannel[]): string {
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].disabled != true) {
+				return list[i].key
+			}
+		}
+		return ''
+	}
+
+	const activeChannel = ref(firstEnabledChannel(channelList.value))
+	const step = ref<'channel' | 'pin'>('channel')
+	const pinStageEntered = ref(false)
+	const pin = ref('')
+	const agreed = ref(props.defaultAgreed)
+	const submitting = ref(false)
+	let isDestroyed = false
+	let sessionSeq = 0
+	let pinEnterTimer = -1
+
+	function clearPinEnterTimer(): void {
+		if (pinEnterTimer != -1) {
+			clearTimeout(pinEnterTimer)
+			pinEnterTimer = -1
+		}
+	}
+
+	function triggerPinEnter(): void {
+		clearPinEnterTimer()
+		if (msConfig.reducedMotion.value) {
+			pinStageEntered.value = true
+			return
+		}
+		pinStageEntered.value = false
+		nextTick(() => {
+			if (isDestroyed || step.value != 'pin') return
+			pinEnterTimer = setTimeout(() => {
+				pinEnterTimer = -1
+				if (!isDestroyed && step.value == 'pin') {
+					pinStageEntered.value = true
+				}
+			}, 16)
+		})
+	}
+
+	const navBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-pay__nav-btn ms-pay__nav-btn--static' : 'ms-pay__nav-btn'
+	})
+	const navHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-pay__nav-btn--pressed-static' : 'ms-pay__nav-btn--pressed'
+	})
+	const channelHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-pay__channel--pressed-static' : 'ms-pay__channel--pressed'
+	})
+	const keyHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-pay__key--pressed-static' : 'ms-pay__key--pressed'
+	})
+	const pinStageClass = computed((): string => {
+		const parts: string[] = ['ms-pay__pin-stage']
+		if (pinStageEntered.value || msConfig.reducedMotion.value) {
+			parts.push('ms-pay__pin-stage--shown')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-pay__pin-stage--static')
+		}
+		return parts.join(' ')
+	})
+
+	function channelItemClass(ch: PayChannel): string {
+		const parts: string[] = ['ms-pay__channel']
+		if (ch.disabled == true) {
+			parts.push('ms-pay__channel--disabled')
+		} else if (activeChannel.value == ch.key) {
+			parts.push('ms-pay__channel--on')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-pay__channel--static')
+		}
+		return parts.join(' ')
+	}
+
+	function keyItemClass(keyVal: string, ki: number): string {
+		const parts: string[] = ['ms-pay__key']
+		if (keyVal == '') {
+			parts.push('ms-pay__key--empty')
+		}
+		if (ki > 0) {
+			parts.push('ms-pay__key--gap')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-pay__key--static')
+		}
+		return parts.join(' ')
+	}
+
+	const isBusy = computed((): boolean => props.loading || submitting.value)
+
+	const hasAgreement = computed((): boolean => props.agreementText.length > 0)
+
+	const canProceed = computed((): boolean => {
+		if (isBusy.value || activeChannel.value.length == 0) {
+			return false
+		}
+		if (hasAgreement.value && !agreed.value) {
+			return false
+		}
+		return true
+	})
+
+	const safeAmount = computed((): number => {
+		const n = Number.isFinite(props.amount) ? props.amount : 0
+		return n < 0 ? 0 : n
+	})
+
+	const formattedAmount = computed((): string => {
+		const fixed = safeAmount.value.toFixed(2)
+		const parts = fixed.split('.')
+		const intPart = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+		return intPart + '.' + parts[1]
+	})
+
+	const sheetClass = computed((): string => {
+		const parts: string[] = ['ms-pay']
+		if (winSize.isWide.value) {
+			parts.push('ms-pay--wide')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function syncVisible(next: boolean): void {
+		const wasShown = shown.value
+		if (next == wasShown) {
+			return
+		}
+		sessionSeq = sessionSeq + 1
+		clearPinEnterTimer()
+		pinStageEntered.value = false
+		shown.value = next
+		emit('update:visible', next)
+		emit('update:modelValue', next)
+		if (next) {
+			step.value = 'channel'
+			pin.value = ''
+			submitting.value = false
+		} else {
+			step.value = 'channel'
+			pin.value = ''
+			submitting.value = false
+			emit('close')
+		}
+	}
+
+	function onPopupVisibleUpdate(next: boolean): void {
+		if (!next) {
+			if (isBusy.value) {
+				return
+			}
+			syncVisible(false)
+		}
+	}
+
+	function onCloseBtnTap(): void {
+		if (isBusy.value || !shown.value) {
+			return
+		}
+		syncVisible(false)
+	}
+
+	function selectChannel(item: PayChannel): void {
+		if (item.disabled == true || isBusy.value) {
+			return
+		}
+		activeChannel.value = item.key
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function toggleAgree(): void {
+		if (isBusy.value) {
+			return
+		}
+		agreed.value = !agreed.value
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function onAgreementTextTap(): void {
+		emit('agreement-click')
+	}
+
+	function proceedPay(): void {
+		if (!shown.value || !canProceed.value) {
+			if (shown.value && props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.requirePin) {
+			pin.value = ''
+			step.value = 'pin'
+			triggerPinEnter()
+			return
+		}
+		finishPay('')
+	}
+
+	function onPinKey(key: string): void {
+		if (!shown.value || isBusy.value || pin.value.length >= 6) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next = pin.value + key
+		pin.value = next
+		if (next.length == 6) {
+			finishPay(next)
+		}
+	}
+
+	function onPinDelete(): void {
+		if (!shown.value || isBusy.value || pin.value.length == 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		pin.value = pin.value.slice(0, pin.value.length - 1)
+	}
+
+	function clearPin(): void {
+		sessionSeq = sessionSeq + 1
+		pin.value = ''
+		submitting.value = false
+	}
+
+	function backToChannel(): void {
+		if (isBusy.value) {
+			return
+		}
+		clearPinEnterTimer()
+		pinStageEntered.value = false
+		step.value = 'channel'
+		pin.value = ''
+	}
+
+	function finishPay(pinCode: string): void {
+		if (!shown.value || isBusy.value) {
+			return
+		}
+		const payload: PayConfirmPayload = {
+			channel: activeChannel.value,
+			amount: safeAmount.value,
+			pin: pinCode,
+		}
+		if (props.beforeConfirm != null) {
+			sessionSeq = sessionSeq + 1
+			const seq = sessionSeq
+			submitting.value = true
+			let beforeRes: any = null
+			try {
+				beforeRes = props.beforeConfirm(payload)
+			} catch (_e) {
+				submitting.value = false
+				pin.value = ''
+				return
+			}
+			Promise.resolve(beforeRes)
+				.then((ok: boolean) => {
+					if (isDestroyed || seq != sessionSeq || !shown.value) {
+						return
+					}
+					submitting.value = false
+					if (!ok) {
+						if (props.haptic) {
+							msConfig.triggerHaptic('medium')
+						}
+						pin.value = ''
+						return
+					}
+					if (props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					emit('confirm', payload)
+					if (props.autoCloseOnPin || !props.requirePin) {
+						syncVisible(false)
+					}
+				})
+				.catch(() => {
+					if (isDestroyed || seq != sessionSeq || !shown.value) {
+						return
+					}
+					submitting.value = false
+					pin.value = ''
+				})
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		emit('confirm', payload)
+		if (props.autoCloseOnPin || !props.requirePin) {
+			syncVisible(false)
+		}
+	}
+
+	// #ifdef WEB
+	const payEscId = 'mspay-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+	function onWebKeydown(e: KeyboardEvent): void {
+		if (!shown.value || step.value != 'pin' || isBusy.value || e.defaultPrevented == true) {
+			return
+		}
+		if (typeof document != 'undefined' && document.activeElement != null) {
+			const tag = (document.activeElement.tagName || '').toUpperCase()
+			if (tag == 'INPUT' || tag == 'TEXTAREA') {
+				return
+			}
+		}
+		if (e.key >= '0' && e.key <= '9') {
+			e.preventDefault()
+			onPinKey(e.key)
+		} else if (e.key == 'Backspace') {
+			e.preventDefault()
+			onPinDelete()
+		}
+	}
+	// #endif
+
+	watch(
+		(): string => channelList.value.map((c: PayChannel): string => c.key + (c.disabled == true ? ':d' : '')).join(','),
+		() => {
+			const current = channelList.value.find((c: PayChannel): boolean => c.key == activeChannel.value && c.disabled != true)
+			if (current == null) {
+				activeChannel.value = firstEnabledChannel(channelList.value)
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.visible,
+		(next: boolean) => {
+			if (next != shown.value) {
+				sessionSeq = sessionSeq + 1
+				clearPinEnterTimer()
+				pinStageEntered.value = false
+				shown.value = next
+				step.value = 'channel'
+				pin.value = ''
+				submitting.value = false
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.modelValue,
+		(next: boolean) => {
+			if (next != shown.value) {
+				sessionSeq = sessionSeq + 1
+				clearPinEnterTimer()
+				pinStageEntered.value = false
+				shown.value = next
+				step.value = 'channel'
+				pin.value = ''
+				submitting.value = false
+			}
+		},
+	)
+
+	watch(
+		(): boolean => shown.value,
+		(open: boolean) => {
+			// #ifdef WEB
+			if (open) {
+				pushMsWebEsc(payEscId, () => {
+					if (shown.value && !isBusy.value) {
+						syncVisible(false)
+					}
+				})
+			} else {
+				removeMsWebEsc(payEscId)
+			}
+			// #endif
+			if (open) {
+				nextTick(() => {
+					if (!isDestroyed && shown.value) {
+						syncMsA11y(sheetRef.value, { role: 'dialog', 'aria-modal': 'true', 'aria-label': msT('a11yPaySheet', '安全收银台') })
+					}
+				})
+			}
+		},
+		{ immediate: true },
+	)
+
+	onMounted(() => {
+		// #ifdef WEB
+		window.addEventListener('keydown', onWebKeydown)
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearPinEnterTimer()
+		// #ifdef WEB
+		removeMsWebEsc(payEscId)
+		window.removeEventListener('keydown', onWebKeydown)
+		// #endif
+	})
+
+	defineExpose({
+		open: (): void => syncVisible(true),
+		close: (): void => syncVisible(false),
+		clearPin,
+		backToChannel,
+	})
+</script>
+
+<template>
+	<ms-popup
+		:visible="shown"
+		placement="bottom"
+		:round="true"
+		:body-padding="false"
+		:z-index="zIndex"
+		:close-on-overlay-click="!isBusy"
+		:close-on-back="!isBusy"
+		:swipe-to-close="!isBusy"
+		:close-on-esc="!isBusy"
+		@update:visible="onPopupVisibleUpdate"
+	>
+		<view ref="sheetRef" :class="sheetClass">
+			<view class="ms-pay__head">
+				<view
+					v-if="step == 'pin'"
+					:class="navBtnClass"
+					:hover-class="navHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="backToChannel"
+				>
+					<ms-icon name="arrow-left-s-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+				<view v-else class="ms-pay__nav-btn" />
+				<text class="ms-pay__title" flatten>{{ step == 'pin' ? msT('enterPayPin', '请输入 6 位支付密码') : msT('confirmPayment', '确认付款') }}</text>
+				<view
+					:class="navBtnClass"
+					:hover-class="navHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onCloseBtnTap"
+				>
+					<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+
+			<view class="ms-pay__amount-box">
+				<text v-if="subject.length > 0" class="ms-pay__subject">{{ subject }}</text>
+				<view class="ms-pay__amount-row">
+					<text class="ms-pay__currency" flatten>{{ currency }}</text>
+					<text class="ms-pay__amount" flatten>{{ formattedAmount }}</text>
+				</view>
+			</view>
+
+			<view v-if="step == 'channel'" class="ms-pay__channels">
+				<view v-if="channelList.length == 0" class="ms-pay__empty">
+					<text class="ms-pay__empty-text" flatten>{{ msT('noPayMethods', '暂无可用支付方式') }}</text>
+				</view>
+				<view
+					v-for="ch in channelList"
+					:key="ch.key"
+					:class="channelItemClass(ch)"
+					:hover-class="ch.disabled == true ? 'none' : channelHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="selectChannel(ch)"
+				>
+					<ms-icon
+						:name="ch.icon ?? 'bank-card-line'"
+						size="20"
+						:tone="ch.disabled == true ? 'tertiary' : activeChannel == ch.key ? 'primary' : 'secondary'"
+						:pressable="false"
+					/>
+					<view class="ms-pay__channel-meta">
+						<text class="ms-pay__channel-name" flatten>{{ ch.label }}</text>
+						<text v-if="(ch.description != null && ch.description.length > 0) || (ch.desc != null && ch.desc.length > 0)" class="ms-pay__channel-desc">{{ ch.description != null && ch.description.length > 0 ? ch.description : ch.desc }}</text>
+					</view>
+					<ms-icon
+						:name="activeChannel == ch.key && ch.disabled != true ? 'checkmark-circle-fill' : 'radio-off'"
+						size="md"
+						:tone="activeChannel == ch.key && ch.disabled != true ? 'primary' : 'tertiary'"
+						:pressable="false"
+					/>
+				</view>
+
+				<view v-if="hasAgreement" class="ms-pay__agree" @click="toggleAgree">
+					<ms-icon
+						:name="agreed ? 'checkmark-circle-fill' : 'radio-off'"
+						size="sm"
+						:tone="agreed ? 'primary' : 'tertiary'"
+						:pressable="false"
+					/>
+					<text class="ms-pay__agree-text" @click.stop="onAgreementTextTap">{{ agreementText }}</text>
+				</view>
+
+				<text v-if="errorMessage.length > 0" class="ms-pay__error">{{ errorMessage }}</text>
+
+				<view class="ms-pay__submit">
+					<ms-button
+						variant="solid"
+						theme="primary"
+						:block="true"
+						:loading="isBusy"
+						:disabled="!canProceed"
+						@click="proceedPay"
+					>
+						{{ msT('payNow', '立即支付') }} {{ currency }}{{ formattedAmount }}
+					</ms-button>
+				</view>
+			</view>
+
+			<view v-else :class="pinStageClass">
+				<ms-otp-input v-model="pin" :length="6" size="md" :mask="true" :readonly="true" />
+				<text v-if="errorMessage.length > 0" class="ms-pay__error">{{ errorMessage }}</text>
+				<text v-else-if="isBusy" class="ms-pay__busy-tip">{{ msT('verifyingPin', '正在验证支付密码…') }}</text>
+				<view class="ms-pay__keypad">
+					<view v-for="(row, ri) in KEYPAD_ROWS" :key="ri" :class="ri == KEYPAD_ROWS.length - 1 ? 'ms-pay__krow ms-pay__krow--last' : 'ms-pay__krow'">
+						<view
+							v-for="(keyVal, ki) in row"
+							:key="keyVal"
+							:class="keyItemClass(keyVal, ki)"
+							:hover-class="keyVal == '' || isBusy ? 'none' : keyHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="60"
+							@click="keyVal == 'del' ? onPinDelete() : (keyVal != '' ? onPinKey(keyVal) : null)"
+						>
+							<text v-if="keyVal != 'del'" class="ms-pay__key-text">{{ keyVal }}</text>
+							<ms-icon v-else name="delete-bin-line" size="md" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-pay {
+		width: 100%;
+		padding-top: $ms-space-1;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		flex-direction: column;
+		box-sizing: border-box;
+	}
+
+	.ms-pay--wide {
+		max-width: 480px;
+		align-self: center;
+	}
+
+	.ms-pay__head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-pay__nav-btn {
+		width: 40px;
+		height: 40px;
+		border-radius: 999px;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-pay__nav-btn--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-pay__nav-btn--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-pay__nav-btn--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-pay__title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-pay__amount-box {
+		margin-top: $ms-space-3;
+		margin-bottom: $ms-space-4;
+		align-items: center;
+		flex-direction: column;
+	}
+
+	.ms-pay__subject {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-pay__amount-row {
+		margin-top: $ms-space-1;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-pay__currency {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 24px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-right: 3px;
+		margin-top: 6px;
+	}
+
+	.ms-pay__amount {
+		font-size: var(--ms-font-display, 32px);
+		line-height: 1.25;
+		font-weight: 700;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-pay__channels {
+		flex-direction: column;
+	}
+
+	.ms-pay__empty {
+		padding: $ms-space-4;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-pay__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-pay__channel {
+		flex-direction: row;
+		align-items: center;
+		padding: $ms-space-3;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		transform: scale(1);
+		transition-property: background-color, border-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-pay__channel--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-pay__channel--on {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-pay__channel--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.98);
+	}
+
+	.ms-pay__channel--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-pay__channel--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-pay__channel-meta {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-3;
+		flex-direction: column;
+	}
+
+	.ms-pay__channel-name {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-pay__channel-desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-pay__agree {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-1;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-pay__agree-text {
+		flex: 1;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-pay__error {
+		margin-top: $ms-space-2;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-pay__busy-tip {
+		margin-top: $ms-space-2;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-pay__submit {
+		margin-top: $ms-space-3;
+	}
+
+	.ms-pay__pin-stage {
+		flex-direction: column;
+		opacity: 0;
+		transform: translateY(6px) scale(0.98);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-pay__pin-stage--shown {
+		opacity: 1;
+		transform: translateY(0px) scale(1);
+	}
+
+	.ms-pay__pin-stage--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-pay__keypad {
+		margin-top: $ms-space-4;
+		flex-direction: column;
+	}
+
+	.ms-pay__krow {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-pay__krow--last {
+		margin-bottom: 0;
+	}
+
+	.ms-pay__key {
+		flex: 1;
+		height: 46px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-pay__key--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-pay__key--gap {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-pay__key--empty {
+		background-color: transparent;
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-pay__key--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.96);
+	}
+
+	.ms-pay__key--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-pay__key-text {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+</style>

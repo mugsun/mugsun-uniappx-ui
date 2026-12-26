@@ -1,0 +1,460 @@
+<script setup lang="ts">
+	/**
+	 * 磨砂遮罩层：
+	 * - iOS 26+ 开启 glass 时渲染原生 <glass-effect-view> 液态玻璃（iOS 15–25 自动降级系统毛玻璃）；
+	 * - Web/小程序走 backdrop-filter 真模糊（含 WebKit 前缀）；
+	 * - Android/鸿蒙提供高质感半透明磨砂底与微边降级。
+	 */
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsBlur',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 模糊半径（px，钳位至 0–48 防 GPU 过载） */
+		blur?: number
+		/** 饱和度增强倍数（Web/小程序 backdrop-filter saturate，默认 1.2） */
+		saturate?: number
+		/** 底色档位：auto / light / dark */
+		tint?: 'auto' | 'light' | 'dark'
+		/** 不透明度（0–1；传入显式数值时 auto / light / dark 均生效，缺省时 auto 消费主题令牌） */
+		opacity?: number | null
+		/** 圆角（px） */
+		radius?: number
+		/** 内边距（px） */
+		padding?: number
+		/** 是否占满父容器宽度（默认 true 兼容旧版；false 适配胶囊/图标浮托） */
+		block?: boolean
+		/** 是否显示 1px 微边 */
+		bordered?: boolean
+		/** 是否可点击（开启按压反馈与触觉） */
+		pressable?: boolean
+		/** pressable 点击时是否触发轻触觉 */
+		haptic?: boolean
+		/** 是否启用 iOS 26 原生液态玻璃（<glass-effect-view>；非 iOS 端降级为高透磨砂） */
+		glass?: boolean
+		/** 液态玻璃材质风格：regular 常规 / clear 更通透 */
+		glassStyle?: 'regular' | 'clear'
+		/** 是否启用 iOS 26 液态玻璃原生触摸交互光泽 */
+		interactive?: boolean
+		/** 液态玻璃着色（如 rgba(0, 122, 255, 0.22)，留空为无着色） */
+		tintColor?: string
+		/** 无障碍标签 */
+		ariaLabel?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		blur: 12,
+		saturate: 1.2,
+		tint: 'auto',
+		opacity: null,
+		radius: 12,
+		padding: 12,
+		block: true,
+		bordered: true,
+		pressable: false,
+		haptic: true,
+		glass: false,
+		glassStyle: 'regular',
+		interactive: false,
+		tintColor: '',
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+
+	const rootRef = ref<UniElement | null>(null)
+	const safeTint = computed((): 'auto' | 'light' | 'dark' => {
+		if (props.tint == 'light' || props.tint == 'dark') {
+			return props.tint
+		}
+		return 'auto'
+	})
+	const isAuto = computed((): boolean => safeTint.value == 'auto')
+	const hasExplicitAlpha = computed((): boolean => props.opacity != null)
+	const safeGlassStyle = computed((): 'regular' | 'clear' => (props.glassStyle == 'clear' ? 'clear' : 'regular'))
+	const safeGlassTint = computed((): string => (props.tintColor.length > 0 ? props.tintColor : 'transparent'))
+	const allowGlass = computed((): boolean => msConfig.allowGlass.value)
+	const effectiveGlass = computed((): boolean => props.glass && allowGlass.value)
+	const isPerfLow = computed((): boolean => !allowGlass.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-blur']
+		if (props.block) {
+			parts.push('ms-blur--block')
+		}
+		if (!props.bordered) {
+			parts.push('ms-blur--borderless')
+		}
+		if (effectiveGlass.value) {
+			parts.push('ms-blur--glass')
+			// #ifdef APP-IOS
+			parts.push('ms-blur--native-glass')
+			// #endif
+		}
+		if (isPerfLow.value) {
+			parts.push('ms-blur--perf-low')
+		}
+		if (!msConfig.allowHeavyShadow.value) {
+			parts.push('ms-blur--flat-shadow')
+		}
+		if (props.pressable) {
+			parts.push('ms-blur--pressable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-blur--no-motion')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const showGlassTintLayer = computed((): boolean => {
+		return effectiveGlass.value && props.tintColor.length > 0
+	})
+
+	const glassTintStyle = computed((): Record<string, any> => {
+		return {
+			'background-color': props.tintColor,
+		}
+	})
+
+	const bgClass = computed((): string => {
+		if (isPerfLow.value) {
+			return isAuto.value ? 'ms-blur__bg ms-blur__bg--elevated' : 'ms-blur__bg'
+		}
+		if (isAuto.value) {
+			if (effectiveGlass.value && safeGlassStyle.value == 'clear' && !hasExplicitAlpha.value) {
+				return 'ms-blur__bg ms-blur__bg--auto-solid'
+			}
+			return hasExplicitAlpha.value ? 'ms-blur__bg ms-blur__bg--auto-solid' : 'ms-blur__bg ms-blur__bg--auto'
+		}
+		return 'ms-blur__bg'
+	})
+
+	const bgStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		if (isPerfLow.value) {
+			if (!isAuto.value) {
+				style['background-color'] = safeTint.value == 'dark' ? '#1c1c1e' : '#ffffff'
+			}
+			return style
+		}
+		// #ifndef APP-IOS
+		if (effectiveGlass.value && safeGlassStyle.value == 'clear' && !hasExplicitAlpha.value) {
+			style['background-color'] = 'rgba(15, 23, 42, 0.56)'
+			return style
+		}
+		// #endif
+		const defaultAlpha = effectiveGlass.value && safeGlassStyle.value == 'clear' ? 0.42 : 0.85
+		const rawAlpha = hasExplicitAlpha.value ? (props.opacity as number) : defaultAlpha
+		const alpha = rawAlpha < 0 ? 0 : rawAlpha > 1 ? 1 : rawAlpha
+		if (isAuto.value) {
+			if (hasExplicitAlpha.value || (effectiveGlass.value && safeGlassStyle.value == 'clear')) {
+				style['opacity'] = alpha
+			}
+		} else {
+			const base = safeTint.value == 'dark' ? '28, 28, 30' : '255, 255, 255'
+			style['background-color'] = 'rgba(' + base + ', ' + alpha.toString() + ')'
+		}
+		return style
+	})
+
+	const rootStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		const safeRadius = props.radius < 0 ? 0 : props.radius
+		style['border-radius'] = safeRadius.toString() + 'px'
+		// #ifdef APP-IOS
+		if (effectiveGlass.value) {
+			style['padding'] = '0px'
+			return style
+		}
+		// #endif
+		const safePad = props.padding < 0 ? 0 : props.padding
+		style['padding'] = safePad.toString() + 'px'
+		if (!allowGlass.value) {
+			return style
+		}
+		const blurCap = msConfig.blurCapPx.value
+		const isBalanced = msConfig.perfTier.value == 'balanced'
+		// #ifdef WEB || MP
+		const baseBlur = effectiveGlass.value && props.blur == 12 ? 20 : props.blur
+		const clampedBlur = baseBlur < 0 ? 0 : baseBlur > blurCap ? blurCap : baseBlur
+		const baseSat = effectiveGlass.value && props.saturate == 1.2 ? 1.6 : props.saturate
+		const safeSat = isBalanced ? 1 : baseSat > 0 ? baseSat : 1
+		if (clampedBlur > 0) {
+			const filterVal =
+				safeSat != 1
+					? 'blur(' + clampedBlur.toString() + 'px) saturate(' + Math.round(safeSat * 100).toString() + '%)'
+					: 'blur(' + clampedBlur.toString() + 'px)'
+			style['backdrop-filter'] = filterVal
+			style['-webkit-backdrop-filter'] = filterVal
+		}
+		// #endif
+		// #ifdef APP
+		const safeBlurApp = props.blur < 0 ? 0 : props.blur > blurCap ? blurCap : props.blur
+		if (safeBlurApp > 0) {
+			style['backdrop-filter'] = 'blur(' + safeBlurApp.toString() + 'px)'
+		}
+		// #endif
+		return style
+	})
+
+	// #ifdef APP-IOS
+	const nativeGlassStyle = computed((): Record<string, any> => {
+		const safePad = props.padding < 0 ? 0 : props.padding
+		const safeRadius = props.radius < 0 ? 0 : props.radius
+		return {
+			padding: safePad.toString() + 'px',
+			'border-radius': safeRadius.toString() + 'px',
+		}
+	})
+	// #endif
+
+	function onTap(): void {
+		if (!props.pressable) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: props.pressable ? 'button' : null,
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : null,
+		})
+	}
+
+	watch(
+		(): string => (props.pressable ? '1' : '0') + '|' + props.ariaLabel,
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<!-- #ifdef APP-IOS -->
+	<!-- HBuilderX 5.39 JS 桥接未注册 glass-effect-view 构造器：ref 与 @click 必须落在外层 view 上 -->
+	<view
+		v-if="effectiveGlass"
+		ref="rootRef"
+		:class="rootClass"
+		:style="rootStyle"
+		:hover-class="pressable ? 'ms-blur--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+	>
+		<glass-effect-view
+			v-if="safeGlassStyle == 'clear'"
+			class="ms-blur__native-glass"
+			:style="nativeGlassStyle"
+			glass-style="clear"
+			:interactive="interactive"
+			:tint-color="safeGlassTint"
+		>
+			<view class="ms-blur__content">
+				<slot></slot>
+			</view>
+		</glass-effect-view>
+		<glass-effect-view
+			v-else
+			class="ms-blur__native-glass"
+			:style="nativeGlassStyle"
+			glass-style="regular"
+			:interactive="interactive"
+			:tint-color="safeGlassTint"
+		>
+			<view class="ms-blur__content">
+				<slot></slot>
+			</view>
+		</glass-effect-view>
+	</view>
+	<view
+		v-else-if="pressable"
+		ref="rootRef"
+		:class="rootClass"
+		:style="rootStyle"
+		hover-class="ms-blur--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+	>
+		<view :class="bgClass" :style="bgStyle"></view>
+		<view class="ms-blur__content">
+			<slot></slot>
+		</view>
+	</view>
+	<view v-else ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view :class="bgClass" :style="bgStyle"></view>
+		<view class="ms-blur__content">
+			<slot></slot>
+		</view>
+	</view>
+	<!-- #endif -->
+	<!-- #ifndef APP-IOS -->
+	<view
+		v-if="pressable"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: '0' }) }"
+		:class="rootClass"
+		:style="rootStyle"
+		hover-class="ms-blur--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown.enter.prevent="onTap"
+		@keydown.space.prevent="onTap"
+	>
+		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="showGlassTintLayer" class="ms-blur__tint" :style="glassTintStyle"></view>
+		<view class="ms-blur__content">
+			<slot></slot>
+		</view>
+	</view>
+	<view v-else ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="showGlassTintLayer" class="ms-blur__tint" :style="glassTintStyle"></view>
+		<view class="ms-blur__content">
+			<slot></slot>
+		</view>
+	</view>
+	<!-- #endif -->
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-blur {
+		position: relative;
+		flex-direction: column;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+		overflow: hidden;
+		opacity: 1;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-blur__bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		pointer-events: none;
+	}
+
+	.ms-blur__tint {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		pointer-events: none;
+	}
+
+	.ms-blur__bg--auto {
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+	}
+
+	.ms-blur__bg--auto-solid {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-blur__bg--elevated {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	.ms-blur__content {
+		position: relative;
+		z-index: 1;
+		flex-direction: column;
+	}
+
+	.ms-blur--block {
+		width: 100%;
+	}
+
+	.ms-blur--pressable {
+		transition-property: opacity, border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-blur--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-blur--pressable:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-blur--pressable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-blur--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-blur--borderless {
+		border-width: 0;
+	}
+
+	.ms-blur--glass {
+		box-shadow: $ms-shadow-sm;
+	}
+
+	.ms-blur--perf-low {
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-blur--flat-shadow {
+		box-shadow: none;
+	}
+
+	/* #ifdef APP-IOS */
+	.ms-blur--native-glass {
+		border-width: 0;
+		background-color: transparent;
+		overflow: visible;
+	}
+
+	.ms-blur__native-glass {
+		width: 100%;
+		flex-direction: column;
+		box-sizing: border-box;
+	}
+	/* #endif */
+</style>

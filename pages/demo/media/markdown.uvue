@@ -1,0 +1,228 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">Markdown</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-markdown</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">原生渲染 Markdown 内容，不依赖网页容器。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认文档渲染</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-markdown
+					:value="doc"
+					@link="onLink"
+					@image="onImage"
+					@parsed="onParsed"
+					@copy-code="onCopyCode"
+				/>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-markdown" size="sm" variant="outline" theme="primary" @click="switchDoc">切换文档</ms-button>
+					</view>
+				</view>
+				<text id="demo-md-status" class="demo-md-note">最近交互：{{ eventSummary }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">流式光标、交互任务与配图</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-markdown
+					id="probe-markdown-rich"
+					:value="richDoc"
+					:streaming="streaming"
+					selectable
+					@image="onImage"
+					@link="onLink"
+					@task-toggle="onTaskToggle"
+				/>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-markdown-stream" size="sm" variant="outline" @click="toggleStreaming">
+							{{ streaming ? '停止流式光标' : '开启流式光标' }}
+						</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空态与多语言</text>
+			</view>
+			<ms-sheet id="demo-section-empty" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-md-locale-bar">
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-md-locale-zh"
+							size="sm"
+							:variant="demoLocale == 'zh-CN' ? 'solid' : 'outline'"
+							@click="demoLocale = 'zh-CN'"
+						>
+							中文
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-md-locale-en"
+							size="sm"
+							:variant="demoLocale == 'en-US' ? 'solid' : 'outline'"
+							@click="demoLocale = 'en-US'"
+						>
+							English
+						</ms-button>
+					</view>
+				</view>
+				<ms-config-provider :locale="demoLocale">
+					<ms-markdown id="probe-md-i18n-code" :value="codeSnippet" @copy-code="onCopyCode" />
+					<view class="demo-subsection">
+						<ms-markdown id="probe-md-empty" value="" />
+					</view>
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+
+	const docA =
+		'# 组件库说明\n\n' +
+		'支持**粗体**、*斜体*、~~删除线~~与 `行内代码`，以及 [文档链接](https://example.com/docs)。\n\n' +
+		'## 能力清单\n\n' +
+		'- 标题、段落、列表与引用\n' +
+		'- 围栏代码与数据表格\n\n' +
+		'> 零第三方依赖，多端一致渲染。\n\n' +
+		'```ts\nfunction greet(name: string): string {\n\treturn "hi " + name\n}\n```\n\n' +
+		'| 端 | 状态 |\n| --- | --- |\n| 浏览器 | 支持 |\n| 小程序 | 支持 |\n| App | 支持 |\n'
+
+	const docB =
+		'# 更新日志\n\n' +
+		'## 1.1.0\n\n' +
+		'1. 新增思维导图与关系图\n' +
+		'2. 新增原生 Markdown 渲染\n' +
+		'3. 统一多端动效与主题变量\n\n' +
+		'> 升级前请阅读 `迁移说明`。\n'
+
+	const doc = ref(docA)
+	const streaming = ref(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const eventSummary = ref('等待操作')
+	const codeSnippet = '```ts\nexport const version = "5.39"\n```'
+	const taskDoneA = ref(true)
+	const taskDoneB = ref(false)
+	const richDoc = computed((): string => {
+		const mA = taskDoneA.value ? 'x' : ' '
+		const mB = taskDoneB.value ? 'x' : ' '
+		return (
+			'### 任务与配图\n\n' +
+			'- [' + mA + '] 完成块级与行内解析\n' +
+			'- [' + mB + '] 补齐自定义主题扩展\n\n' +
+			'![演示封面](/static/demo-cover-coast.jpg)\n'
+		)
+	})
+
+	function switchDoc(): void {
+		doc.value = doc.value == docA ? docB : docA
+		eventSummary.value = doc.value == docA ? '已切换至组件说明' : '已切换至更新日志'
+		lastClick.value = 'ms-markdown switch'
+	}
+
+	function toggleStreaming(): void {
+		streaming.value = !streaming.value
+		eventSummary.value = streaming.value ? '已开启流式光标' : '已关闭流式光标'
+		lastClick.value = 'ms-markdown stream ' + (streaming.value ? 'on' : 'off')
+	}
+
+	function onTaskToggle(payload: Record<string, any>): void {
+		const text = String(payload['text'] ?? '')
+		const checked = payload['checked'] == true
+		if (text.includes('块级')) {
+			taskDoneA.value = checked
+		} else {
+			taskDoneB.value = checked
+		}
+		eventSummary.value = (checked ? '已完成：' : '取消完成：') + text
+		lastClick.value = 'task-toggle ' + (checked ? '1' : '0')
+	}
+
+	function onCopyCode(payload: Record<string, any>): void {
+		const lang = payload['lang']
+		eventSummary.value = '已复制代码块（' + (lang == null ? 'code' : (lang as string)) + '）'
+		lastClick.value = 'copy-code ' + (lang == null ? '' : (lang as string))
+	}
+
+	function onLink(payload: Record<string, any>): void {
+		const href = payload['href']
+		eventSummary.value = '点击链接：' + (href == null ? '' : (href as string))
+		lastClick.value = 'link ' + (href == null ? '' : (href as string))
+	}
+
+	function onImage(payload: Record<string, any>): void {
+		const src = payload['src']
+		eventSummary.value = '点击配图'
+		lastClick.value = 'image ' + (src == null ? '' : (src as string))
+	}
+
+	function onParsed(_payload: Record<string, any>): void {}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			markdownTap(): void {
+				switchDoc()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-md-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-md-locale-bar {
+		margin-bottom: $ms-space-3;
+	}
+</style>

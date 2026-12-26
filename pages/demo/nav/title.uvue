@@ -1,0 +1,141 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">标题</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-title</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">h1–h6 分级标题，支持对齐、色阶与多行省略。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标题层级</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-title content="默认标题" />
+				<view class="demo-title-gap">
+					<ms-title id="probe-title" content="一级标题 H1（可点）" level="h1" clickable @click="onTitleClick" />
+				</view>
+				<view class="demo-title-gap">
+					<ms-title content="二级标题 H2" level="h2" />
+				</view>
+				<view class="demo-title-gap">
+					<ms-title content="三级标题 H3" level="h3" />
+				</view>
+				<view class="demo-title-gap">
+					<ms-title content="四级标题 H4" level="h4" />
+				</view>
+				<view class="demo-title-gap">
+					<ms-title content="五级标题 H5 · 主色" level="h5" tone="primary" />
+				</view>
+				<view class="demo-title-gap">
+					<ms-title content="六级标题 H6 · 次要" level="h6" tone="secondary" />
+				</view>
+				<text class="demo-result">{{ tapCount > 0 ? '已点击 H1 ' + tapCount + ' 次' : '点击上方一级标题试试反馈' }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">对齐与省略截断</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-title content="居中标题" level="h4" align="center" />
+				<view class="demo-title-gap">
+					<ms-title content="右对齐标题" level="h4" align="right" />
+				</view>
+				<view class="demo-subsection">
+					<ms-title
+						id="probe-title-ellipsis"
+						level="h4"
+						:lines="1"
+						content="这是一段很长的标题文案用来演示单行省略截断效果请不要折行"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<ms-title
+						level="h5"
+						:lines="2"
+						content="多行截断同样保持统一行高阶梯与省略号收尾，在移动端卡片标题、商品名称或公告摘要场景下不会撑破两行布局。"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">长按复制与自定义内容</text>
+			</view>
+			<ms-sheet id="demo-section-extra" radius="lg" padding="md" class="demo-section">
+				<ms-title
+					id="probe-title-selectable"
+					level="h4"
+					selectable
+					content="长按或拖拽可选中复制此标题"
+				/>
+				<view class="demo-title-gap">
+					<ms-title id="probe-title-slot" level="h4" tone="primary">2026 年度设计系统报告</ms-title>
+				</view>
+				<text class="demo-result">支持直接包裹自定义文字，或开启长按选字复制。</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const tapCount = ref(0)
+
+	function onTitleClick(): void {
+		tapCount.value = tapCount.value + 1
+		lastClick.value = 'ms-title click'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			titleTap(): void {
+				onTitleClick()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-title-gap {
+		margin-top: 10px;
+		overflow: visible;
+	}
+</style>

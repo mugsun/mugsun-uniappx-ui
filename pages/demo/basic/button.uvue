@@ -1,0 +1,348 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">按钮</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-button</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按压微缩放与轻触觉反馈，覆盖常用按钮形态与倒计时。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认样式与语义色</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button id="probe-default-btn" class="demo-row-gap" @click="onTap('主要')">主要</ms-button>
+					<ms-button class="demo-row-gap" theme="success" @click="onTap('成功')">成功</ms-button>
+					<ms-button class="demo-row-gap" theme="warning" @click="onTap('警告')">警告</ms-button>
+					<ms-button class="demo-row-gap" theme="danger" @click="onTap('危险')">危险</ms-button>
+					<ms-button class="demo-row-gap" theme="default" @click="onTap('默认')">默认</ms-button>
+					<ms-button class="demo-row-gap" theme="light" @click="onTap('浅色')">浅色</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">加载、验证码倒计时与禁用</text>
+				<view class="demo-row">
+					<ms-button
+						id="probe-btn-locale-zh"
+						size="xs"
+						class="demo-row-gap"
+						:variant="btnLocale == 'zh-CN' ? 'solid' : 'outline'"
+						@click="setBtnLocale('zh-CN')"
+					>
+						中文
+					</ms-button>
+					<ms-button
+						id="probe-btn-locale-en"
+						size="xs"
+						class="demo-row-gap"
+						:variant="btnLocale == 'en-US' ? 'solid' : 'outline'"
+						@click="setBtnLocale('en-US')"
+					>
+						EN
+					</ms-button>
+				</view>
+			</view>
+			<ms-config-provider :locale="btnLocale">
+				<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+					<view class="demo-row">
+						<ms-button
+							id="probe-loading-btn"
+							class="demo-row-gap"
+							:loading="loadingSubmit"
+							:loading-text="btnLocale == 'en-US' ? 'Saving' : '提交中'"
+							@click="triggerLoading"
+						>{{ btnLocale == 'en-US' ? 'Submit' : '点击提交' }}</ms-button>
+						<ms-button
+							id="probe-stable-loading-btn"
+							class="demo-row-gap"
+							variant="soft"
+							:loading="loadingSave"
+							@click="triggerSaveLoading"
+						>{{ btnLocale == 'en-US' ? 'Save' : '保存' }}</ms-button>
+						<ms-button
+							id="probe-countdown-btn"
+							class="demo-row-gap"
+							variant="soft"
+							:countdown="10"
+							@click="onTap(btnLocale == 'en-US' ? 'Code sent' : '发送验证码')"
+							@countdown-end="onTap(btnLocale == 'en-US' ? 'Ready' : '倒计时结束')"
+						>{{ btnLocale == 'en-US' ? 'Get Code' : '获取验证码' }}</ms-button>
+						<ms-button class="demo-row-gap" variant="outline" loading loading-text="加载中…" />
+						<ms-button class="demo-row-gap" loading icon-only />
+						<ms-button id="probe-throttle-btn" class="demo-row-gap" variant="outline" theme="primary" :throttle="800" @click="onThrottleTap">
+							{{ btnLocale == 'en-US' ? 'Throttle ' + throttleCount.toString() : '防连点 ' + throttleCount.toString() }}
+						</ms-button>
+					</view>
+					<view class="demo-subsection">
+						<view class="demo-row">
+							<ms-button id="probe-disabled-btn" class="demo-row-gap" disabled @click="onTap(btnLocale == 'en-US' ? 'Disabled hit' : '禁用误触')">
+								{{ btnLocale == 'en-US' ? 'Disabled' : '禁用' }}
+							</ms-button>
+							<ms-button class="demo-row-gap" variant="soft" disabled>
+								{{ btnLocale == 'en-US' ? 'Soft Off' : '浅底禁用' }}
+							</ms-button>
+							<ms-button class="demo-row-gap" variant="outline" disabled>
+								{{ btnLocale == 'en-US' ? 'Outline Off' : '描边禁用' }}
+							</ms-button>
+							<ms-button class="demo-row-gap" theme="danger" disabled>
+								{{ btnLocale == 'en-US' ? 'Danger Off' : '危险禁用' }}
+							</ms-button>
+						</view>
+					</view>
+					<text id="probe-btn-result" class="demo-result">{{ resultLine }}</text>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">浅底轻按钮</text>
+			</view>
+			<ms-sheet id="demo-section-soft" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button class="demo-row-gap" variant="soft" @click="onTap('浅蓝')">编辑</ms-button>
+					<ms-button class="demo-row-gap" variant="soft" theme="success" @click="onTap('浅绿')">通过</ms-button>
+					<ms-button class="demo-row-gap" variant="soft" theme="warning" @click="onTap('浅橙')">待办</ms-button>
+					<ms-button class="demo-row-gap" variant="soft" theme="danger" @click="onTap('浅红')">删除</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">线框、虚线与纯文字</text>
+			</view>
+			<ms-sheet id="demo-section-variant" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button class="demo-row-gap" variant="solid" @click="onTap('填充')">填充</ms-button>
+					<ms-button class="demo-row-gap" variant="outline" @click="onTap('描边')">描边</ms-button>
+					<ms-button class="demo-row-gap" variant="dashed" @click="onTap('虚框')">虚框</ms-button>
+					<ms-button class="demo-row-gap" variant="text" @click="onTap('文字')">文字</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与外形</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button class="demo-row-gap" size="xs">极小</ms-button>
+					<ms-button class="demo-row-gap" size="sm">小号</ms-button>
+					<ms-button class="demo-row-gap" size="md">中号</ms-button>
+					<ms-button class="demo-row-gap" size="lg">大号</ms-button>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" shape="round">胶囊</ms-button>
+						<ms-button class="demo-row-gap" shape="rectangle">圆角</ms-button>
+						<ms-button class="demo-row-gap" shape="square">方形</ms-button>
+						<ms-button class="demo-row-gap" shape="circle" icon="add-circle" icon-only />
+						<ms-button class="demo-row-gap" variant="soft" icon="search">搜索</ms-button>
+						<ms-button class="demo-row-gap" variant="outline" icon="arrow-forward" icon-position="right" @click="onTap('下一步')">下一步</ms-button>
+						<ms-button class="demo-row-gap" variant="outline" icon="settings" icon-only />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">通栏主次组合</text>
+			</view>
+			<ms-sheet id="demo-section-block" radius="lg" padding="md" class="demo-section">
+				<ms-button block @click="onTap('确认提交')">确认提交</ms-button>
+				<ms-button class="demo-gap-t" block variant="soft" theme="default" @click="onTap('稍后处理')">稍后处理</ms-button>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">深色背景与开放能力</text>
+			</view>
+			<ms-sheet id="demo-section-open-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-dark-surface demo-row">
+					<ms-button class="demo-row-gap" size="sm" ghost theme="default" @click="onTap('深底叠加')">深底叠加</ms-button>
+					<ms-button class="demo-row-gap" size="sm" ghost theme="primary" @click="onTap('幽灵主要')">查看详情</ms-button>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button
+							class="demo-row-gap"
+							size="sm"
+							variant="outline"
+							open-type="contact"
+							session-from="ms-demo-contact"
+							show-message-card
+							send-message-title="联系在线客服"
+							@click="onTap('客服会话')"
+							@contact="onOpenTypeEvent('contact')"
+						>在线客服</ms-button>
+						<ms-button
+							class="demo-row-gap"
+							size="sm"
+							variant="outline"
+							open-type="getRealtimePhoneNumber"
+							:phone-number-no-quota-toast="true"
+							@click="onTap('实时手机号')"
+							@getrealtimephonenumber="onOpenTypeEvent('getrealtimephonenumber')"
+						>手机号</ms-button>
+						<ms-button
+							class="demo-row-gap"
+							size="sm"
+							variant="outline"
+							open-type="agreePrivacyAuthorization"
+							@click="onTap('隐私授权')"
+							@agreeprivacyauthorization="onOpenTypeEvent('agreeprivacyauthorization')"
+						>隐私授权</ms-button>
+						<ms-button
+							class="demo-row-gap"
+							size="sm"
+							variant="outline"
+							open-type="launchApp"
+							app-parameter="from=demo"
+							@click="onTap('打开 App')"
+							@launchapp="onOpenTypeEvent('launchapp')"
+							@error="onOpenTypeEvent('error')"
+						>打开 App</ms-button>
+					</view>
+					<text v-if="openTypeLog != 'none'" class="demo-result">开放能力回调：{{ openTypeLog }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const loadingSubmit = ref(false)
+	const loadingSave = ref(false)
+	const btnLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+	const openTypeLog = ref('none')
+	const throttleCount = ref(0)
+	let loadingTimer = -1
+	let saveTimer = -1
+
+	const resultLine = computed((): string => {
+		if (btnLocale.value == 'en-US') {
+			return 'Log: ' + (lastClick.value == 'none' ? 'Ready' : lastClick.value)
+		}
+		return '交互记录：' + (lastClick.value == 'none' ? '等待点击' : lastClick.value)
+	})
+
+	function setBtnLocale(loc: 'zh-CN' | 'en-US'): void {
+		btnLocale.value = loc
+		if (lastClick.value == '提交完成' || lastClick.value == 'Submitted') {
+			lastClick.value = loc == 'en-US' ? 'Submitted' : '提交完成'
+		} else if (lastClick.value == '保存完成' || lastClick.value == 'Saved') {
+			lastClick.value = loc == 'en-US' ? 'Saved' : '保存完成'
+		}
+	}
+
+	function onTap(name: string): void {
+		lastClick.value = name
+	}
+
+	function onThrottleTap(): void {
+		throttleCount.value = throttleCount.value + 1
+		lastClick.value =
+			btnLocale.value == 'en-US'
+				? 'Throttle #' + throttleCount.value.toString()
+				: '防连点触发第 ' + throttleCount.value.toString() + ' 次'
+	}
+
+	function onOpenTypeEvent(name: string): void {
+		openTypeLog.value = name
+		lastClick.value = 'open-type:' + name
+	}
+
+	function triggerLoading(): void {
+		if (loadingSubmit.value) {
+			return
+		}
+		const isEn = btnLocale.value == 'en-US'
+		loadingSubmit.value = true
+		lastClick.value = isEn ? 'Submitting...' : '正在提交…'
+		loadingTimer = setTimeout(() => {
+			loadingTimer = -1
+			loadingSubmit.value = false
+			lastClick.value = isEn ? 'Submitted' : '提交完成'
+		}, 900)
+	}
+
+	function triggerSaveLoading(): void {
+		if (loadingSave.value) {
+			return
+		}
+		const isEn = btnLocale.value == 'en-US'
+		loadingSave.value = true
+		lastClick.value = isEn ? 'Saving...' : '正在保存…'
+		saveTimer = setTimeout(() => {
+			saveTimer = -1
+			loadingSave.value = false
+			lastClick.value = isEn ? 'Saved' : '保存完成'
+		}, 900)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getLoading: (): boolean => loadingSubmit.value,
+			getOpenTypeLog: (): string => openTypeLog.value,
+			triggerLoading: triggerLoading,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (loadingTimer != -1) {
+			clearTimeout(loadingTimer)
+			loadingTimer = -1
+		}
+		if (saveTimer != -1) {
+			clearTimeout(saveTimer)
+			saveTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

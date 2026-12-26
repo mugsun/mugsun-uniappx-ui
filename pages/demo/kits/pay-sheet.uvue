@@ -1,0 +1,151 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">底部安全收银台</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-pay-sheet</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">支持金额清晰展示、多支付方式切换、协议勾选与 6 位安全支付密码验证。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-button variant="solid" theme="primary" @click="openDefault">打开默认收银台</ms-button>
+				<ms-pay-sheet ref="defaultPayRef" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">渠道选择与 6 位密码闭环</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-button id="probe-pay-btn" variant="outline" theme="primary" @click="payOpen = true">支付 ¥299.00</ms-button>
+				<text class="demo-result">{{ resultText }}</text>
+				<ms-pay-sheet
+					id="probe-pay-sheet"
+					v-model:visible="payOpen"
+					:amount="299"
+					subject="团队版年度会员"
+					@confirm="onConfirm"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">协议确认、禁用渠道与免密直付</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button id="probe-direct-pay-btn" variant="soft" theme="primary" @click="directOpen = true">免密直付 ¥39.90</ms-button>
+					<view class="demo-row-gap" />
+					<ms-button id="probe-verify-pay-btn" variant="outline" theme="default" @click="verifyOpen = true">异步验密（123456）</ms-button>
+				</view>
+				<ms-pay-sheet
+					v-model:visible="directOpen"
+					:amount="39.9"
+					subject="云存储空间扩容包"
+					:channels="mixedChannels"
+					:require-pin="false"
+					agreement-text="已阅读并同意《自动续费与支付服务协议》"
+					@agreement-click="onAgreementClick"
+					@confirm="onConfirm"
+				/>
+				<ms-pay-sheet
+					ref="verifyPayRef"
+					v-model:visible="verifyOpen"
+					:amount="128"
+					subject="设计资产年卡"
+					:auto-close-on-pin="false"
+					:error-message="verifyErr"
+					:before-confirm="onVerifyBeforeConfirm"
+					@confirm="onConfirm"
+				/>
+			</ms-sheet>
+		</view>
+
+		<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { PayChannel, PayConfirmPayload } from '@/uni_modules/ms-kits/components/ms-pay-sheet/ms-pay-sheet.uvue'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const defaultPayRef = ref<any>(null)
+	const verifyPayRef = ref<any>(null)
+	const payOpen = ref(false)
+	const directOpen = ref(false)
+	const verifyOpen = ref(false)
+	const verifyErr = ref('')
+	const resultText = ref('点击体验选择支付方式并输入 6 位安全支付密码')
+
+	const mixedChannels: PayChannel[] = [
+		{ key: 'wechat', label: '微信支付', desc: '推荐 · 免密快捷扣款', icon: 'wechat-line' },
+		{ key: 'alipay', label: '支付宝', desc: '支持余额与花呗', icon: 'alipay-line' },
+		{ key: 'balance', label: '账户余额', desc: '当前余额不足，暂不可用', icon: 'wallet-3-line', disabled: true },
+	]
+
+	function channelLabel(key: string): string {
+		if (key == 'wechat') return '微信支付'
+		if (key == 'alipay') return '支付宝'
+		if (key == 'card') return '银行卡支付'
+		if (key == 'balance') return '账户余额'
+		return key
+	}
+
+	function openDefault(): void {
+		if (defaultPayRef.value != null && typeof defaultPayRef.value.open == 'function') {
+			defaultPayRef.value.open()
+		}
+	}
+
+	function onAgreementClick(): void {
+		showMsToast('已查看《自动续费与支付服务协议》')
+	}
+
+	function onVerifyBeforeConfirm(payload: PayConfirmPayload): Promise<boolean> {
+		verifyErr.value = ''
+		return new Promise<boolean>((resolve) => {
+			setTimeout(() => {
+				if (payload.pin == '123456') {
+					verifyErr.value = ''
+					resolve(true)
+				} else {
+					verifyErr.value = '支付密码错误，请输入演示密码 123456'
+					if (verifyPayRef.value != null && typeof verifyPayRef.value.clearPin == 'function') {
+						verifyPayRef.value.clearPin()
+					}
+					resolve(false)
+				}
+			}, 300)
+		})
+	}
+
+	function onConfirm(payload: { channel: string; amount: number }): void {
+		verifyOpen.value = false
+		resultText.value = '支付完成：' + channelLabel(payload.channel) + ' · ¥' + payload.amount.toFixed(2)
+		showMsToast({ message: '支付成功', type: 'success' })
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

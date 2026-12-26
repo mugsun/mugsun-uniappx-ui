@@ -1,0 +1,885 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
+	// #endif
+	/**
+	 * 单 Canvas 2D 高性能一维条形码：整数像素模块绘制（消灭亚像素失真与上百个 view 节点膨胀），
+	 * 标准 ≥10X 静区、三端一致白底黑字导出与相册授权引导、编码失败错误态与全屏扫码预览。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { encodeBarcode, type BarcodeEncodeKind } from './barcode-encode'
+
+	defineOptions({
+		name: 'MsBarcode',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type BarSeg = {
+		dark: boolean
+		units: number
+	}
+
+	type Props = {
+		/** 当前值 */
+		value?: string
+		/** 编码方式 */
+		encode?: BarcodeEncodeKind
+		/** 尺寸（sm | md | lg） */
+		size?: string
+		/** 是否在条码下方显示可读文案 */
+		showText?: boolean
+		/** 点击条码是否自动复制码值到剪贴板 */
+		copyable?: boolean
+		/** 点击条码是否打开全屏扫码预览（优先于 copyable，也可调用 preview()） */
+		previewable?: boolean
+		/** 编码失败时的自定义错误文案 */
+		errorText?: string
+		/** 复制与保存相册时是否触发轻触觉 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: '',
+		encode: 'ean13',
+		size: 'md',
+		showText: true,
+		copyable: false,
+		previewable: false,
+		errorText: '',
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'copy', 'save', 'error'])
+	const msConfig = useMsConfig()
+
+	const QUIET_UNITS = 10
+	const instance = getCurrentInstance()
+	const idPrefix = 'msbc' + Math.floor(Math.random() * 100000000).toString()
+	const canvasId = idPrefix + '-cv'
+	const rootRef = ref<UniElement | null>(null)
+	const cardRef = ref<UniElement | null>(null)
+	const { width: winWidth } = useWindowSize()
+	const hasPainted = ref(false)
+
+	let boardCtx: CanvasRenderingContext2D | null = null
+	let boardEl: UniCanvasElement | null = null
+	let boardGen = 0
+	let asking = false
+	let pendingRedraw = false
+	let isMounted = false
+	let isDestroy = false
+	let retryTimer = -1
+	let lastMeasuredW = 0
+
+	const sizeKey = computed((): string => {
+		return props.size == 'sm' || props.size == 'lg' ? props.size : 'md'
+	})
+
+	const barHeightPx = computed((): number => {
+		if (sizeKey.value == 'sm') return 56
+		if (sizeKey.value == 'lg') return 96
+		return 74
+	})
+
+	const isInteractive = computed((): boolean => {
+		return props.copyable || props.previewable
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-barcode', 'ms-barcode--' + sizeKey.value, 'custom-class']
+		if (isInteractive.value) {
+			parts.push('ms-barcode--interactive')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const canvasClass = computed((): string => {
+		const parts: string[] = ['ms-barcode__canvas', 'ms-barcode__canvas--' + sizeKey.value]
+		if (hasPainted.value) {
+			parts.push('ms-barcode__canvas--ready')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-barcode__canvas--static')
+		}
+		return parts.join(' ')
+	})
+
+	const cardClass = computed((): string => {
+		return isInteractive.value ? 'ms-barcode__card ms-barcode__card--interactive' : 'ms-barcode__card'
+	})
+
+	const errorClass = computed((): string => {
+		return 'ms-barcode__error ms-barcode__error--' + sizeKey.value
+	})
+
+	const encoded = computed(() => {
+		return encodeBarcode(props.encode, props.value)
+	})
+
+	const segs = computed((): BarSeg[] => {
+		const bits = encoded.value.bits
+		const out: BarSeg[] = [] as BarSeg[]
+		if (bits.length == 0) {
+			return out
+		}
+		const quiet = '0'.repeat(QUIET_UNITS)
+		const padded = quiet + bits + quiet
+		let i = 0
+		while (i < padded.length) {
+			const dark = padded.charAt(i) == '1'
+			let units = 1
+			let j = i + 1
+			while (j < padded.length && (padded.charAt(j) == '1') == dark) {
+				units++
+				j++
+			}
+			out.push({ dark: dark, units: units } as BarSeg)
+			i = j
+		}
+		return out
+	})
+
+	const totalUnits = computed((): number => {
+		const list = segs.value
+		let sum = 0
+		for (let i = 0; i < list.length; i++) {
+			sum = sum + list[i].units
+		}
+		return sum
+	})
+
+	const hasValidCode = computed((): boolean => {
+		return segs.value.length > 0 && totalUnits.value > 0
+	})
+
+	const errorReason = computed((): string => {
+		if (hasValidCode.value) {
+			return ''
+		}
+		if (props.value.length == 0) {
+			return 'empty'
+		}
+		return 'invalid'
+	})
+
+	const errorDisplayText = computed((): string => {
+		if (props.errorText.length > 0) {
+			return props.errorText
+		}
+		return errorReason.value == 'empty' ? msConfig.t('barcodeEmpty', '条码内容为空') : msConfig.t('barcodeInvalidFormat', '条码内容不符合当前制式')
+	})
+
+	const showLabel = computed((): boolean => {
+		return props.showText && encoded.value.label.length > 0 && hasValidCode.value
+	})
+
+	const labelText = computed((): string => {
+		return encoded.value.label
+	})
+
+	function syncA11y(): void {
+		const fallbackLabel = hasValidCode.value
+			? msConfig.t('a11yBarcode', '条形码') + ' ' + labelText.value
+			: errorDisplayText.value
+		syncMsA11y(rootRef.value, {
+			role: isInteractive.value ? 'button' : 'img',
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : fallbackLabel,
+		})
+	}
+
+	function drawBarsOnCtx(
+		ctx: CanvasRenderingContext2D,
+		bufW: number,
+		bufH: number,
+		barTop: number,
+		barH: number,
+		drawText: boolean,
+		textCenterY: number,
+		fontSizePx: number,
+	): void {
+		const list = segs.value
+		const units = totalUnits.value
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.fillStyle = '#ffffff'
+		ctx.fillRect(0, 0, bufW, bufH)
+		if (units > 0 && list.length > 0) {
+			const modulePx = Math.max(1, Math.floor(bufW / units))
+			const drawnW = units * modulePx
+			let x = Math.floor((bufW - drawnW) / 2)
+			ctx.fillStyle = '#000000'
+			for (let i = 0; i < list.length; i++) {
+				const segW = list[i].units * modulePx
+				if (list[i].dark) {
+					ctx.fillRect(x, barTop, segW, barH)
+				}
+				x = x + segW
+			}
+			if (drawText && labelText.value.length > 0) {
+				ctx.fillStyle = '#000000'
+				ctx.font = '500 ' + fontSizePx.toString() + 'px monospace'
+				ctx.textAlign = 'center'
+				ctx.textBaseline = 'middle'
+				ctx.fillText(labelText.value, bufW / 2, textCenterY, Math.max(40, bufW - 24))
+			}
+		}
+		ctx.restore()
+	}
+
+	function paintWithWidth(ctx: CanvasRenderingContext2D, board: UniCanvasElement, cssW: number): void {
+		if (isDestroy || !hasValidCode.value) {
+			return
+		}
+		const safeW = cssW > 40 ? cssW : Math.max(220, winWidth.value - 64)
+		const cssH = barHeightPx.value
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const minNeededW = totalUnits.value + 4
+		const rawBufW = Math.round(safeW * dpr)
+		const bufW = rawBufW >= minNeededW ? rawBufW : minNeededW
+		const bufH = Math.round(cssH * dpr)
+		if (board.width != bufW) {
+			board.width = bufW
+		}
+		if (board.height != bufH) {
+			board.height = bufH
+		}
+		drawBarsOnCtx(ctx, bufW, bufH, 0, bufH, false, 0, 0)
+		hasPainted.value = true
+	}
+
+	function measureAndPaint(ctx: CanvasRenderingContext2D, board: UniCanvasElement): void {
+		// #ifdef WEB
+		const box = board.getBoundingClientRect()
+		const w = box != null && box.width > 0 ? box.width : board.offsetWidth
+		lastMeasuredW = w > 0 ? w : Math.max(220, winWidth.value - 64)
+		paintWithWidth(ctx, board, lastMeasuredW)
+		// #endif
+		// #ifdef APP
+		const el = cardRef.value ?? rootRef.value
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+			el.getBoundingClientRectAsync()!
+				.then((rect: DOMRect) => {
+					if (isDestroy || boardCtx == null || boardEl == null) return
+					const w = rect.width > 16 ? rect.width - 16 : board.offsetWidth
+					lastMeasuredW = w > 0 ? w : Math.max(220, winWidth.value - 64)
+					paintWithWidth(boardCtx!, boardEl!, lastMeasuredW)
+				})
+				.catch(() => {
+					if (isDestroy || boardCtx == null || boardEl == null) return
+					const w = board.offsetWidth > 0 ? board.offsetWidth : Math.max(220, winWidth.value - 64)
+					lastMeasuredW = w
+					paintWithWidth(boardCtx!, boardEl!, w)
+				})
+		} else {
+			const w = board.offsetWidth > 0 ? board.offsetWidth : Math.max(220, winWidth.value - 64)
+			lastMeasuredW = w
+			paintWithWidth(ctx, board, w)
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy != null) {
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-barcode__canvas')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (isDestroy || boardCtx == null || boardEl == null) return
+					let w = 0
+					if (ret != null && ret.length > 0 && ret[0] != null) {
+						const info = ret[0] as Record<string, any>
+						if (typeof info['width'] == 'number' && info['width'] > 0) {
+							w = info['width'] as number
+						}
+					}
+					lastMeasuredW = w > 0 ? w : Math.max(220, winWidth.value - 64)
+					paintWithWidth(boardCtx!, boardEl!, lastMeasuredW)
+				})
+		} else {
+			lastMeasuredW = Math.max(220, winWidth.value - 64)
+			paintWithWidth(ctx, board, lastMeasuredW)
+		}
+		// #endif
+	}
+
+	function clearRetryTimer(): void {
+		if (retryTimer != -1) {
+			clearTimeout(retryTimer)
+			retryTimer = -1
+		}
+	}
+
+	function dropBoard(): void {
+		clearRetryTimer()
+		boardCtx = null
+		boardEl = null
+		boardGen = boardGen + 1
+	}
+
+	function drawCanvas(attempt: number = 0): void {
+		if (isDestroy || !isMounted || !hasValidCode.value) {
+			return
+		}
+		if (boardCtx != null && boardEl != null) {
+			measureAndPaint(boardCtx!, boardEl!)
+			return
+		}
+		if (asking) {
+			pendingRedraw = true
+			return
+		}
+		if (instance?.proxy == null) {
+			return
+		}
+		clearRetryTimer()
+		asking = true
+		pendingRedraw = false
+		const gen = boardGen
+		// #ifdef MP-WEIXIN
+		uni.createSelectorQuery()
+			.in(instance.proxy)
+			.select('#' + canvasId)
+			.fields({ node: true, size: true } as any)
+			.exec((ret: any[]) => {
+				asking = false
+				if (isDestroy) return
+				if (gen != boardGen) {
+					drawCanvas(0)
+					return
+				}
+				const res = ret != null && ret.length > 0 ? ret[0] : null
+				const node = res != null ? res.node : null
+				const got = node != null ? (node.getContext('2d') as CanvasRenderingContext2D | null) : null
+				if (got == null || node == null) {
+					if (attempt < 8) {
+						retryTimer = setTimeout(() => {
+							retryTimer = -1
+							drawCanvas(attempt + 1)
+						}, 100)
+					}
+					return
+				}
+				boardCtx = got
+				boardEl = node
+				const measuredW = res != null && typeof res.width == 'number' && res.width > 0 ? (res.width as number) : 0
+				if (measuredW > 40) {
+					lastMeasuredW = measuredW
+					paintWithWidth(got, node, measuredW)
+				} else {
+					measureAndPaint(got, node)
+				}
+				if (pendingRedraw) {
+					pendingRedraw = false
+					drawCanvas(0)
+				}
+			})
+		// #endif
+		// #ifndef MP-WEIXIN
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: instance.proxy,
+			success: (context) => {
+				asking = false
+				if (isDestroy) return
+				if (gen != boardGen) {
+					drawCanvas(0)
+					return
+				}
+				const got = context.getContext('2d')
+				if (got == null || got.canvas == null) return
+				boardCtx = got
+				boardEl = got.canvas
+				measureAndPaint(got, got.canvas)
+				if (pendingRedraw) {
+					pendingRedraw = false
+					drawCanvas(0)
+				}
+			},
+			fail: () => {
+				asking = false
+				if (!isDestroy && pendingRedraw) {
+					pendingRedraw = false
+					drawCanvas(0)
+				}
+			},
+		})
+		// #endif
+	}
+
+	function copyValue(): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			if (!hasValidCode.value) {
+				resolve(false)
+				return
+			}
+			const data = labelText.value.length > 0 ? labelText.value : props.value
+			if (data.length == 0) {
+				resolve(false)
+				return
+			}
+			uni.setClipboardData({
+				data: data,
+				success: () => {
+					if (isDestroy) {
+						resolve(false)
+						return
+					}
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					emit('copy', data)
+					resolve(true)
+				},
+				fail: () => {
+					if (!isDestroy && props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					resolve(false)
+				},
+			})
+		})
+	}
+
+	function preview(): Promise<boolean> {
+		return exportFile().then((filePath: string): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (isDestroy || filePath.length == 0) {
+					resolve(false)
+					return
+				}
+				try {
+					uni.previewImage({
+						urls: [filePath],
+						current: filePath,
+						success: () => {
+							if (!isDestroy && props.haptic) {
+								msConfig.triggerHaptic('light')
+							}
+							resolve(true)
+						},
+						fail: () => {
+							resolve(false)
+						},
+					})
+				} catch (_e) {
+					resolve(false)
+				}
+			})
+		})
+	}
+
+	function onTap(): void {
+		emit('click')
+		if (!hasValidCode.value) {
+			return
+		}
+		if (props.previewable) {
+			preview()
+			return
+		}
+		if (props.copyable) {
+			copyValue()
+		}
+	}
+
+	/** 跨端统一白底黑字 PNG 导出：App 拍白底卡片快照；Web/小程序均走高分辨率整数像素 Canvas */
+	function exportFile(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (!hasValidCode.value) {
+				resolve('')
+				return
+			}
+			const units = totalUnits.value
+			const unitW = Math.max(2, Math.ceil(420 / units))
+			const padX = 24
+			const padY = 20
+			const barH = sizeKey.value == 'sm' ? 112 : sizeKey.value == 'lg' ? 180 : 144
+			const textH = showLabel.value ? 36 : 0
+			const outW = units * unitW + padX * 2
+			const outH = barH + padY * 2 + textH
+			// #ifdef APP
+			const el = cardRef.value ?? rootRef.value
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => {
+					resolve(isDestroy ? '' : res.tempFilePath)
+				},
+				fail: () => {
+					resolve('')
+				},
+			})
+			// #endif
+			// #ifdef WEB
+			try {
+				const canvas = document.createElement('canvas')
+				canvas.width = outW
+				canvas.height = outH
+				const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null
+				if (ctx == null) {
+					resolve('')
+					return
+				}
+				drawBarsOnCtx(ctx, outW, outH, padY, barH, showLabel.value, padY + barH + textH / 2 + 2, 22)
+				resolve(canvas.toDataURL('image/png'))
+			} catch (_e) {
+				resolve('')
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			try {
+				const wxAny = typeof wx != 'undefined' ? (wx as any) : null
+				if (wxAny != null && typeof wxAny.createOffscreenCanvas == 'function') {
+					const off = wxAny.createOffscreenCanvas({ type: '2d', width: outW, height: outH })
+					const octx = off != null && typeof off.getContext == 'function' ? off.getContext('2d') : null
+					if (octx != null) {
+						drawBarsOnCtx(octx, outW, outH, padY, barH, showLabel.value, padY + barH + textH / 2 + 2, 22)
+						exportMpCanvasPng(off, instance?.proxy, 'ms_barcode').then((fp: string) => {
+							if (fp.length > 0) {
+								resolve(fp)
+							} else if (boardEl != null) {
+								exportMpCanvasPng(boardEl, instance?.proxy, 'ms_barcode').then(resolve)
+							} else {
+								resolve('')
+							}
+						})
+						return
+					}
+				}
+				if (boardEl != null) {
+					exportMpCanvasPng(boardEl, instance?.proxy, 'ms_barcode').then(resolve)
+					return
+				}
+				resolve('')
+			} catch (_e) {
+				resolve('')
+			}
+			// #endif
+		})
+	}
+
+	function isAuthDenyErr(errMsg: string): boolean {
+		const lower = errMsg.toLowerCase()
+		return (
+			lower.indexOf('auth deny') >= 0 ||
+			lower.indexOf('authorize') >= 0 ||
+			lower.indexOf('permission') >= 0 ||
+			lower.indexOf('denied') >= 0
+		)
+	}
+
+	function saveToAlbum(filename: string = 'barcode.png'): Promise<boolean> {
+		return exportFile().then((filePath: string): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (isDestroy || filePath.length == 0) {
+					if (!isDestroy) {
+						if (props.haptic) msConfig.triggerHaptic('medium')
+						emit('save', { ok: false })
+					}
+					resolve(false)
+					return
+				}
+				// #ifdef WEB
+				try {
+					const link = document.createElement('a')
+					link.href = filePath
+					link.download = filename.length > 0 ? filename : 'barcode.png'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+					if (props.haptic) msConfig.triggerHaptic('light')
+					emit('save', { ok: true, path: filePath })
+					resolve(true)
+				} catch (_e) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('save', { ok: false })
+					resolve(false)
+				}
+				// #endif
+				// #ifndef WEB
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						if (isDestroy) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) msConfig.triggerHaptic('light')
+						emit('save', { ok: true, path: filePath })
+						resolve(true)
+					},
+					fail: (err) => {
+						if (isDestroy) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) msConfig.triggerHaptic('medium')
+						const msg = err != null && err.errMsg != null ? err.errMsg : ''
+						emit('save', { ok: false, errMsg: msg })
+						if (isAuthDenyErr(msg)) {
+							// #ifdef MP-WEIXIN
+							uni.showModal({
+								title: msConfig.t('albumPermissionTitle', '需要相册权限'),
+								content: msConfig.t('albumPermissionDesc', '保存条形码需要写入系统相册权限，请在设置中开启。'),
+								confirmText: msConfig.t('goSettings', '去设置'),
+								success: (mRes) => {
+									if (mRes.confirm) {
+										try {
+											uni.openSetting({})
+										} catch (_e) {}
+									}
+								},
+							})
+							// #endif
+							// #ifdef APP
+							uni.showModal({
+								title: msConfig.t('albumPermissionTitle', '需要相册权限'),
+								content: msConfig.t('albumPermissionDesc', '保存条形码需要相册写入权限，请在系统设置中为本应用开启。'),
+								showCancel: false,
+								confirmText: msConfig.t('gotIt', '知道了'),
+							})
+							// #endif
+						}
+						resolve(false)
+					},
+				})
+				// #endif
+			})
+		})
+	}
+
+	watch(
+		(): string => props.encode + '\n' + props.value + '\n' + sizeKey.value,
+		() => {
+			syncA11y()
+			if (!hasValidCode.value) {
+				hasPainted.value = false
+				dropBoard()
+				emit('error', {
+					value: props.value,
+					encode: props.encode,
+					reason: errorReason.value,
+				})
+				return
+			}
+			if (!isMounted) {
+				return
+			}
+			nextTick(() => {
+				drawCanvas(0)
+			})
+		},
+		{ immediate: true },
+	)
+
+	watch(winWidth, () => {
+		if (!isDestroy && isMounted && hasValidCode.value) {
+			nextTick(() => drawCanvas(0))
+		}
+	})
+
+	watch(
+		(): string => props.ariaLabel + '|' + (isInteractive.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => syncA11y(),
+	)
+
+	onMounted(() => {
+		isMounted = true
+		syncA11y()
+		if (hasValidCode.value) {
+			// #ifdef MP-WEIXIN
+			clearRetryTimer()
+			retryTimer = setTimeout(() => {
+				retryTimer = -1
+				drawCanvas(0)
+			}, 60)
+			// #endif
+			// #ifndef MP-WEIXIN
+			nextTick(() => drawCanvas(0))
+			// #endif
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isMounted = false
+		isDestroy = true
+		dropBoard()
+	})
+
+	defineExpose({
+		exportFile,
+		saveToAlbum,
+		copyValue,
+		preview,
+		redraw: drawCanvas,
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: isInteractive && hasValidCode ? 0 : -1 }) }"
+		:class="rootClass"
+		:hover-class="isInteractive && hasValidCode ? 'ms-barcode--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown.enter.prevent="onTap"
+		@keydown.space.prevent="onTap"
+	>
+		<view v-if="hasValidCode" ref="cardRef" :class="cardClass">
+			<canvas :id="canvasId" type="2d" :class="canvasClass"></canvas>
+			<text v-if="showLabel" class="ms-barcode__text">{{ labelText }}</text>
+		</view>
+		<view v-else :class="errorClass">
+			<slot name="error" :value="value" :encode="encode" :reason="errorReason">
+				<ms-icon name="error-warning-line" size="md" tone="secondary" :pressable="false" />
+				<text class="ms-barcode__error-text">{{ errorDisplayText }}</text>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-barcode {
+		flex-direction: column;
+		align-items: stretch;
+		width: 100%;
+		opacity: 1;
+	}
+
+	.ms-barcode--interactive {
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-barcode--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-barcode--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* 统一白底黑条黑字：保证暗色模式下同样清晰可扫、快照导出零透明字隐身 */
+	.ms-barcode__card {
+		flex-direction: column;
+		align-items: stretch;
+		width: 100%;
+		padding: 10px 8px;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		box-sizing: border-box;
+		background-color: var(--ms-color-code-bg, #{$ms-color-code-bg});
+		opacity: 1;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/* #ifdef WEB */
+	.ms-barcode__card--interactive:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	/* #endif */
+
+	.ms-barcode__canvas {
+		width: 100%;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-barcode__canvas--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-barcode__canvas--ready {
+		opacity: 1;
+	}
+
+	.ms-barcode__canvas--sm {
+		height: 56px;
+	}
+
+	.ms-barcode__canvas--md {
+		height: 74px;
+	}
+
+	.ms-barcode__canvas--lg {
+		height: 96px;
+	}
+
+	.ms-barcode__text {
+		margin-top: $ms-barcode-gap;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+		letter-spacing: 2px;
+		color: var(--ms-color-code-fg, #{$ms-color-code-fg});
+		text-align: center;
+		width: 100%;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-barcode__error {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding: 12px;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		box-sizing: border-box;
+	}
+
+	.ms-barcode__error--sm {
+		min-height: $ms-barcode-h-sm;
+	}
+
+	.ms-barcode__error--md {
+		min-height: $ms-barcode-h-md;
+	}
+
+	.ms-barcode__error--lg {
+		min-height: $ms-barcode-h-lg;
+	}
+
+	.ms-barcode__error-text {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

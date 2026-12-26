@@ -1,0 +1,432 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">索引栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-indexbar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按侧边字母索引快速定位分组列表。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与跳转</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-indexbar
+					id="probe-indexbar"
+					ref="jumpBar"
+					v-model:current="currentIndex"
+					:items="cityItems"
+					@change="onBaseChange"
+					@select="onBaseSelect"
+					@click="onBaseClick"
+				/>
+				<view class="demo-wrap demo-subsection">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="onJumpTo('S')">
+							跳到 S
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onJumpTo('B')">
+							回到 B
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell demo-idx-status-cell">
+						<text class="demo-idx-status">当前：{{ currentIndex }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义索引</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-indexbar
+					:items="customItems"
+					:index-list="customKeys"
+					:height="220"
+					@select="onCustomSelect"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用项与隐藏分组头</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-indexbar :items="disabledItems" :show-anchor="false" :show-tip="false" :height="180" @click="onDisabledClick" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">通讯录分组与自定义项</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-indexbar
+					ref="slotBar"
+					v-model:current="slotCurrent"
+					:items="contactItems"
+					:height="300"
+					:item-height="60"
+					:anchor-height="32"
+					@change="onSlotChange"
+					@click="onSlotClick"
+				>
+					<template #top>
+						<view class="demo-idx-top">
+							<text class="demo-idx-top-title">常用联系人</text>
+							<view class="demo-wrap demo-idx-hot-row">
+								<view
+									v-for="hot in hotContacts"
+									:key="hot"
+									class="demo-wrap-cell"
+								>
+									<ms-tag
+										size="sm"
+										:theme="selectedHot == hot ? 'primary' : 'default'"
+										checkable
+										:checked="selectedHot == hot"
+										@click="onHotTap(hot)"
+									>{{ hot }}</ms-tag>
+								</view>
+							</view>
+						</view>
+					</template>
+					<template #header="{ index, title, active }">
+						<view class="demo-idx-header">
+							<view :class="active ? 'demo-idx-header-badge demo-idx-header-badge--active' : 'demo-idx-header-badge'">
+								<text :class="active ? 'demo-idx-header-badge-text demo-idx-header-badge-text--active' : 'demo-idx-header-badge-text'">
+									{{ index }}
+								</text>
+							</view>
+							<text class="demo-idx-header-title">分组 {{ title }}</text>
+						</view>
+					</template>
+					<template #default="{ item }">
+						<view class="demo-idx-contact">
+							<view class="demo-idx-avatar-wrap">
+								<ms-avatar :text="contactInitial(item)" size="sm" tone="primary" />
+							</view>
+							<view class="demo-idx-contact-info">
+								<text class="demo-idx-contact-name">{{ contactField(item, 'label') }}</text>
+								<text class="demo-idx-contact-role">{{ contactField(item, 'role') }}</text>
+							</view>
+						</view>
+					</template>
+				</ms-indexbar>
+				<view class="demo-wrap demo-subsection">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-idx-slot-jump" size="sm" variant="outline" theme="primary" @click="onSlotJump('L')">
+							跳到 L
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-idx-slot-read" size="sm" variant="outline" @click="onReadSlotCurrent">
+							查看当前位置
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell demo-idx-status-cell">
+						<text id="demo-idx-slot-status" class="demo-idx-status">{{ slotProbeText }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空态与多语言</text>
+			</view>
+			<ms-sheet id="demo-section-empty" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-indexbar id="probe-indexbar-empty" :items="[]" :height="120" />
+				</ms-config-provider>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-idx-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '英文 EN' : '中文' }}</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('idle')
+	const currentIndex = ref('B')
+	const slotCurrent = ref('C')
+	const slotProbeText = ref('当前：C')
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const jumpBar = ref<MsIndexbarComponentPublicInstance | null>(null)
+	const slotBar = ref<MsIndexbarComponentPublicInstance | null>(null)
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	const hotContacts: string[] = ['陈默', '林清', '周远']
+	const selectedHot = ref('')
+
+	const contactItems = [
+		{ index: 'C', label: '陈默', role: '架构师 · 基础平台' } as Record<string, any>,
+		{ index: 'C', label: '程思源', role: '交互设计师 · 设计中心' } as Record<string, any>,
+		{ index: 'F', label: '方知行', role: '客户端开发 · 移动组' } as Record<string, any>,
+		{ index: 'F', label: '冯安然', role: '测试工程师 · 质量保障' } as Record<string, any>,
+		{ index: 'L', label: '林清', role: '产品经理 · 增长团队' } as Record<string, any>,
+		{ index: 'L', label: '陆景明', role: '前端工程师 · 组件库' } as Record<string, any>,
+		{ index: 'W', label: '王叙白', role: '运维工程师 · 云原生' } as Record<string, any>,
+		{ index: 'Z', label: '周远', role: '技术负责人 · 研发一部' } as Record<string, any>,
+		{ index: 'Z', label: '赵书言', role: '数据分析师 · 商业智能' } as Record<string, any>,
+	]
+
+	const cityItems = [
+		{ index: 'B', label: '北京' } as Record<string, any>,
+		{ index: 'B', label: '保定' } as Record<string, any>,
+		{ index: 'C', label: '成都' } as Record<string, any>,
+		{ index: 'C', label: '长沙' } as Record<string, any>,
+		{ index: 'G', label: '广州' } as Record<string, any>,
+		{ index: 'G', label: '贵阳' } as Record<string, any>,
+		{ index: 'H', label: '杭州' } as Record<string, any>,
+		{ index: 'H', label: '合肥' } as Record<string, any>,
+		{ index: 'N', label: '南京' } as Record<string, any>,
+		{ index: 'S', label: '上海' } as Record<string, any>,
+		{ index: 'S', label: '苏州' } as Record<string, any>,
+		{ index: 'W', label: '武汉' } as Record<string, any>,
+	]
+
+	const customItems = [
+		{ index: '热门', label: '北京' } as Record<string, any>,
+		{ index: '热门', label: '上海' } as Record<string, any>,
+		{ index: '华东', label: '杭州' } as Record<string, any>,
+		{ index: '华东', label: '南京' } as Record<string, any>,
+		{ index: '华南', label: '广州' } as Record<string, any>,
+		{ index: '西南', label: '成都' } as Record<string, any>,
+	]
+
+	const customKeys = [
+		{ key: '热门', label: '热' } as Record<string, any>,
+		{ key: '华东', label: '东' } as Record<string, any>,
+		{ key: '华南', label: '南' } as Record<string, any>,
+		{ key: '西南', label: '西' } as Record<string, any>,
+	]
+
+	const disabledItems = [
+		{ index: 'K', label: '昆明' } as Record<string, any>,
+		{ index: 'K', label: '停用城市', disabled: true } as Record<string, any>,
+		{ index: 'L', label: '兰州' } as Record<string, any>,
+		{ index: 'L', label: '洛阳', disabled: true } as Record<string, any>,
+	]
+
+	function onJumpTo(key: string): void {
+		jumpBar.value?.scrollToIndex(key)
+		lastClick.value = 'ms-indexbar jump ' + key
+	}
+
+	function onBaseChange(index: string): void {
+		currentIndex.value = index
+	}
+
+	function onBaseSelect(index: string): void {
+		currentIndex.value = index
+		lastClick.value = 'ms-indexbar select ' + index
+	}
+
+	function onBaseClick(payload: Record<string, any>): void {
+		const label = payload['label']
+		lastClick.value = 'ms-indexbar row ' + (label == null ? '' : (label as string))
+	}
+
+	function onCustomSelect(index: string): void {
+		lastClick.value = 'ms-indexbar custom ' + index
+	}
+
+	function onDisabledClick(payload: Record<string, any>): void {
+		const label = payload['label']
+		lastClick.value = 'ms-indexbar disabled-list ' + (label == null ? '' : (label as string))
+	}
+
+	function contactField(item: Record<string, any>, key: string): string {
+		const val = item[key]
+		return val == null ? '' : (val as string)
+	}
+
+	function contactInitial(item: Record<string, any>): string {
+		const name = contactField(item, 'label')
+		return name.length > 0 ? name.slice(0, 1) : '#'
+	}
+
+	function onHotTap(name: string): void {
+		selectedHot.value = name
+		lastClick.value = 'ms-indexbar hot ' + name
+		slotProbeText.value = '快捷点击：' + name
+	}
+
+	function onSlotChange(index: string): void {
+		slotCurrent.value = index
+		slotProbeText.value = '当前：' + index
+	}
+
+	function onSlotClick(payload: Record<string, any>): void {
+		const label = payload['label']
+		const text = label == null ? '' : (label as string)
+		lastClick.value = 'ms-indexbar slot ' + text
+		slotProbeText.value = '选中：' + text
+	}
+
+	function onSlotJump(key: string): void {
+		slotBar.value?.scrollToIndex(key)
+		slotProbeText.value = '跳转：' + key
+		lastClick.value = 'ms-indexbar slot-jump ' + key
+	}
+
+	function onReadSlotCurrent(): void {
+		const cur = slotBar.value?.getCurrent() ?? ''
+		slotProbeText.value = '当前索引：' + cur
+		lastClick.value = 'ms-indexbar getCurrent ' + cur
+	}
+
+	function indexbarSelect(): void {
+		currentIndex.value = 'H'
+		lastClick.value = 'ms-indexbar select H'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getCurrentIndex(): string {
+				return currentIndex.value
+			},
+			indexbarSelect: indexbarSelect,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-idx-status-cell {
+		justify-content: center;
+	}
+
+	.demo-idx-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-idx-top {
+		padding: $ms-space-3;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-idx-top-title {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-idx-hot-row {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-idx-header {
+		flex-direction: row;
+		align-items: center;
+		height: 32px;
+	}
+
+	.demo-idx-header-badge {
+		width: 20px;
+		height: 20px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		margin-right: $ms-space-2;
+	}
+
+	.demo-idx-header-badge--active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-idx-header-badge-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-idx-header-badge-text--active {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.demo-idx-header-title {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-idx-contact {
+		flex-direction: row;
+		align-items: center;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.demo-idx-avatar-wrap {
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.demo-idx-contact-info {
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.demo-idx-contact-name {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-idx-contact-role {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

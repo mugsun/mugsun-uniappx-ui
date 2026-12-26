@@ -1,0 +1,1483 @@
+<script setup lang="ts">
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { normalizeMsTheme } from '../../common/semantic'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
+	import { registerMsPopoverOpen, unregisterMsPopoverOpen } from '../../common/popover-registry'
+	import { msNextTick } from '../../common/next-tick'
+
+	/**
+	 * 气泡提示 / 动作菜单（ms-popover）：
+	 * - 全视口 fixed 坐标系定位，彻底脱离窄触发按钮宽度限制与父级 overflow:hidden 裁切；
+	 * - 打开前在 scale(1) 离屏态单次 SelectorQuery 实测触发器与气泡真实宽高，完成水平视口钳位、
+	 *   垂直自动翻向（含 Web windowTop 导航栏扣减）与动态箭头中心追踪；
+	 * - 支持非受控（零 v-model 点击即开）与受控（v-model:visible）双模式；
+	 * - 内置 actions 图标菜单模式、原生轻触觉反馈、disabled 禁用与可选半透明聚焦蒙层 overlay；
+	 * - 以箭头尖端为 transform-origin，按纯 CSS transition 呈现克制的空间缩放弹入（全端零 @keyframes）。
+	 */
+	defineOptions({
+		name: 'MsPopover',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'dark' | 'light' | 'brand' | 'primary' | 'success' | 'warning' | 'error' | 'danger'
+	type Placement =
+		| 'top'
+		| 'top-left'
+		| 'top-right'
+		| 'bottom'
+		| 'bottom-left'
+		| 'bottom-right'
+	type Phase = 'idle' | 'measure' | 'pre' | 'open' | 'closing'
+
+	type ActionRow = {
+		index: number
+		text: string
+		icon: string
+		value: string
+		disabled: boolean
+		danger: boolean
+	}
+
+	type Props = {
+		/** 是否显示（支持 v-model:visible 受控；不传也可点击触发器自行开关） */
+		visible?: boolean
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 纯文本内容；复杂内容用 content 插槽 */
+		content?: string
+		/** 快捷操作菜单项：{ text, icon?, value?, disabled?, danger? }[] */
+		actions?: any[]
+		/** 弹出方向 */
+		placement?: Placement
+		/** placement 别名：弹出方向 */
+		position?: Placement | ''
+		/** 语义主题 */
+		theme?: Theme
+		/** 是否显示指向触发器的三角箭头 */
+		showArrow?: boolean
+		/** 气泡与触发器之间的距离（px） */
+		offset?: number
+		/** 是否显示柔和半透明背景遮罩（菜单聚焦场景） */
+		overlay?: boolean
+		/** 点击气泡外部是否自动关闭 */
+		closeOnClickOutside?: boolean
+		/** 垂直视口空间不足时是否自动在 top* 与 bottom* 间翻向 */
+		autoFlip?: boolean
+		/** 点击自定义内容区后是否自动关闭 */
+		closeOnContentClick?: boolean
+		/** 点击内置 actions 菜单项后是否自动关闭 */
+		closeOnActionClick?: boolean
+		/** 是否禁用触发弹出 */
+		disabled?: boolean
+		/** 最大气泡宽度（px，0 表示使用默认令牌上限） */
+		maxWidth?: number
+		/** 是否启用原生轻触觉反馈（uni.vibrateShort） */
+		haptic?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		content: '',
+		actions: (): any[] => [] as any[],
+		placement: 'top',
+		position: '',
+		theme: 'dark',
+		showArrow: true,
+		offset: 8,
+		overlay: false,
+		closeOnClickOutside: true,
+		autoFlip: true,
+		closeOnContentClick: false,
+		closeOnActionClick: true,
+		disabled: false,
+		maxWidth: 0,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'visible-change', 'select'])
+	const msConfig = useMsConfig()
+
+	const { width: winWRef, height: winHRef } = useWindowSize()
+	const triggerRef = ref<UniElement | null>(null)
+	const bubbleRef = ref<UniElement | null>(null)
+	let maskStartX = 0
+	let maskStartY = 0
+
+	const popoverRootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-popover custom-class ' + props.customClass
+			: 'ms-popover custom-class'
+	})
+
+	const resolvedTheme = computed((): string => {
+		return normalizeMsTheme(props.theme, 'dark')
+	})
+
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const ARROW_SIZE = 6
+	const SAFE_MARGIN = 8
+	const EXIT_MS = 140
+	const idPrefix = 'mspo' + Math.floor(Math.random() * 100000000).toString()
+
+	const controlledVisible = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue! : props.visible
+	})
+
+	const innerVisible = ref<boolean>(controlledVisible.value)
+	const rendered = ref<boolean>(false)
+	const phase = ref<Phase>('idle')
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => phase.value != 'idle',
+	)
+	const flipped = ref<boolean>(false)
+	const posLeft = ref<number>(0)
+	const posTop = ref<number>(0)
+	const fixedWidth = ref<number>(0)
+	const arrowLeft = ref<number>(12)
+	const originX = ref<number>(18)
+
+	let openSeq = 0
+	let disposed = false
+	let frameTimer = -1
+	let closeTimer = -1
+	let retryTimer = -1
+
+	function triggerElId(): string {
+		return idPrefix + '-trigger'
+	}
+
+	function bubbleElId(): string {
+		return idPrefix + '-bubble'
+	}
+
+	function readStr(obj: Record<string, any>, key: string): string {
+		const v = obj[key]
+		return v == null ? '' : v.toString()
+	}
+
+	const actionRows = computed((): ActionRow[] => {
+		const out: ActionRow[] = []
+		for (let i = 0; i < props.actions.length; i++) {
+			const raw = props.actions[i]
+			if (typeof raw == 'string') {
+				const s = raw as string
+				out.push({
+					index: i,
+					text: s,
+					icon: '',
+					value: s,
+					disabled: false,
+					danger: false,
+				} as ActionRow)
+				continue
+			}
+			const obj = raw as Record<string, any>
+			const text = readStr(obj, 'text')
+			const val = obj['value'] == null ? text : obj['value'].toString()
+			out.push({
+				index: i,
+				text: text,
+				icon: readStr(obj, 'icon'),
+				value: val,
+				disabled: obj['disabled'] == true,
+				danger: obj['danger'] == true,
+			} as ActionRow)
+		}
+		return out
+	})
+
+	const hasActions = computed((): boolean => actionRows.value.length > 0)
+
+	function flipPlacement(p: Placement): Placement {
+		if (p == 'top') return 'bottom'
+		if (p == 'top-left') return 'bottom-left'
+		if (p == 'top-right') return 'bottom-right'
+		if (p == 'bottom') return 'top'
+		if (p == 'bottom-left') return 'top-left'
+		return 'top-right'
+	}
+
+	const basePlacement = computed((): Placement => {
+		return props.position.length > 0 ? (props.position as Placement) : props.placement
+	})
+
+	const actualPlacement = computed((): Placement => {
+		return flipped.value ? flipPlacement(basePlacement.value) : basePlacement.value
+	})
+
+	const isTop = computed((): boolean => actualPlacement.value.indexOf('top') == 0)
+
+	const align = computed((): string => {
+		if (actualPlacement.value.indexOf('-left') > 0) return 'start'
+		if (actualPlacement.value.indexOf('-right') > 0) return 'end'
+		return 'center'
+	})
+
+	const maskClass = computed((): string => {
+		const parts: string[] = ['ms-popover__mask']
+		if (props.overlay) {
+			parts.push('ms-popover__mask--dim')
+		}
+		if (phase.value == 'open') {
+			parts.push('ms-popover__mask--open')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-popover__mask--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const maskStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = effectiveZIndex.value.toString()
+		return style
+	})
+
+	const layerClass = computed((): string => {
+		const parts: string[] = ['ms-popover__layer']
+		if (phase.value == 'pre') {
+			parts.push('ms-popover__layer--pre')
+		} else if (phase.value == 'open') {
+			parts.push('ms-popover__layer--open')
+		} else if (phase.value == 'closing') {
+			parts.push('ms-popover__layer--closing')
+		} else {
+			parts.push('ms-popover__layer--measure')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-popover__layer--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const layerStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = (effectiveZIndex.value + 1).toString()
+		style['left'] = Math.round(posLeft.value).toString() + 'px'
+		style['top'] = Math.round(posTop.value).toString() + 'px'
+		// #ifdef APP-HARMONY
+		style['opacity'] = phase.value == 'open' ? '1' : phase.value == 'measure' ? '0.01' : '0'
+		// #endif
+		// #ifndef APP-HARMONY
+		style['opacity'] = phase.value == 'open' ? '1' : '0'
+		// #endif
+		if (phase.value == 'measure') {
+			const vw = winWRef.value > 0 ? winWRef.value : 375
+			const measureW = Math.max(240, vw - SAFE_MARGIN * 2)
+			style['width'] = measureW.toString() + 'px'
+		} else if (fixedWidth.value > 0) {
+			style['width'] = fixedWidth.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const stackClass = computed((): string => {
+		const parts: string[] = ['ms-popover__stack']
+		if (phase.value == 'pre') {
+			parts.push('ms-popover__stack--pre')
+		} else if (phase.value == 'open') {
+			parts.push('ms-popover__stack--open')
+		} else if (phase.value == 'closing') {
+			parts.push('ms-popover__stack--closing')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-popover__stack--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const stackStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const oy = isTop.value ? '100%' : '0%'
+		style['transform-origin'] = Math.round(originX.value).toString() + 'px ' + oy
+		return style
+	})
+
+	const triggerClass = computed((): string => {
+		const parts: string[] = ['ms-popover__trigger']
+		if (props.disabled) parts.push('ms-popover__trigger--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-popover__trigger--no-motion')
+		return parts.join(' ')
+	})
+
+	const bubbleClass = computed((): string => {
+		const parts: string[] = ['ms-popover__bubble', 'ms-popover__bubble--' + resolvedTheme.value]
+		if (hasActions.value) {
+			parts.push('ms-popover__bubble--menu')
+		} else if (slots['content'] == null) {
+			parts.push('ms-popover__bubble--text')
+		}
+		return parts.join(' ')
+	})
+
+	const bubbleStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.maxWidth > 0) {
+			style['max-width'] = props.maxWidth.toString() + 'px'
+		}
+		// #ifdef APP-HARMONY
+		if (!hasActions.value && slots['content'] == null && props.content.length > 0) {
+			let units = 0
+			for (let i = 0; i < props.content.length; i++) {
+				units = units + (props.content.charCodeAt(i) > 255 ? 2 : 1)
+			}
+			const maxW = props.maxWidth > 0 ? props.maxWidth : 240
+			const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
+			style['width'] = estW.toString() + 'px'
+		}
+		// #endif
+		return style
+	})
+
+	const contentStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.maxWidth > 0) {
+			const innerMax = props.maxWidth - 24
+			style['max-width'] = (innerMax > 80 ? innerMax : 80).toString() + 'px'
+		}
+		return style
+	})
+
+	const contentClass = computed((): string => {
+		return 'ms-popover__content ms-popover__content--' + resolvedTheme.value
+	})
+
+	const isBorderedArrow = computed((): boolean => {
+		const t = resolvedTheme.value
+		return t == 'dark' || t == 'light' || t == 'brand' || t == 'success' || t == 'warning' || t == 'error'
+	})
+
+	const arrowClass = computed((): string => {
+		const dir = isTop.value ? 'down' : 'up'
+		return 'ms-popover__arrow ms-popover__arrow--' + dir + ' ms-popover__arrow--' + dir + '-' + resolvedTheme.value
+	})
+
+	const arrowWrapClass = computed((): string => {
+		return isTop.value ? 'ms-popover__arrow-wrap ms-popover__arrow-wrap--down' : 'ms-popover__arrow-wrap ms-popover__arrow-wrap--up'
+	})
+
+	const arrowInnerClass = computed((): string => {
+		const dir = isTop.value ? 'down' : 'up'
+		return 'ms-popover__arrow-inner ms-popover__arrow-inner--' + dir + ' ms-popover__arrow-inner--' + dir + '-' + resolvedTheme.value
+	})
+
+	const arrowStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['margin-left'] = Math.round(arrowLeft.value).toString() + 'px'
+		return style
+	})
+
+	function actionItemClass(row: ActionRow): string {
+		const parts: string[] = ['ms-popover__action']
+		if (resolvedTheme.value == 'dark') {
+			parts.push('ms-popover__action--dark')
+		}
+		if (row.index > 0) {
+			parts.push(resolvedTheme.value == 'dark' ? 'ms-popover__action--sep-dark' : 'ms-popover__action--sep')
+		}
+		if (row.disabled) {
+			parts.push('ms-popover__action--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-popover__action--no-motion')
+		}
+		return parts.join(' ')
+	}
+
+	function actionTextClass(row: ActionRow): string {
+		if (row.danger) {
+			return resolvedTheme.value == 'dark'
+				? 'ms-popover__action-text ms-popover__action-text--danger-dark'
+				: 'ms-popover__action-text ms-popover__action-text--danger'
+		}
+		return 'ms-popover__action-text ms-popover__content--' + resolvedTheme.value
+	}
+
+	function actionIconTone(row: ActionRow): string {
+		const t = resolvedTheme.value
+		if (row.danger) return 'danger'
+		if (t == 'dark') return 'inverse'
+		if (t == 'brand') return 'primary'
+		if (t == 'success') return 'success'
+		if (t == 'warning') return 'warning'
+		if (t == 'error') return 'danger'
+		return 'inherit'
+	}
+
+	function actionHoverClass(row: ActionRow): string {
+		if (row.disabled) return 'none'
+		return resolvedTheme.value == 'dark' ? 'ms-popover__action--pressed-dark' : 'ms-popover__action--pressed'
+	}
+
+	function clearAllTimers(): void {
+		if (frameTimer != -1) {
+			clearTimeout(frameTimer)
+			frameTimer = -1
+		}
+		if (closeTimer != -1) {
+			clearTimeout(closeTimer)
+			closeTimer = -1
+		}
+		if (retryTimer != -1) {
+			clearTimeout(retryTimer)
+			retryTimer = -1
+		}
+	}
+
+	function queryTriggerAndBubble(): Promise<any[] | null> {
+		return new Promise<any[] | null>((resolve) => {
+			// #ifndef MP-WEIXIN
+			const tEl = triggerRef.value
+			const bEl = bubbleRef.value
+			if (tEl != null && bEl != null) {
+				Promise.all([tEl.getBoundingClientRectAsync(), bEl.getBoundingClientRectAsync()])
+					.then((rects: any[]) => {
+						// #ifdef WEB
+						// Web 端 getBoundingClientRectAsync 相对浏览器视口（已含 windowTop），需归一化到页面体坐标
+						const wt = uni.getWindowInfo().windowTop ?? 0
+						if (wt > 0 && rects.length >= 1 && rects[0] != null) {
+							const t = rects[0] as any
+							rects[0] = {
+								left: t.left,
+								right: t.right,
+								width: t.width,
+								height: t.height,
+								top: (t.top as number) - wt,
+								bottom: (t.bottom as number) - wt,
+							}
+						}
+						// #endif
+						resolve(rects)
+					})
+					.catch(() => {
+						resolve(null)
+					})
+				return
+			}
+			// #endif
+			const proxy = instance?.proxy
+			if (proxy == null) {
+				resolve(null)
+				return
+			}
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('#' + triggerElId())
+				.boundingClientRect()
+				.select('#' + bubbleElId())
+				.boundingClientRect()
+				.exec((ret) => {
+					resolve(ret)
+				})
+		})
+	}
+
+	function computeAndReveal(seq: number, attempt: number): void {
+		msNextTick(() => {
+			if (disposed || seq != openSeq || !rendered.value) {
+				return
+			}
+			queryTriggerAndBubble().then((ret) => {
+					if (disposed || seq != openSeq || !rendered.value) {
+						return
+					}
+					if (ret == null || ret.length < 2 || ret[0] == null || ret[1] == null) {
+						if (attempt < 6) {
+							retryTimer = setTimeout(() => {
+								retryTimer = -1
+								computeAndReveal(seq, attempt + 1)
+							}, 32)
+							return
+						}
+						if (posTop.value < 0) {
+							posLeft.value = SAFE_MARGIN
+							posTop.value = 120
+						}
+						phase.value = 'open'
+						return
+					}
+					const trig = ret[0] as any
+					const pop = ret[1] as any
+					let popW = (pop.width as number) ?? 0
+					let popH = (pop.height as number) ?? 0
+					if ((popW <= 0 || popH <= 0) && attempt < 6) {
+						retryTimer = setTimeout(() => {
+							retryTimer = -1
+							computeAndReveal(seq, attempt + 1)
+						}, 32)
+						return
+					}
+					// 若极少数平台首帧测量仍返 0，按内容与最大宽兜底估算，绝不退化成 2px 错位条
+					if (popW <= 0 || popH <= 0) {
+						const maxW = props.maxWidth > 0 ? props.maxWidth : 240
+						if (hasActions.value) {
+							popW = popW > 0 ? popW : Math.min(maxW, 152)
+							popH = popH > 0 ? popH : actionRows.value.length * 44 + 8
+						} else if (props.content.length > 0) {
+							let units = 0
+							for (let i = 0; i < props.content.length; i++) {
+								units = units + (props.content.charCodeAt(i) > 255 ? 2 : 1)
+							}
+							const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
+							const innerW = Math.max(24, estW - 24)
+							const lines = Math.max(1, Math.ceil((units * 7.6) / innerW))
+							popW = popW > 0 ? popW : estW
+							popH = popH > 0 ? popH : lines * 20 + 18
+						} else {
+							popW = popW > 0 ? popW : Math.min(maxW, 180)
+							popH = popH > 0 ? popH : 64
+						}
+					}
+
+					const win = uni.getWindowInfo()
+					const winW = win.windowWidth > 0 ? win.windowWidth : 375
+					const winH = win.windowHeight > 0 ? win.windowHeight : 667
+					const winTop = win.windowTop ?? 0
+					const minY = SAFE_MARGIN
+					const maxY = winH - SAFE_MARGIN
+					const gap = props.offset >= 0 ? props.offset : 8
+					const arrowH = props.showArrow ? ARROW_SIZE : 0
+					const totalH = popH + arrowH
+
+					const trigLeft = (trig.left as number) ?? 0
+					const trigRight = (trig.right as number) ?? (trigLeft + ((trig.width as number) ?? 0))
+					const trigW = (trig.width as number) ?? (trigRight - trigLeft)
+					const trigTop = (trig.top as number) ?? 0
+					const trigBottom = (trig.bottom as number) ?? (trigTop + ((trig.height as number) ?? 0))
+
+					// 1. 垂直翻向判定（SelectorQuery / getBoundingClientRectAsync 返回相对页面视口的坐标，[0, winH]）
+					const wantTop = basePlacement.value.indexOf('top') == 0
+					const spaceAbove = trigTop - minY
+					const spaceBelow = maxY - trigBottom
+					const needH = totalH + gap
+					let shouldFlip = false
+					if (props.autoFlip && totalH > 0) {
+						if (wantTop) {
+							if (spaceAbove < needH && spaceBelow > spaceAbove) {
+								shouldFlip = true
+							}
+						} else {
+							if (spaceBelow < needH && spaceAbove > spaceBelow) {
+								shouldFlip = true
+							}
+						}
+					}
+					flipped.value = shouldFlip
+					const finalTop = shouldFlip ? !wantTop : wantTop
+
+					// 2. 水平视口定位与边界钳位
+					let rawLeft = trigLeft + (trigW - popW) / 2
+					if (align.value == 'start') {
+						rawLeft = trigLeft
+					} else if (align.value == 'end') {
+						rawLeft = trigRight - popW
+					}
+					const maxLeft = winW - SAFE_MARGIN - popW
+					let clampedLeft = rawLeft
+					if (maxLeft < SAFE_MARGIN) {
+						clampedLeft = SAFE_MARGIN
+					} else if (clampedLeft < SAFE_MARGIN) {
+						clampedLeft = SAFE_MARGIN
+					} else if (clampedLeft > maxLeft) {
+						clampedLeft = maxLeft
+					}
+
+					// 3. 垂直坐标定位（Web 端 fixed 相对浏览器视口顶沿，需加回 windowTop 导航栏高）
+					let calcTop = finalTop ? trigTop - gap - totalH : trigBottom + gap
+					if (calcTop < minY) {
+						calcTop = minY
+					} else if (calcTop + totalH > maxY && maxY - totalH >= minY) {
+						calcTop = maxY - totalH
+					}
+					let fixedTop = calcTop
+					// #ifdef WEB
+					fixedTop = calcTop + winTop
+					// #endif
+
+					// 4. 动态箭头中心追踪触发器中点（即使气泡被钳位，箭头依然对准按钮）
+					const trigCenterX = trigLeft + trigW / 2
+					const rawArrowCenter = trigCenterX - clampedLeft
+					const cornerMin = popW > 28 ? 14 : popW / 2
+					const cornerMax = popW > 28 ? popW - 14 : popW / 2
+					let clampedArrowCenter = rawArrowCenter
+					if (clampedArrowCenter < cornerMin) {
+						clampedArrowCenter = cornerMin
+					} else if (clampedArrowCenter > cornerMax) {
+						clampedArrowCenter = cornerMax
+					}
+
+					posLeft.value = clampedLeft
+					posTop.value = fixedTop
+					fixedWidth.value = Math.ceil(popW + 2)
+					originX.value = clampedArrowCenter
+					arrowLeft.value = clampedArrowCenter - ARROW_SIZE
+
+					// 5. 先挂 0ms 缩放起点帧，下一帧切入 open 呈现空间弹性弹入；减弱动态效果模式直接到位
+					if (msConfig.reducedMotion.value) {
+						phase.value = 'open'
+						return
+					}
+					phase.value = 'pre'
+					let waitMs = 20
+					// #ifdef APP-HARMONY
+					waitMs = 45
+					// #endif
+					frameTimer = setTimeout(() => {
+						frameTimer = -1
+						if (disposed || seq != openSeq || !rendered.value) {
+							return
+						}
+						phase.value = 'open'
+					}, waitMs)
+				})
+		}, instance)
+	}
+
+	function startOpen(): void {
+		registerMsPopoverOpen(idPrefix, close, (): boolean => props.closeOnClickOutside)
+		clearAllTimers()
+		openSeq = openSeq + 1
+		const seq = openSeq
+		flipped.value = false
+		fixedWidth.value = 0
+		posLeft.value = 0
+		posTop.value = 0
+		phase.value = 'measure'
+		rendered.value = true
+		computeAndReveal(seq, 0)
+	}
+
+	function startClose(): void {
+		unregisterMsPopoverOpen(idPrefix)
+		clearAllTimers()
+		openSeq = openSeq + 1
+		const seq = openSeq
+		if (!rendered.value) {
+			phase.value = 'idle'
+			return
+		}
+		const exitDur = msConfig.motionDuration(EXIT_MS)
+		if (exitDur <= 0) {
+			rendered.value = false
+			phase.value = 'idle'
+			flipped.value = false
+			fixedWidth.value = 0
+			return
+		}
+		phase.value = 'closing'
+		closeTimer = setTimeout(() => {
+			closeTimer = -1
+			if (disposed || seq != openSeq) {
+				return
+			}
+			rendered.value = false
+			phase.value = 'idle'
+			flipped.value = false
+			fixedWidth.value = 0
+		}, exitDur + 20)
+	}
+
+	function applyVisible(next: boolean): void {
+		if (innerVisible.value == next) {
+			return
+		}
+		innerVisible.value = next
+		emit('update:visible', next)
+		emit('update:modelValue', next)
+		emit('visible-change', next)
+		if (next) {
+			startOpen()
+		} else {
+			startClose()
+		}
+	}
+
+	function open(): void {
+		applyVisible(true)
+	}
+
+	function close(): void {
+		applyVisible(false)
+	}
+
+	useMsBackStack(innerVisible, () => {
+		close()
+	})
+
+	function reposition(): void {
+		if (!rendered.value || !innerVisible.value) {
+			return
+		}
+		clearAllTimers()
+		openSeq = openSeq + 1
+		const seq = openSeq
+		fixedWidth.value = 0
+		posLeft.value = 0
+		posTop.value = 0
+		phase.value = 'measure'
+		computeAndReveal(seq, 0)
+	}
+
+	function onTriggerTap(): void {
+		if (props.disabled) {
+			return
+		}
+		if (!innerVisible.value && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		applyVisible(!innerVisible.value)
+	}
+
+	function onMaskTap(): void {
+		if (props.closeOnClickOutside) {
+			applyVisible(false)
+		}
+	}
+
+	function onMaskTouchStart(e: any): void {
+		const touches = e != null && e.touches != null ? e.touches : null
+		if (touches != null && touches.length > 0) {
+			maskStartX = touches[0].clientX as number
+			maskStartY = touches[0].clientY as number
+		}
+	}
+
+	function onMaskTouchMove(e: any): void {
+		if (!props.closeOnClickOutside) {
+			return
+		}
+		const touches = e != null && e.touches != null ? e.touches : null
+		if (touches != null && touches.length > 0) {
+			const dx = Math.abs((touches[0].clientX as number) - maskStartX)
+			const dy = Math.abs((touches[0].clientY as number) - maskStartY)
+			if (dx < 10 && dy < 10) {
+				return
+			}
+		}
+		applyVisible(false)
+	}
+
+	function onContentClick(): void {
+		if (props.closeOnContentClick) {
+			applyVisible(false)
+		}
+	}
+
+	function onActionClick(row: ActionRow): void {
+		if (row.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic(row.danger ? 'medium' : 'light')
+		}
+		emit('select', {
+			item: props.actions[row.index],
+			index: row.index,
+			value: row.value,
+			text: row.text,
+		} as Record<string, any>)
+		if (props.closeOnActionClick) {
+			applyVisible(false)
+		}
+	}
+
+	watch(
+		(): boolean => controlledVisible.value,
+		(v: boolean) => {
+			if (v == innerVisible.value) {
+				return
+			}
+			innerVisible.value = v
+			if (v) {
+				startOpen()
+			} else if (rendered.value) {
+				startClose()
+			}
+		},
+	)
+
+	watch(
+		(): Placement => basePlacement.value,
+		() => {
+			if (rendered.value && innerVisible.value) {
+				reposition()
+			} else {
+				flipped.value = false
+			}
+		},
+	)
+
+	watch(
+		(): string => props.content,
+		() => {
+			if (rendered.value && innerVisible.value) {
+				reposition()
+			}
+		},
+	)
+
+	watch(
+		(): number => props.actions.length,
+		() => {
+			if (rendered.value && innerVisible.value) {
+				reposition()
+			}
+		},
+	)
+
+	watch(
+		(): string => winWRef.value.toString() + 'x' + winHRef.value.toString(),
+		() => {
+			if (rendered.value && innerVisible.value) {
+				reposition()
+			}
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(triggerRef.value, {
+			'aria-expanded': innerVisible.value ? 'true' : 'false',
+			'aria-disabled': props.disabled ? 'true' : 'false',
+		})
+		syncMsA11y(bubbleRef.value, {
+			role: hasActions.value ? 'menu' : 'tooltip',
+		})
+	}
+
+	watch(
+		(): string => innerVisible.value.toString() + '|' + rendered.value.toString() + '|' + props.disabled.toString(),
+		() => {
+			nextTick(() => {
+				syncA11y()
+			})
+		},
+	)
+
+	watch(
+		(): boolean => innerVisible.value,
+		(open: boolean) => {
+			if (open) {
+				pushMsWebEsc(idPrefix, close)
+			} else {
+				removeMsWebEsc(idPrefix)
+			}
+		},
+		{ immediate: true },
+	)
+
+	onMounted(() => {
+		syncA11y()
+		if (controlledVisible.value) {
+			innerVisible.value = true
+			startOpen()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		disposed = true
+		openSeq = openSeq + 1
+		clearAllTimers()
+		removeMsWebEsc(idPrefix)
+		unregisterMsPopoverOpen(idPrefix)
+	})
+
+	defineExpose({
+		open,
+		close,
+		reposition,
+	})
+</script>
+
+<template>
+	<view :class="popoverRootClass">
+		<view
+			ref="triggerRef"
+			:id="triggerElId()"
+			:class="triggerClass"
+			:hover-class="disabled ? 'none' : 'ms-popover__trigger--pressed'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTriggerTap"
+			@keydown.enter.prevent="onTriggerTap"
+			@keydown.space.prevent="onTriggerTap"
+		>
+			<slot />
+		</view>
+
+		<!-- 点外不关且无 overlay 时不挂遮罩，避免吞掉页面交互；开启 overlay 时阻断底层滚动穿透 -->
+		<view
+			v-if="rendered && overlay"
+			:class="maskClass"
+			:style="maskStyle"
+			@click="onMaskTap"
+			@touchstart="onMaskTouchStart"
+			@touchmove.stop.prevent="onMaskTouchMove"
+		/>
+		<view
+			v-else-if="rendered && closeOnClickOutside"
+			:class="maskClass"
+			:style="maskStyle"
+			@click="onMaskTap"
+			@touchstart="onMaskTouchStart"
+			@touchmove="onMaskTouchMove"
+		/>
+
+		<view v-if="rendered" :class="layerClass" :style="layerStyle">
+			<view :class="stackClass" :style="stackStyle">
+				<view v-if="showArrow && !isTop && isBorderedArrow" :class="arrowWrapClass" :style="arrowStyle">
+					<view :class="arrowClass" />
+					<view :class="arrowInnerClass" />
+				</view>
+				<view v-else-if="showArrow && !isTop" :class="arrowClass" :style="arrowStyle" />
+				<view ref="bubbleRef" :id="bubbleElId()" :class="bubbleClass" :style="bubbleStyle" @click.stop="onContentClick">
+					<slot name="content">
+						<view v-if="hasActions" class="ms-popover__actions">
+							<view
+								v-for="row in actionRows"
+								:key="row.index"
+								:class="actionItemClass(row)"
+								:ref="(el: any) => bindMsA11y(el, { role: 'menuitem', tabindex: row.disabled ? -1 : 0, 'aria-disabled': row.disabled ? 'true' : undefined })"
+								:hover-class="actionHoverClass(row)"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click.stop="onActionClick(row)"
+								@keydown.enter.stop.prevent="onActionClick(row)"
+								@keydown.space.stop.prevent="onActionClick(row)"
+							>
+								<view v-if="row.icon.length > 0" class="ms-popover__action-icon">
+									<ms-icon :name="row.icon" size="sm" :tone="actionIconTone(row)" :pressable="false" />
+								</view>
+								<text :class="actionTextClass(row)" flatten>{{ row.text }}</text>
+							</view>
+						</view>
+						<text v-else :class="contentClass" :style="contentStyle">{{ content }}</text>
+					</slot>
+				</view>
+				<view v-if="showArrow && isTop && isBorderedArrow" :class="arrowWrapClass" :style="arrowStyle">
+					<view :class="arrowClass" />
+					<view :class="arrowInnerClass" />
+				</view>
+				<view v-else-if="showArrow && isTop" :class="arrowClass" :style="arrowStyle" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-popover {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-popover__trigger {
+		flex-direction: row;
+		align-items: center;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-popover__trigger--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-popover__trigger--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-popover__mask {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: rgba(0, 0, 0, 0);
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-popover__mask--dim {
+		background-color: $ms-overlay-bg-light;
+	}
+
+	.ms-popover__mask--open {
+		opacity: 1;
+	}
+
+	/* 外层固定叠层仅控 opacity（不加 transform，避免 Android 蒸汽固定层丢帧） */
+	.ms-popover__layer {
+		position: fixed;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	/* 测量态：保持 scale(1) 在视口内不可见完成测量（不放 -9999px，避免鸿蒙 ArkUI 离屏裁剪返回 0 宽高） */
+	.ms-popover__layer--measure {
+		opacity: 0;
+		pointer-events: none;
+		transition-duration: 0ms;
+	}
+
+	.ms-popover__layer--pre {
+		opacity: 0;
+		transition-duration: 0ms;
+	}
+
+	.ms-popover__layer--open {
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-popover__layer--closing {
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-popover__stack {
+		flex-direction: column;
+		align-items: flex-start;
+		overflow: visible;
+	}
+
+	/* 空间微缩弹入落在内层容器，Web/iOS/小程序呈弹性缩放，Android 蒸汽稳态无丢帧 */
+	/* #ifndef APP-ANDROID */
+	.ms-popover__stack--pre {
+		transform: scale(0.92);
+		transition-duration: 0ms;
+	}
+
+	.ms-popover__stack--open {
+		transform: scale(1);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-popover__stack--closing {
+		transform: scale(0.95);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+	/* #endif */
+
+	.ms-popover__trigger--no-motion,
+	.ms-popover__mask--no-motion,
+	.ms-popover__layer--no-motion,
+	.ms-popover__stack--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-popover__bubble {
+		flex-direction: column;
+		max-width: $ms-popover-max-width;
+		border-radius: $ms-radius-md;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		box-shadow: $ms-popover-shadow;
+		/* #ifndef APP */
+		width: fit-content;
+		/* #endif */
+	}
+
+	.ms-popover__bubble--menu {
+		min-width: 136px;
+		padding-left: 0;
+		padding-right: 0;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-popover__bubble--text {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-popover__bubble--dark {
+		background-color: $ms-popover-dark-bg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: $ms-popover-dark-border;
+		--ms-color-danger: #{$ms-color-ghost-danger};
+	}
+
+	.ms-popover__bubble--light {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-popover__bubble--brand {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-popover__bubble--success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-success-disabled, #{$ms-color-success-disabled});
+	}
+
+	.ms-popover__bubble--warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-warning-disabled, #{$ms-color-warning-disabled});
+	}
+
+	.ms-popover__bubble--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-danger-disabled, #{$ms-color-danger-disabled});
+	}
+
+	.ms-popover__content {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		max-width: $ms-popover-text-max;
+		white-space: normal;
+	}
+
+	.ms-popover__content--dark {
+		color: $ms-popover-dark-text;
+	}
+
+	.ms-popover__content--light {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-popover__content--brand {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-popover__content--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-popover__content--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-popover__content--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-popover__actions {
+		flex-direction: column;
+	}
+
+	/* 不写 min-height：App 端横向容器 min-height 不含上下内边距，会撑高至 56px；
+	 * 以 10px 上下内边距 + 20px 行高在四端统一得到精确 40px 行高。 */
+	.ms-popover__action {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-4;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-popover__action--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-popover__action--sep {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-popover__action--sep-dark {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: $ms-popover-dark-sep;
+	}
+
+	.ms-popover__action--pressed {
+		opacity: $ms-opacity-pressed;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-popover__action--pressed-dark {
+		opacity: $ms-opacity-pressed;
+		background-color: $ms-popover-dark-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-popover__action:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-popover__action--dark:hover {
+		background-color: $ms-popover-dark-pressed;
+	}
+
+	.ms-popover__action--disabled:hover {
+		background-color: transparent;
+	}
+
+	.ms-popover__action:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-popover__action--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-popover__action-icon {
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-popover__action-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+	}
+
+	.ms-popover__action-text--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-popover__action-text--danger-dark {
+		color: $ms-color-ghost-danger;
+	}
+
+	/* 箭头用纯 border 绘制，与气泡边缘重叠 1px 消除高分屏接缝 */
+	.ms-popover__arrow {
+		width: 0;
+		height: 0;
+		border-left-width: $ms-popover-arrow;
+		border-left-style: solid;
+		border-left-color: rgba(0, 0, 0, 0);
+		border-right-width: $ms-popover-arrow;
+		border-right-style: solid;
+		border-right-color: rgba(0, 0, 0, 0);
+	}
+
+	.ms-popover__arrow--down {
+		transform: none;
+	}
+
+	.ms-popover__arrow--up {
+		transform: none;
+	}
+
+	.ms-popover__arrow--down-dark {
+		transform: none;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: $ms-popover-dark-border;
+	}
+
+	.ms-popover__arrow--up-dark {
+		transform: none;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: $ms-popover-dark-border;
+	}
+
+	.ms-popover__arrow-inner--down-dark {
+		border-top-color: $ms-popover-dark-bg;
+	}
+
+	.ms-popover__arrow-inner--up-dark {
+		border-bottom-color: $ms-popover-dark-bg;
+	}
+
+	.ms-popover__arrow-wrap {
+		position: relative;
+		z-index: 1;
+		width: 12px;
+		height: $ms-popover-arrow;
+	}
+
+	.ms-popover__arrow-wrap--down {
+		transform: translateY(-1px);
+	}
+
+	.ms-popover__arrow-wrap--up {
+		transform: translateY(1px);
+	}
+
+	.ms-popover__arrow--down-light {
+		margin-top: 0;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-popover__arrow--up-light {
+		margin-bottom: 0;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-popover__arrow-inner {
+		position: absolute;
+		left: 1px;
+		width: 0;
+		height: 0;
+		border-left-width: 5px;
+		border-left-style: solid;
+		border-left-color: rgba(0, 0, 0, 0);
+		border-right-width: 5px;
+		border-right-style: solid;
+		border-right-color: rgba(0, 0, 0, 0);
+	}
+
+	.ms-popover__arrow-inner--down {
+		top: 0;
+		border-top-width: 5px;
+		border-top-style: solid;
+	}
+
+	.ms-popover__arrow-inner--up {
+		bottom: 0;
+		border-bottom-width: 5px;
+		border-bottom-style: solid;
+	}
+
+	.ms-popover__arrow-inner--down-light {
+		border-top-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	.ms-popover__arrow-inner--up-light {
+		border-bottom-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	.ms-popover__arrow--down-brand {
+		margin-top: 0;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-popover__arrow--up-brand {
+		margin-bottom: 0;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-popover__arrow-inner--down-brand {
+		border-top-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-popover__arrow-inner--up-brand {
+		border-bottom-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-popover__arrow--down-success {
+		margin-top: 0;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-success-disabled, #{$ms-color-success-disabled});
+	}
+
+	.ms-popover__arrow--up-success {
+		margin-bottom: 0;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-success-disabled, #{$ms-color-success-disabled});
+	}
+
+	.ms-popover__arrow-inner--down-success {
+		border-top-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-popover__arrow-inner--up-success {
+		border-bottom-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-popover__arrow--down-warning {
+		margin-top: 0;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-warning-disabled, #{$ms-color-warning-disabled});
+	}
+
+	.ms-popover__arrow--up-warning {
+		margin-bottom: 0;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-warning-disabled, #{$ms-color-warning-disabled});
+	}
+
+	.ms-popover__arrow-inner--down-warning {
+		border-top-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-popover__arrow-inner--up-warning {
+		border-bottom-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-popover__arrow--down-error {
+		margin-top: 0;
+		border-top-width: $ms-popover-arrow;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-danger-disabled, #{$ms-color-danger-disabled});
+	}
+
+	.ms-popover__arrow--up-error {
+		margin-bottom: 0;
+		border-bottom-width: $ms-popover-arrow;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-danger-disabled, #{$ms-color-danger-disabled});
+	}
+
+	.ms-popover__arrow-inner--down-error {
+		border-top-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-popover__arrow-inner--up-error {
+		border-bottom-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+</style>

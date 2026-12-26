@@ -1,0 +1,312 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">动效轮播</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-swiper-fx</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">支持淡入、滑入、缩放与缩滑四种切换动效，并可自定义轮播卡片。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">切换动效</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="effectName == 'fade' ? 'solid' : 'outline'" @click="setEffect('fade')">
+							淡入
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="effectName == 'slide' ? 'solid' : 'outline'" @click="setEffect('slide')">
+							滑入
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="effectName == 'zoom' ? 'solid' : 'outline'" @click="setEffect('zoom')">
+							缩放
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							size="sm"
+							:variant="effectName == 'scale-slide' ? 'solid' : 'outline'"
+							@click="setEffect('scale-slide')"
+						>
+							缩滑
+						</ms-button>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<ms-swiper-fx
+						id="probe-swiper-fx"
+						:list="list"
+						:effect="effectName"
+						:height="160"
+						autoplay
+						:interval="3500"
+						@change="onChange"
+						@click="onClick"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<ms-button size="sm" variant="outline" @click="reload">刷新数据</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认主题底色与指定初项</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-swiper-fx
+					id="probe-swiper-fx-plain"
+					:list="plainList"
+					:current="1"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">左右切换与箭头控制</text>
+			</view>
+			<ms-sheet id="demo-section-expose" radius="lg" padding="md" class="demo-section">
+				<ms-swiper-fx
+					id="probe-swiper-fx-ctrl"
+					ref="ctrlRef"
+					:list="ctrlList"
+					effect="zoom"
+					:height="136"
+					show-arrows
+					@change="onCtrlChange"
+				/>
+				<view class="demo-wrap demo-sfx-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="callPrev">上一张</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="callNext">下一张</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" theme="primary" @click="callGetCurrent">查看当前页</ms-button>
+					</view>
+				</view>
+				<text class="demo-sfx-note">当前索引：{{ ctrlIndex }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义卡片内容</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-swiper-fx :list="slotList" effect="scale-slide" :height="144">
+					<template #item="{ item }">
+						<view class="demo-sfx-card">
+							<ms-tag size="sm" theme="primary" variant="light">{{ item.tag }}</ms-tag>
+							<text class="demo-sfx-card-title">{{ item.title }}</text>
+							<text class="demo-sfx-card-desc">{{ item.desc }}</text>
+						</view>
+					</template>
+				</ms-swiper-fx>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空态与多语言</text>
+			</view>
+			<ms-sheet id="demo-section-empty" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-sfx-locale-bar">
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-sfx-locale-zh"
+							size="sm"
+							:variant="demoLocale == 'zh-CN' ? 'solid' : 'outline'"
+							@click="demoLocale = 'zh-CN'"
+						>
+							中文
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-sfx-locale-en"
+							size="sm"
+							:variant="demoLocale == 'en-US' ? 'solid' : 'outline'"
+							@click="demoLocale = 'en-US'"
+						>
+							English
+						</ms-button>
+					</view>
+				</view>
+				<ms-config-provider :locale="demoLocale">
+					<ms-swiper-fx id="probe-swiper-fx-empty" :list="emptyList" :height="112" />
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-sfx-index" class="demo-probe-line">ctrlIndex={{ ctrlIndex }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	type FxEffect = 'fade' | 'slide' | 'zoom' | 'scale-slide'
+
+	const lastClick = ref('none')
+	const effectName = ref<FxEffect>('fade')
+	const ctrlIndex = ref(0)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const emptyList: Record<string, any>[] = [] as Record<string, any>[]
+	const ctrlRef = ref<MsSwiperFxComponentPublicInstance | null>(null)
+	const list = ref<Record<string, any>[]>([
+		{ color: '#475569', label: '精选主题 · 一' } as Record<string, any>,
+		{ color: '#0f766e', label: '精选主题 · 二' } as Record<string, any>,
+		{ color: '#b45309', label: '精选主题 · 三' } as Record<string, any>,
+	] as Record<string, any>[])
+	const plainList: Record<string, any>[] = [
+		{ label: '默认主题底色 · 一' } as Record<string, any>,
+		{ label: '默认主题底色 · 二' } as Record<string, any>,
+	] as Record<string, any>[]
+	const ctrlList: Record<string, any>[] = [
+		{ color: '#1d4ed8', label: '缩放页 · 0' } as Record<string, any>,
+		{ color: '#0f766e', label: '缩放页 · 1' } as Record<string, any>,
+		{ color: '#7c3aed', label: '缩放页 · 2' } as Record<string, any>,
+	] as Record<string, any>[]
+	const slotList: Record<string, any>[] = [
+		{ tag: '新品', title: '跨端组件体验升级', desc: '支持暗黑主题与蒸汽模式原生渲染' } as Record<string, any>,
+		{ tag: '活动', title: '开发者共创计划', desc: '提交场景案例即可获取设计系统套件' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	function setEffect(name: FxEffect): void {
+		effectName.value = name
+		lastClick.value = 'ms-swiper-fx effect ' + name
+	}
+
+	function reload(): void {
+		list.value = [
+			{ color: '#334155', label: '新推荐 · 一' } as Record<string, any>,
+			{ color: '#1d4ed8', label: '新推荐 · 二' } as Record<string, any>,
+			{ color: '#be123c', label: '新推荐 · 三' } as Record<string, any>,
+			{ color: '#15803d', label: '新推荐 · 四' } as Record<string, any>,
+		] as Record<string, any>[]
+		lastClick.value = 'ms-swiper-fx ready'
+	}
+
+	function onChange(i: number): void {
+		lastClick.value = 'ms-swiper-fx change ' + i.toString()
+	}
+
+	function onClick(i: number): void {
+		lastClick.value = 'ms-swiper-fx click ' + i.toString()
+	}
+
+	function onCtrlChange(i: number): void {
+		ctrlIndex.value = i
+		lastClick.value = 'ms-swiper-fx ctrl ' + i.toString()
+	}
+
+	function callPrev(): void {
+		ctrlRef.value?.prev()
+		ctrlIndex.value = ctrlRef.value?.getCurrent() ?? 0
+		lastClick.value = 'ms-swiper-fx prev ' + ctrlIndex.value.toString()
+	}
+
+	function callNext(): void {
+		ctrlRef.value?.next()
+		ctrlIndex.value = ctrlRef.value?.getCurrent() ?? 0
+		lastClick.value = 'ms-swiper-fx next ' + ctrlIndex.value.toString()
+	}
+
+	function callGetCurrent(): void {
+		const idx = ctrlRef.value?.getCurrent() ?? 0
+		ctrlIndex.value = idx
+		lastClick.value = 'ms-swiper-fx current ' + idx.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			swiperFxTap(): void {
+				reload()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sfx-bar {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-sfx-locale-bar {
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-sfx-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sfx-card {
+		width: 100%;
+		height: 100%;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-5;
+		flex-direction: column;
+		align-items: flex-start;
+		justify-content: center;
+		/* #ifdef WEB || MP-WEIXIN */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.demo-sfx-card-title {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-sfx-card-desc {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

@@ -1,0 +1,348 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">提及</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-mention</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">输入触发符弹出候选列表，支持模糊筛选与整词回删。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础提及与读取</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<ms-mention
+					id="probe-mention"
+					ref="mentionRef"
+					v-model="basicText"
+					:options="members"
+					clearable
+					placeholder="输入 @ 筛选成员（支持忽略大小写）"
+					@select="onSelect"
+					@removemention="onRemove"
+					@mention="onMention"
+				/>
+				<view class="demo-row demo-mention-bar">
+					<ms-button class="demo-row-gap" size="sm" variant="outline" @click="onReadMentions">读取已提及成员</ms-button>
+					<text class="demo-mention-note">{{ mentionRead }}</text>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">外部回填整词删除（含列表外的 @访客用户）</text>
+					<ms-mention
+						id="probe-mention-guest"
+						v-model="guestText"
+						:options="members"
+						placeholder="在末尾退格体验整词删除"
+						@removemention="onRemove"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多行动态与评论</text>
+			</view>
+			<ms-sheet id="demo-section-multiline" radius="lg" padding="md" class="demo-section">
+				<ms-mention
+					id="probe-mention-multiline"
+					v-model="multilineText"
+					:options="richMembers"
+					multiline
+					clearable
+					:min-height="96"
+					placeholder="写下评论并输入 @ 提及协作者"
+					@select="onSelect"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义触发符与不过滤</text>
+			</view>
+			<ms-sheet id="demo-section-trigger" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">触发符 # 选择话题</text>
+				<ms-mention
+					v-model="topicText"
+					trigger="#"
+					:options="topics"
+					empty-text="暂无匹配话题"
+					placeholder="输入 # 选择话题"
+					@select="onSelect"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">不过滤（展开全部候选）</text>
+					<ms-mention
+						v-model="unfilteredText"
+						:options="members"
+						:filterable="false"
+						@select="onSelect"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-mention ref="disabledMentionRef" v-model="disabledText" :options="members" disabled />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义候选行样式</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-mention
+					v-model="slotText"
+					:options="members"
+					placeholder="输入 @ 查看自定义候选行"
+					@select="onSelect"
+				>
+					<template #option="{ item, index }">
+						<view class="demo-mention-opt">
+							<view class="demo-mention-avatar">
+								<text class="demo-mention-avatar-text">{{ item.substring(0, 1) }}</text>
+							</view>
+							<text class="demo-mention-opt-name">{{ item }}</text>
+							<text class="demo-mention-opt-idx">#{{ index + 1 }}</text>
+						</view>
+					</template>
+				</ms-mention>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">聚焦与面板控制</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<ms-mention
+					ref="kbMentionRef"
+					v-model="kbText"
+					:options="members"
+					:adjust-position="adjustPosOn"
+					:cursor-spacing="20"
+					:hold-keyboard="holdKeyboardOn"
+					placeholder="支持聚焦、收起输入与关闭候选面板"
+					@focus="onFocusEvent"
+					@blur="onBlurEvent"
+					@input="onInputEvent"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" @click="doKbFocus">聚焦</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="doKbBlur">失焦</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="doKbClose">关面板</ms-button>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleAdjustPos">
+							键盘上推: {{ adjustPosOn ? '开' : '关' }}
+						</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleHoldKeyboard">
+							保持键盘: {{ holdKeyboardOn ? '开' : '关' }}
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">
+					聚焦 {{ focusCount }} · 失焦 {{ blurCount }} · 输入 {{ inputCount }} · 键盘 {{ keyboardHeight }}px
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const members = ['Mugsun', '设计组', '前端组', '测试组', '产品组']
+	const richMembers = [
+		{ name: 'Mugsun', desc: '设计系统负责人' } as Record<string, any>,
+		{ name: '设计组', desc: '视觉与交互规范' } as Record<string, any>,
+		{ name: '前端组', desc: '蒸汽组件与多端适配' } as Record<string, any>,
+		{ name: '测试组', desc: '真机回归与体验验收' } as Record<string, any>,
+	] as Record<string, any>[]
+	const topics = ['发布计划', '版本回顾', '性能优化']
+
+	const basicText = ref('@Mugsun 看一下今日进度 ')
+	const guestText = ref('请协助确认 @访客用户')
+	const multilineText = ref('本轮版本改动已整理完毕，请 @设计组 复核细节。')
+	const topicText = ref('')
+	const unfilteredText = ref('')
+	const disabledText = ref('@Mugsun 已禁用输入')
+	const slotText = ref('')
+	const kbText = ref('')
+	const adjustPosOn = ref(true)
+	const holdKeyboardOn = ref(false)
+	const focusCount = ref(0)
+	const blurCount = ref(0)
+	const inputCount = ref(0)
+	const keyboardHeight = ref(0)
+	const mentionRead = ref('点击读取')
+	const mentionRef = ref<MsMentionComponentPublicInstance | null>(null)
+	const kbMentionRef = ref<MsMentionComponentPublicInstance | null>(null)
+	const disabledMentionRef = ref<MsMentionComponentPublicInstance | null>(null)
+
+	function onSelect(name: string): void {
+		lastClick.value = 'ms-mention select ' + name
+	}
+
+	function onRemove(name: string): void {
+		lastClick.value = 'ms-mention remove ' + name
+	}
+
+	function onMention(keyword: string): void {
+		lastClick.value = 'ms-mention trigger ' + keyword
+	}
+
+	function onReadMentions(): void {
+		const list = mentionRef.value?.getMentions() ?? ([] as string[])
+		mentionRead.value = list.length == 0 ? '暂无提及' : list.join('、')
+		lastClick.value = 'ms-mention getMentions ' + list.length.toString()
+	}
+
+	function onFocusEvent(): void {
+		focusCount.value = focusCount.value + 1
+		lastClick.value = 'ms-mention focus'
+	}
+
+	function onBlurEvent(): void {
+		blurCount.value = blurCount.value + 1
+		lastClick.value = 'ms-mention blur'
+	}
+
+	function onInputEvent(val: string): void {
+		inputCount.value = inputCount.value + 1
+		lastClick.value = 'ms-mention input ' + val.length.toString()
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function doKbFocus(): void {
+		kbMentionRef.value?.focus()
+		lastClick.value = 'ms-mention cmd-focus'
+	}
+
+	function doKbBlur(): void {
+		kbMentionRef.value?.blur()
+		lastClick.value = 'ms-mention cmd-blur'
+	}
+
+	function doKbClose(): void {
+		kbMentionRef.value?.closePanel()
+		lastClick.value = 'ms-mention cmd-close'
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+	}
+
+	function toggleHoldKeyboard(): void {
+		holdKeyboardOn.value = !holdKeyboardOn.value
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			mentionTap(): void {
+				lastClick.value = 'mention-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-mention-bar {
+		margin-top: $ms-space-3;
+		align-items: center;
+	}
+
+	.demo-mention-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-mention-opt {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.demo-mention-avatar {
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.demo-mention-avatar-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-mention-opt-name {
+		flex: 1;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-mention-opt-idx {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 0;
+	}
+</style>

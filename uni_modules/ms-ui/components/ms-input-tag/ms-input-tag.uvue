@@ -1,0 +1,1015 @@
+<script setup lang="ts">
+	/**
+	 * 标签输入：零 :key 重建 <input>（受控回写 + confirm-hold + hold-keyboard 消除键盘闪跳与中文 IME 打断）、
+	 * 单一 <slot name="tag">（column-reverse 兼顾 inside/outside 且 100% 兼容微信小程序插槽投影）、
+	 * 统一队尾追加保序、分隔符批量提交 + maxLength 校验、inside 计数对齐、退格删末标签与 saveOnBlur。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsInputTag',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type TagRow = {
+		tagKey: string
+		text: string
+		index: number
+	}
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string[]
+		/** 占位文案 */
+		placeholder?: string
+		/** 标签位置：outside 在输入框外下方 / inside 在输入框内上方 */
+		position?: 'outside' | 'inside'
+		/** 是否显示添加按钮 */
+		showButton?: boolean
+		/** 按钮文案 */
+		buttonText?: string
+		/** 最大数量；<=0 不限 */
+		maxCount?: number
+		/** 单个标签最大字符数；<=0 不限 */
+		maxLength?: number
+		/** 是否允许重复标签 */
+		allowDuplicate?: boolean
+		/** 是否在配置 maxCount 时显示数量计数 */
+		showCount?: boolean
+		/** 失焦时是否自动把未提交的输入转为标签 */
+		saveOnBlur?: boolean
+		/** 是否显示一键清空全部标签按钮 */
+		clearable?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 键盘确认键类型 */
+		confirmType?: string
+		/** 键盘弹起时是否自动上推页面 */
+		adjustPosition?: boolean
+		/** 指定光标与键盘的距离（px，负数钳位至 0） */
+		cursorSpacing?: number
+		/** 自动拆分标签的分隔符列表（如 [',', '，']），留空仅回车/点按钮生成 */
+		separators?: string[]
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: (): string[] => [] as string[],
+		placeholder: '输入后回车添加',
+		position: 'outside',
+		showButton: true,
+		buttonText: '添加',
+		maxCount: -1,
+		maxLength: -1,
+		allowDuplicate: false,
+		showCount: false,
+		saveOnBlur: false,
+		clearable: false,
+		readonly: false,
+		disabled: false,
+		confirmType: 'done',
+		adjustPosition: true,
+		cursorSpacing: 16,
+		separators: (): string[] => [] as string[],
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'change',
+		'add',
+		'remove',
+		'clear',
+		'exceed',
+		'duplicate',
+		'focus',
+		'blur',
+		'keyboardheightchange',
+	])
+	const msConfig = useMsConfig()
+
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '输入后回车添加', 'inputTagPlaceholder'))
+	const _i18nButtonText = computed((): string => msConfig.tDefault(props.buttonText, '添加', 'add'))
+
+	const fieldPlain = inject('msFormItemPlain', computed((): boolean => false))
+
+	const rootRef = ref<UniElement | null>(null)
+	const inputRef = ref<UniElement | null>(null)
+	const keyword = ref<string>('')
+	const inputBindVal = ref<string>('')
+	const tags = ref<string[]>([] as string[])
+	const isFocused = ref<boolean>(false)
+	const focused = ref<boolean>(false)
+	let isDestroy = false
+
+	// #ifdef WEB
+	let attachedInputEl: HTMLInputElement | null = null
+	// #endif
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value)
+	const effectiveReadonly = computed((): boolean => props.readonly || formField.formReadonly.value)
+	const isInside = computed((): boolean => props.position == 'inside')
+	const isBlocked = computed((): boolean => effectiveDisabled.value || effectiveReadonly.value)
+	const isAtMax = computed((): boolean => props.maxCount > 0 && tags.value.length >= props.maxCount)
+
+	function syncNativeInputText(val: string, rawBefore?: string): void {
+		keyword.value = val
+		if (rawBefore != null && rawBefore != val && inputBindVal.value == val) {
+			inputBindVal.value = rawBefore
+			nextTick(() => {
+				if (!isDestroy) {
+					inputBindVal.value = keyword.value
+					// #ifdef WEB
+					if (attachedInputEl != null && attachedInputEl.value != keyword.value) {
+						attachedInputEl.value = keyword.value
+					}
+					// #endif
+				}
+			})
+		} else {
+			inputBindVal.value = val
+			// #ifdef WEB
+			if (attachedInputEl != null && attachedInputEl.value != val) {
+				attachedInputEl.value = val
+			}
+			nextTick(() => {
+				if (!isDestroy && attachedInputEl != null && attachedInputEl.value != keyword.value) {
+					attachedInputEl.value = keyword.value
+				}
+			})
+			// #endif
+		}
+	}
+
+	function onFocus(e: UniInputFocusEvent): void {
+		isFocused.value = true
+		focused.value = true
+		emit('focus', e)
+	}
+
+	function onBlur(e: UniInputBlurEvent): void {
+		// #ifdef WEB
+		if (attachedInputEl != null && attachedInputEl.value != keyword.value) {
+			keyword.value = attachedInputEl.value
+		}
+		// #endif
+		if (props.saveOnBlur && !isBlocked.value && keyword.value.trim().length > 0) {
+			commitSingle(keyword.value, false)
+		}
+		isFocused.value = false
+		focused.value = false
+		emit('blur', e)
+		formField.notifyBlur()
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-input-tag', 'custom-class']
+		if (isInside.value) parts.push('ms-input-tag--inside')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const fieldClass = computed((): string => {
+		const parts: string[] = ['ms-input-tag__field']
+		if (isInside.value) {
+			parts.push('ms-input-tag__field--inside')
+			if (tags.value.length == 0) parts.push('ms-input-tag__field--inside-empty')
+		} else {
+			parts.push('ms-input-tag__field--outside')
+		}
+		if (effectiveDisabled.value) {
+			parts.push('ms-input-tag__field--disabled')
+			if (!formField.formItemDisabled.value) parts.push('ms-input-tag__field--disabled-fade')
+		}
+		if (isFocused.value) parts.push('ms-input-tag__field--focused')
+		if (!fieldPlain.value && formField.formStatus.value == 'error') parts.push('ms-input-tag__field--error')
+		if (fieldPlain.value) parts.push('ms-input-tag__field--plain')
+		if (msConfig.reducedMotion.value) parts.push('ms-input-tag__field--static')
+		return parts.join(' ')
+	})
+
+	const tagChipClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-input-tag__tag ms-input-tag__tag--static' : 'ms-input-tag__tag'
+	})
+
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-input-tag__close ms-input-tag__close--static' : 'ms-input-tag__close'
+	})
+
+	const controlClass = computed((): string => {
+		return isInside.value ? 'ms-input-tag__control ms-input-tag__control--inside' : 'ms-input-tag__control'
+	})
+
+	const showAddButton = computed((): boolean => props.showButton && !isInside.value && !effectiveReadonly.value)
+	const showCountBadge = computed((): boolean => props.showCount && props.maxCount > 0)
+	const showClearAll = computed((): boolean => props.clearable && !isBlocked.value && (tags.value.length > 0 || keyword.value.length > 0))
+	const countText = computed((): string => tags.value.length.toString() + '/' + props.maxCount.toString())
+	const safeMaxLength = computed((): number => (props.maxLength > 0 ? props.maxLength : -1))
+	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
+
+	const tagSnapshot = computed((): string[] => tags.value.slice())
+
+	const tagRows = computed((): TagRow[] => {
+		const rows: TagRow[] = [] as TagRow[]
+		for (let i = 0; i < tags.value.length; i++) {
+			rows.push({
+				tagKey: i.toString() + '-' + tags.value[i],
+				text: tags.value[i],
+				index: i,
+			})
+		}
+		return rows
+	})
+
+	// #ifdef APP-HARMONY
+	const hmTagsReady = ref(true)
+	let hmTagsTimer = -1
+	function clearHmTagsTimer(): void {
+		if (hmTagsTimer != -1) {
+			clearTimeout(hmTagsTimer)
+			hmTagsTimer = -1
+		}
+	}
+	function kickHmTagsLayout(): void {
+		clearHmTagsTimer()
+		hmTagsReady.value = false
+		hmTagsTimer = setTimeout(() => {
+			hmTagsTimer = -1
+			if (!isDestroy) {
+				hmTagsReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+
+	const fieldLayoutStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		if (isInside.value) {
+			if (tags.value.length == 0) {
+				style['height'] = '44px'
+			} else {
+				style['height'] = 'auto'
+				style['paddingBottom'] = hmTagsReady.value ? '4px' : '5px'
+			}
+		}
+		// #endif
+		return style
+	})
+
+	const tagsWrapStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		style['paddingRight'] = hmTagsReady.value ? '0px' : '1px'
+		// #endif
+		return style
+	})
+
+	const tagChipStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		style['paddingRight'] = hmTagsReady.value ? '4px' : '5px'
+		// #endif
+		return style
+	})
+
+	function publish(): void {
+		const next = tags.value.slice()
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+	}
+
+	function trimToMaxLength(word: string): string {
+		if (props.maxLength > 0 && word.length > props.maxLength) {
+			return word.slice(0, props.maxLength)
+		}
+		return word
+	}
+
+	function commitSingle(raw: string, keepFocus: boolean): 'added' | 'empty' | 'exceed' | 'duplicate' {
+		if (isBlocked.value) return 'empty'
+		const word = trimToMaxLength(raw.trim())
+		if (word.length == 0) return 'empty'
+		if (props.maxCount > 0 && tags.value.length >= props.maxCount) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('exceed', props.maxCount)
+			return 'exceed'
+		}
+		if (!props.allowDuplicate && tags.value.indexOf(word) >= 0) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('duplicate', word)
+			syncNativeInputText('', raw)
+			if (keepFocus) focused.value = true
+			return 'duplicate'
+		}
+		// 统一按队尾追加，outside 与 inside 数据顺序严格一致
+		const next = tags.value.slice()
+		next.push(word)
+		tags.value = next
+		if (props.haptic) msConfig.triggerHaptic('light')
+		syncNativeInputText('', raw)
+		if (keepFocus) focused.value = true
+		emit('add', word)
+		publish()
+		return 'added'
+	}
+
+	function onInput(e: UniInputEvent): string {
+		const raw = e.detail.value
+		if (props.separators.length > 0 && raw.length > 0) {
+			let hasSep = false
+			for (let i = 0; i < props.separators.length; i++) {
+				const sep = props.separators[i]
+				if (sep.length > 0 && raw.indexOf(sep) >= 0) {
+					hasSep = true
+					break
+				}
+			}
+			if (hasSep) {
+				let pieces: string[] = [raw]
+				for (let i = 0; i < props.separators.length; i++) {
+					const sep = props.separators[i]
+					if (sep.length == 0) continue
+					const nextPieces: string[] = [] as string[]
+					for (let j = 0; j < pieces.length; j++) {
+						const split = pieces[j].split(sep)
+						for (let k = 0; k < split.length; k++) nextPieces.push(split[k])
+					}
+					pieces = nextPieces
+				}
+				const next = tags.value.slice()
+				const addedWords: string[] = []
+				const rejected: string[] = []
+				let hitExceed = false
+				let hitDup = false
+				for (let j = 0; j < pieces.length; j++) {
+					const piece = trimToMaxLength(pieces[j].trim())
+					if (piece.length == 0) continue
+					if (hitExceed || (props.maxCount > 0 && next.length >= props.maxCount)) {
+						if (!hitExceed) {
+							hitExceed = true
+							emit('exceed', props.maxCount)
+						}
+						rejected.push(piece)
+						continue
+					}
+					if (!props.allowDuplicate && next.indexOf(piece) >= 0) {
+						hitDup = true
+						emit('duplicate', piece)
+						continue
+					}
+					next.push(piece)
+					addedWords.push(piece)
+				}
+				if (addedWords.length > 0) {
+					tags.value = next
+					if (props.haptic) msConfig.triggerHaptic('light')
+					for (let i = 0; i < addedWords.length; i++) emit('add', addedWords[i])
+					publish()
+				} else if ((hitExceed || hitDup) && props.haptic) {
+					msConfig.triggerHaptic('medium')
+				}
+				// 未被接收片段直接取首段文本，避免用空格重拼再次命中空格分隔符
+				const leftover = rejected.length > 0 ? rejected[0] : ''
+				syncNativeInputText(leftover, raw)
+				return leftover
+			}
+		}
+		keyword.value = raw
+		inputBindVal.value = raw
+		return raw
+	}
+
+	function onConfirm(): void {
+		// #ifdef WEB
+		if (attachedInputEl != null && attachedInputEl.value != keyword.value) {
+			keyword.value = attachedInputEl.value
+		}
+		// #endif
+		commitSingle(keyword.value, true)
+	}
+
+	function onKeyboardHeightChange(e: UniInputKeyboardHeightChangeEvent): void {
+		emit('keyboardheightchange', e)
+	}
+
+	function onButtonTap(): void {
+		commitSingle(keyword.value, true)
+	}
+
+	function onRemove(index: number): void {
+		if (isBlocked.value || index < 0 || index >= tags.value.length) return
+		const removed = tags.value[index]
+		const next = tags.value.filter((_t: string, idx: number) => idx != index)
+		tags.value = next
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('remove', removed, index)
+		publish()
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (evt.key == 'Backspace' && keyword.value.length == 0 && tags.value.length > 0 && !isBlocked.value) {
+			onRemove(tags.value.length - 1)
+		}
+	}
+	// #endif
+
+	function syncFromProps(): void {
+		tags.value = props.modelValue.slice()
+	}
+
+	watch(
+		(): string => props.modelValue.join('\u0001'),
+		(sig: string) => {
+			if (sig == tags.value.join('\u0001')) return
+			syncFromProps()
+		},
+	)
+
+	function focus(): void {
+		if (isBlocked.value) return
+		focused.value = true
+		// #ifdef WEB
+		if (attachedInputEl != null) attachedInputEl.focus()
+		// #endif
+	}
+
+	function blur(): void {
+		const wasFocused = focused.value || isFocused.value
+		focused.value = false
+		isFocused.value = false
+		if (wasFocused) {
+			// #ifndef WEB
+			try {
+				uni.hideKeyboard()
+			} catch (_e) {}
+			// #endif
+			// #ifdef WEB
+			if (attachedInputEl != null) attachedInputEl.blur()
+			// #endif
+		}
+	}
+
+	watch(
+		(): boolean => isBlocked.value,
+		(blocked: boolean) => {
+			if (blocked) blur()
+		},
+	)
+
+	function clear(): void {
+		if (isBlocked.value) return
+		if (tags.value.length == 0 && keyword.value.length == 0) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		tags.value = [] as string[]
+		syncNativeInputText('', keyword.value)
+		emit('clear')
+		publish()
+	}
+
+	function add(tag: string): void {
+		commitSingle(tag, false)
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'group',
+			'aria-label': msConfig.t('a11yInputTag', '标签输入框'),
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => (effectiveDisabled.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => syncA11y(),
+	)
+
+	// #ifdef APP-HARMONY
+	watch(
+		(): number => tags.value.length,
+		() => {
+			kickHmTagsLayout()
+		},
+	)
+	// #endif
+
+	syncFromProps()
+
+	onMounted(() => {
+		isDestroy = false
+		syncA11y()
+		// #ifdef WEB
+		const rawEl = inputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+		if (inner instanceof HTMLInputElement) {
+			attachedInputEl = inner
+			attachedInputEl.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		// #ifdef APP-HARMONY
+		clearHmTagsTimer()
+		// #endif
+		// #ifdef WEB
+		if (attachedInputEl != null) {
+			attachedInputEl.removeEventListener('keydown', onWebKeyDown)
+			attachedInputEl = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		focus,
+		blur,
+		clear,
+		add,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<!-- #ifdef MP-WEIXIN -->
+		<view :class="isInside ? fieldClass : 'ms-input-tag__outer'">
+			<view :class="isInside ? 'ms-input-tag__input-row' : fieldClass">
+				<input
+					ref="inputRef"
+					:class="controlClass"
+					:value="inputBindVal"
+					type="text"
+					:maxlength="safeMaxLength"
+					:placeholder="_i18nPlaceholder"
+					placeholder-class="ms-input-tag__placeholder"
+					:disabled="isBlocked"
+					:confirm-type="confirmType"
+					:confirm-hold="true"
+					:hold-keyboard="true"
+					:adjust-position="adjustPosition"
+					:cursor-spacing="safeCursorSpacing"
+					:focus="focused"
+					@focus="onFocus"
+					@blur="onBlur"
+					@input="onInput"
+					@confirm="onConfirm"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view
+					v-if="showClearAll"
+					class="ms-input-tag__clear"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('clear', '清空') })"
+					hover-class="ms-input-tag__close--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="clear"
+					@keydown.enter.prevent="clear"
+					@keydown.space.prevent="clear"
+				>
+					<ms-icon name="close-circle-fill" size="sm" tone="tertiary" :pressable="false" />
+				</view>
+				<text v-if="showCountBadge" :class="isAtMax ? 'ms-input-tag__count ms-input-tag__count--full' : 'ms-input-tag__count'">
+					{{ countText }}
+				</text>
+				<view v-if="showAddButton" class="ms-input-tag__add">
+					<ms-button size="sm" theme="primary" :disabled="isBlocked || isAtMax" @click="onButtonTap">
+						{{ _i18nButtonText }}
+					</ms-button>
+				</view>
+			</view>
+
+			<view
+				v-if="tagRows.length > 0"
+				:class="[
+					'ms-input-tag__tags',
+					isInside ? 'ms-input-tag__tags--inline' : '',
+					!isInside && effectiveDisabled && !formField.formItemDisabled.value ? 'ms-input-tag__tags--disabled' : '',
+				]"
+				:style="tagsWrapStyle"
+			>
+				<slot name="tag" :tags="tagSnapshot" :remove="onRemove" :disabled="isBlocked">
+					<view v-for="row in tagRows" :key="row.tagKey" :class="tagChipClass" :style="tagChipStyle">
+						<text class="ms-input-tag__tag-text">{{ row.text }}</text>
+						<view
+							v-if="!isBlocked"
+							:class="closeBtnClass"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('delete', '删除') + ' ' + row.text })"
+							hover-class="ms-input-tag__close--press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRemove(row.index)"
+							@keydown.enter.prevent="onRemove(row.index)"
+							@keydown.space.prevent="onRemove(row.index)"
+						>
+							<ms-icon name="close" size="xs" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+				</slot>
+			</view>
+		</view>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<view :class="isInside ? fieldClass : 'ms-input-tag__outer'" :style="fieldLayoutStyle">
+			<view
+				v-if="isInside && tagRows.length > 0"
+				class="ms-input-tag__tags ms-input-tag__tags--inline"
+				:style="tagsWrapStyle"
+			>
+				<slot name="tag" :tags="tagSnapshot" :remove="onRemove" :disabled="isBlocked">
+					<view v-for="row in tagRows" :key="row.tagKey" :class="tagChipClass" :style="tagChipStyle">
+						<text class="ms-input-tag__tag-text">{{ row.text }}</text>
+						<view
+							v-if="!isBlocked"
+							:class="closeBtnClass"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('delete', '删除') + ' ' + row.text })"
+							hover-class="ms-input-tag__close--press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRemove(row.index)"
+							@keydown.enter.prevent="onRemove(row.index)"
+							@keydown.space.prevent="onRemove(row.index)"
+						>
+							<ms-icon name="close" size="xs" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+				</slot>
+			</view>
+
+			<view :class="isInside ? 'ms-input-tag__input-row' : fieldClass">
+				<input
+					ref="inputRef"
+					:class="controlClass"
+					:value="inputBindVal"
+					type="text"
+					:maxlength="safeMaxLength"
+					:placeholder="_i18nPlaceholder"
+					placeholder-class="ms-input-tag__placeholder"
+					:disabled="isBlocked"
+					:confirm-type="confirmType"
+					:confirm-hold="true"
+					:hold-keyboard="true"
+					:adjust-position="adjustPosition"
+					:cursor-spacing="safeCursorSpacing"
+					:focus="focused"
+					@focus="onFocus"
+					@blur="onBlur"
+					@input="onInput"
+					@confirm="onConfirm"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view
+					v-if="showClearAll"
+					class="ms-input-tag__clear"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('clear', '清空') })"
+					hover-class="ms-input-tag__close--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="clear"
+					@keydown.enter.prevent="clear"
+					@keydown.space.prevent="clear"
+				>
+					<ms-icon name="close-circle-fill" size="sm" tone="tertiary" :pressable="false" />
+				</view>
+				<text v-if="showCountBadge" :class="isAtMax ? 'ms-input-tag__count ms-input-tag__count--full' : 'ms-input-tag__count'">
+					{{ countText }}
+				</text>
+				<view v-if="showAddButton" class="ms-input-tag__add">
+					<ms-button size="sm" theme="primary" :disabled="isBlocked || isAtMax" @click="onButtonTap">
+						{{ _i18nButtonText }}
+					</ms-button>
+				</view>
+			</view>
+
+			<view
+				v-if="!isInside && tagRows.length > 0"
+				:class="effectiveDisabled && !formField.formItemDisabled.value ? 'ms-input-tag__tags ms-input-tag__tags--disabled' : 'ms-input-tag__tags'"
+				:style="tagsWrapStyle"
+			>
+				<slot name="tag" :tags="tagSnapshot" :remove="onRemove" :disabled="isBlocked">
+					<view v-for="row in tagRows" :key="row.tagKey" :class="tagChipClass" :style="tagChipStyle">
+						<text class="ms-input-tag__tag-text">{{ row.text }}</text>
+						<view
+							v-if="!isBlocked"
+							:class="closeBtnClass"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('delete', '删除') + ' ' + row.text })"
+							hover-class="ms-input-tag__close--press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRemove(row.index)"
+							@keydown.enter.prevent="onRemove(row.index)"
+							@keydown.space.prevent="onRemove(row.index)"
+						>
+							<ms-icon name="close" size="xs" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+				</slot>
+			</view>
+		</view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-input-tag {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-input-tag__outer {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-input-tag__input-row {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-input-tag__field {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-input-tag__field--focused {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		box-shadow: 0 0 0 2px var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		/* #endif */
+	}
+
+	.ms-input-tag__field--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-input-tag__field--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	/* #ifdef WEB */
+	.ms-input-tag__field:hover {
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-input-tag__field--focused:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-input-tag__field--error:hover {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-input-tag__field--disabled:hover {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-input-tag__add {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+	}
+
+	.ms-input-tag__clear {
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		margin-left: $ms-space-1;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-input-tag__clear:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-input-tag__clear:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-input-tag__count {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-input-tag__count--full {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-input-tag__field--plain {
+		padding-left: 0;
+		padding-right: 0;
+		border-width: 0;
+		background-color: transparent;
+	}
+
+	.ms-input-tag__field--outside {
+		min-height: $ms-input-height;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+	}
+
+	/* inside 模式：小程序用 column-reverse 兼容单命名槽，App/Web 用正向 column 避免鸿蒙删标签后高度不回收 */
+	.ms-input-tag__field--inside {
+		flex-direction: column;
+		/* #ifdef MP-WEIXIN */
+		flex-direction: column-reverse;
+		/* #endif */
+		align-items: stretch;
+		min-height: $ms-input-height;
+		padding-top: $ms-input-tag-gap;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-input-tag__field--inside-empty {
+		height: $ms-input-height;
+		padding-top: 0;
+		padding-bottom: 0;
+		justify-content: center;
+	}
+
+	.ms-input-tag__field--disabled {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-input-tag__field--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-input-tag__control {
+		flex: 1;
+		min-width: 0;
+		height: $ms-input-tag-h;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-input-tag__placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+	}
+
+	.ms-input-tag__control--inside {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-input-tag__tags {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-top: $ms-input-tag-gap;
+		margin-bottom: -$ms-input-tag-gap;
+	}
+
+	.ms-input-tag__tags--inline {
+		margin-top: 0;
+		margin-bottom: 0;
+	}
+
+	.ms-input-tag__tags--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	@keyframes ms-input-tag-enter {
+		0% {
+			opacity: 0;
+			transform: scale(0.92);
+		}
+		100% {
+			opacity: 1;
+			transform: scale(1);
+		}
+	}
+
+	.ms-input-tag__tag {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 1;
+		min-width: 0;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		height: 28px;
+		padding-left: 10px;
+		padding-right: 4px;
+		margin-right: $ms-input-tag-gap;
+		margin-bottom: $ms-input-tag-gap;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		box-sizing: border-box;
+		/* #ifndef APP-HARMONY */
+		animation-name: ms-input-tag-enter;
+		animation-duration: $ms-motion-duration-fast;
+		animation-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-input-tag__tag--static {
+		animation-name: none;
+		animation-duration: 0ms;
+	}
+
+	.ms-input-tag__tag-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-text, #{$ms-color-text});
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-input-tag__close {
+		margin-left: 2px;
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-input-tag__close--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-input-tag__close:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-input-tag__close:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-input-tag__close--press {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

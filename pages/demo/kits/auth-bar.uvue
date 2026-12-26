@@ -1,0 +1,134 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">登录合规栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-auth-bar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">集成一键登录、微信开放能力透传、独立协议点击与未勾选二次确认闭环。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-auth-bar />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">协议点击与微信登录</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-auth-bar
+					id="probe-auth-bar"
+					v-model:agreed="agreed"
+					primary-open-type="getPhoneNumber"
+					:primary-loading="loggingIn"
+					@primary="onPrimary"
+					@secondary="onSecondary"
+					@agreement="onAgreement"
+				/>
+				<text id="probe-auth-status" class="demo-result">{{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">单按钮与扩展登录方式</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-auth-bar
+					primary-text="手机号快捷登录"
+					secondary-text=""
+					@primary="onSimplePrimary"
+					@agreement="onAgreement"
+				>
+					<template #extra>
+						<view class="demo-auth-extra">
+							<ms-button variant="text" theme="default" size="sm" @click="onSwitchAccount">使用账号密码登录</ms-button>
+						</view>
+					</template>
+				</ms-auth-bar>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用状态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-auth-bar id="probe-auth-bar-disabled" disabled />
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const agreed = ref(false)
+	const loggingIn = ref(false)
+	const statusText = ref('未勾选时点击登录将轻震提醒并弹出二次确认')
+	let loginTimer = -1
+
+	function onPrimary(): void {
+		loggingIn.value = true
+		statusText.value = '已同意协议，正在执行「本机号码一键登录」…'
+		if (loginTimer != -1) {
+			clearTimeout(loginTimer)
+		}
+		loginTimer = setTimeout(() => {
+			loginTimer = -1
+			loggingIn.value = false
+			statusText.value = '一键登录流程完成'
+		}, 700)
+	}
+
+	function onSecondary(): void {
+		statusText.value = '已同意协议，触发「微信授权登录」'
+	}
+
+	function onAgreement(item: { key: string; label: string }): void {
+		statusText.value = '正在查阅协议：' + item.label
+	}
+
+	function onSimplePrimary(): void {
+		statusText.value = '已同意协议，正在执行「手机号快捷登录」'
+	}
+
+	function onSwitchAccount(): void {
+		statusText.value = '已切换至账号密码登录方式'
+	}
+
+	onBeforeUnmount(() => {
+		if (loginTimer != -1) {
+			clearTimeout(loginTimer)
+			loginTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-auth-extra {
+		margin-top: $ms-space-2;
+		align-items: center;
+	}
+</style>

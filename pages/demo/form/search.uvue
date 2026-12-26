@@ -1,0 +1,289 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">搜索框</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-search</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于关键词检索，支持外形、居中、操作按钮与命令式聚焦。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-search-head-row">
+				<text class="demo-part-title">基础用法</text>
+				<ms-button id="probe-search-locale" size="xs" variant="outline" @click="toggleLocale">{{ searchLocale == 'zh-CN' ? '中文' : 'EN' }}</ms-button>
+			</view>
+			<ms-config-provider :locale="searchLocale">
+				<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+					<ms-search id="probe-basic-search" v-model="basicVal" @confirm="onSearch" />
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外形与居中</text>
+			</view>
+			<ms-sheet id="demo-section-shape" radius="lg" padding="md" class="demo-section">
+				<ms-search v-model="squareVal" shape="square" placeholder="方形圆角搜索框" />
+				<view class="demo-subsection">
+					<ms-search v-model="centerVal" center placeholder="未聚焦时居中显示" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">操作按钮与焦点控制</text>
+			</view>
+			<ms-sheet id="demo-section-action" radius="lg" padding="md" class="demo-section">
+				<ms-search
+					ref="searchRef"
+					v-model="actionVal"
+					action="取消"
+					placeholder="聚焦或输入后显示按钮"
+					@confirm="onSearch"
+					@action="onCancel"
+				/>
+				<view class="demo-ctrl-row">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" @click="doFocus">聚焦</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="doBlur">失焦</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="doClear">清空</ms-button>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<ms-search
+						id="probe-always-search"
+						v-model="alwaysVal"
+						action="搜索"
+						action-visibility="always"
+						placeholder="操作按钮常驻显示"
+						@confirm="onSearch"
+						@action="onSearch"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用与只读</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-search model-value="禁用状态" disabled />
+				<view class="demo-subsection">
+					<ms-search id="probe-readonly-search" model-value="点击跳转独立搜索页" readonly @click="onReadonlyTap" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">持久化搜索历史</text>
+			</view>
+			<ms-config-provider :locale="searchLocale">
+				<ms-sheet id="demo-section-history" radius="lg" padding="md" class="demo-section">
+					<ms-search
+						id="probe-history-search"
+						ref="historySearchRef"
+						v-model="historyVal"
+						:action="searchLocale == 'zh-CN' ? '搜索' : 'Search'"
+						action-visibility="always"
+						:history-key="searchLocale == 'zh-CN' ? 'ms_demo_search_history' : 'ms_demo_search_history_en'"
+						:history-max="6"
+						@confirm="onHistoryConfirm"
+						@action="onHistoryAction"
+						@history-select="onHistorySelect"
+						@history-clear="onHistoryClear"
+					/>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">键盘避让与自动聚焦</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<ms-search
+					v-model="kbVal"
+					:adjust-position="adjustPosOn"
+					:cursor-spacing="24"
+					placeholder="支持键盘避让与高度监听"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view class="demo-ctrl-row">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" @click="toggleAutoMount">
+							{{ showAutoBox ? '收起自动聚焦框' : '显示自动聚焦搜索框' }}
+						</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleAdjustPos">
+							上推: {{ adjustPosOn ? '开' : '关' }}
+						</ms-button>
+					</view>
+				</view>
+				<view v-if="showAutoBox" class="demo-subsection">
+					<ms-search v-model="autoVal" auto-focus placeholder="展开后自动聚焦" />
+					<view class="demo-subsection">
+						<ms-search model-value="禁用状态不自动聚焦" auto-focus disabled />
+					</view>
+				</view>
+				<text class="demo-result">键盘高度：{{ keyboardHeight }}px（触发 {{ keyboardCount }} 次）</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-keyboard-height" class="demo-probe-line">{{ keyboardHeight }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	// 在子组件 ms-search onMounted 读取历史前预置中英文示例记录，首屏即展现完整历史条
+	try {
+		const existingHistory = uni.getStorageSync('ms_demo_search_history')
+		if (existingHistory == null || existingHistory == '' || existingHistory == '[]') {
+			uni.setStorageSync('ms_demo_search_history', JSON.stringify(['组件库', '深色模式']))
+		}
+		const existingHistoryEn = uni.getStorageSync('ms_demo_search_history_en')
+		if (existingHistoryEn == null || existingHistoryEn == '' || existingHistoryEn == '[]') {
+			uni.setStorageSync('ms_demo_search_history_en', JSON.stringify(['Components', 'Dark Mode']))
+		}
+	} catch (_e) {}
+
+	const basicVal = ref('')
+	const searchLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const squareVal = ref('')
+	const centerVal = ref('')
+	const actionVal = ref('')
+	const alwaysVal = ref('')
+	const historyVal = ref('')
+	const kbVal = ref('')
+	const autoVal = ref('')
+	const showAutoBox = ref(false)
+	const adjustPosOn = ref(true)
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+	const searchRef = ref<MsSearchComponentPublicInstance | null>(null)
+	const historySearchRef = ref<MsSearchComponentPublicInstance | null>(null)
+	const lastClick = ref('none')
+
+	function toggleLocale(): void {
+		searchLocale.value = searchLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + searchLocale.value
+	}
+
+	function onSearch(val: string): void {
+		lastClick.value = 'search:' + val
+		showMsToast(val.length > 0 ? '搜索：' + val : '请输入关键词')
+	}
+
+	function onHistoryConfirm(val: string): void {
+		lastClick.value = 'history-confirm:' + val
+	}
+
+	function onHistoryAction(val: string): void {
+		const trimmed = val.trim()
+		if (trimmed.length > 0) {
+			historySearchRef.value?.addHistory(trimmed)
+			lastClick.value = 'history-action:' + trimmed
+		}
+	}
+
+	function onHistorySelect(val: string): void {
+		lastClick.value = 'history-select:' + val
+	}
+
+	function onHistoryClear(): void {
+		lastClick.value = 'history-clear'
+	}
+
+	function onCancel(): void {
+		actionVal.value = ''
+		searchRef.value?.blur()
+		lastClick.value = 'cancel'
+	}
+
+	function onReadonlyTap(): void {
+		lastClick.value = 'readonly-tap'
+		showMsToast('已触发只读搜索入口')
+	}
+
+	function doFocus(): void {
+		searchRef.value?.focus()
+		lastClick.value = 'focus'
+	}
+
+	function doBlur(): void {
+		searchRef.value?.blur()
+		lastClick.value = 'blur'
+	}
+
+	function doClear(): void {
+		searchRef.value?.clear()
+		lastClick.value = 'clear'
+	}
+
+	function toggleAutoMount(): void {
+		showAutoBox.value = !showAutoBox.value
+		lastClick.value = 'autoFocus:' + (showAutoBox.value ? 'mount' : 'unmount')
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+		lastClick.value = 'adjustPosition:' + (adjustPosOn.value ? 'on' : 'off')
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getKeyboardHeight: (): number => keyboardHeight.value,
+			doFocus,
+			doBlur,
+			doClear,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-search-head-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+</style>

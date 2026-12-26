@@ -1,0 +1,734 @@
+<script setup lang="ts">
+	/**
+	 * 徽标：纯相对角标定位（零动态根 padding、零跨端桥接测宽、零 1 帧闪烁），
+	 * 支持完整 xs–xl 尺寸阶梯、中英文自适应宽度、整数描边、自定义配色、微缩放动效、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	// #ifdef WEB
+	import { Comment } from 'vue'
+	// #endif
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsBadge',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'danger' | 'error' | 'primary' | 'brand' | 'success' | 'warning'
+	type Shape = 'circle' | 'square'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Placement = 'top-right' | 'top-left' | 'bottom-right' | 'bottom-left'
+
+	type Props = {
+		/** 数字徽标；优先级 label > dot > count */
+		count?: number
+		/** 文案徽标（优先于 count / dot） */
+		label?: string
+		/** 是否圆点徽标（优先于 count，忽略数字） */
+		dot?: boolean
+		/** 数字封顶；<=0 时不封顶，超出显示 max+ */
+		max?: number
+		/** count 为 0 时是否仍显示 */
+		showZero?: boolean
+		/** 主题色（兼容 error→danger、brand→primary） */
+		theme?: Theme
+		/** 外形 */
+		shape?: Shape
+		/** 尺寸（xs | sm | md | lg | xl） */
+		size?: Size
+		/** 锚点模式下徽标所附着的象限角 */
+		placement?: Placement
+		/** 相对附着角两条边的 [x, y] 内缩偏移（px，正值向锚点内收、负值向外推） */
+		offset?: number[]
+		/** 独立展示徽标（不包裹锚点） */
+		standalone?: boolean
+		/** 外圈表面色隔离描边环（整数 2px，叠加在头像/图片/色块上更清晰） */
+		bordered?: boolean
+		/** 自定义背景色 */
+		bgColor?: string
+		/** 自定义文字色 */
+		color?: string
+		/** 无障碍播报标签（不传自动生成） */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		count: 0,
+		label: '',
+		dot: false,
+		max: 99,
+		showZero: false,
+		theme: 'danger',
+		shape: 'circle',
+		placement: 'top-right',
+		offset: (): number[] => [] as number[],
+		standalone: false,
+		bordered: false,
+		bgColor: '',
+		color: '',
+		ariaLabel: '',
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const countRef = ref<UniElement | null>(null)
+
+	const hasDefaultSlot = computed((): boolean => {
+		const fn = slots['default']
+		if (fn == null) {
+			return false
+		}
+		// #ifdef WEB
+		try {
+			const nodes = fn()
+			if (!Array.isArray(nodes) || nodes.length == 0) {
+				return false
+			}
+			return nodes.some((n: any) => n != null && n.type != Comment)
+		} catch (_e) {
+			return true
+		}
+		// #endif
+		// #ifndef WEB
+		return true
+		// #endif
+	})
+
+	/** 未传默认插槽时自动按独立徽标渲染，无需额外写 standalone */
+	const isStandalone = computed((): boolean => {
+		return props.standalone || !hasDefaultSlot.value
+	})
+
+	const normTheme = computed((): string => {
+		if (props.theme == 'primary' || props.theme == 'brand') {
+			return 'primary'
+		}
+		if (props.theme == 'success') {
+			return 'success'
+		}
+		if (props.theme == 'warning') {
+			return 'warning'
+		}
+		return 'danger'
+	})
+
+	const normShape = computed((): string => {
+		return props.shape == 'square' ? 'square' : 'circle'
+	})
+
+	const normSize = computed((): string => {
+		if (
+			effectiveSize.value == 'xs' ||
+			effectiveSize.value == 'sm' ||
+			effectiveSize.value == 'md' ||
+			effectiveSize.value == 'lg' ||
+			effectiveSize.value == 'xl'
+		) {
+			return effectiveSize.value
+		}
+		return 'md'
+	})
+
+	const normPlacement = computed((): string => {
+		if (
+			props.placement == 'top-left' ||
+			props.placement == 'bottom-right' ||
+			props.placement == 'bottom-left'
+		) {
+			return props.placement
+		}
+		return 'top-right'
+	})
+
+	const safeCount = computed((): number => {
+		if (!Number.isFinite(props.count) || props.count < 0) {
+			return -1
+		}
+		return Math.floor(props.count)
+	})
+
+	const safeMax = computed((): number => {
+		if (!Number.isFinite(props.max) || props.max <= 0) {
+			return 0
+		}
+		return Math.floor(props.max)
+	})
+
+	const isVisible = computed((): boolean => {
+		if (props.label.length > 0) {
+			return true
+		}
+		if (props.dot) {
+			return true
+		}
+		if (safeCount.value > 0) {
+			return true
+		}
+		return props.showZero && safeCount.value == 0
+	})
+
+	const isDotOnly = computed((): boolean => {
+		return props.dot && props.label.length == 0
+	})
+
+	const displayText = computed((): string => {
+		if (props.label.length > 0) {
+			return props.label
+		}
+		if (props.dot) {
+			return ''
+		}
+		const n = safeCount.value
+		if (n < 0) {
+			return ''
+		}
+		const m = safeMax.value
+		if (m > 0 && n > m) {
+			return m.toString() + '+'
+		}
+		return n.toString()
+	})
+
+	function baseHeightPx(sz: string, dot: boolean): number {
+		if (dot) {
+			if (sz == 'xs' || sz == 'sm') return 6
+			if (sz == 'lg') return 10
+			if (sz == 'xl') return 12
+			return 8
+		}
+		if (sz == 'xs') return 14
+		if (sz == 'sm') return 16
+		if (sz == 'lg') return 20
+		if (sz == 'xl') return 22
+		return 18
+	}
+
+	function fontPx(sz: string): number {
+		if (sz == 'xs') return 9
+		if (sz == 'sm') return 10
+		if (sz == 'lg') return 12
+		if (sz == 'xl') return 13
+		return 11
+	}
+
+	function padXPx(sz: string): number {
+		if (sz == 'xs') return 4
+		if (sz == 'sm') return 5
+		if (sz == 'lg') return 7
+		if (sz == 'xl') return 8
+		return 6
+	}
+
+	/** 中英文混合宽度估算（仅用于锚点角心偏移，绝不写死 min-width 干扰自然排版） */
+	function estimatePillWidth(text: string, sz: string, h: number, borderTotal: number): number {
+		if (text.length <= 1) {
+			if (text.length == 1 && text.charCodeAt(0) > 255) {
+				return Math.max(h, Math.ceil(fontPx(sz) + padXPx(sz) * 2 + borderTotal))
+			}
+			return h
+		}
+		const fs = fontPx(sz)
+		let contentW = 0
+		for (let i = 0; i < text.length; i++) {
+			contentW = contentW + (text.charCodeAt(i) > 255 ? fs : fs * 0.64)
+		}
+		const w = Math.ceil(contentW + padXPx(sz) * 2 + borderTotal)
+		return w > h ? w : h
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-badge', 'custom-class']
+		if (isStandalone.value) {
+			parts.push('ms-badge--standalone')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const countClass = computed((): string => {
+		const sz = normSize.value
+		const parts: string[] = [
+			'ms-badge__count',
+			'ms-badge__count--' + normTheme.value,
+			'ms-badge__count--shape-' + normShape.value,
+			'ms-badge__count--' + sz,
+		]
+		if (!isVisible.value && !isStandalone.value) {
+			parts.push('ms-badge__count--hidden')
+		}
+		if (isStandalone.value) {
+			parts.push('ms-badge__count--standalone')
+		}
+		if (props.bordered) {
+			parts.push('ms-badge__count--bordered')
+			if (!isDotOnly.value) {
+				parts.push('ms-badge__count--' + sz + '-bordered')
+			}
+		}
+		if (isDotOnly.value) {
+			parts.push(
+				props.bordered
+					? 'ms-badge__count--dot-' + sz + '-bordered'
+					: 'ms-badge__count--dot-' + sz,
+			)
+		} else if (
+			displayText.value.length > 1 ||
+			(displayText.value.length == 1 && displayText.value.charCodeAt(0) > 255)
+		) {
+			parts.push('ms-badge__count--multi-' + sz)
+		}
+		return parts.join(' ')
+	})
+
+	const countStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.bgColor.length > 0) {
+			style['background-color'] = props.bgColor
+		}
+		if (isStandalone.value) {
+			return style
+		}
+		const sz = normSize.value
+		const borderTotal = props.bordered ? 4 : 0
+		const h = baseHeightPx(sz, isDotOnly.value) + borderTotal
+		const w = isDotOnly.value ? h : estimatePillWidth(displayText.value, sz, h, borderTotal)
+		const halfH = Math.floor(h / 2)
+		const halfW = Math.floor(w / 2)
+		const ox = props.offset.length > 0 && Number.isFinite(props.offset[0]) ? props.offset[0] : 0
+		const oy = props.offset.length > 1 && Number.isFinite(props.offset[1]) ? props.offset[1] : 0
+		const edgeY = (oy - halfH).toString() + 'px'
+		const edgeX = (ox - halfW).toString() + 'px'
+		const pl = normPlacement.value
+		style['top'] = pl == 'top-left' || pl == 'top-right' ? edgeY : 'auto'
+		style['bottom'] = pl == 'bottom-left' || pl == 'bottom-right' ? edgeY : 'auto'
+		style['left'] = pl == 'top-left' || pl == 'bottom-left' ? edgeX : 'auto'
+		style['right'] = pl == 'top-right' || pl == 'bottom-right' ? edgeX : 'auto'
+		return style
+	})
+
+	const textClass = computed((): string => {
+		return [
+			'ms-badge__text',
+			'ms-badge__text--' + normTheme.value,
+			'ms-badge__text--' + normSize.value,
+		].join(' ')
+	})
+
+	const textStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.color.length > 0) {
+			style['color'] = props.color
+		}
+		return style
+	})
+
+	const computedAriaLabel = computed((): string => {
+		if (props.ariaLabel.length > 0) {
+			return props.ariaLabel
+		}
+		if (!isVisible.value) {
+			return ''
+		}
+		if (props.label.length > 0) {
+			return props.label
+		}
+		if (isDotOnly.value) {
+			return msConfig.t('badgeNewTip', '有新提示')
+		}
+		return msConfig.tf('badgeUnreadCount', { n: displayText.value }, displayText.value + ' 条未读')
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(countRef.value, {
+			role: 'status',
+			'aria-label': computedAriaLabel.value,
+		})
+	}
+
+	let pulseAnim: UniAnimation | null = null
+
+	function cancelPulseAnim(): void {
+		if (pulseAnim != null) {
+			try {
+				pulseAnim.cancel()
+			} catch (_e) {}
+			pulseAnim = null
+		}
+	}
+
+	function pulseCount(): void {
+		cancelPulseAnim()
+		if (msConfig.reducedMotion.value) {
+			return
+		}
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			const el = countRef.value
+			if (el == null) {
+				return
+			}
+			cancelPulseAnim()
+			try {
+				pulseAnim = el.animate(
+					[
+						{ transform: 'scale(0.92)' } as UniAnimationKeyframe,
+						{ transform: 'scale(1.04)' } as UniAnimationKeyframe,
+						{ transform: 'scale(1)' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: 150,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					} as UniAnimationOption,
+				)
+			} catch (_e) {
+				// 忽略旧环境不支持 animate
+			}
+		})
+		// #endif
+	}
+
+	watch(
+		(): string => displayText.value + '|' + (isVisible.value ? '1' : '0'),
+		(nextVal, prevVal) => {
+			nextTick(() => {
+				syncA11y()
+			})
+			const wasVisible = prevVal != null && prevVal.endsWith('|1')
+			if (wasVisible && isVisible.value && nextVal != prevVal) {
+				pulseCount()
+			}
+		},
+	)
+
+	watch(computedAriaLabel, () => {
+		nextTick(() => {
+			syncA11y()
+		})
+	})
+
+	onMounted(() => {
+		nextTick(() => {
+			syncA11y()
+		})
+	})
+
+	onBeforeUnmount(() => {
+		cancelPulseAnim()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="!isStandalone" class="ms-badge__anchor">
+			<slot />
+		</view>
+		<view v-if="isStandalone ? isVisible : true" ref="countRef" :class="countClass" :style="countStyle">
+			<text v-if="!isDotOnly" :class="textClass" :style="textStyle">{{ isVisible ? displayText : '' }}</text>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-badge {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-badge--standalone {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-badge__anchor {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-badge__count {
+		position: absolute;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		z-index: 3;
+		overflow: hidden;
+		box-sizing: border-box;
+	}
+
+	/* 须在 .ms-badge__count 之后：独立徽标回流占位 */
+	.ms-badge__count--standalone {
+		position: relative;
+		top: 0;
+		right: 0;
+		left: 0;
+		bottom: 0;
+	}
+
+	.ms-badge__count--hidden {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.ms-badge__count--shape-circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-badge__count--shape-square {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-badge__count--xs {
+		min-height: 14px;
+		min-width: 14px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--sm {
+		min-height: $ms-badge-height-sm;
+		min-width: $ms-badge-height-sm;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--md {
+		min-height: $ms-badge-height-md;
+		min-width: $ms-badge-height-md;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--lg {
+		min-height: 20px;
+		min-width: 20px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--xl {
+		min-height: 22px;
+		min-width: 22px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--bordered {
+		border-width: 2px;
+		border-style: solid;
+		border-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	/* border-box 下描边版显式 +4px，保证 App 蒸汽 / Web / 小程序三端像素与锚点偏移 100% 一致 */
+	.ms-badge__count--xs-bordered {
+		min-height: 18px;
+		min-width: 18px;
+	}
+
+	.ms-badge__count--sm-bordered {
+		min-height: 20px;
+		min-width: 20px;
+	}
+
+	.ms-badge__count--md-bordered {
+		min-height: 22px;
+		min-width: 22px;
+	}
+
+	.ms-badge__count--lg-bordered {
+		min-height: 24px;
+		min-width: 24px;
+	}
+
+	.ms-badge__count--xl-bordered {
+		min-height: 26px;
+		min-width: 26px;
+	}
+
+	.ms-badge__count--multi-xs {
+		padding-left: 4px;
+		padding-right: 4px;
+	}
+
+	.ms-badge__count--multi-sm {
+		padding-left: 5px;
+		padding-right: 5px;
+	}
+
+	.ms-badge__count--multi-md {
+		padding-left: 6px;
+		padding-right: 6px;
+	}
+
+	.ms-badge__count--multi-lg {
+		padding-left: 7px;
+		padding-right: 7px;
+	}
+
+	.ms-badge__count--multi-xl {
+		padding-left: 8px;
+		padding-right: 8px;
+	}
+
+	.ms-badge__count--dot-xs,
+	.ms-badge__count--dot-sm {
+		width: $ms-badge-dot-sm;
+		height: $ms-badge-dot-sm;
+		min-width: $ms-badge-dot-sm;
+		min-height: $ms-badge-dot-sm;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-md {
+		width: $ms-badge-dot-md;
+		height: $ms-badge-dot-md;
+		min-width: $ms-badge-dot-md;
+		min-height: $ms-badge-dot-md;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-lg {
+		width: 10px;
+		height: 10px;
+		min-width: 10px;
+		min-height: 10px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-xl {
+		width: 12px;
+		height: 12px;
+		min-width: 12px;
+		min-height: 12px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-xs-bordered,
+	.ms-badge__count--dot-sm-bordered {
+		width: 10px;
+		height: 10px;
+		min-width: 10px;
+		min-height: 10px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-md-bordered {
+		width: 12px;
+		height: 12px;
+		min-width: 12px;
+		min-height: 12px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-lg-bordered {
+		width: 14px;
+		height: 14px;
+		min-width: 14px;
+		min-height: 14px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--dot-xl-bordered {
+		width: 16px;
+		height: 16px;
+		min-width: 16px;
+		min-height: 16px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-badge__count--danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-badge__count--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-badge__count--success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-badge__count--warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-badge__text {
+		font-weight: $ms-font-weight-medium;
+		text-align: center;
+		white-space: nowrap;
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-badge__text--xs {
+		font-size: var(--ms-font-xs, #{$ms-badge-font-xs});
+		/* #ifdef WEB */
+		font-size: calc(var(--ms-font-xs, #{$ms-font-xs}) - 2px);
+		/* #endif */
+		line-height: 1.05;
+	}
+
+	.ms-badge__text--sm {
+		font-size: var(--ms-font-xs, #{$ms-badge-font-sm});
+		/* #ifdef WEB */
+		font-size: calc(var(--ms-font-xs, #{$ms-font-xs}) - 1px);
+		/* #endif */
+		line-height: 1.05;
+	}
+
+	.ms-badge__text--md {
+		font-size: var(--ms-font-xs, #{$ms-badge-font-md});
+		line-height: 1.05;
+	}
+
+	.ms-badge__text--lg {
+		font-size: var(--ms-font-sm, #{$ms-badge-font-lg});
+		line-height: 1.05;
+	}
+
+	.ms-badge__text--xl {
+		font-size: var(--ms-font-sm, #{$ms-badge-font-xl});
+		/* #ifdef WEB */
+		font-size: calc(var(--ms-font-sm, #{$ms-font-sm}) + 1px);
+		/* #endif */
+		line-height: 1.05;
+	}
+
+	.ms-badge__text--primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-badge__text--success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-badge__text--warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+</style>

@@ -1,0 +1,924 @@
+<template>
+	<view :class="pageClass">
+		<ms-navbar id="sr-navbar" title="搜索" left-arrow :fixed="false" @go-back="onBack" />
+
+		<!-- 搜索框放在导航栏下面一行：小程序的导航行右边有胶囊，放不下 -->
+		<view class="sr-search">
+			<ms-search
+				id="sr-input"
+				v-model="keyword"
+				placeholder="搜索笔记、作者"
+				action="搜索"
+				@confirm="onSubmit"
+				@action="onSubmit"
+			/>
+		</view>
+
+		<scroll-view class="sr-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<!-- 一、结果：输入框里的字和上次提交的词一样 -->
+			<view v-if="showResult" id="sr-result" class="sr-pane">
+				<view class="sr-sort">
+					<ms-segmented id="sr-sort" :value="sortIndex" :options="sortOptions" block size="sm" @change="onSortChange" />
+				</view>
+
+				<view v-if="searching" id="sr-skeleton" class="sr-group">
+					<ms-sheet radius="lg" padding="md">
+						<view v-for="bone in bones" :key="bone" class="sr-bone">
+							<ms-skeleton theme="card" :row="2" animation="flashed" />
+						</view>
+					</ms-sheet>
+				</view>
+
+				<view v-else-if="resultRows.length == 0" id="sr-empty" class="sr-empty">
+					<ms-empty preset="search" title="没有找到相关内容" description="换个词试试，或者看看大家在搜什么" />
+					<view class="sr-chips sr-chips--center">
+						<view v-for="hotWord in hotWords" :key="hotWord.word" class="sr-chip-cell sr-chip-cell--center">
+							<ms-tag size="lg" shape="round" variant="light" @click="onPick(hotWord.word)">{{ hotWord.word }}</ms-tag>
+						</view>
+					</view>
+				</view>
+
+				<view v-else class="sr-group">
+					<view class="sr-caption-row">
+						<text id="sr-summary" class="sr-caption">{{ summaryText }}</text>
+					</view>
+					<ms-sheet id="sr-list" radius="lg" padding="none">
+						<view
+							v-for="(resultRow, resultIndex) in resultRows"
+							:id="'sr-row-' + resultRow.id"
+							:key="resultRow.id"
+							class="sr-row"
+							hover-class="sr-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOpen(resultRow.id)"
+						>
+							<view :class="'sr-thumb sr-tone--' + resultRow.tone">
+								<ms-icon :name="resultRow.icon" size="20" tone="inverse" :pressable="false" />
+							</view>
+							<view :class="resultIndex == resultRows.length - 1 ? 'sr-row-main sr-row-main--last' : 'sr-row-main'">
+								<!-- 标题拆成三段并排可折行，避免正常标题被强行截出省略号 -->
+								<view class="sr-mark">
+									<text v-if="resultRow.before.length > 0" class="sr-mark-text">{{ resultRow.before }}</text>
+									<text v-if="resultRow.hit.length > 0" class="sr-mark-text sr-mark-text--hit">{{ resultRow.hit }}</text>
+									<text v-if="resultRow.after.length > 0" class="sr-mark-text sr-mark-text--rest">{{ resultRow.after }}</text>
+								</view>
+								<text class="sr-meta">{{ resultRow.meta }}</text>
+							</view>
+						</view>
+					</ms-sheet>
+					<text class="sr-foot">没有更多了</text>
+				</view>
+			</view>
+
+			<!-- 二、联想：输入框里有字，还没提交 -->
+			<view v-else-if="typed.length > 0" id="sr-suggest" class="sr-pane">
+				<view class="sr-group">
+					<ms-sheet radius="lg" padding="none">
+						<view
+							id="sr-direct"
+							class="sr-row sr-row--slim"
+							hover-class="sr-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onPick(typed)"
+						>
+							<view class="sr-glyph">
+								<ms-icon name="search" size="20" tone="primary" :pressable="false" />
+							</view>
+							<view :class="suggestRows.length == 0 ? 'sr-row-main sr-row-main--slim sr-row-main--last' : 'sr-row-main sr-row-main--slim'">
+								<text class="sr-direct-text">搜索「{{ typed }}」</text>
+							</view>
+						</view>
+						<view
+							v-for="(suggestRow, suggestIndex) in suggestRows"
+							:id="'sr-suggest-' + suggestIndex"
+							:key="suggestRow.key"
+							class="sr-row sr-row--slim"
+							hover-class="sr-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onPick(suggestRow.text)"
+						>
+							<view class="sr-glyph">
+								<ms-icon :name="suggestRow.icon" size="20" tone="secondary" :pressable="false" />
+							</view>
+							<view
+								:class="
+									suggestIndex == suggestRows.length - 1
+										? 'sr-row-main sr-row-main--slim sr-row-main--last'
+										: 'sr-row-main sr-row-main--slim'
+								"
+							>
+								<view class="sr-mark">
+									<text v-if="suggestRow.before.length > 0" class="sr-mark-text">{{ suggestRow.before }}</text>
+									<text v-if="suggestRow.hit.length > 0" class="sr-mark-text sr-mark-text--hit">{{ suggestRow.hit }}</text>
+									<text v-if="suggestRow.after.length > 0" class="sr-mark-text sr-mark-text--rest">{{ suggestRow.after }}</text>
+								</view>
+								<text v-if="suggestRow.kind.length > 0" class="sr-kind">{{ suggestRow.kind }}</text>
+							</view>
+						</view>
+					</ms-sheet>
+				</view>
+			</view>
+
+			<!-- 三、还没输入：搜索历史和热门搜索 -->
+			<view v-else id="sr-home" class="sr-pane">
+				<view v-if="history.length > 0" id="sr-history" class="sr-group">
+					<view class="sr-caption-row">
+						<text class="sr-caption sr-caption--grow">搜索历史</text>
+						<view
+							id="sr-history-clear"
+							class="sr-icon-btn"
+							hover-class="sr-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onAskClear"
+						>
+							<ms-icon name="trash-outline" size="sm" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+					<view class="sr-chips">
+						<view v-for="historyWord in history" :key="historyWord" class="sr-chip-cell">
+							<ms-tag size="lg" shape="round" variant="light" :max-width="CHIP_MAX_WIDTH" @click="onPick(historyWord)">{{
+								historyWord
+							}}</ms-tag>
+						</view>
+					</view>
+				</view>
+
+				<view id="sr-hot" class="sr-group">
+					<view class="sr-caption-row">
+						<text class="sr-caption">热门搜索</text>
+					</view>
+					<ms-sheet radius="lg" padding="none">
+						<view class="sr-hot">
+							<view v-for="hotColumn in hotColumns" :key="hotColumn.key" class="sr-hot-column">
+								<view
+									v-for="hotWord in hotColumn.words"
+									:id="'sr-hot-' + hotWord.rank"
+									:key="hotWord.word"
+									class="sr-hot-row"
+									hover-class="sr-press"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onPick(hotWord.word)"
+								>
+									<text :class="hotWord.rank <= 3 ? 'sr-rank sr-rank--top' : 'sr-rank'">{{ hotWord.rank }}</text>
+									<text class="sr-hot-word">{{ hotWord.word }}</text>
+									<view v-if="hotWord.mark.length > 0" class="sr-hot-mark">
+										<ms-tag size="sm" variant="light" :theme="hotWord.mark == '热' ? 'danger' : 'primary'">{{ hotWord.mark }}</ms-tag>
+									</view>
+								</view>
+							</view>
+						</view>
+					</ms-sheet>
+				</view>
+			</view>
+		</scroll-view>
+
+		<ms-modal
+			:visible="clearOpen"
+			title="清空搜索历史？"
+			content="清空以后不能恢复。"
+			theme="danger"
+			confirm-text="清空"
+			cancel-text="取消"
+			show-cancel
+			@update:visible="onClearVisible"
+			@confirm="onClearHistory"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msNavigateBack, msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	type Entry = {
+		id: string
+		title: string
+		author: string
+		tone: string
+		icon: string
+		likes: number
+		/** 几天前发的 */
+		days: number
+	}
+
+	type HotWord = {
+		rank: number
+		word: string
+		/** 词后面的小标：「热」「新」，没有就空串 */
+		mark: string
+	}
+
+	type HotColumn = {
+		key: string
+		words: HotWord[]
+	}
+
+	/** 一段文字按命中位置拆成三段 */
+	type Marked = {
+		before: string
+		hit: string
+		after: string
+	}
+
+	type ResultRow = {
+		id: string
+		tone: string
+		icon: string
+		before: string
+		hit: string
+		after: string
+		meta: string
+	}
+
+	type SuggestRow = {
+		key: string
+		/** 点这一行时拿去搜的词 */
+		text: string
+		icon: string
+		/** 行尾的类别说明，比如「作者」；没有就空串 */
+		kind: string
+		before: string
+		hit: string
+		after: string
+	}
+
+	/** 搜索历史在本地存储里的键；存成换行分隔的一个字符串 */
+	const HISTORY_KEY = 'ms-demo-search-history'
+	const HISTORY_SEP = '\n'
+	const HISTORY_MAX = 8
+	const SUGGEST_MAX = 6
+	/** 命中的字前面最多留几个字：再多就从左边截掉，保证命中的字一定看得见 */
+	const HEAD_KEEP = 12
+	/** 历史词太长时，标签最宽到这里，超出的用省略号 */
+	const CHIP_MAX_WIDTH = 200
+	/** 示例里「搜索」要等多久（毫秒），换成真接口后删掉 */
+	const SEARCH_MS = 400
+
+	const SORT_DEFAULT = 0
+	const SORT_HOT = 1
+	const SORT_NEW = 2
+
+	function makeEntry(id: string, title: string, author: string, tone: string, icon: string, likes: number, days: number): Entry {
+		return { id: id, title: title, author: author, tone: tone, icon: icon, likes: likes, days: days } as Entry
+	}
+
+	/** 示例数据：和「内容发现」是同一批笔记 */
+	const entries: Entry[] = [
+		makeEntry('p1', '蓝调时刻只有十分钟，我在天桥等到了', '光影手记', 'indigo', 'moon-outline', 2381, 2),
+		makeEntry('d1', '把图标画圆润的五个细节', '像素工坊', 'pink', 'shapes-outline', 968, 5),
+		makeEntry('t1', '环岛三天，不赶路的走法', '在路上', 'teal', 'bicycle-outline', 12400, 12),
+		makeEntry('f1', '十分钟的葱油拌面', '一人食', 'orange', 'restaurant-outline', 5310, 1),
+		makeEntry('h1', '用边角木料做一个手机支架', '木头与线', 'amber', 'construct-outline', 642, 20),
+		makeEntry('p2', '一支定焦走完老城区', '慢门', 'blue', 'camera-outline', 1790, 8),
+		makeEntry('d2', '一套配色从亮色到暗色', 'Mugsun 设计', 'purple', 'color-palette-outline', 3204, 3),
+		makeEntry('t2', '高原小城的清晨集市', '山野笔记', 'green', 'sunny-outline', 876, 30),
+		makeEntry('f2', '周末做一锅番茄牛腩，汤能拌两碗饭', '厨房日常', 'pink', 'flame-outline', 7420, 6),
+		makeEntry('h2', '第一次钩针：一朵小花', '周末手作', 'teal', 'leaf-outline', 1136, 15),
+		makeEntry('p3', '雨天拍倒影的三个机位', '光影手记', 'teal', 'rainy-outline', 2049, 9),
+		makeEntry('d3', '卡片圆角到底该用多大', '像素工坊', 'blue', 'layers-outline', 4512, 0),
+		makeEntry('t3', '一个人坐夜车去看海', '在路上', 'indigo', 'navigate-outline', 9630, 45),
+		makeEntry('f3', '手冲咖啡入门：先买秤再买壶', '一人食', 'amber', 'cafe-outline', 1588, 4),
+		makeEntry('h3', '旧牛仔裤改成收纳袋', '木头与线', 'indigo', 'bag-handle-outline', 733, 60),
+		makeEntry('p4', '胶片扫描后怎么调色', '慢门', 'orange', 'contrast-outline', 1264, 18),
+		makeEntry('d4', '字号只用四档，页面反而更清楚', 'Mugsun 设计', 'green', 'text-outline', 2877, 7),
+		makeEntry('t4', '山里住两晚，行李清单在这', '山野笔记', 'amber', 'map-outline', 1902, 25),
+		makeEntry('f4', '空气炸锅版烤红薯', '厨房日常', 'orange', 'timer-outline', 3345, 10),
+		makeEntry('h4', '皮具打孔不歪的小技巧', '周末手作', 'purple', 'build-outline', 1021, 90),
+		makeEntry('p5', '手机也能拍的星轨，参数都在这', '光影手记', 'purple', 'sparkles-outline', 15800, 14),
+		makeEntry('d5', '动效时长怎么定：先快后慢', '像素工坊', 'teal', 'pulse-outline', 1447, 21),
+		makeEntry('t5', '古镇人少的时间表', '在路上', 'pink', 'time-outline', 2260, 35),
+		makeEntry('p6', '逆光人像别怕过曝', '慢门', 'amber', 'partly-sunny-outline', 918, 11),
+	] as Entry[]
+
+	const hotWords: HotWord[] = [
+		{ rank: 1, word: '蓝调时刻', mark: '热' } as HotWord,
+		{ rank: 2, word: '图标', mark: '热' } as HotWord,
+		{ rank: 3, word: '环岛', mark: '' } as HotWord,
+		{ rank: 4, word: '咖啡', mark: '新' } as HotWord,
+		{ rank: 5, word: '星轨', mark: '' } as HotWord,
+		{ rank: 6, word: '圆角', mark: '新' } as HotWord,
+		{ rank: 7, word: '钩针', mark: '' } as HotWord,
+		{ rank: 8, word: '胶片', mark: '' } as HotWord,
+	] as HotWord[]
+
+	/** 热门分两列，竖着排：左边前一半，右边后一半 */
+	function makeHotColumns(): HotColumn[] {
+		const half = Math.ceil(hotWords.length / 2)
+		return [
+			{ key: 'left', words: hotWords.slice(0, half) } as HotColumn,
+			{ key: 'right', words: hotWords.slice(half) } as HotColumn,
+		] as HotColumn[]
+	}
+
+	const hotColumns: HotColumn[] = makeHotColumns()
+
+	const sortOptions: Record<string, any>[] = [
+		{ label: '综合' } as Record<string, any>,
+		{ label: '最热' } as Record<string, any>,
+		{ label: '最新' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const bones: string[] = ['bone-1', 'bone-2', 'bone-3', 'bone-4']
+
+	const pageClass = computed((): string => {
+		return msThemeClass('sr-page')
+	})
+
+	/** 输入框里的字 */
+	const keyword = ref('')
+	/** 上一次提交去搜的词；空串表示还没搜过 */
+	const submitted = ref('')
+	const searching = ref(false)
+	const sortIndex = ref(SORT_DEFAULT)
+	const history = ref<string[]>([])
+	const clearOpen = ref(false)
+
+	let searchTimer = 0
+
+	const typed = computed((): string => {
+		return keyword.value.trim()
+	})
+
+	/** 输入框里的字和上次提交的词一样，才显示结果；一改字就回到联想 */
+	const showResult = computed((): boolean => {
+		return submitted.value.length > 0 && typed.value == submitted.value
+	})
+
+	function hitAt(text: string, word: string): number {
+		if (word.length == 0) {
+			return -1
+		}
+		return text.toLowerCase().indexOf(word.toLowerCase())
+	}
+
+	/** 按命中位置把文字拆成三段；没命中时整段放在最后一段（只有它会省略） */
+	function markText(text: string, word: string): Marked {
+		const at = hitAt(text, word)
+		if (at < 0) {
+			return { before: '', hit: '', after: text } as Marked
+		}
+		let before = text.substring(0, at)
+		if (before.length > HEAD_KEEP) {
+			before = '…' + before.substring(before.length - HEAD_KEEP + 1)
+		}
+		return {
+			before: before,
+			hit: text.substring(at, at + word.length),
+			after: text.substring(at + word.length),
+		} as Marked
+	}
+
+	function likeText(count: number): string {
+		if (count >= 10000) {
+			return (Math.round(count / 1000) / 10).toString() + '万'
+		}
+		return count.toString()
+	}
+
+	function dayText(days: number): string {
+		if (days <= 0) {
+			return '今天'
+		}
+		if (days == 1) {
+			return '昨天'
+		}
+		if (days < 7) {
+			return days + ' 天前'
+		}
+		if (days < 30) {
+			return Math.floor(days / 7) + ' 周前'
+		}
+		return Math.floor(days / 30) + ' 个月前'
+	}
+
+	/** 标题或作者里有这个词就算命中，不分大小写 */
+	const results = computed((): Entry[] => {
+		const word = submitted.value
+		const list: Entry[] = []
+		if (word.length == 0) {
+			return list
+		}
+		for (let index = 0; index < entries.length; index++) {
+			const entry = entries[index]
+			if (hitAt(entry.title, word) >= 0 || hitAt(entry.author, word) >= 0) {
+				list.push(entry)
+			}
+		}
+		if (sortIndex.value == SORT_HOT) {
+			list.sort((left: Entry, right: Entry): number => right.likes - left.likes)
+		} else if (sortIndex.value == SORT_NEW) {
+			list.sort((left: Entry, right: Entry): number => left.days - right.days)
+		}
+		return list
+	})
+
+	const resultRows = computed((): ResultRow[] => {
+		const rows: ResultRow[] = []
+		for (let index = 0; index < results.value.length; index++) {
+			const entry = results.value[index]
+			const marked = markText(entry.title, submitted.value)
+			rows.push({
+				id: entry.id,
+				tone: entry.tone,
+				icon: entry.icon,
+				before: marked.before,
+				hit: marked.hit,
+				after: marked.after,
+				meta: entry.author + ' · ' + likeText(entry.likes) + ' 赞 · ' + dayText(entry.days),
+			} as ResultRow)
+		}
+		return rows
+	})
+
+	const summaryText = computed((): string => {
+		return '找到 ' + resultRows.value.length + ' 条和「' + submitted.value + '」有关的内容'
+	})
+
+	/** 联想：先列名字命中的作者（去重），再列标题命中的笔记，总共不超过 SUGGEST_MAX 条 */
+	const suggestRows = computed((): SuggestRow[] => {
+		const word = typed.value
+		const rows: SuggestRow[] = []
+		if (word.length == 0) {
+			return rows
+		}
+		const seen: string[] = []
+		for (let index = 0; index < entries.length && rows.length < SUGGEST_MAX; index++) {
+			const author = entries[index].author
+			if (hitAt(author, word) < 0 || seen.indexOf(author) >= 0) {
+				continue
+			}
+			seen.push(author)
+			const marked = markText(author, word)
+			rows.push({
+				key: 'author-' + author,
+				text: author,
+				icon: 'person-outline',
+				kind: '作者',
+				before: marked.before,
+				hit: marked.hit,
+				after: marked.after,
+			} as SuggestRow)
+		}
+		for (let index = 0; index < entries.length && rows.length < SUGGEST_MAX; index++) {
+			const entry = entries[index]
+			if (hitAt(entry.title, word) < 0) {
+				continue
+			}
+			const marked = markText(entry.title, word)
+			rows.push({
+				key: 'note-' + entry.id,
+				text: entry.title,
+				icon: 'search-outline',
+				kind: '',
+				before: marked.before,
+				hit: marked.hit,
+				after: marked.after,
+			} as SuggestRow)
+		}
+		return rows
+	})
+
+	function tip(text: string): void {
+		showMsToast(text)
+	}
+
+	/** 读历史：从没存过就给几条示例；存的是一个分隔符表示用户清空过 */
+	function loadHistory(): void {
+		const saved = uni.getStorageSync(HISTORY_KEY)
+		const text = saved == null ? '' : `${saved}`
+		if (text.length == 0) {
+			history.value = ['配色', '光影手记', '手冲咖啡']
+			return
+		}
+		const list: string[] = []
+		const parts = text.split(HISTORY_SEP)
+		for (let index = 0; index < parts.length && list.length < HISTORY_MAX; index++) {
+			if (parts[index].length > 0) {
+				list.push(parts[index])
+			}
+		}
+		history.value = list
+	}
+
+	function saveHistory(): void {
+		uni.setStorageSync(HISTORY_KEY, history.value.length == 0 ? HISTORY_SEP : history.value.join(HISTORY_SEP))
+	}
+
+	/** 记一条历史：放到最前面，去掉重复的，超过上限的丢掉 */
+	function remember(word: string): void {
+		const list: string[] = [word]
+		for (let index = 0; index < history.value.length && list.length < HISTORY_MAX; index++) {
+			if (history.value[index] != word) {
+				list.push(history.value[index])
+			}
+		}
+		history.value = list
+		saveHistory()
+	}
+
+	function clearSearchTimer(): void {
+		if (searchTimer != 0) {
+			clearTimeout(searchTimer)
+			searchTimer = 0
+		}
+	}
+
+	/** 去搜：点「搜索」、键盘上的搜索键、点历史 / 热词 / 联想词，都走这里 */
+	function runSearch(raw: string): void {
+		const word = raw.trim()
+		if (word.length == 0) {
+			tip('请输入要搜索的内容')
+			return
+		}
+		uni.hideKeyboard()
+		keyword.value = word
+		submitted.value = word
+		sortIndex.value = SORT_DEFAULT
+		remember(word)
+		clearSearchTimer()
+		searching.value = true
+		searchTimer = setTimeout(() => {
+			searchTimer = 0
+			searching.value = false
+		}, SEARCH_MS)
+	}
+
+	function onSubmit(value: string): void {
+		runSearch(value)
+	}
+
+	function onPick(word: string): void {
+		runSearch(word)
+	}
+
+	function onSortChange(index: number): void {
+		sortIndex.value = index
+	}
+
+	/** 这里接详情页：示例里只提示一下 */
+	function onOpen(id: string): void {
+		for (let index = 0; index < entries.length; index++) {
+			if (entries[index].id == id) {
+				tip('打开：' + entries[index].title)
+				return
+			}
+		}
+	}
+
+	function onAskClear(): void {
+		clearOpen.value = true
+	}
+
+	function onClearVisible(open: boolean): void {
+		clearOpen.value = open
+	}
+
+	function onClearHistory(): void {
+		history.value = [] as string[]
+		saveHistory()
+	}
+
+	function onBack(): void {
+		msNavigateBack()
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		loadHistory()
+	})
+
+	onUnload(() => {
+		clearSearchTimer()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	$sr-gutter: $ms-space-4;
+	$sr-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+	/* 结果行：缩略块的大小，和它到文字的距离 */
+	$sr-thumb-size: 44px;
+	$sr-glyph-size: 28px;
+	$sr-row-gap: $ms-space-3;
+
+	/* 缩略块的渐变色：只在这一页用。每组两个颜色，从左上到右下 */
+	$sr-blue-a: #5ab0ff;
+	$sr-blue-b: #0a7bff;
+	$sr-indigo-a: #8e8bff;
+	$sr-indigo-b: #5146e0;
+	$sr-purple-a: #d58bf0;
+	$sr-purple-b: #9a2bb5;
+	$sr-pink-a: #ff8fa8;
+	$sr-pink-b: #f0325c;
+	$sr-orange-a: #ffb057;
+	$sr-orange-b: #f07010;
+	$sr-green-a: #5fd08a;
+	$sr-green-b: #129f40;
+	$sr-teal-a: #4fd1d9;
+	$sr-teal-b: #0a8f9c;
+	$sr-amber-a: #ffd35a;
+	$sr-amber-b: #f0a000;
+
+	.sr-page {
+		flex: 1;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.sr-search {
+		padding: 0 $ms-space-3 $ms-space-1;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.sr-scroll {
+		flex: 1;
+	}
+
+	.sr-pane {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-5;
+	}
+
+	.sr-press {
+		opacity: 0.6;
+	}
+
+	/* —— 分组：组头小字、圆角卡 —— */
+	.sr-group {
+		padding: 0 $sr-gutter 10px;
+	}
+
+	.sr-caption-row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 32px;
+		padding: 0 $ms-space-1 $ms-space-1;
+	}
+
+	.sr-caption {
+		font-size: 13px;
+		line-height: 18px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.sr-caption--grow {
+		flex: 1;
+	}
+
+	/* 清空历史的小按钮：可点的范围比图标大一圈 */
+	.sr-icon-btn {
+		width: 32px;
+		height: 32px;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* —— 热门搜索：两列 —— */
+	.sr-hot {
+		flex-direction: row;
+		padding: 6px 4px;
+	}
+
+	.sr-hot-column {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.sr-hot-row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 44px;
+		padding: 6px 8px;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.sr-rank {
+		width: 20px;
+		flex-shrink: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		font-weight: $ms-font-weight-semibold;
+		text-align: center;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.sr-rank--top {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.sr-hot-word {
+		flex-shrink: 0;
+		margin-left: 6px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.sr-hot-mark {
+		flex-shrink: 0;
+		margin-left: 4px;
+	}
+
+	/* —— 行：结果和联想共用。分隔线画在文字那一块的下边，从文字左端起 —— */
+	.sr-row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $sr-gutter;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.sr-row-main {
+		flex: 1;
+		min-height: 68px;
+		margin-left: $sr-row-gap;
+		padding: 10px $sr-gutter 10px 0;
+		justify-content: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.sr-row-main--slim {
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		min-height: 48px;
+		padding-top: 0;
+		padding-bottom: 0;
+	}
+
+	.sr-row-main--last {
+		border-bottom-color: transparent;
+	}
+
+	.sr-thumb {
+		flex-shrink: 0;
+		width: $sr-thumb-size;
+		height: $sr-thumb-size;
+		border-radius: $ms-radius-md;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.sr-glyph {
+		flex-shrink: 0;
+		width: $sr-glyph-size;
+		height: $sr-glyph-size;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* —— 标签折行排：间距写在每个格子的右边和下边 —— */
+	.sr-chips {
+		flex-direction: row;
+		flex-wrap: wrap;
+		padding: 0 $ms-space-1;
+	}
+
+	.sr-chips--center {
+		justify-content: center;
+		padding: $ms-space-2 $sr-gutter 0;
+	}
+
+	.sr-chip-cell {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.sr-chip-cell--center {
+		margin-left: 4px;
+		margin-right: 4px;
+	}
+
+	/* 三段文字自然折行，完整呈现标题不强行截断 */
+	.sr-mark {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.sr-mark-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.sr-mark-text--hit {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.sr-mark-text--rest {
+		flex-shrink: 1;
+	}
+
+	.sr-meta {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.sr-kind {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.sr-direct-text {
+		flex: 1;
+		font-size: 16px;
+		line-height: 22px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* —— 结果页的排序、占位、空状态、列表尾 —— */
+	.sr-sort {
+		padding: 0 $sr-gutter $ms-space-2;
+	}
+
+	.sr-card--bones {
+		padding: $ms-space-1 $sr-gutter;
+	}
+
+	.sr-bone {
+		padding: $ms-space-3 0;
+	}
+
+	.sr-empty {
+		padding-top: 40px;
+	}
+
+	.sr-foot {
+		padding-top: $ms-space-4;
+		font-size: 13px;
+		line-height: 18px;
+		text-align: center;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	/* —— 渐变底 —— */
+	.sr-tone--blue {
+		background-image: linear-gradient(to bottom right, $sr-blue-a, $sr-blue-b);
+	}
+
+	.sr-tone--indigo {
+		background-image: linear-gradient(to bottom right, $sr-indigo-a, $sr-indigo-b);
+	}
+
+	.sr-tone--purple {
+		background-image: linear-gradient(to bottom right, $sr-purple-a, $sr-purple-b);
+	}
+
+	.sr-tone--pink {
+		background-image: linear-gradient(to bottom right, $sr-pink-a, $sr-pink-b);
+	}
+
+	.sr-tone--orange {
+		background-image: linear-gradient(to bottom right, $sr-orange-a, $sr-orange-b);
+	}
+
+	.sr-tone--green {
+		background-image: linear-gradient(to bottom right, $sr-green-a, $sr-green-b);
+	}
+
+	.sr-tone--teal {
+		background-image: linear-gradient(to bottom right, $sr-teal-a, $sr-teal-b);
+	}
+
+	.sr-tone--amber {
+		background-image: linear-gradient(to bottom right, $sr-amber-a, $sr-amber-b);
+	}
+</style>

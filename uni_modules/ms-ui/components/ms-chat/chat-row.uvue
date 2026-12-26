@@ -1,0 +1,689 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * ms-chat 内部消息行子组件（消除 App list-view / 非 App scroll-view / 非滚动 view 三份重复模板并统一 flatten 与排版）。
+	 */
+	import { msT } from '../../common/i18n'
+
+	defineOptions({
+		name: 'MsChatRow',
+		styleIsolation: 'isolated',
+	})
+
+	export type ChatRowData = {
+		index: number
+		key: string
+		id: string
+		role: string
+		text: string
+		format: string
+		name: string
+		avatar: string
+		datetime: string
+		status: string
+		thinking: string
+		images: string[]
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		row: ChatRowData
+		isLast: boolean
+		layout: string
+		variant: string
+		loadingText: string
+		errorText: string
+		showActions: boolean
+		actionList: string[]
+		thinkingOpen: boolean
+		copied: boolean
+		feedback: string
+		selectable: boolean
+		maxBubbleWidth: number
+		hasAvatarSlot: boolean
+		hasBubbleFooterSlot: boolean
+		hasActionsSlot: boolean
+	}
+
+	const props = defineProps<Props>()
+	const emit = defineEmits(['toggle-thinking', 'bubble-click', 'bubble-longpress', 'action', 'image-tap'])
+
+	const isSystem = computed((): boolean => props.row.role == 'system' || props.row.role == 'tool')
+	const isUserSide = computed((): boolean => props.layout == 'both' && props.row.role == 'user')
+
+	const rowClass = computed((): string => {
+		let cls = 'ms-chat__row'
+		if (isSystem.value) {
+			cls = cls + ' ms-chat__row--system'
+		} else if (isUserSide.value) {
+			cls = cls + ' ms-chat__row--user'
+		} else {
+			cls = cls + ' ms-chat__row--assistant'
+		}
+		if (props.isLast) {
+			cls = cls + ' ms-chat__row--last'
+		}
+		return cls
+	})
+
+	const bodyClass = computed((): string => {
+		return isUserSide.value ? 'ms-chat__body ms-chat__body--end' : 'ms-chat__body'
+	})
+
+	const bubbleClass = computed((): string => {
+		let cls = 'ms-chat__bubble'
+		if (isUserSide.value) {
+			cls = cls + ' ms-chat__bubble--end'
+		}
+		if (props.variant == 'outline') {
+			cls = cls + ' ms-chat__bubble--outline'
+		} else if (props.variant == 'text') {
+			cls = cls + ' ms-chat__bubble--text'
+		} else if (props.row.role == 'user') {
+			cls = cls + ' ms-chat__bubble--user'
+		}
+		if (props.row.status == 'error') {
+			cls = cls + ' ms-chat__bubble--error'
+		}
+		return cls
+	})
+
+	const bubbleStyle = computed((): Record<string, string | number> => {
+		if (props.maxBubbleWidth > 0) {
+			return {
+				maxWidth: props.maxBubbleWidth.toString() + 'px',
+			}
+		}
+		return {}
+	})
+
+	const textClass = computed((): string => {
+		let cls = 'ms-chat__text'
+		if (props.variant == 'base' && props.row.role == 'user') {
+			cls = cls + ' ms-chat__text--invert'
+		}
+		if (props.row.status == 'error') {
+			cls = cls + ' ms-chat__text--error'
+		}
+		return cls
+	})
+
+	const initialText = computed((): string => {
+		if (props.row.name.length > 0) {
+			return props.row.name.substring(0, 1)
+		}
+		return props.row.role == 'assistant' ? 'A' : msT('meShort', '我')
+	})
+
+	const thinkingLabel = computed((): string => {
+		return props.thinkingOpen ? msT('thoughtDone', '已深度思考') : msT('viewThinking', '查看思考过程')
+	})
+
+	function actionIconFor(name: string): string {
+		if (name == 'copy') return props.copied ? 'check-line' : 'copy'
+		if (name == 'retry') return 'refresh'
+		if (name == 'good') return 'thumb-up-line'
+		if (name == 'bad') return 'thumb-down-line'
+		return ''
+	}
+
+	const showBubble = computed((): boolean => {
+		return props.row.status != 'pending' && (props.row.text.length > 0 || props.row.status == 'error' || props.row.images.length == 0)
+	})
+
+	const showRowActions = computed((): boolean => {
+		if (!props.showActions) return false
+		if (props.row.role != 'assistant') return false
+		if (props.row.status == 'pending' || props.row.status == 'error' || props.row.status == 'streaming') return false
+		return props.hasActionsSlot || props.actionList.length > 0
+	})
+
+	function actionLabelFor(name: string): string {
+		if (name == 'copy') return props.copied ? msT('copied', '已复制') : msT('copy', '复制')
+		if (name == 'retry') return msT('retry', '重试')
+		if (name == 'good') return msT('like', '赞')
+		if (name == 'bad') return msT('dislike', '踩')
+		return name
+	}
+
+	function isActionActive(name: string): boolean {
+		if (name == 'copy') return props.copied
+		if (name == 'good' || name == 'bad') return props.feedback == name
+		return false
+	}
+
+	function showActionText(name: string): boolean {
+		if (actionIconFor(name).length == 0) return true
+		return name == 'copy' && props.copied
+	}
+
+	function actionBtnClass(name: string): string {
+		const parts: string[] = ['ms-chat__action-btn']
+		if (isActionActive(name)) {
+			parts.push('ms-chat__action-btn--active')
+		}
+		if (!showActionText(name)) {
+			parts.push('ms-chat__action-btn--icon')
+		}
+		return parts.join(' ')
+	}
+
+	function actionTextClass(name: string): string {
+		return isActionActive(name) ? 'ms-chat__cta-label ms-chat__cta-label--active' : 'ms-chat__cta-label'
+	}
+
+	function onMarkdownClick(): void {
+		// 阻止 markdown 内部链接/复制事件冒泡为普通气泡点击，但错误态仍允许点气泡重试
+	}
+
+	function isActivateKey(evt: any): boolean {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		return key == 'Enter' || key == ' ' || key == 'Spacebar'
+	}
+
+	function onThinkingKeydown(evt: any): void {
+		if (!isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		emit('toggle-thinking', props.row)
+	}
+
+	function onBubbleKeydown(evt: any): void {
+		if (props.row.status != 'error' || !isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		emit('bubble-click', props.row)
+	}
+
+	function onImageKeydown(evt: any, imgIdx: number): void {
+		if (!isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		emit('image-tap', props.row, imgIdx)
+	}
+
+	function onActionKeydown(evt: any, name: string): void {
+		if (!isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		emit('action', props.row, name)
+	}
+</script>
+
+<template>
+	<view :class="rowClass">
+		<view v-if="isSystem" class="ms-chat__system">
+			<text class="ms-chat__system-text" flatten>{{ row.text }}</text>
+		</view>
+		<template v-else>
+			<view class="ms-chat__avatar">
+				<slot v-if="hasAvatarSlot" name="avatar" :message="row.raw" :index="row.index" :role="row.role" />
+				<template v-else>
+					<image
+						v-if="row.avatar.length > 0"
+						class="ms-chat__avatar-img"
+						:src="row.avatar"
+						mode="aspectFill"
+					/>
+					<text v-else class="ms-chat__avatar-text">{{ initialText }}</text>
+				</template>
+			</view>
+
+			<view :class="bodyClass">
+				<view v-if="row.name.length > 0 || row.datetime.length > 0" class="ms-chat__meta">
+					<text v-if="row.name.length > 0" class="ms-chat__name">{{ row.name }}</text>
+					<text v-if="row.datetime.length > 0" class="ms-chat__time">{{ row.datetime }}</text>
+				</view>
+
+				<view
+					v-if="row.thinking.length > 0"
+					class="ms-chat__thinking"
+					:style="bubbleStyle"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-expanded': thinkingOpen ? 'true' : 'false', 'aria-label': thinkingLabel })"
+					hover-class="ms-chat__thinking--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('toggle-thinking', row)"
+					@keydown="onThinkingKeydown"
+				>
+					<view class="ms-chat__thinking-row">
+						<ms-icon name="sparkles-fill" size="xs" tone="primary" :pressable="false" />
+						<text class="ms-chat__thinking-hd" flatten>{{ thinkingLabel }}</text>
+						<ms-icon
+							:name="thinkingOpen ? 'arrow-up-s-line' : 'arrow-down-s-line'"
+							size="xs"
+							tone="tertiary"
+							:pressable="false"
+						/>
+					</view>
+					<text v-if="thinkingOpen" class="ms-chat__thinking-bd" :selectable="selectable">{{
+						row.thinking
+					}}</text>
+				</view>
+
+				<view v-if="row.status == 'pending'" class="ms-chat__pending">
+					<ms-loading size="sm" tone="default" text="" />
+					<text class="ms-chat__pending-text" flatten>{{ loadingText }}</text>
+				</view>
+
+				<view v-if="row.images.length > 0" class="ms-chat__images">
+					<view
+						v-for="(imgUrl, imgIdx) in row.images"
+						:key="imgUrl + '-' + imgIdx"
+						class="ms-chat__image-wrap"
+						hover-class="ms-chat__image--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="emit('image-tap', row, imgIdx)"
+						@keydown.stop="onImageKeydown($event, imgIdx)"
+					>
+						<image class="ms-chat__image" :src="imgUrl" mode="aspectFill" />
+					</view>
+				</view>
+
+				<view
+					v-if="showBubble"
+					:class="bubbleClass"
+					:style="bubbleStyle"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: row.status == 'error' ? 0 : undefined, role: row.status == 'error' ? 'button' : undefined })"
+					:hover-class="row.status == 'error' ? 'ms-chat__bubble--pressed' : ''"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('bubble-click', row)"
+					@keydown="onBubbleKeydown"
+					@longpress="emit('bubble-longpress', row)"
+				>
+					<view v-if="row.format == 'markdown' && row.status != 'error'" @click.stop="onMarkdownClick">
+						<ms-markdown
+							:value="row.text"
+							:streaming="row.status == 'streaming'"
+						/>
+					</view>
+					<view v-else-if="row.status == 'error'" class="ms-chat__error-row">
+						<ms-icon name="error-warning-line" size="sm" tone="danger" :pressable="false" />
+						<text :class="textClass" :selectable="selectable">{{ errorText }}</text>
+					</view>
+					<text
+						v-else
+						:class="textClass"
+						:selectable="selectable"
+					>{{ row.text }}</text>
+				</view>
+
+				<view v-if="hasBubbleFooterSlot" class="ms-chat__bubble-footer">
+					<slot name="bubble-footer" :message="row.raw" :index="row.index" :role="row.role" />
+				</view>
+
+				<text v-if="row.status == 'streaming'" class="ms-chat__streaming">{{ msT('generating', '生成中…') }}</text>
+
+				<view v-if="showRowActions" class="ms-chat__actions">
+					<slot v-if="hasActionsSlot" name="actions" :message="row.raw" :index="row.index" />
+					<template v-else>
+						<view
+							v-for="act in actionList"
+							:key="act"
+							:class="actionBtnClass(act)"
+							:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': actionLabelFor(act), 'aria-pressed': isActionActive(act) ? 'true' : 'false' })"
+							hover-class="ms-chat__action-btn--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="80"
+							@click.stop="emit('action', row, act)"
+							@keydown.stop="onActionKeydown($event, act)"
+						>
+							<ms-icon
+								v-if="actionIconFor(act).length > 0"
+								:name="actionIconFor(act)"
+								size="sm"
+								:tone="isActionActive(act) ? 'primary' : 'secondary'"
+								:pressable="false"
+							/>
+							<text v-if="showActionText(act)" :class="actionTextClass(act)">{{ actionLabelFor(act) }}</text>
+						</view>
+					</template>
+				</view>
+			</view>
+		</template>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-chat__row {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-start;
+		margin-bottom: $ms-chat-gap;
+	}
+
+	.ms-chat__row--last {
+		margin-bottom: 0;
+	}
+
+	.ms-chat__row--user {
+		flex-direction: row-reverse;
+	}
+
+	.ms-chat__row--assistant {
+		flex-direction: row;
+	}
+
+	.ms-chat__row--system {
+		justify-content: center;
+	}
+
+	.ms-chat__system {
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-chat__system-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-chat__avatar {
+		width: $ms-chat-avatar;
+		height: $ms-chat-avatar;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		overflow: hidden;
+		flex-shrink: 0;
+	}
+
+	.ms-chat__avatar-img {
+		width: $ms-chat-avatar;
+		height: $ms-chat-avatar;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-chat__avatar-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__body {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		padding: 0 10px;
+	}
+
+	.ms-chat__body--end {
+		align-items: flex-end;
+	}
+
+	.ms-chat__meta {
+		flex-direction: row;
+		align-items: center;
+		margin-bottom: 4px;
+	}
+
+	.ms-chat__name {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-right: 8px;
+	}
+
+	.ms-chat__time {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__thinking {
+		align-self: flex-start;
+		flex-direction: column;
+		justify-content: center;
+		min-height: 36px;
+		margin-bottom: 6px;
+		padding: $ms-chat-thinking-pad;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-chat__thinking:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-chat__thinking:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-chat__thinking--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-chat__thinking-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-chat__thinking-hd {
+		flex: 1;
+		margin-left: 6px;
+		margin-right: 6px;
+		font-size: var(--ms-font-sm, #{$ms-chat-action-fs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__thinking-bd {
+		margin-top: 6px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__images {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-chat__image {
+		width: 128px;
+		height: 128px;
+		border-radius: $ms-radius-md;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-1;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-chat__image--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-chat__image:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-chat__bubble {
+		align-self: flex-start;
+		padding: 8px 12px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		box-sizing: border-box;
+	}
+
+	.ms-chat__bubble--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-chat__bubble--end {
+		align-self: flex-end;
+	}
+
+	.ms-chat__bubble--user {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-chat__bubble--outline {
+		background-color: transparent;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-chat__bubble--text {
+		background-color: transparent;
+		padding: 2px 0;
+	}
+
+	.ms-chat__bubble--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-chat__bubble--error:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-danger, #{$ms-color-danger});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-chat__error-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-chat__bubble-footer {
+		width: 100%;
+		margin-top: $ms-space-1;
+		flex-direction: column;
+	}
+
+	.ms-chat__text {
+		font-size: var(--ms-font-md, #{$ms-chat-fs});
+		line-height: 1.5;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifndef APP */
+		word-break: break-word;
+		overflow-wrap: break-word;
+		/* #endif */
+	}
+
+	.ms-chat__text--invert {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-chat__text--error {
+		margin-left: 6px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-chat__pending {
+		align-self: flex-start;
+		flex-direction: row;
+		align-items: center;
+		padding: 8px 12px;
+		border-radius: $ms-chat-bubble-radius;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-chat__pending-text {
+		margin-left: 6px;
+		font-size: var(--ms-font-md, #{$ms-chat-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__streaming {
+		margin-top: 4px;
+		font-size: var(--ms-font-sm, #{$ms-chat-action-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__actions {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-top: 4px;
+	}
+
+	/* 克制轻幽灵图标操作栏：≥36px 舒适触控区 */
+	.ms-chat__action-btn {
+		flex-direction: row;
+		min-height: 36px;
+		min-width: 36px;
+		padding-left: 8px;
+		padding-right: 8px;
+		margin-right: 4px;
+		margin-bottom: 2px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		background-color: transparent;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-chat__action-btn:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-chat__action-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-chat__action-btn--icon {
+		padding-left: 0;
+		padding-right: 0;
+		width: 36px;
+	}
+
+	.ms-chat__action-btn--pressed {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-chat__action-btn--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-chat__cta-label {
+		margin-left: 4px;
+		line-height: 1.35;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-chat-action-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chat__cta-label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+</style>

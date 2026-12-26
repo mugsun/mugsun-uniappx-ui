@@ -1,0 +1,1043 @@
+<template>
+	<view :class="pageClass">
+		<ms-page
+			surface="card"
+			:show-navbar="true"
+			:title="barTitle"
+			:left-arrow="true"
+			:auto-back="true"
+			:navbar-transparent="!scrolled"
+			:navbar-fixed="false"
+			:navbar-border="scrolled"
+			:scrollable="false"
+			:safe-area-inset-bottom="false"
+		>
+			<ms-pull-refresh
+				id="fl-refresh"
+				v-model="refreshing"
+				fill
+				@refresh="onRefresh"
+				@scroll="onScroll"
+				@scrolltolower="onLoadMore"
+			>
+			<!-- 大标题：滚出去以后，导航栏上出小标题 -->
+			<view class="fl-head">
+				<view class="fl-head-text">
+					<text class="fl-title">消息</text>
+					<text id="fl-summary" class="fl-summary">{{ summaryText }}</text>
+				</view>
+				<view
+					id="fl-read-all"
+					class="fl-round-btn"
+					hover-class="fl-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onReadAll"
+				>
+					<ms-icon name="checkmark-done" size="20" :pressable="false" />
+				</view>
+			</view>
+
+			<view class="fl-tools">
+				<ms-search id="fl-search" v-model="keyword" placeholder="搜索" />
+				<view class="fl-filter">
+					<ms-segmented
+						id="fl-filter"
+						v-model:value="filterIndex"
+						:options="filterOptions"
+						block
+						@change="onFilterChange"
+					/>
+				</view>
+			</view>
+
+			<!-- 首屏数据没回来之前：骨架屏 -->
+			<view v-if="loading" id="fl-skeleton" class="fl-skeleton">
+				<view v-for="bone in bones" :key="bone" class="fl-bone">
+					<ms-skeleton theme="card" :row="2" animation="flashed" />
+				</view>
+			</view>
+
+			<view v-else-if="visibleRows.length == 0" id="fl-empty" class="fl-empty">
+				<ms-empty preset="message" :description="emptyText" />
+			</view>
+
+			<view v-else id="fl-list" class="fl-list">
+				<!-- 展开状态由页面管：同一时间只展开一行 -->
+				<ms-swipe-cell
+					v-for="(chat, chatIndex) in visibleRows"
+					:key="chat.id"
+					:bordered="false"
+					:opened="openedId == chat.id"
+					@open="onSwipeOpen(chat.id)"
+					@close="onSwipeClose(chat.id)"
+					@click="onOpenChat(chat.id)"
+					@hold="onOpenMenu(chat.id)"
+				>
+					<template #actions>
+						<view class="fl-actions">
+							<view
+								class="fl-action fl-action--pin"
+								hover-class="fl-press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onTogglePin(chat.id)"
+							>
+								<ms-icon name="pin" size="20" tone="on-warning" :pressable="false" />
+								<text class="fl-action-text">{{ chat.pinned ? '取消置顶' : '置顶' }}</text>
+							</view>
+							<view
+								class="fl-action fl-action--read"
+								hover-class="fl-press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onToggleRead(chat.id)"
+							>
+								<ms-icon
+									:name="chat.unread > 0 ? 'checkmark-done' : 'mail'"
+									size="20"
+									tone="on-primary"
+									:pressable="false"
+								/>
+								<text class="fl-action-text">{{ chat.unread > 0 ? '已读' : '未读' }}</text>
+							</view>
+							<view
+								class="fl-action fl-action--delete"
+								hover-class="fl-press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onDelete(chat.id)"
+							>
+								<ms-icon name="trash" size="20" tone="on-danger" :pressable="false" />
+								<text class="fl-action-text">删除</text>
+							</view>
+						</view>
+					</template>
+
+					<view
+						:id="'fl-row-' + chat.id"
+						class="fl-row"
+						hover-class="fl-row--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+					>
+						<view :class="faceClass(chat.tint)">
+							<text v-if="chat.initial.length > 0" class="fl-face-text">{{ chat.initial }}</text>
+							<ms-icon v-else :name="chat.icon" size="24" tone="inverse" :pressable="false" />
+						</view>
+						<view class="fl-main">
+							<view class="fl-line">
+								<view class="fl-name-box">
+									<text class="fl-name">{{ chat.name }}</text>
+									<view v-if="chat.muted" class="fl-mute">
+										<ms-icon name="notifications-off" size="xs" tone="tertiary" :pressable="false" />
+									</view>
+								</view>
+								<text class="fl-time">{{ chat.time }}</text>
+							</view>
+							<view class="fl-line fl-line--sub">
+								<text v-if="chat.mention" class="fl-flag">[有人@我]</text>
+								<text v-else-if="chat.draft" class="fl-flag">[草稿]</text>
+								<text class="fl-preview">{{ chat.preview }}</text>
+								<!-- 免打扰的会话有新消息只显示红点，不显示条数 -->
+								<view v-if="chat.unread > 0" class="fl-mark">
+									<ms-badge v-if="chat.muted" dot standalone />
+									<ms-badge v-else :count="chat.unread" :max="99" standalone />
+								</view>
+								<view v-else-if="chat.pinned" class="fl-mark">
+									<ms-icon name="pin" size="xs" tone="tertiary" :pressable="false" />
+								</view>
+							</view>
+							<view v-if="chatIndex < visibleRows.length - 1" class="fl-rule" />
+						</view>
+					</view>
+				</ms-swipe-cell>
+
+				<!-- 列表尾：只在没有筛选、没有搜索时翻页 -->
+				<view v-if="!filtering" id="fl-foot" class="fl-foot" @click="onLoadMore">
+					<ms-loading v-if="loadingMore" text="加载中…" layout="horizontal" size="sm" />
+					<text v-else class="fl-foot-text">{{ footText }}</text>
+				</view>
+			</view>
+			</ms-pull-refresh>
+		</ms-page>
+
+		<!-- 长按一行弹出：和左滑的按钮是同一组操作，多一项免打扰 -->
+		<ms-action-sheet
+			id="fl-menu"
+			:visible="menuVisible"
+			:items="menuItems"
+			:description="menuTitle"
+			@update:visible="onMenuVisible"
+			@select="onMenuSelect"
+		/>
+
+		<ms-snackbar
+			id="fl-undo"
+			:visible="undoVisible"
+			:content="undoText"
+			placement="bottom"
+			:show-icon="false"
+			action-text="撤销"
+			:duration="UNDO_MS"
+			@update:visible="onUndoVisible"
+			@action="onUndo"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	type ChatRow = {
+		id: string
+		name: string
+		/** 头像上的字；为空时用 icon 画图标 */
+		initial: string
+		icon: string
+		/** 头像的颜色，取值见样式里的 fl-tint--* */
+		tint: string
+		preview: string
+		time: string
+		unread: number
+		pinned: boolean
+		/** 免打扰 */
+		muted: boolean
+		/** 有人 @ 我；读过以后清掉 */
+		mention: boolean
+		/** 有没发出去的草稿 */
+		draft: boolean
+	}
+
+	type Incoming = {
+		id: string
+		preview: string
+	}
+
+	/** 大标题滚出去这么多以后，导航栏垫上底色并显示小标题 */
+	const TITLE_GONE_AT = 44
+	/** 下面几个时长是模拟接口耗时，接上真实接口后删掉 */
+	const FIRST_LOAD_MS = 600
+	const REFRESH_MS = 800
+	const MORE_MS = 700
+	/** 删除以后「撤销」提示条停留多久 */
+	const UNDO_MS = 4000
+	/** 提示条里会话名最多显示几个字 */
+	const UNDO_NAME_MAX = 10
+
+	const FILTER_ALL = 0
+	const FILTER_UNREAD = 1
+	const FILTER_MENTION = 2
+
+	const filterOptions = [
+		{ label: '全部' } as Record<string, any>,
+		{ label: '未读' } as Record<string, any>,
+		{ label: '@我' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	/** 骨架屏的行数，够铺满首屏 */
+	const bones: number[] = [1, 2, 3, 4, 5, 6, 7]
+
+	/** 下拉刷新时依次收到的新消息 */
+	const incoming: Incoming[] = [
+		{ id: 'design', preview: '评审改到下午三点，会议室不变' } as Incoming,
+		{ id: 'order', preview: '快递已到驿站，请凭取件码领取' } as Incoming,
+		{ id: 'assistant', preview: '你关注的组件有更新：下拉刷新可以铺满整页了' } as Incoming,
+	]
+
+	function makeRow(
+		id: string,
+		name: string,
+		initial: string,
+		icon: string,
+		tint: string,
+		preview: string,
+		time: string,
+	): ChatRow {
+		return {
+			id,
+			name,
+			initial,
+			icon,
+			tint,
+			preview,
+			time,
+			unread: 0,
+			pinned: false,
+			muted: false,
+			mention: false,
+			draft: false,
+		} as ChatRow
+	}
+
+	function copyRow(row: ChatRow): ChatRow {
+		const next = makeRow(row.id, row.name, row.initial, row.icon, row.tint, row.preview, row.time)
+		next.unread = row.unread
+		next.pinned = row.pinned
+		next.muted = row.muted
+		next.mention = row.mention
+		next.draft = row.draft
+		return next
+	}
+
+	/** 第一页。数组顺序就是新旧顺序，最新的在前；置顶的排到最前是显示时算的 */
+	function firstPage(): ChatRow[] {
+		const assistant = makeRow('assistant', 'MS-UI 助手', '', 'sparkles', 'blue', '新版组件文档已生成，点开看看有哪些变化', '09:41')
+		assistant.unread = 2
+		assistant.pinned = true
+
+		const design = makeRow('design', '设计评审群', '设', '', 'purple', '周五前把首页的深色稿补齐', '09:26')
+		design.unread = 5
+		design.mention = true
+
+		const release = makeRow('release', '发布机器人', '', 'rocket', 'indigo', 'v2.4.0 已发布到正式环境，耗时 3 分 12 秒', '08:50')
+		release.unread = 1
+		release.muted = true
+
+		const order = makeRow('order', '订单通知', '', 'cube', 'orange', '你的订单已发货，预计明天送达', '昨天')
+
+		const frontend = makeRow('frontend', '前端组', '前', '', 'teal', '这个接口的分页参数我再确认一下', '昨天')
+		frontend.draft = true
+
+		const calendar = makeRow('calendar', '日程提醒', '', 'calendar', 'pink', '明天 10:00 产品周会，地点：3 号会议室', '昨天')
+		calendar.unread = 1
+
+		const security = makeRow('security', '安全中心', '', 'shield-checkmark', 'green', '你的账号在新设备上登录，如非本人操作请及时修改密码', '星期三')
+
+		const support = makeRow('support', 'Mugsun 客服', '', 'headset', 'blue', '好的，已经帮你登记，处理完会第一时间通知你', '星期三')
+
+		const weekly = makeRow('weekly', '产品需求评审与版本排期讨论群（全员）', '产', '', 'indigo', '会议纪要已上传，请各位补充待办', '星期二')
+		weekly.muted = true
+
+		const files = makeRow('files', '文件传输', '', 'folder-open', 'gray', '[文件] 2026 年度规划.pdf', '11/16')
+
+		return [assistant, design, release, order, frontend, calendar, security, support, weekly, files]
+	}
+
+	/** 滚到底再加载的一页 */
+	function olderPage(): ChatRow[] {
+		const coupon = makeRow('coupon', '优惠活动', '', 'gift', 'pink', '你有一张满 200 减 30 的券即将过期', '11/12')
+		coupon.muted = true
+
+		return [
+			makeRow('wallet', '钱包通知', '', 'wallet', 'orange', '11 月账单已出，本月支出比上月少 12%', '11/15'),
+			makeRow('testing', '测试组', '测', '', 'green', '回归用例跑完了，两条失败的已经提单', '11/14'),
+			coupon,
+			makeRow('duty', '运维值班', '运', '', 'gray', '昨晚的告警已恢复，原因是磁盘写满', '11/10'),
+			makeRow('survey', '问卷调查', '', 'document-text', 'teal', '花 2 分钟告诉我们你对新版本的看法', '11/08'),
+			makeRow('team', 'Mugsun 团队', '', 'chatbubbles', 'blue', '欢迎使用，先从这几个上手指引开始吧', '11/01'),
+		]
+	}
+
+	const rows = ref<ChatRow[]>(firstPage())
+	const loading = ref(true)
+	const refreshing = ref(false)
+	const loadingMore = ref(false)
+	const hasMore = ref(true)
+	const scrolled = ref(false)
+	const keyword = ref('')
+	const filterIndex = ref(FILTER_ALL)
+	/** 左滑展开着的那一行；空字符串表示都收着 */
+	const openedId = ref('')
+	const menuVisible = ref(false)
+	const menuId = ref('')
+	const undoVisible = ref(false)
+	const undoText = ref('')
+
+	/** 刚删掉的那一行和它原来的位置，给「撤销」用 */
+	let removedRow: ChatRow | null = null
+	let removedAt = 0
+	let incomingAt = 0
+	let firstTimer = 0
+	let refreshTimer = 0
+	let moreTimer = 0
+
+	const pageClass = computed((): string => {
+		return msThemeClass('fl-page')
+	})
+
+	const barTitle = computed((): string => {
+		return scrolled.value ? '消息' : ''
+	})
+
+	const unreadTotal = computed((): number => {
+		let total = 0
+		for (let index = 0; index < rows.value.length; index++) {
+			total = total + rows.value[index].unread
+		}
+		return total
+	})
+
+	const summaryText = computed((): string => {
+		if (unreadTotal.value == 0) {
+			return '没有未读消息'
+		}
+		return unreadTotal.value.toString() + ' 条未读'
+	})
+
+	const searchWord = computed((): string => {
+		return keyword.value.trim().toLowerCase()
+	})
+
+	/** 有筛选或者有搜索词：这时不翻页 */
+	const filtering = computed((): boolean => {
+		return filterIndex.value != FILTER_ALL || searchWord.value.length > 0
+	})
+
+	/** 过滤后要显示的行：置顶的在前，各自保持新旧顺序 */
+	const visibleRows = computed((): ChatRow[] => {
+		const word = searchWord.value
+		const pinned: ChatRow[] = []
+		const others: ChatRow[] = []
+		for (let index = 0; index < rows.value.length; index++) {
+			const row = rows.value[index]
+			if (filterIndex.value == FILTER_UNREAD && row.unread == 0) {
+				continue
+			}
+			if (filterIndex.value == FILTER_MENTION && !row.mention) {
+				continue
+			}
+			if (
+				word.length > 0 &&
+				row.name.toLowerCase().indexOf(word) < 0 &&
+				row.preview.toLowerCase().indexOf(word) < 0
+			) {
+				continue
+			}
+			if (row.pinned) {
+				pinned.push(row)
+			} else {
+				others.push(row)
+			}
+		}
+		return pinned.concat(others)
+	})
+
+	const emptyText = computed((): string => {
+		if (searchWord.value.length > 0) {
+			return '没有找到相关会话'
+		}
+		if (filterIndex.value == FILTER_UNREAD) {
+			return '没有未读消息'
+		}
+		if (filterIndex.value == FILTER_MENTION) {
+			return '没有人 @ 你'
+		}
+		return '还没有会话'
+	})
+
+	const footText = computed((): string => {
+		return hasMore.value ? '上拉加载更多' : '没有更多会话了'
+	})
+
+	function findIndex(id: string): number {
+		for (let index = 0; index < rows.value.length; index++) {
+			if (rows.value[index].id == id) {
+				return index
+			}
+		}
+		return -1
+	}
+
+	const menuTitle = computed((): string => {
+		const index = findIndex(menuId.value)
+		return index < 0 ? '' : rows.value[index].name
+	})
+
+	const menuItems = computed((): Record<string, any>[] => {
+		const index = findIndex(menuId.value)
+		if (index < 0) {
+			return [] as Record<string, any>[]
+		}
+		const row = rows.value[index]
+		return [
+			{ label: row.pinned ? '取消置顶' : '置顶', icon: 'pin-outline' } as Record<string, any>,
+			{
+				label: row.unread > 0 ? '标为已读' : '标为未读',
+				icon: row.unread > 0 ? 'checkmark-done-outline' : 'mail-outline',
+			} as Record<string, any>,
+			{
+				label: row.muted ? '取消免打扰' : '消息免打扰',
+				icon: row.muted ? 'notifications-outline' : 'notifications-off-outline',
+			} as Record<string, any>,
+			{ label: '删除会话', icon: 'trash-outline', tone: 'danger' } as Record<string, any>,
+		] as Record<string, any>[]
+	})
+
+	function faceClass(tint: string): string {
+		return 'fl-face fl-tint--' + tint
+	}
+
+	function tip(title: string): void {
+		showMsToast(title)
+	}
+
+	/** 改一行：换成新对象、换成新数组，列表按 id 复用节点 */
+	function replaceRow(index: number, next: ChatRow): void {
+		const list = rows.value.slice()
+		list[index] = next
+		rows.value = list
+	}
+
+	function markRead(id: string): void {
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		const row = rows.value[index]
+		if (row.unread == 0 && !row.mention) {
+			return
+		}
+		const next = copyRow(row)
+		next.unread = 0
+		next.mention = false
+		replaceRow(index, next)
+	}
+
+	function onScroll(top: number): void {
+		const next = top > TITLE_GONE_AT
+		// 只在跨过阈值时改一次，滚动期间不反复触发更新
+		if (next != scrolled.value) {
+			scrolled.value = next
+		}
+	}
+
+	function onFilterChange(): void {
+		openedId.value = ''
+	}
+
+	function onSwipeOpen(id: string): void {
+		openedId.value = id
+	}
+
+	function onSwipeClose(id: string): void {
+		if (openedId.value == id) {
+			openedId.value = ''
+		}
+	}
+
+	function onOpenChat(id: string): void {
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		const name = rows.value[index].name
+		markRead(id)
+		// 真实项目在这里跳到聊天页：uni.navigateTo({ url: '/pages/chat/detail?id=' + id })
+		tip('打开「' + name + '」')
+	}
+
+	function onTogglePin(id: string): void {
+		openedId.value = ''
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		const next = copyRow(rows.value[index])
+		next.pinned = !next.pinned
+		replaceRow(index, next)
+		tip(next.pinned ? '已置顶' : '已取消置顶')
+	}
+
+	function onToggleRead(id: string): void {
+		openedId.value = ''
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		if (rows.value[index].unread > 0) {
+			markRead(id)
+			return
+		}
+		const next = copyRow(rows.value[index])
+		next.unread = 1
+		replaceRow(index, next)
+	}
+
+	function onToggleMute(id: string): void {
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		const next = copyRow(rows.value[index])
+		next.muted = !next.muted
+		replaceRow(index, next)
+		tip(next.muted ? '已开启免打扰' : '已关闭免打扰')
+	}
+
+	/** 提示条只有一行的位置，名字太长就截短 */
+	function shortName(name: string): string {
+		if (name.length <= UNDO_NAME_MAX) {
+			return name
+		}
+		return name.substring(0, UNDO_NAME_MAX - 1) + '…'
+	}
+
+	function onDelete(id: string): void {
+		openedId.value = ''
+		const index = findIndex(id)
+		if (index < 0) {
+			return
+		}
+		const row = rows.value[index]
+		removedRow = row
+		removedAt = index
+		const list = rows.value.slice()
+		list.splice(index, 1)
+		rows.value = list
+		undoText.value = '已删除「' + shortName(row.name) + '」'
+		if (undoVisible.value) {
+			// 提示条还开着又删了一行：关了再开，停留时间重新算
+			undoVisible.value = false
+			nextTick(() => {
+				undoVisible.value = true
+			})
+			return
+		}
+		undoVisible.value = true
+	}
+
+	function onUndo(): void {
+		const row = removedRow
+		if (row == null) {
+			return
+		}
+		removedRow = null
+		const list = rows.value.slice()
+		const at = removedAt > list.length ? list.length : removedAt
+		list.splice(at, 0, row)
+		rows.value = list
+	}
+
+	function onUndoVisible(value: boolean): void {
+		undoVisible.value = value
+	}
+
+	function onOpenMenu(id: string): void {
+		openedId.value = ''
+		menuId.value = id
+		menuVisible.value = true
+	}
+
+	function onMenuVisible(value: boolean): void {
+		menuVisible.value = value
+	}
+
+	function onMenuSelect(index: number): void {
+		const id = menuId.value
+		if (index == 0) {
+			onTogglePin(id)
+		} else if (index == 1) {
+			onToggleRead(id)
+		} else if (index == 2) {
+			onToggleMute(id)
+		} else if (index == 3) {
+			onDelete(id)
+		}
+	}
+
+	function onReadAll(): void {
+		openedId.value = ''
+		if (unreadTotal.value == 0) {
+			tip('没有未读消息')
+			return
+		}
+		const list: ChatRow[] = []
+		for (let index = 0; index < rows.value.length; index++) {
+			const next = copyRow(rows.value[index])
+			next.unread = 0
+			next.mention = false
+			list.push(next)
+		}
+		rows.value = list
+		tip('已全部标为已读')
+	}
+
+	/** 收到一条新消息：那个会话的预览、时间、未读数更新，并排到最前面 */
+	function receiveOne(): void {
+		if (rows.value.length == 0) {
+			return
+		}
+		const item = incoming[incomingAt % incoming.length]
+		incomingAt = incomingAt + 1
+		let index = findIndex(item.id)
+		if (index < 0) {
+			// 这个会话被删了，示例里就让最前面的会话收这条消息
+			index = 0
+		}
+		const next = copyRow(rows.value[index])
+		next.preview = item.preview
+		next.time = '刚刚'
+		next.unread = next.unread + 1
+		const list = rows.value.slice()
+		list.splice(index, 1)
+		list.unshift(next)
+		rows.value = list
+	}
+
+	function onRefresh(): void {
+		if (refreshTimer != 0) {
+			return
+		}
+		openedId.value = ''
+		refreshTimer = setTimeout(() => {
+			refreshTimer = 0
+			receiveOne()
+			refreshing.value = false
+		}, REFRESH_MS)
+	}
+
+	/** 滚到底、或者点了列表尾（内容不满一屏时滚不动，只能点） */
+	function onLoadMore(): void {
+		if (loading.value || loadingMore.value || !hasMore.value || filtering.value) {
+			return
+		}
+		loadingMore.value = true
+		moreTimer = setTimeout(() => {
+			moreTimer = 0
+			rows.value = rows.value.concat(olderPage())
+			hasMore.value = false
+			loadingMore.value = false
+		}, MORE_MS)
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		firstTimer = setTimeout(() => {
+			firstTimer = 0
+			loading.value = false
+		}, FIRST_LOAD_MS)
+	})
+
+	onUnload(() => {
+		if (firstTimer != 0) {
+			clearTimeout(firstTimer)
+			firstTimer = 0
+		}
+		if (refreshTimer != 0) {
+			clearTimeout(refreshTimer)
+			refreshTimer = 0
+		}
+		if (moreTimer != 0) {
+			clearTimeout(moreTimer)
+			moreTimer = 0
+		}
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	$fl-gutter: $ms-space-4;
+	$fl-row-height: 76px;
+	$fl-face-size: 48px;
+	$fl-action-size: 60px;
+
+	/* 头像的装饰色：亮暗两套相同，上浅下深。白色的字和图标压在最浅的一端，对比度也不低于 3 */
+	$fl-on-tint: #ffffff;
+	$fl-blue-a: #1a94ff;
+	$fl-blue-b: #0070e0;
+	$fl-indigo-a: #7a70ff;
+	$fl-indigo-b: #5146e0;
+	$fl-purple-a: #c247dd;
+	$fl-purple-b: #9a2bb5;
+	$fl-pink-a: #ff4169;
+	$fl-pink-b: #e0204d;
+	$fl-orange-a: #e96c12;
+	$fl-orange-b: #c95200;
+	$fl-green-a: #1aa648;
+	$fl-green-b: #0d8436;
+	$fl-teal-a: #0a9aa8;
+	$fl-teal-b: #007a87;
+	$fl-gray-a: #8e8e93;
+	$fl-gray-b: #6c6c72;
+
+	/* 整页是通栏的列表，用卡片的底色铺满，不用页面的灰底 */
+	.fl-page {
+		position: relative;
+		flex: 1;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.fl-press {
+		opacity: 0.6;
+	}
+
+	/* —— 大标题 —— */
+	.fl-head {
+		flex-direction: row;
+		align-items: center;
+		padding: $ms-space-1 $fl-gutter 0;
+	}
+
+	.fl-head-text {
+		flex: 1;
+	}
+
+	.fl-title {
+		font-size: 34px;
+		line-height: 41px;
+		font-weight: 700;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.fl-summary {
+		margin-top: 2px;
+		font-size: 15px;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.fl-round-btn {
+		width: 36px;
+		height: 36px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* —— 搜索和筛选 —— */
+	.fl-tools {
+		padding: $ms-space-3 $fl-gutter $ms-space-2;
+	}
+
+	.fl-filter {
+		margin-top: $ms-space-3;
+	}
+
+	/* —— 会话行 —— */
+	.fl-row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $fl-gutter;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		transition-property: background-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fl-row--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.fl-face {
+		width: $fl-face-size;
+		height: $fl-face-size;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+	}
+
+	.fl-face-text {
+		font-size: 20px;
+		line-height: 26px;
+		font-weight: $ms-font-weight-semibold;
+		color: $fl-on-tint;
+	}
+
+	.fl-tint--blue {
+		background-image: linear-gradient(to bottom, $fl-blue-a, $fl-blue-b);
+	}
+
+	.fl-tint--indigo {
+		background-image: linear-gradient(to bottom, $fl-indigo-a, $fl-indigo-b);
+	}
+
+	.fl-tint--purple {
+		background-image: linear-gradient(to bottom, $fl-purple-a, $fl-purple-b);
+	}
+
+	.fl-tint--pink {
+		background-image: linear-gradient(to bottom, $fl-pink-a, $fl-pink-b);
+	}
+
+	.fl-tint--orange {
+		background-image: linear-gradient(to bottom, $fl-orange-a, $fl-orange-b);
+	}
+
+	.fl-tint--green {
+		background-image: linear-gradient(to bottom, $fl-green-a, $fl-green-b);
+	}
+
+	.fl-tint--teal {
+		background-image: linear-gradient(to bottom, $fl-teal-a, $fl-teal-b);
+	}
+
+	.fl-tint--gray {
+		background-image: linear-gradient(to bottom, $fl-gray-a, $fl-gray-b);
+	}
+
+	/* 文字区：行高由它撑，分隔线画在它的底边，所以线从文字处起、不压到头像下面 */
+	.fl-main {
+		position: relative;
+		flex: 1;
+		min-height: $fl-row-height;
+		justify-content: center;
+		margin-left: $ms-space-3;
+		padding-right: $fl-gutter;
+	}
+
+	.fl-line {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.fl-line--sub {
+		margin-top: $ms-space-1;
+	}
+
+	.fl-name-box {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	/* 名字不撑满，静音图标才能紧跟在名字后面；名字太长时收缩并省略 */
+	.fl-name {
+		flex-shrink: 1;
+		font-size: $ms-font-xl;
+		line-height: 22px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.fl-mute {
+		margin-left: $ms-space-1;
+	}
+
+	.fl-time {
+		margin-left: $ms-space-2;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.fl-flag {
+		margin-right: $ms-space-1;
+		font-size: 15px;
+		line-height: 20px;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.fl-preview {
+		flex: 1;
+		font-size: 15px;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.fl-mark {
+		flex-direction: row;
+		align-items: center;
+		margin-left: $ms-space-2;
+	}
+
+	.fl-rule {
+		position: absolute;
+		left: 0;
+		right: $fl-gutter;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	/* —— 左滑露出来的三个按钮：圆角块，四周留空，不贴边 —— */
+	.fl-actions {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-1;
+		padding-right: 10px;
+	}
+
+	.fl-action {
+		width: $fl-action-size;
+		height: $fl-action-size;
+		margin-left: 6px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 20px;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fl-action--pin {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.fl-action--read {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.fl-action--delete {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.fl-action-text {
+		margin-top: $ms-space-1;
+		font-size: 11px;
+		line-height: 14px;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	/* —— 骨架、空状态、列表尾 —— */
+	.fl-bone {
+		padding: 14px $fl-gutter;
+	}
+
+	.fl-empty {
+		padding-top: 56px;
+		padding-bottom: 56px;
+		align-items: center;
+	}
+
+	.fl-foot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: 64px;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fl-foot-text {
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

@@ -1,0 +1,284 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">搜索选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-picker-selected</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">带搜索框的底部选择弹层，适合长列表本地或远程检索。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">本地与远程搜索</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-cell id="probe-picker-selected" title="合作公司" :note="localLabel" arrow @click="localVisible = true" />
+					<ms-cell title="远程检索" :note="remoteLabel" arrow @click="openRemote" />
+					<ms-cell title="单选必选" :note="singleLabel" arrow :bordered="false" @click="singleVisible = true" />
+				</ms-cell-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">上限、筛选与状态</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-picker-selected
+						id="probe-picker-selected-max"
+						v-model:value="maxValue"
+						:options="companies"
+						:max="2"
+						field-label="最多选 2 家"
+						field-placeholder="请选择合作公司"
+						title="最多选 2 家公司"
+						@confirm="onMaxConfirm"
+						@overlimit="onMaxOverlimit"
+					/>
+					<ms-cell id="probe-picker-mapped-cell" title="按城市搜仓库" :note="mappedLabel" arrow @click="mappedVisible = true" />
+					<ms-cell title="空列表提示" note="暂无数据" arrow @click="emptyVisible = true" />
+					<ms-picker-selected
+						id="probe-picker-selected-disabled"
+						:value="['1']"
+						:options="companies"
+						disabled
+						field-label="禁用状态"
+						field-placeholder="不可打开"
+						:bordered="false"
+						title="禁用选择"
+					/>
+				</ms-cell-group>
+			</ms-sheet>
+		</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-picker-selected
+			ref="localPickerRef"
+			v-model:visible="localVisible"
+			v-model:value="localValue"
+			:options="companies"
+			title="合作公司（多选）"
+			@confirm="onLocalConfirm"
+		/>
+
+		<ms-picker-selected
+			v-model:visible="remoteVisible"
+			v-model:value="remoteValue"
+			:options="remoteOptions"
+			:loading="remoteLoading"
+			:local-search="false"
+			title="异步搜索公司"
+			placeholder="输入关键词如 深圳 / 上海"
+			@search="onRemoteSearch"
+			@confirm="onRemoteConfirm"
+		/>
+
+		<ms-picker-selected
+			v-model:visible="singleVisible"
+			v-model:value="singleValue"
+			:options="companies"
+			:multiple="false"
+			required
+			title="单选必选公司"
+			@confirm="onSingleConfirm"
+		/>
+
+		<ms-picker-selected
+			v-model:visible="mappedVisible"
+			v-model:value="mappedValue"
+			:options="mappedOptions"
+			show-selected-bar
+			value-key="code"
+			label-key="title"
+			filter-key="keyword"
+			cancel-text="关闭"
+			confirm-text="选用"
+			placeholder="输入城市名如 上海 / 成都"
+			title="选择仓库"
+			@confirm="onMappedConfirm"
+		/>
+
+		<ms-picker-selected
+			v-model:visible="emptyVisible"
+			:options="[]"
+			empty-text="没有匹配项"
+			title="空列表"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const localPickerRef = ref<MsPickerSelectedComponentPublicInstance | null>(null)
+
+	const companies = [
+		{ id: '1', name: '示例科技（华南）有限公司' },
+		{ id: '2', name: '示例设计工作室' },
+		{ id: '3', name: '示例实业发展有限公司' },
+		{ id: '4', name: '星辰云算科技有限公司' },
+		{ id: '5', name: '示例供应链集团（暂停合作）', disabled: true },
+		{ id: '6', name: '云舟网络科技有限公司' },
+		{ id: '7', name: '清风贸易示例公司' },
+		{ id: '8', name: '晨光精密仪器示例厂' },
+		{ id: '9', name: '北辰电子科技示例公司' },
+		{ id: '10', name: '青禾文创示例工作室' },
+	] as Record<string, any>[]
+
+	const mappedOptions = [
+		{ code: 'a1', title: '华北仓', keyword: '北京 天津' },
+		{ code: 'a2', title: '华东仓', keyword: '上海 杭州' },
+		{ code: 'a3', title: '华南仓', keyword: '广州 深圳' },
+		{ code: 'a4', title: '西南仓', keyword: '成都 重庆' },
+	] as Record<string, any>[]
+
+	const localVisible = ref(false)
+	const remoteVisible = ref(false)
+	const singleVisible = ref(false)
+	const mappedVisible = ref(false)
+	const emptyVisible = ref(false)
+
+	const localValue = ref(['2', '8'] as string[])
+	const localLabel = ref('已选 2 项')
+	const remoteValue = ref([] as string[])
+	const remoteLabel = ref('未选择')
+	const remoteOptions = ref([] as Record<string, any>[])
+	const remoteLoading = ref(false)
+	let remoteTimer = 0
+	const singleValue = ref(['4'] as string[])
+	const singleLabel = ref('星辰云算科技有限公司')
+	const mappedValue = ref(['a2'] as string[])
+	const mappedLabel = ref('华东仓')
+	const maxValue = ref(['1'] as string[])
+
+	function labelsJoin(labels: string[]): string {
+		if (labels.length == 0) {
+			return '未选择'
+		}
+		if (labels.length == 1) {
+			return labels[0]
+		}
+		return '已选 ' + labels.length.toString() + ' 项'
+	}
+
+	function openRemote(): void {
+		remoteOptions.value = [] as Record<string, any>[]
+		remoteVisible.value = true
+	}
+
+	function onLocalConfirm(ids: string[], labels: string[]): void {
+		localLabel.value = labelsJoin(labels)
+		lastClick.value = 'ms-picker-selected local ' + ids.join(',')
+	}
+
+	function onRemoteSearch(keyword: string): void {
+		if (remoteTimer != 0) {
+			clearTimeout(remoteTimer)
+			remoteTimer = 0
+		}
+		const word = keyword.trim().toLowerCase()
+		if (word.length == 0) {
+			remoteLoading.value = false
+			remoteOptions.value = [] as Record<string, any>[]
+			return
+		}
+		remoteLoading.value = true
+		remoteTimer = setTimeout(() => {
+			remoteTimer = 0
+			const next: Record<string, any>[] = [] as Record<string, any>[]
+			for (let i = 0; i < companies.length; i++) {
+				const row = companies[i]
+				const name = row['name'] == null ? '' : (row['name'] as string)
+				if (name.toLowerCase().indexOf(word) > -1) {
+					next.push(row)
+				}
+			}
+			remoteOptions.value = next
+			remoteLoading.value = false
+			lastClick.value = 'ms-picker-selected search ' + word
+		}, 120)
+	}
+
+	function onRemoteConfirm(ids: string[], labels: string[]): void {
+		remoteLabel.value = labelsJoin(labels)
+		lastClick.value = 'ms-picker-selected remote ' + ids.join(',')
+	}
+
+	function onSingleConfirm(ids: string[], labels: string[]): void {
+		singleLabel.value = labelsJoin(labels)
+		lastClick.value = 'ms-picker-selected single ' + ids.join(',')
+	}
+
+	function onMappedConfirm(ids: string[], labels: string[]): void {
+		mappedLabel.value = labelsJoin(labels)
+		lastClick.value = 'ms-picker-selected mapped ' + ids.join(',')
+	}
+
+	function onMaxConfirm(ids: string[], _labels: string[]): void {
+		lastClick.value = 'ms-picker-selected max ' + ids.join(',')
+	}
+
+	function onMaxOverlimit(limit: number): void {
+		lastClick.value = 'ms-picker-selected overlimit ' + limit.toString()
+		showMsToast('最多选择 ' + limit.toString() + ' 项')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			pickerSelectedTap(): void {
+				localPickerRef.value?.open()
+				lastClick.value = 'picker-selected-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (remoteTimer != 0) {
+			clearTimeout(remoteTimer)
+			remoteTimer = 0
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

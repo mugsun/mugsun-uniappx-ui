@@ -1,0 +1,750 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	import { normalizeMsTone } from '../../common/semantic'
+
+	defineOptions({
+		name: 'MsTag',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'primary' | 'brand' | 'danger' | 'error' | 'success' | 'warning'
+	type Variant = 'solid' | 'light' | 'outline' | 'light-outline' | 'dashed'
+	type Size = 'sm' | 'md' | 'lg'
+	type Shape = 'square' | 'round' | 'mark'
+
+	type Props = {
+		/** 主题色 */
+		theme?: Theme
+		/** 样式变体 */
+		variant?: Variant
+		/** 尺寸 */
+		size?: Size
+		/** 外形 */
+		shape?: Shape
+		/** 是否可关闭 */
+		closable?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 可选中（筛选标签） */
+		checkable?: boolean
+		/** 是否选中 */
+		checked?: boolean
+		/** 文案最大宽度（px）；0 不限制，超出省略 */
+		maxWidth?: number
+		/** 点击后跳转路径（可选） */
+		url?: string
+		/** 可选/可关闭/跳转交互时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'default',
+		variant: 'light',
+		shape: 'square',
+		closable: false,
+		disabled: false,
+		icon: '',
+		checkable: false,
+		checked: false,
+		maxWidth: 0,
+		url: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nCloseAria = computed((): string => msConfig.t('close', '关闭'))
+	const effectiveSize = computed((): Size => {
+		return msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg'])
+	})
+
+	const emit = defineEmits(['click', 'close', 'update:checked', 'change'])
+
+	/** 兼容受控与非受控：不绑 checked 时直接写 checkable 也能点一下切换选中态 */
+	const innerChecked = ref<boolean>(props.checked)
+
+	watch((): boolean => props.checked, (val: boolean) => {
+		innerChecked.value = val
+	})
+
+	const isChecked = computed((): boolean => {
+		return props.checkable && innerChecked.value
+	})
+
+	/**
+	 * 根节点只占位：不带底色、边框，也不接点击。竖着排时它会被父容器拉成整行宽，但看不见；
+	 * 看得见的标签是里面的 __body，宽度跟着内容走。横着排时根节点跟着父容器的对齐方式走。
+	 */
+	const rootClass = computed((): string => {
+		const base = props.maxWidth > 0 ? 'ms-tag ms-tag--ellipsis custom-class' : 'ms-tag custom-class'
+		return props.customClass.length > 0 ? base + ' ' + props.customClass : base
+	})
+
+	const resolvedTheme = computed((): string => {
+		return normalizeMsTone(props.theme, 'default')
+	})
+
+	const instance = getCurrentInstance()
+	const hasClickListener = computed((): boolean => {
+		const vp = instance?.vnode?.props
+		return vp != null && vp['onClick'] != null
+	})
+
+	const isInteractive = computed((): boolean => {
+		return !props.disabled && (props.checkable || props.url.length > 0 || hasClickListener.value)
+	})
+
+	const bodyRole = computed((): string | undefined => {
+		if (props.checkable) return 'checkbox'
+		if (props.url.length > 0) return 'link'
+		if (hasClickListener.value) return 'button'
+		return undefined
+	})
+
+	const bodyClass = computed((): string => {
+		const t = resolvedTheme.value
+		const parts: string[] = [
+			'ms-tag__body',
+			'ms-tag__body--' + effectiveSize.value,
+			'ms-tag__body--shape-' + props.shape,
+		]
+		const useSolid = isChecked.value
+		if (useSolid) {
+			parts.push('ms-tag__body--solid-' + t)
+		} else {
+			parts.push('ms-tag__body--' + props.variant + '-' + t)
+		}
+		if (props.disabled) {
+			parts.push('ms-tag__body--disabled')
+		}
+		if (props.closable) {
+			parts.push('ms-tag__body--closable-' + effectiveSize.value)
+		}
+		if (isInteractive.value) {
+			parts.push('ms-tag__body--interactive')
+		}
+		if (props.maxWidth > 0) {
+			parts.push('ms-tag__body--ellipsis')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-tag__body--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const bodyStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.maxWidth > 0) {
+			style['max-width'] = props.maxWidth.toString() + 'px'
+		} else {
+			// #ifdef APP
+			style['max-width'] = '9999px'
+			// #endif
+			// #ifndef APP
+			style['max-width'] = 'none'
+			// #endif
+		}
+		return style
+	})
+
+	const iconSize = computed((): string => {
+		if (effectiveSize.value == 'sm') {
+			return 'xs'
+		}
+		if (effectiveSize.value == 'lg') {
+			return 'md'
+		}
+		/* md 文案盒约 16px，跟 md 图标同高，避免字比 icon 高一截 */
+		return 'md'
+	})
+
+	const iconSlotClass = computed((): string => {
+		return 'ms-tag__icon-slot ms-tag__icon-slot--' + effectiveSize.value
+	})
+
+	const iconTone = computed((): string => {
+		const t = resolvedTheme.value
+		const solid = props.variant == 'solid' || isChecked.value
+		if (solid) {
+			if (t == 'default') {
+				return 'secondary'
+			}
+			return 'on-' + t
+		}
+		return t == 'default' ? 'secondary' : t
+	})
+
+	const labelClass = computed((): string => {
+		const t = resolvedTheme.value
+		const solid = isChecked.value
+		const skin = solid ? 'solid-' + t : props.variant + '-' + t
+		const parts = [
+			'ms-tag__label',
+			'ms-tag__label--' + effectiveSize.value,
+			'ms-tag__label--' + skin,
+		]
+		if (props.maxWidth > 0) {
+			parts.push('ms-tag__label--ellipsis')
+		}
+		return parts.join(' ')
+	})
+
+	const closeTone = computed((): string => {
+		const t = resolvedTheme.value
+		const solid = props.variant == 'solid' || isChecked.value
+		if (solid && t != 'default') {
+			return 'on-' + t
+		}
+		return 'secondary'
+	})
+
+	const hoverClass = computed((): string => {
+		if (!isInteractive.value) {
+			return 'none'
+		}
+		return 'ms-tag__body--pressed'
+	})
+
+	function onBodyKeydown(e: any): void {
+		if (!isInteractive.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onClick()
+		}
+	}
+
+	function onCloseKeydown(e: any): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onClose()
+		}
+	}
+
+	function onClick(): void {
+		if (props.disabled) {
+			return
+		}
+		if (props.checkable || props.url.length > 0) {
+			msConfig.triggerHaptic('light', props.haptic)
+		}
+		if (props.checkable) {
+			const next = !innerChecked.value
+			innerChecked.value = next
+			emit('update:checked', next)
+			emit('change', next)
+		}
+		emit('click')
+		if (props.url.length > 0) {
+			uni.navigateTo({ url: props.url, fail: (_err: any) => {} })
+		}
+	}
+
+	function onClose(): void {
+		if (props.disabled) {
+			return
+		}
+		msConfig.triggerHaptic('light', props.haptic)
+		emit('close')
+	}
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view
+			:class="bodyClass"
+			:style="bodyStyle"
+			:ref="(el: any) => bindMsA11y(el, { role: bodyRole, tabindex: isInteractive ? 0 : undefined, 'aria-checked': checkable ? (isChecked ? 'true' : 'false') : undefined, 'aria-disabled': disabled ? 'true' : undefined })"
+			:hover-class="hoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onClick"
+			@keydown="onBodyKeydown"
+		>
+			<view v-if="icon != ''" :class="iconSlotClass">
+				<ms-icon
+					:name="icon"
+					:size="iconSize"
+					:tone="iconTone"
+					:pressable="false"
+				/>
+			</view>
+			<!-- #ifdef MP-WEIXIN -->
+			<view :class="labelClass">
+				<slot></slot>
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef MP-WEIXIN -->
+			<text :class="labelClass">
+				<slot></slot>
+			</text>
+			<!-- #endif -->
+			<view
+				v-if="closable"
+				class="ms-tag__close"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': _i18nCloseAria, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : 'ms-tag__close--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onClose"
+				@keydown.stop="onCloseKeydown"
+			>
+				<ms-icon name="close-line" size="xs" :tone="closeTone" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	/* 根节点只占位，不带可见样式：竖着排时被父容器拉成整行宽也看不见，标签本体在里面按内容宽度靠左；
+	   横着排时它的宽度就是标签的宽度，上下位置跟着父容器的 align-items 走 */
+	.ms-tag {
+		flex-direction: row;
+		align-items: flex-start;
+		flex-shrink: 0;
+	}
+
+	/* 限了最大宽度的标签在挤的时候可以再窄一些，文字用省略号收尾 */
+	.ms-tag--ellipsis {
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.ms-tag__body {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		border-width: 1px;
+		border-style: solid;
+		box-sizing: border-box;
+		flex-shrink: 0;
+		overflow: visible;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tag__body--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-tag__body--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-tag__body--interactive:hover {
+		opacity: 0.88;
+	}
+
+	.ms-tag__body--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+
+	.ms-tag__close:hover {
+		opacity: 0.78;
+	}
+
+	.ms-tag__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -1px;
+	}
+	/* #endif */
+
+	.ms-tag__body--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.96);
+	}
+
+	.ms-tag__body--ellipsis {
+		flex-shrink: 1;
+		overflow: hidden;
+	}
+
+	.ms-tag__body--sm {
+		min-height: $ms-tag-height-sm;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		padding-left: 6px;
+		padding-right: 6px;
+	}
+
+	.ms-tag__body--md {
+		min-height: $ms-tag-height-md;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		padding-left: 8px;
+		padding-right: 8px;
+	}
+
+	.ms-tag__body--lg {
+		min-height: $ms-tag-height-lg;
+		padding-top: 3px;
+		padding-bottom: 3px;
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+
+	.ms-tag__body--closable-sm {
+		padding-right: 4px;
+	}
+
+	.ms-tag__body--closable-md {
+		padding-right: 4px;
+	}
+
+	.ms-tag__body--closable-lg {
+		padding-right: 6px;
+	}
+
+	.ms-tag__body--shape-square {
+		border-radius: $ms-tag-radius;
+	}
+
+	.ms-tag__body--shape-round {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-tag__body--shape-mark {
+		border-radius: 0;
+		border-top-right-radius: $ms-radius-pill;
+		border-bottom-right-radius: $ms-radius-pill;
+	}
+
+	.ms-tag__label {
+		font-weight: $ms-font-weight-medium;
+		white-space: nowrap;
+		/* #ifdef MP-WEIXIN */
+		display: block;
+		/* #endif */
+	}
+
+	.ms-tag__label--ellipsis {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-tag__label--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.25;
+	}
+
+	.ms-tag__label--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.25;
+	}
+
+	.ms-tag__label--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.25;
+	}
+
+	/* 槽位与 ms-icon 同像素盒；禁把尺寸 class 叠在 icon 上抢宽高 */
+	.ms-tag__icon-slot {
+		margin-right: 4px;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	.ms-tag__icon-slot--sm {
+		width: 14px;
+		height: 14px;
+	}
+
+	.ms-tag__icon-slot--md {
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-tag__icon-slot--lg {
+		width: 16px;
+		height: 16px;
+	}
+
+	/* 视觉居中 14px close，扩展热区至 24x24 且上下 -2px 保持与同排无关闭标签严格等高 */
+	.ms-tag__close {
+		margin-top: -2px;
+		margin-bottom: -2px;
+		margin-left: 2px;
+		margin-right: -2px;
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		padding: 0;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-tag__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tag__body--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-tag__body--solid-default {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tag__label--solid-default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tag__body--solid-primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__label--solid-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-tag__body--solid-danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__label--solid-danger {
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-tag__body--solid-success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__label--solid-success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-tag__body--solid-warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__label--solid-warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-tag__body--light-default {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+	}
+
+	.ms-tag__label--light-default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tag__body--light-primary {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-tag__label--light-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__body--light-danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-tag__label--light-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__body--light-success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		border-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-tag__label--light-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__body--light-warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		border-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-tag__label--light-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__body--outline-default {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tag__label--outline-default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tag__body--outline-primary {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__label--outline-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__body--outline-danger {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__label--outline-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__body--outline-success {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__label--outline-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__body--outline-warning {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__label--outline-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__body--light-outline-default {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tag__label--light-outline-default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tag__body--light-outline-primary {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__label--light-outline-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__body--light-outline-danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__label--light-outline-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__body--light-outline-success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__label--light-outline-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__body--light-outline-warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__label--light-outline-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__body--dashed-default {
+		background-color: transparent;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tag__label--dashed-default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-tag__body--dashed-primary {
+		background-color: transparent;
+		border-style: dashed;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__label--dashed-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tag__body--dashed-danger {
+		background-color: transparent;
+		border-style: dashed;
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__label--dashed-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-tag__body--dashed-success {
+		background-color: transparent;
+		border-style: dashed;
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__label--dashed-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-tag__body--dashed-warning {
+		background-color: transparent;
+		border-style: dashed;
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-tag__label--dashed-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+</style>

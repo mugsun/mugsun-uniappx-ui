@@ -1,0 +1,216 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">悬浮按钮</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-fab</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">悬浮在页面角落的主操作按钮，支持图标球、胶囊文案与展开菜单。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础样式与定位</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<view class="demo-fab-stage">
+					<ms-fab local inset="sm" position="bottom-left" text="新建" @click="onFabClick" />
+					<ms-fab local inset="sm" position="bottom-right" @click="onFabClick" />
+				</view>
+				<view class="demo-fab-stage demo-fab-stage--gap">
+					<ms-fab local inset="sm" position="bottom-center" icon="customer-service-line" text="客服" @click="onFabClick" />
+				</view>
+				<view class="demo-fab-stage demo-fab-stage--glass demo-fab-stage--gap">
+					<image class="demo-fab-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill" />
+					<ms-fab id="probe-fab-glass" local inset="sm" position="bottom-left" glass icon="sparkles" text="液态玻璃" @click="onFabClick" />
+					<ms-fab local inset="sm" position="bottom-right" glass glass-style="clear" icon="add-line" @click="onFabClick" />
+				</view>
+				<view class="demo-row demo-subsection">
+					<ms-button id="probe-fab-default-toggle" size="sm" variant="outline" @click="toggleDefaultFab">
+						{{ showDefaultFab ? '收起页面默认悬浮球' : '预览页面默认悬浮球' }}
+					</ms-button>
+				</view>
+				<text id="demo-fab-base-hint" class="demo-fab-hint">点击反馈：{{ baseHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">可展开菜单</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-fab-stage demo-fab-stage--tall">
+					<ms-fab
+						id="probe-fab-expand"
+						local
+						inset="sm"
+						position="bottom-left"
+						expandable
+						v-model:expanded="modelExpanded"
+						:actions="leftActions"
+						@expand-change="onExpandChange"
+						@action="onActionTap"
+					/>
+					<ms-fab
+						local
+						inset="sm"
+						position="bottom-right"
+						expandable
+						v-model:expanded="rightExpanded"
+						icon="edit-line"
+						:actions="rightActions"
+						@expand-change="onRightExpandChange"
+						@action="onActionTap"
+					/>
+				</view>
+				<text class="demo-fab-hint">
+					当前{{ modelExpanded ? '已展开' : '已收起' }}{{ lastMenu != 'none' && lastMenu.length > 0 ? ' · 已选择「' + lastMenu + '」' : '' }}
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用状态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-fab-stage">
+					<ms-fab id="probe-fab-disabled" local inset="sm" position="bottom-right" disabled @click="onDisabledLeak" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<ms-fab v-if="showDefaultFab" @click="onFabClick" />
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-fab" class="demo-fab-stage">
+				<ms-fab local inset="sm" @click="onFabClick" />
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-expand-state" class="demo-probe-line">{{ expandState }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('')
+	const baseHint = ref('点击任意悬浮按钮体验反馈')
+	const showDefaultFab = ref(false)
+	const expandState = ref('closed')
+
+	function toggleDefaultFab(): void {
+		showDefaultFab.value = !showDefaultFab.value
+		baseHint.value = showDefaultFab.value ? '已显示页面右下角默认悬浮球' : '已收起页面默认悬浮球'
+	}
+	const modelExpanded = ref(false)
+	const rightExpanded = ref(true)
+	const lastMenu = ref('')
+	const leftActions = [
+		{ key: 'add', text: '添加', icon: 'add-line' } as Record<string, any>,
+		{ key: 'star', text: '收藏', icon: 'star-line' } as Record<string, any>,
+		{ key: 'share', text: '分享', icon: 'share-line' } as Record<string, any>,
+	] as Record<string, any>[]
+	const rightActions = [
+		{ key: 'doc', text: '新建文档', icon: 'document-text' } as Record<string, any>,
+		{ key: 'import', text: '导入', icon: 'download-line' } as Record<string, any>,
+		{ key: 'archive', text: '归档', icon: 'lock-line', disabled: true } as Record<string, any>,
+	] as Record<string, any>[]
+
+	function onFabClick(): void {
+		lastClick.value = 'ms-fab click'
+		baseHint.value = '已触发悬浮按钮点击'
+	}
+
+	function onDisabledLeak(): void {
+		lastClick.value = 'disabled-leak'
+	}
+
+	function onActionTap(payload: any): void {
+		const label = payload != null && payload.text != null ? String(payload.text) : ''
+		lastMenu.value = label
+		lastClick.value = 'ms-fab menu ' + label
+		modelExpanded.value = false
+	}
+
+	function onExpandChange(next: boolean): void {
+		expandState.value = next ? 'open' : 'closed'
+		if (next) rightExpanded.value = false
+	}
+
+	function onRightExpandChange(next: boolean): void {
+		if (next) modelExpanded.value = false
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getExpandState: (): string => expandState.value,
+			fabClick: (): void => onFabClick(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-fab-stage {
+		position: relative;
+		height: 88px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		overflow: visible;
+	}
+
+	.demo-fab-stage--gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-fab-stage--tall {
+		height: 256px;
+	}
+
+	.demo-fab-stage--glass {
+		height: 104px;
+		overflow: hidden;
+	}
+
+	.demo-fab-bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-fab-hint {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: $ms-space-2;
+	}
+</style>

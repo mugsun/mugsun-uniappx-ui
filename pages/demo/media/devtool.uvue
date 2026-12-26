@@ -1,0 +1,204 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">调试面板</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-devtool</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页内调试面板，查看记录与环境信息。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">请求记录</text>
+			</view>
+			<view id="demo-section-type" class="demo-stage">
+				<ms-config-provider :locale="demoLocale">
+					<ms-devtool
+						id="probe-devtool-main"
+						v-model:open="mainOpen"
+						:title="demoLocale == 'en-US' ? 'Request Log' : '请求记录'"
+						host="https://api.example.com"
+						:entries="entries"
+						:show-env="false"
+						@clear="onClear"
+						@copy="onCopy"
+						@entry-click="onEntry"
+					/>
+				</ms-config-provider>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-devtool" size="sm" variant="outline" theme="primary" @click="pushEntry">追加记录</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-devtool-float-btn" size="sm" variant="outline" @click="toggleFloating">{{ showFloating ? '关闭悬浮球' : '体验悬浮抽屉' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-devtool-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<text id="demo-devtool-status" class="demo-result">{{ statusTip }}</text>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">环境信息与折叠态</text>
+			</view>
+			<view id="demo-section-style" class="demo-stage">
+				<ms-devtool />
+				<view class="demo-dt-gap">
+					<ms-devtool v-model:open="envOpen" title="环境信息" host="https://api.example.com" :entries="envEntries" :max-height="120" @clear="onClearEnv" />
+				</view>
+				<view class="demo-dt-gap">
+					<ms-devtool v-model:open="foldOpen" title="默认折叠" :entries="foldEntries" :show-env="false" @clear="onClearFold" />
+				</view>
+			</view>
+		</view>
+
+		<ms-devtool
+			v-if="showFloating"
+			v-model:open="floatOpen"
+			floating
+			title="悬浮调试抽屉"
+			host="https://api.example.com"
+			:entries="entries"
+			@clear="onClear"
+		/>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const statusTip = ref('点击记录行可展开详情，或切换全部/异常/存储标签')
+	const mainOpen = ref(true)
+	const envOpen = ref(true)
+	const foldOpen = ref(false)
+	const showFloating = ref(false)
+	const floatOpen = ref(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+
+	watch(floatOpen, (next: boolean) => {
+		if (!next && showFloating.value) {
+			statusTip.value = '已收起悬浮调试抽屉，可点右下角悬浮球重新打开'
+		}
+	})
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + demoLocale.value
+		statusTip.value = demoLocale.value == 'en-US' ? '已切换至英文模式' : '已切回中文模式'
+	}
+
+	function toggleFloating(): void {
+		showFloating.value = !showFloating.value
+		floatOpen.value = showFloating.value
+		lastClick.value = showFloating.value ? 'ms-devtool float-on' : 'ms-devtool float-off'
+		statusTip.value = showFloating.value ? '已打开右下角悬浮调试抽屉' : '已关闭悬浮调试抽屉'
+	}
+
+	function entry(api: string, status: string, time: string, result: string): Record<string, any> {
+		const row: Record<string, any> = {}
+		row['api'] = api
+		row['status'] = status
+		row['time'] = time
+		row['result'] = result
+		return row
+	}
+
+	const entries = ref([
+		entry('/app/home', '200', '128 ms', 'ok'),
+		entry('/app/todos', '200', '96 ms', 'ok'),
+		entry('/app/inbox', '401', '42 ms', 'unauthorized'),
+	] as Record<string, any>[])
+	const envEntries = ref([
+		entry('/app/config', '200', '64 ms', 'ok'),
+		entry('/app/version', '200', '28 ms', 'ok'),
+	] as Record<string, any>[])
+	const foldEntries = ref([
+		entry('/app/sync', '200', '82 ms', 'ok'),
+	] as Record<string, any>[])
+
+	function pushEntry(): void {
+		const n = entries.value.length + 1
+		entries.value.push(entry('/app/ping/' + n.toString(), '200', '31 ms', 'ok'))
+		lastClick.value = 'ms-devtool append'
+		statusTip.value = '已追加 /app/ping/' + n.toString() + '（共 ' + entries.value.length.toString() + ' 条）'
+	}
+
+	function onClear(_payload: Record<string, any>): void {
+		entries.value = [] as Record<string, any>[]
+		lastClick.value = 'ms-devtool clear'
+		statusTip.value = '已清空请求记录'
+	}
+
+	function onClearEnv(_payload: Record<string, any>): void {
+		envEntries.value = [] as Record<string, any>[]
+		lastClick.value = 'ms-devtool clear-env'
+	}
+
+	function onClearFold(_payload: Record<string, any>): void {
+		foldEntries.value = [] as Record<string, any>[]
+		lastClick.value = 'ms-devtool clear-fold'
+	}
+
+	function onEntry(payload: Record<string, any>): void {
+		const a = payload['api']
+		const apiText = a == null ? '' : (a as string)
+		lastClick.value = 'entry ' + apiText
+		statusTip.value = '已选中记录：' + apiText
+	}
+
+	function onCopy(payload: Record<string, any>): void {
+		const c = payload['count']
+		const countText = c == null ? '0' : (c as number).toString()
+		lastClick.value = 'copy:' + countText
+		statusTip.value = '已复制诊断报告（含 ' + countText + ' 条记录）'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			devtoolTap(): void {
+				pushEntry()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-dt-gap {
+		margin-top: $ms-space-3;
+	}
+</style>

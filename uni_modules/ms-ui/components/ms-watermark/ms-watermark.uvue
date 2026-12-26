@@ -1,0 +1,833 @@
+<script setup lang="ts">
+	/**
+	 * 单画布水印层：将平铺水印合批绘制到单个 <canvas type="2d">（节点数从 100–300 骤降至 1 节点），
+	 * 支持局部包裹自适应实测容器高度、全页覆盖随窗口动态重绘、对角全覆盖零四角漏白、真砖墙错位、多行文案与图片 Logo 水印。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/create-canvas-context-async.html · api/canvasrenderingcontext2d.md
+	 */
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsWatermark',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 主水印文案 */
+		content?: string
+		/** 可选副行文案（如工号、日期、环境标识） */
+		subContent?: string
+		/** 可选多行文案数组（非空时优先于 content/subContent） */
+		lines?: string[]
+		/** 可选图片 Logo 水印地址 */
+		image?: string
+		/** Logo 图片宽度（px） */
+		imageWidth?: number
+		/** Logo 图片高度（px） */
+		imageHeight?: number
+		/** 密度：sm / md / lg */
+		density?: string
+		/** 排布：rectangular / stagger */
+		layout?: string
+		/** 全页覆盖模式（fixed 悬浮顶层且不拦截点击） */
+		fullPage?: boolean
+		/** 旋转角度（度，默认 -22） */
+		rotate?: number
+		/** 水印不透明度（0–1，默认 0.12） */
+		opacity?: number
+		/** 自定义层级（默认全页 1200 盖过弹窗与看图器，局部 2） */
+		zIndex?: number | null
+		/** 自定义水平间距（px，<=0 按 density 推导） */
+		gapX?: number
+		/** 自定义垂直间距（px，<=0 按 density 推导） */
+		gapY?: number
+		/** 主文案字号（px） */
+		fontSize?: number
+		/** 自定义文字颜色（空串自动随主题亮暗适配） */
+		color?: string
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		content: 'Mugsun',
+		subContent: '',
+		lines: (): string[] => [] as string[],
+		image: '',
+		imageWidth: 64,
+		imageHeight: 24,
+		density: 'md',
+		layout: 'rectangular',
+		fullPage: false,
+		rotate: -22,
+		opacity: 0.12,
+		zIndex: null,
+		gapX: 0,
+		gapY: 0,
+		fontSize: 13,
+		color: '',
+		customClass: '',
+	})
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const layerRef = ref<UniElement | null>(null)
+	const canvasId = 'ms-wm-' + Math.floor(Math.random() * 100000000).toString()
+	// #ifdef APP-HARMONY
+	const canvasId2 = canvasId + '-b'
+	const hmCanvasAlive = ref(true)
+	let hmResetTimer = -1
+	// #endif
+
+	const boxW = ref(360)
+	const boxH = ref(240)
+	let cachedDpr = 2
+	let boardContext: CanvasContext | null = null
+	let boardCtx: CanvasRenderingContext2D | null = null
+	let boardEl: UniCanvasElement | null = null
+	// #ifdef APP-HARMONY
+	let boardContext2: CanvasContext | null = null
+	let boardCtx2: CanvasRenderingContext2D | null = null
+	let boardEl2: UniCanvasElement | null = null
+	let asking2 = false
+	// #endif
+	let boardGen = 0
+	let asking = false
+	let drawTimer = -1
+	let isDestroy = false
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref(false)
+	let hmLayoutTimer = -1
+	function kickHmFullLayout(): void {
+		if (!props.fullPage) return
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+		hmLayoutReady.value = false
+		hmLayoutTimer = setTimeout(() => {
+			hmLayoutTimer = -1
+			if (!isDestroy) {
+				hmLayoutReady.value = true
+				scheduleDraw(40)
+			}
+		}, 32)
+	}
+	// #endif
+	// #ifdef WEB
+	let themeObservers: any[] = []
+	let resizeObserver: any = null
+	// #endif
+
+	const textLines = computed((): string[] => {
+		if (props.lines.length > 0) {
+			return props.lines.filter((s: string): boolean => s.length > 0)
+		}
+		const out: string[] = []
+		if (props.content.length > 0) {
+			out.push(props.content)
+		}
+		if (props.subContent.length > 0) {
+			out.push(props.subContent)
+		}
+		return out
+	})
+
+	const showLayer = computed((): boolean => {
+		return textLines.value.length > 0 || props.image.length > 0
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-watermark', 'custom-class']
+		if (props.fullPage) {
+			parts.push('ms-watermark--full')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const layerClass = computed((): string => {
+		return props.fullPage ? 'ms-watermark__layer ms-watermark__layer--full' : 'ms-watermark__layer'
+	})
+
+	function resolveFullViewport(): { w: number; h: number } {
+		let w = winSize.width.value
+		let h = winSize.height.value
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null) {
+				if (info.screenWidth > w) w = info.screenWidth
+				if (info.windowWidth > w) w = info.windowWidth
+				if (info.screenHeight > h) h = info.screenHeight
+				if (info.windowHeight > h) h = info.windowHeight
+			}
+		} catch (_e) {
+			/* ignore */
+		}
+		return {
+			w: Math.max(320, Math.ceil(w)),
+			h: Math.max(480, Math.ceil(h)),
+		}
+	}
+
+	const layerStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const z = props.zIndex != null ? props.zIndex : props.fullPage ? 1200 : 2
+		style['z-index'] = z
+		// #ifdef APP-HARMONY
+		if (props.fullPage) {
+			const vp = resolveFullViewport()
+			style['width'] = vp.w.toString() + 'px'
+			style['height'] = vp.h.toString() + 'px'
+			style['top'] = hmLayoutReady.value ? '0px' : '1px'
+		}
+		// #endif
+		return style
+	})
+
+	// #ifdef APP-HARMONY
+	const fullTopHeight = computed((): number => {
+		return Math.ceil(resolveFullViewport().h / 2)
+	})
+	const fullBottomHeight = computed((): number => {
+		const vp = resolveFullViewport()
+		return Math.max(120, vp.h - Math.ceil(vp.h / 2))
+	})
+	const canvasStyle2 = computed((): Record<string, string | number> => {
+		const vp = resolveFullViewport()
+		return {
+			width: vp.w.toString() + 'px',
+			height: fullBottomHeight.value.toString() + 'px',
+		}
+	})
+	// #endif
+
+	const canvasStyle = computed((): Record<string, string | number> => {
+		if (props.fullPage) {
+			const vp = resolveFullViewport()
+			// #ifdef APP-HARMONY
+			return {
+				width: vp.w.toString() + 'px',
+				height: fullTopHeight.value.toString() + 'px',
+			}
+			// #endif
+			// #ifndef APP-HARMONY
+			return {
+				width: vp.w.toString() + 'px',
+				height: vp.h.toString() + 'px',
+			}
+			// #endif
+		}
+		return {
+			width: '100%',
+			height: '100%',
+		}
+	})
+
+	function resolveGaps(): { gx: number; gy: number } {
+		const d = props.density == 'sm' || props.density == 'lg' ? props.density : 'md'
+		const defX = d == 'sm' ? 116 : d == 'lg' ? 196 : 152
+		const defY = d == 'sm' ? 76 : d == 'lg' ? 124 : 96
+		return {
+			gx: props.gapX > 0 ? props.gapX : defX,
+			gy: props.gapY > 0 ? props.gapY : defY,
+		}
+	}
+
+	const msConfig = useMsConfig()
+
+	function resolveColor(): string {
+		if (props.color.length > 0) {
+			return props.color
+		}
+		// #ifdef WEB
+		if (typeof getComputedStyle == 'function') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl != null && domEl instanceof Element) {
+				const c = getComputedStyle(domEl).getPropertyValue('--ms-color-text').trim()
+				if (c.length > 0) {
+					return c
+				}
+			}
+		}
+		// #endif
+		return msConfig.isDark.value ? '#ffffff' : '#000000'
+	}
+
+	function clearDrawTimer(): void {
+		if (drawTimer != -1) {
+			clearTimeout(drawTimer)
+			drawTimer = -1
+		}
+	}
+
+	function dropBoard(): void {
+		boardGen = boardGen + 1
+		boardContext = null
+		boardCtx = null
+		boardEl = null
+		asking = false
+		// #ifdef APP-HARMONY
+		boardContext2 = null
+		boardCtx2 = null
+		boardEl2 = null
+		asking2 = false
+		// #endif
+	}
+
+	function measureContainer(cb: () => void): void {
+		if (props.fullPage) {
+			const vp = resolveFullViewport()
+			boxW.value = vp.w
+			boxH.value = vp.h
+			cb()
+			return
+		}
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy != null) {
+			uni
+				.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-watermark')
+				.boundingClientRect((rect: any) => {
+					if (isDestroy) {
+						return
+					}
+					if (rect != null && rect.width > 0 && rect.height > 0) {
+						boxW.value = Math.ceil(rect.width)
+						boxH.value = Math.ceil(rect.height)
+					}
+					cb()
+				})
+				.exec()
+			return
+		}
+		// #endif
+		const el = layerRef.value ?? rootRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				?.then((rect) => {
+					if (isDestroy) {
+						return
+					}
+					if (rect != null && rect.width > 0 && rect.height > 0) {
+						boxW.value = Math.ceil(rect.width)
+						boxH.value = Math.ceil(rect.height)
+					}
+					cb()
+				})
+				.catch(() => {
+					if (!isDestroy) {
+						cb()
+					}
+				})
+			return
+		}
+		cb()
+	}
+
+	function paintTiles(
+		ctx: CanvasRenderingContext2D,
+		cw: number,
+		ch: number,
+		logoImg: any | null,
+		gridH: number = 0,
+		yOffset: number = 0,
+	): void {
+		const dpr = cachedDpr
+		const totalH = gridH > 0 ? gridH : ch
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.clearRect(0, 0, Math.ceil(cw * dpr) + 4, Math.ceil(ch * dpr) + 4)
+		ctx.scale(dpr, dpr)
+		ctx.clearRect(0, 0, cw + 4, ch + 4)
+
+		const gaps = resolveGaps()
+		const gx = gaps.gx
+		const gy = gaps.gy
+		const angleRad = (props.rotate * Math.PI) / 180
+		const diag = Math.ceil(Math.sqrt(cw * cw + totalH * totalH))
+		const half = Math.ceil(diag / 2) + Math.max(gx, gy)
+		const lines = textLines.value
+		const fs = props.fontSize > 0 ? props.fontSize : 13
+		const subFs = Math.max(10, fs - 2)
+		const fillColor = resolveColor()
+		const alpha = props.opacity < 0 ? 0 : props.opacity > 1 ? 1 : props.opacity
+
+		ctx.globalAlpha = alpha
+		ctx.translate(cw / 2, totalH / 2 - yOffset)
+		ctx.rotate(angleRad)
+		ctx.fillStyle = fillColor
+		ctx.textAlign = 'center'
+		ctx.textBaseline = 'middle'
+
+		const isStagger = props.layout == 'stagger'
+		const cosA = Math.cos(angleRad)
+		const sinA = Math.sin(angleRad)
+		const padX = gx + 40
+		const padY = gy + 40
+		let rowIdx = 0
+		for (let y = -half; y <= half; y += gy) {
+			const offsetX = isStagger && rowIdx % 2 == 1 ? gx / 2 : 0
+			for (let x = -half - gx; x <= half + gx; x += gx) {
+				const cx = x + offsetX
+				const sx = cw / 2 + cx * cosA - y * sinA
+				const sy = totalH / 2 - yOffset + cx * sinA + y * cosA
+				if (sx < -padX || sx > cw + padX || sy < -padY || sy > ch + padY) {
+					continue
+				}
+				let curY = y
+				if (logoImg != null) {
+					const iw = props.imageWidth > 0 ? props.imageWidth : 64
+					const ih = props.imageHeight > 0 ? props.imageHeight : 24
+					try {
+						ctx.drawImage(logoImg, cx - iw / 2, curY - ih / 2, iw, ih)
+					} catch (_e) {
+						/* ignore */
+					}
+					curY = curY + ih / 2 + 12
+				}
+				for (let li = 0; li < lines.length; li++) {
+					const lineFs = li == 0 ? fs : subFs
+					ctx.font = lineFs.toString() + 'px sans-serif'
+					ctx.fillText(lines[li], cx, curY + li * (lineFs + 5))
+				}
+			}
+			rowIdx = rowIdx + 1
+		}
+		ctx.restore()
+	}
+
+	function paint(
+		ctx: CanvasRenderingContext2D,
+		board: UniCanvasElement,
+		targetCtxObj: CanvasContext | null = boardContext,
+		sliceH: number = 0,
+		fullGridH: number = 0,
+		yOffset: number = 0,
+	): void {
+		const rawW = (board as any).offsetWidth as number | null
+		const rawH = (board as any).offsetHeight as number | null
+		const fullVp = props.fullPage ? resolveFullViewport() : null
+		const cw = fullVp != null
+			? fullVp.w
+			: rawW != null && rawW > 0
+				? Math.ceil(rawW)
+				: Math.max(120, boxW.value)
+		const ch = sliceH > 0
+			? sliceH
+			: fullVp != null
+				? fullVp.h
+				: rawH != null && rawH > 0
+					? Math.ceil(rawH)
+					: Math.max(80, boxH.value)
+		if (cw <= 0 || ch <= 0) {
+			scheduleDraw(50)
+			return
+		}
+		const dpr = cachedDpr
+		const bw = Math.round(cw * dpr)
+		const bh = Math.round(ch * dpr)
+		if (board.width != bw) {
+			board.width = bw
+		}
+		if (board.height != bh) {
+			board.height = bh
+		}
+		if (props.image.length > 0) {
+			const gen = boardGen
+			let img: any = null
+			// #ifdef WEB
+			if (typeof Image != 'undefined') {
+				img = new Image()
+				img.crossOrigin = 'anonymous'
+			}
+			// #endif
+			// #ifndef WEB
+			if (targetCtxObj != null && typeof (targetCtxObj as any).createImage == 'function') {
+				img = (targetCtxObj as any).createImage()
+			} else if (typeof (board as any).createImage == 'function') {
+				img = (board as any).createImage()
+			}
+			// #endif
+			if (img != null) {
+				img.onload = () => {
+					if (isDestroy || gen != boardGen) {
+						return
+					}
+					paintTiles(ctx, cw, ch, img, fullGridH, yOffset)
+				}
+				img.onerror = () => {
+					if (isDestroy || gen != boardGen) {
+						return
+					}
+					paintTiles(ctx, cw, ch, null, fullGridH, yOffset)
+				}
+				img.src = props.image
+				return
+			}
+		}
+		paintTiles(ctx, cw, ch, null, fullGridH, yOffset)
+	}
+
+	function draw(): void {
+		if (isDestroy || !showLayer.value) {
+			return
+		}
+		measureContainer(() => {
+			if (isDestroy || !showLayer.value) {
+				return
+			}
+			// #ifdef APP-HARMONY
+			if (props.fullPage) {
+				const vp = resolveFullViewport()
+				const topH = fullTopHeight.value
+				const botH = fullBottomHeight.value
+				const proxy = instance?.proxy
+				if (proxy == null) {
+					return
+				}
+				if (boardCtx != null && boardEl != null) {
+					paint(boardCtx, boardEl, boardContext, topH, vp.h, 0)
+				} else if (!asking) {
+					asking = true
+					const gen = boardGen
+					uni.createCanvasContextAsync({
+						id: canvasId,
+						component: proxy,
+						success: (context: CanvasContext) => {
+							asking = false
+							if (isDestroy || gen != boardGen) return
+							const ctx = context.getContext('2d')
+							if (ctx == null) return
+							boardContext = context
+							boardCtx = ctx
+							boardEl = ctx.canvas
+							paint(ctx, ctx.canvas, context, topH, vp.h, 0)
+						},
+						fail: () => {
+							asking = false
+						},
+					})
+				}
+				if (boardCtx2 != null && boardEl2 != null) {
+					paint(boardCtx2, boardEl2, boardContext2, botH, vp.h, topH)
+				} else if (!asking2) {
+					asking2 = true
+					const gen = boardGen
+					uni.createCanvasContextAsync({
+						id: canvasId2,
+						component: proxy,
+						success: (context: CanvasContext) => {
+							asking2 = false
+							if (isDestroy || gen != boardGen) return
+							const ctx = context.getContext('2d')
+							if (ctx == null) return
+							boardContext2 = context
+							boardCtx2 = ctx
+							boardEl2 = ctx.canvas
+							paint(ctx, ctx.canvas, context, botH, vp.h, topH)
+						},
+						fail: () => {
+							asking2 = false
+						},
+					})
+				}
+				return
+			}
+			// #endif
+			if (boardCtx != null && boardEl != null) {
+				paint(boardCtx, boardEl)
+				return
+			}
+			if (asking) {
+				return
+			}
+			const proxy = instance?.proxy
+			if (proxy == null) {
+				return
+			}
+			let canvasComp: any = proxy
+			// #ifdef MP-WEIXIN
+			canvasComp = (proxy as any).$scope ?? proxy
+			// #endif
+			asking = true
+			const gen = boardGen
+			uni.createCanvasContextAsync({
+				id: canvasId,
+				component: canvasComp,
+				success: (context: CanvasContext) => {
+					asking = false
+					if (isDestroy || gen != boardGen) {
+						return
+					}
+					const ctx = context.getContext('2d')
+					if (ctx == null) {
+						return
+					}
+					boardContext = context
+					boardCtx = ctx
+					boardEl = ctx.canvas
+					paint(ctx, ctx.canvas)
+				},
+				fail: () => {
+					asking = false
+				},
+			})
+		})
+	}
+
+	function scheduleDraw(delayMs: number = 40): void {
+		clearDrawTimer()
+		drawTimer = setTimeout(() => {
+			drawTimer = -1
+			if (!isDestroy) {
+				draw()
+			}
+		}, delayMs)
+	}
+
+	watch(
+		(): string =>
+			textLines.value.join('\n') +
+			'|' +
+			props.image +
+			'|' +
+			props.imageWidth.toString() +
+			'x' +
+			props.imageHeight.toString() +
+			'|' +
+			props.density +
+			'|' +
+			props.layout +
+			'|' +
+			(props.fullPage ? '1' : '0') +
+			'|' +
+			props.rotate.toString() +
+			'|' +
+			props.opacity.toString() +
+			'|' +
+			props.gapX.toString() +
+			'|' +
+			props.gapY.toString() +
+			'|' +
+			props.fontSize.toString() +
+			'|' +
+			props.color +
+			'|' +
+			(msConfig.isDark.value ? '1' : '0') +
+			'|' +
+			winSize.width.value.toString() +
+			'x' +
+			winSize.height.value.toString(),
+		() => {
+			// #ifdef APP-HARMONY
+			// ArkUI Canvas 2D 在同实例重绘透明水印时可能残留上一帧，保持同 id 短暂卸挂重建画布彻底消除重影
+			dropBoard()
+			hmCanvasAlive.value = false
+			if (hmResetTimer != -1) {
+				clearTimeout(hmResetTimer)
+				hmResetTimer = -1
+			}
+			hmResetTimer = setTimeout(() => {
+				hmResetTimer = -1
+				if (!isDestroy) {
+					hmCanvasAlive.value = true
+					nextTick(() => {
+						scheduleDraw(60)
+					})
+				}
+			}, 32)
+			// #endif
+			// #ifndef APP-HARMONY
+			scheduleDraw(40)
+			// #endif
+		},
+	)
+
+	watch(
+		showLayer,
+		(vis: boolean) => {
+			if (!vis) {
+				dropBoard()
+			} else {
+				syncMsA11y(layerRef.value, { 'aria-hidden': 'true' })
+				scheduleDraw(40)
+			}
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null && info.pixelRatio > 0) {
+				// #ifdef APP-HARMONY
+				cachedDpr = info.pixelRatio
+				// #endif
+				// #ifndef APP-HARMONY
+				cachedDpr = Math.min(info.pixelRatio, 2)
+				// #endif
+			}
+		} catch (_e) {
+			cachedDpr = 2
+		}
+		syncMsA11y(layerRef.value, { 'aria-hidden': 'true' })
+		// #ifdef APP-HARMONY
+		if (props.fullPage) {
+			kickHmFullLayout()
+		}
+		// #endif
+		scheduleDraw(60)
+		// #ifdef WEB
+		if (typeof MutationObserver != 'undefined') {
+			const targets: Element[] = []
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof Element) {
+				const scoped = domEl.closest('.ms-config-provider, .ms-theme-dark, [data-ms-theme]')
+				if (scoped != null) {
+					targets.push(scoped)
+				}
+				const pageEl = domEl.closest('.ms-page, .demo-page, uni-page-body')
+				if (pageEl != null && targets.indexOf(pageEl) < 0) {
+					targets.push(pageEl)
+				}
+			}
+			if (typeof document != 'undefined') {
+				if (document.documentElement != null && targets.indexOf(document.documentElement) < 0) {
+					targets.push(document.documentElement)
+				}
+				if (document.body != null && targets.indexOf(document.body) < 0) {
+					targets.push(document.body)
+				}
+			}
+			for (let i = 0; i < targets.length; i++) {
+				const obs = new MutationObserver(() => {
+					if (!isDestroy && props.color.length == 0) {
+						scheduleDraw(40)
+					}
+				})
+				obs.observe(targets[i], { attributes: true, attributeFilter: ['class', 'style'] })
+				themeObservers.push(obs)
+			}
+		}
+		if (typeof ResizeObserver != 'undefined') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof Element) {
+				resizeObserver = new ResizeObserver(() => {
+					if (!isDestroy && !props.fullPage) {
+						scheduleDraw(40)
+					}
+				})
+				resizeObserver.observe(domEl)
+			}
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearDrawTimer()
+		// #ifdef APP-HARMONY
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+		if (hmResetTimer != -1) {
+			clearTimeout(hmResetTimer)
+			hmResetTimer = -1
+		}
+		// #endif
+		// #ifdef WEB
+		for (let i = 0; i < themeObservers.length; i++) {
+			themeObservers[i].disconnect()
+		}
+		themeObservers = []
+		if (resizeObserver != null) {
+			resizeObserver.disconnect()
+			resizeObserver = null
+		}
+		// #endif
+		dropBoard()
+	})
+
+	defineExpose({
+		redraw: (): void => scheduleDraw(0),
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view class="ms-watermark__body">
+			<slot />
+		</view>
+		<view v-if="showLayer" ref="layerRef" :class="layerClass" :style="layerStyle">
+			<!-- #ifdef APP-HARMONY -->
+			<canvas v-if="hmCanvasAlive" :id="canvasId" type="2d" class="ms-watermark__canvas" :style="canvasStyle"></canvas>
+			<canvas v-if="hmCanvasAlive && fullPage" :id="canvasId2" type="2d" class="ms-watermark__canvas" :style="canvasStyle2"></canvas>
+			<!-- #endif -->
+			<!-- #ifndef APP-HARMONY -->
+			<canvas :id="canvasId" type="2d" class="ms-watermark__canvas" :style="canvasStyle"></canvas>
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-watermark {
+		position: relative;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-watermark--full {
+		overflow: visible;
+	}
+
+	.ms-watermark__body {
+		position: relative;
+		width: 100%;
+		z-index: 1;
+	}
+
+	.ms-watermark__layer {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		overflow: hidden;
+		pointer-events: none;
+		z-index: 2;
+	}
+
+	.ms-watermark__layer--full {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: column;
+		z-index: 1200;
+	}
+
+	.ms-watermark__canvas {
+		width: 100%;
+		height: 100%;
+		pointer-events: none;
+	}
+</style>

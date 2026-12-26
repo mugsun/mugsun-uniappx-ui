@@ -1,0 +1,194 @@
+<script setup lang="ts">
+	/**
+	 * 横向滚动子项：显式声明 virtualHost（小程序横排零压缩），
+	 * 自动向父级 ms-scroll-x 注册识别末项并清零右边距（零 :last 胶水且兼容显式 last prop），
+	 * 校验合法 gap 档位、支持 externalClasses 与 Web listitem 语义。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsScrollXItem',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+		virtualHost: true,
+	})
+
+	type Props = {
+		/** 是否强制视为末项清零右边距（已由父级自动识别，传 true 仍兼容） */
+		last?: boolean
+		/** 是否作为可点击项（启用按压反馈、键盘 Enter/Space 与无障碍按钮语义） */
+		clickable?: boolean
+		/** 是否触发轻触觉（仅 clickable=true 时生效） */
+		haptic?: boolean
+		/** 读屏无障碍标签 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		last: false,
+		clickable: false,
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+
+	const DEFAULT_GAP = computed((): string => 'md')
+	const gapRef = inject('msScrollXGap', DEFAULT_GAP)
+	const registerItem = inject<
+		((hasExplicitLast: boolean) => { id: number; setExplicitLast: (v: boolean) => void; unregister: () => void }) | null
+	>('msScrollXRegister', null)
+
+	const rootRef = ref<UniElement | null>(null)
+	let setExplicitLastFn: ((v: boolean) => void) | null = null
+	let unregisterFn: (() => void) | null = null
+	if (registerItem != null) {
+		const reg = registerItem(props.last)
+		setExplicitLastFn = reg.setExplicitLast
+		unregisterFn = reg.unregister
+	}
+
+	const safeGap = computed((): string => {
+		const g = gapRef.value
+		return g == 'sm' || g == 'lg' ? g : 'md'
+	})
+
+	watch(
+		(): boolean => props.last,
+		(v: boolean) => {
+			if (setExplicitLastFn != null) setExplicitLastFn(v)
+		},
+	)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-scroll-x-item', 'custom-class']
+		if (props.last) {
+			parts.push('ms-scroll-x-item--last')
+		} else {
+			parts.push('ms-scroll-x-item--gap-' + safeGap.value)
+		}
+		if (props.clickable) {
+			parts.push('ms-scroll-x-item--clickable')
+			if (msConfig.reducedMotion.value) {
+				parts.push('ms-scroll-x-item--static')
+			}
+		}
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	function onItemClick(evt: any): void {
+		if (!props.clickable) return
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click', evt)
+	}
+
+	function onItemKeydown(evt: any): void {
+		if (!props.clickable) return
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			onItemClick(evt)
+		}
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: props.clickable ? 'button' : 'listitem',
+			'aria-label': props.ariaLabel,
+		})
+	}
+
+	watch([rootRef, (): boolean => props.clickable, (): string => props.ariaLabel], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		if (unregisterFn != null) {
+			unregisterFn()
+			unregisterFn = null
+		}
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: clickable ? 'button' : 'listitem', tabindex: clickable ? 0 : -1, 'aria-label': ariaLabel.length > 0 ? ariaLabel : undefined }) }"
+		:class="rootClass"
+		:hover-class="clickable ? 'ms-scroll-x-item--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onItemClick"
+		@keydown="onItemKeydown"
+	>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-scroll-x-item {
+		flex-direction: column;
+		flex-shrink: 0;
+	}
+
+	.ms-scroll-x-item--gap-sm {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-scroll-x-item--gap-md {
+		margin-right: $ms-space-3;
+	}
+
+	.ms-scroll-x-item--gap-lg {
+		margin-right: $ms-space-4;
+	}
+
+	.ms-scroll-x-item--last {
+		margin-right: 0;
+	}
+
+	.ms-scroll-x-item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-scroll-x-item--clickable {
+		cursor: pointer;
+		border-radius: $ms-radius-md;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-scroll-x-item--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-scroll-x-item--clickable:hover {
+		opacity: 0.92;
+	}
+
+	.ms-scroll-x-item--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+</style>

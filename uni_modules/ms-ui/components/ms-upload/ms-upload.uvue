@@ -1,0 +1,1663 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 上传宫格：支持受控与非受控选图、并发队列限流（规避小程序 10 并发上限）、原子状态合并（零丢更新竞态）、
+	 * 进度节流去重、beforeUpload / parseResponse / beforeRemove 业务钩子、等比响应磁贴与权限失败上报。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/choose-image.html
+	 *       https://doc.dcloud.net.cn/uni-app-x/api/choose-media.html
+	 *       https://doc.dcloud.net.cn/uni-app-x/api/upload-file.html
+	 *       https://doc.dcloud.net.cn/uni-app-x/api/preview-image.html
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { getIconChar } from '../ms-icon/icons'
+
+	defineOptions({
+		name: 'MsUpload',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type UploadItem = {
+		url: string
+		name: string
+		status: string
+		percent: number
+		index: number
+		uid: string
+	}
+
+	export type ParseUploadResponseResult = {
+		ok: boolean
+		url?: string
+		message?: string
+	}
+
+	export type MsUploadRequestHandle = {
+		abort?: () => void
+	}
+
+	export type MsUploadRequestContext = {
+		url: string
+		filePath: string
+		name: string
+		headers: Record<string, string>
+		formData: Record<string, any>
+		onProgress: (percent: number) => void
+		onSuccess: (res?: Record<string, any>) => void
+		onFail: (errMsg?: string) => void
+	}
+
+	type Props = {
+		/** 受控文件列表；项字段 url / name / status / percent */
+		fileList?: Record<string, any>[] | null
+		/** v-model 快捷别名（传入非 null 时优先生效） */
+		modelValue?: Record<string, any>[] | null
+		/** 数量上限，0 不限 */
+		max?: number
+		/** 每行列数（宽屏下可自动加列，或设 0 自动适配） */
+		column?: number
+		/** album / camera / both */
+		source?: string
+		/** 选图尺寸类型（original / compressed） */
+		sizeType?: string[]
+		/** 磁贴下显示文件名 */
+		showName?: boolean
+		/** 是否显示右下角数量统计 */
+		showCount?: boolean
+		/** 显示添加磁贴 */
+		addable?: boolean
+		/** 添加磁贴位置：after（末尾） / before（首位） */
+		addPos?: string
+		/** 显示删除按钮 */
+		removable?: boolean
+		/** 是否禁用（禁用态阻止增删重试，仍保留 preview 点击放大） */
+		disabled?: boolean
+		/** 点击磁贴是否调用原生预览 */
+		preview?: boolean
+		/** 单文件大小上限（字节），0 不限；超限 emit oversize(detail) 且不入列 */
+		sizeLimit?: number
+		/** 可选上传接口地址；非空时启用内置 uni.uploadFile 并发队列/进度/中止/重试链路 */
+		action?: string
+		/** 最大并发上传数（默认 3，上限钳位至 8 以防小程序 10 并发报错） */
+		maxConcurrency?: number
+		/** uni.uploadFile 文件字段名 */
+		name?: string
+		/** uni.uploadFile 请求头 */
+		headers?: Record<string, string>
+		/** uni.uploadFile 附加表单数据 */
+		formData?: Record<string, any>
+		/** action 非空时选完图是否自动发起上传 */
+		autoUpload?: boolean
+		/** 自定义上传执行器（适用于 OSS/COS 直传、自定义鉴权或本地模拟进度，返回 { abort } 可接入中止与卸载清理） */
+		customRequest?: ((ctx: MsUploadRequestContext) => MsUploadRequestHandle | void) | null
+		/** 上传前校验/拦截钩子，返回 false 阻止上传 */
+		beforeUpload?: ((file: Record<string, any>) => boolean | Promise<boolean>) | null
+		/** 服务端响应解析钩子，支持判定业务 code 并回写远程 URL */
+		parseResponse?: ((res: Record<string, any>) => ParseUploadResponseResult) | null
+		/** 删除前确认钩子，返回 false 阻止删除 */
+		beforeRemove?: ((item: Record<string, any>, index: number) => boolean | Promise<boolean>) | null
+		/** 自定义磁贴高度（缺省按列数等比正方形自适应） */
+		tileHeight?: string
+		/** 添加、删除、重试与超限时是否触发语义轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		fileList: null,
+		modelValue: null,
+		max: 9,
+		column: 4,
+		source: 'both',
+		sizeType: (): string[] => ['original', 'compressed'],
+		showName: false,
+		showCount: true,
+		addable: true,
+		addPos: 'after',
+		removable: true,
+		disabled: false,
+		preview: true,
+		sizeLimit: 0,
+		action: '',
+		maxConcurrency: 3,
+		name: 'file',
+		headers: (): Record<string, string> => ({}) as Record<string, string>,
+		formData: (): Record<string, any> => ({}) as Record<string, any>,
+		autoUpload: true,
+		customRequest: null,
+		beforeUpload: null,
+		parseResponse: null,
+		beforeRemove: null,
+		tileHeight: '',
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits([
+		'update:fileList',
+		'update:modelValue',
+		'add',
+		'remove',
+		'click',
+		'oversize',
+		'retry',
+		'progress',
+		'success',
+		'fail',
+	])
+	const msConfig = useMsConfig()
+
+	type ActiveUploadHandle = {
+		abort: () => void
+	}
+
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	let uidSeed = 0
+	let isDestroyed = false
+	const activeTasks = new Map<string, ActiveUploadHandle>()
+	const preparingUids = new Set<string>()
+	const pendingQueue: string[] = []
+	const lastProgressAt = new Map<string, number>()
+	const lastProgressPct = new Map<string, number>()
+	let lastCommittedList: Record<string, any>[] | null = null
+	/** 响应式版本号：驱动 activeTasks/preparingUids 变更时上传中取消/删除按钮即时渲染 */
+	const activeTaskVersion = ref(0)
+
+	function nextUid(): string {
+		uidSeed = uidSeed + 1
+		return 'msu_' + Date.now().toString() + '_' + uidSeed.toString()
+	}
+
+	function readString(row: Record<string, any>, key: string, fallback: string): string {
+		const value = row[key]
+		return value == null ? fallback : (value as string)
+	}
+
+	function readNumber(row: Record<string, any>, key: string): number {
+		const value = row[key]
+		return value == null ? -1 : (value as number)
+	}
+
+	/** App/MP 的 chooseImage 不返回 name，用路径尾段兜底，保证列表形态永远有文本 */
+	function tailName(url: string): string {
+		const parts = url.split('/')
+		if (parts.length == 0) {
+			return ''
+		}
+		return parts[parts.length - 1]
+	}
+
+	function cloneRow(row: Record<string, any>): Record<string, any> {
+		const copy: Record<string, any> = {}
+		const keys = Object.keys(row)
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			copy[k] = row[k]
+		}
+		if (readString(copy, '_msUid', '').length == 0) {
+			copy['_msUid'] = nextUid()
+		}
+		return copy
+	}
+
+	function cloneArray(src: Record<string, any>[]): Record<string, any>[] {
+		const out: Record<string, any>[] = []
+		for (let i = 0; i < src.length; i++) {
+			out.push(cloneRow(src[i]))
+		}
+		return out
+	}
+
+	function externalSource(): Record<string, any>[] | null {
+		if (props.modelValue != null) {
+			return props.modelValue
+		}
+		if (props.fileList != null) {
+			return props.fileList
+		}
+		return null
+	}
+
+	/** 内部原子状态列表：既支撑非受控模式，又彻底消灭多图并发上传时读取旧 prop 覆写丢状态的竞态 */
+	const innerList = ref<Record<string, any>[]>(cloneArray(externalSource() ?? ([] as Record<string, any>[])))
+
+	watch(
+		(): Record<string, any>[] | null => externalSource(),
+		(next: Record<string, any>[] | null) => {
+			if (next == null || next == innerList.value || next == lastCommittedList) {
+				return
+			}
+			// 按同索引或按 url 匹配复用已有 _msUid 保持稳定 v-for key，避免外部删项/重排孤立在途上传任务
+			const prev = innerList.value
+			const usedPrevUids = new Set<string>()
+			const merged: Record<string, any>[] = []
+			for (let i = 0; i < next.length; i++) {
+				const row = cloneRow(next[i])
+				const explicitUid = readString(next[i], '_msUid', '')
+				if (explicitUid.length > 0) {
+					usedPrevUids.add(explicitUid)
+				} else {
+					const rowUrl = readString(row, 'url', '')
+					let matchedUid = ''
+					if (i < prev.length && readString(prev[i], 'url', '') == rowUrl) {
+						const cand = readString(prev[i], '_msUid', '')
+						if (cand.length > 0 && !usedPrevUids.has(cand)) {
+							matchedUid = cand
+						}
+					}
+					if (matchedUid.length == 0 && rowUrl.length > 0) {
+						for (let j = 0; j < prev.length; j++) {
+							const cand = readString(prev[j], '_msUid', '')
+							if (cand.length > 0 && !usedPrevUids.has(cand) && readString(prev[j], 'url', '') == rowUrl) {
+								matchedUid = cand
+								break
+							}
+						}
+					}
+					if (matchedUid.length > 0) {
+						row['_msUid'] = matchedUid
+						usedPrevUids.add(matchedUid)
+					}
+				}
+				merged.push(row)
+			}
+			innerList.value = merged
+			const liveUids = new Set<string>()
+			for (let i = 0; i < merged.length; i++) {
+				const u = readString(merged[i], '_msUid', '')
+				if (u.length > 0) liveUids.add(u)
+			}
+			let cleanedOrphan = false
+			const orphanTasks: ActiveUploadHandle[] = []
+			activeTasks.forEach((task, uid) => {
+				if (!liveUids.has(uid)) {
+					orphanTasks.push(task)
+					activeTasks.delete(uid)
+					lastProgressAt.delete(uid)
+					lastProgressPct.delete(uid)
+					cleanedOrphan = true
+				}
+			})
+			preparingUids.forEach((uid) => {
+				if (!liveUids.has(uid)) {
+					preparingUids.delete(uid)
+					cleanedOrphan = true
+				}
+			})
+			for (let i = pendingQueue.length - 1; i >= 0; i--) {
+				if (!liveUids.has(pendingQueue[i])) {
+					pendingQueue.splice(i, 1)
+				}
+			}
+			for (let i = 0; i < orphanTasks.length; i++) {
+				try {
+					orphanTasks[i].abort()
+				} catch (_e) {}
+			}
+			if (cleanedOrphan) {
+				activeTaskVersion.value = activeTaskVersion.value + 1
+				pumpQueue()
+			}
+		},
+		{ deep: true },
+	)
+
+	function commitList(next: Record<string, any>[]): void {
+		lastCommittedList = next
+		innerList.value = next
+		emit('update:fileList', next)
+		emit('update:modelValue', next)
+		_formField.notifyChange()
+	}
+
+	function setActiveTask(uid: string, task: ActiveUploadHandle): void {
+		activeTasks.set(uid, task)
+		activeTaskVersion.value = activeTaskVersion.value + 1
+	}
+
+	function deleteActiveTask(uid: string): ActiveUploadHandle | null {
+		const task = activeTasks.get(uid)
+		if (task == null) {
+			return null
+		}
+		activeTasks.delete(uid)
+		lastProgressAt.delete(uid)
+		lastProgressPct.delete(uid)
+		activeTaskVersion.value = activeTaskVersion.value + 1
+		return task
+	}
+
+	function removeFromQueue(uid: string): boolean {
+		const idx = pendingQueue.indexOf(uid)
+		if (idx >= 0) {
+			pendingQueue.splice(idx, 1)
+			activeTaskVersion.value = activeTaskVersion.value + 1
+			return true
+		}
+		return false
+	}
+
+	const effectiveCols = computed((): number => {
+		const base = props.column > 0 ? props.column : 4
+		if (winSize.width.value > 0 && winSize.width.value < 360 && base > 3) {
+			return 3
+		}
+		if (winSize.isWide.value && base < 6) {
+			return base + 2
+		}
+		return base
+	})
+
+	const resolvedTileHeight = computed((): string => {
+		if (props.tileHeight.length > 0) {
+			return props.tileHeight
+		}
+		const cols = effectiveCols.value
+		const avail = Math.min(winSize.width.value > 64 ? winSize.width.value - 64 : 310, 680)
+		const gapTotal = (cols - 1) * 8
+		const px = Math.max(64, Math.min(128, Math.floor((avail - gapTotal) / cols)))
+		return px.toString() + 'px'
+	})
+
+	const tileBoxStyle = computed((): Record<string, string | number> => {
+		return { height: resolvedTileHeight.value }
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-upload', 'custom-class']
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-upload--no-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const addTileClass = computed((): string => {
+		const parts: string[] = ['ms-upload__add']
+		if (_effDisabled.value) {
+			parts.push('ms-upload__add--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-upload__add--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const deleteAriaLabel = computed((): string => msConfig.t('delete', '删除'))
+	const uploadAriaLabel = computed((): string => msConfig.t('a11yUpload', '图片上传'))
+
+	const items = computed((): UploadItem[] => {
+		const src = innerList.value
+		const list: UploadItem[] = []
+		for (let i = 0; i < src.length; i++) {
+			const row = src[i]
+			const url = readString(row, 'url', '')
+			let name = readString(row, 'name', '')
+			if (name.length == 0) {
+				name = tailName(url)
+			}
+			list.push({
+				url: url,
+				name: name,
+				status: readString(row, 'status', 'done'),
+				percent: readNumber(row, 'percent'),
+				index: i,
+				uid: readString(row, '_msUid', 'idx-' + i.toString()),
+			} as UploadItem)
+		}
+		return list
+	})
+
+	const count = computed((): number => {
+		return innerList.value.length
+	})
+
+	const showAdd = computed((): boolean => {
+		if (!props.addable) {
+			return false
+		}
+		return props.max <= 0 || count.value < props.max
+	})
+
+	const countText = computed((): string => {
+		if (props.max <= 0) {
+			return count.value.toString()
+		}
+		return count.value.toString() + '/' + props.max.toString()
+	})
+
+	/** 添加磁贴 icon：阶梯无 32 档，此处用 token 自绘 */
+	const addIconChar = computed((): string => {
+		const ch = getIconChar('add')
+		return ch.length > 0 ? ch : '+'
+	})
+
+	type GridSlot = {
+		kind: string
+		item: UploadItem | null
+		key: string
+	}
+
+	const gridRows = computed((): GridSlot[][] => {
+		const cols = effectiveCols.value
+		const flat: GridSlot[] = []
+		if (showAdd.value && props.addPos == 'before') {
+			flat.push({ kind: 'add', item: null, key: 'add-tile' } as GridSlot)
+		}
+		for (let i = 0; i < items.value.length; i++) {
+			const row = items.value[i]
+			flat.push({ kind: 'item', item: row, key: 'u-' + row.uid } as GridSlot)
+		}
+		if (showAdd.value && props.addPos != 'before') {
+			flat.push({ kind: 'add', item: null, key: 'add-tile' } as GridSlot)
+		}
+		const rows: GridSlot[][] = []
+		for (let start = 0; start < flat.length; start += cols) {
+			const line: GridSlot[] = []
+			for (let c = 0; c < cols; c++) {
+				if (start + c < flat.length) {
+					line.push(flat[start + c])
+				} else {
+					line.push({ kind: 'empty', item: null, key: 'empty-' + start.toString() + '-' + c.toString() } as GridSlot)
+				}
+			}
+			rows.push(line)
+		}
+		return rows
+	})
+
+	const tileKeyFor = (rIdx: number, cIdx: number): string => {
+		return 'r' + rIdx.toString() + '-c' + cIdx.toString()
+	}
+	function tileClass(colIdx: number, rowLen: number): string {
+		return colIdx == rowLen - 1 ? 'ms-upload__tile ms-upload__tile--last' : 'ms-upload__tile'
+	}
+
+	function rowClass(rowIdx: number, totalRows: number): string {
+		return rowIdx == totalRows - 1 ? 'ms-upload__row ms-upload__row--last' : 'ms-upload__row'
+	}
+
+	function itemClass(item: UploadItem): string {
+		return item.status == 'failed' ? 'ms-upload__box ms-upload__box--failed' : 'ms-upload__box'
+	}
+
+	function statusText(item: UploadItem): string {
+		if (item.status == 'failed') {
+			return msConfig.t('uploadRetryShort', '点此重试')
+		}
+		if (item.percent >= 0) {
+			return item.percent.toString() + '%'
+		}
+		return msConfig.t('uploading', '上传中')
+	}
+
+	function loadingBarStyle(item: UploadItem): Record<string, string | number> {
+		const pct = item.percent >= 0 ? Math.min(100, Math.max(8, item.percent)) : 28
+		return { width: pct.toString() + '%' }
+	}
+
+	const pendingLabel = computed((): string => msConfig.t('uploadPending', '待上传'))
+
+	function tileAriaLabel(item: UploadItem): string {
+		if (item.status == 'failed') {
+			return msConfig.t('clickToRetry', '点击重试')
+		}
+		if (item.name.length > 0) {
+			return item.name
+		}
+		return msConfig.t('a11yPreviewImage', '预览图片')
+	}
+
+	function hasMask(item: UploadItem): boolean {
+		return item.status == 'loading' || item.status == 'failed'
+	}
+
+	function canRemove(item: UploadItem): boolean {
+		const _ver = activeTaskVersion.value
+		if (!props.removable || _effDisabled.value) {
+			return false
+		}
+		if (item.status == 'loading') {
+			return (
+				_ver >= 0 &&
+				item.uid.length > 0 &&
+				(activeTasks.has(item.uid) || preparingUids.has(item.uid) || pendingQueue.indexOf(item.uid) >= 0)
+			)
+		}
+		return true
+	}
+
+	function findIndexByUid(uid: string): number {
+		if (uid.length == 0) {
+			return -1
+		}
+		const src = innerList.value
+		for (let i = 0; i < src.length; i++) {
+			if (readString(src[i], '_msUid', '') == uid) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	function patchItemByUid(uid: string, patch: Record<string, any>): number {
+		const idx = findIndexByUid(uid)
+		if (idx < 0) {
+			return -1
+		}
+		const next = cloneArray(innerList.value)
+		const target = next[idx]
+		const keys = Object.keys(patch)
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			target[k] = patch[k]
+		}
+		commitList(next)
+		return idx
+	}
+
+	function safeConcurrency(): number {
+		const c = props.maxConcurrency
+		return c < 1 ? 1 : c > 8 ? 8 : c
+	}
+
+	function hasUploader(): boolean {
+		return props.action.length > 0 || props.customRequest != null
+	}
+
+	function pumpQueue(): void {
+		if (isDestroyed || !hasUploader()) {
+			return
+		}
+		const limit = safeConcurrency()
+		while (activeTasks.size + preparingUids.size < limit && pendingQueue.length > 0) {
+			const uid = pendingQueue.shift()!
+			const idx = findIndexByUid(uid)
+			if (idx < 0) {
+				continue
+			}
+			const row = innerList.value[idx]
+			if (readString(row, 'status', '') == 'done') {
+				continue
+			}
+			executeUploadRow(row, uid)
+		}
+	}
+
+	function enqueueUpload(uid: string): void {
+		if (isDestroyed || !hasUploader()) {
+			return
+		}
+		if (!activeTasks.has(uid) && !preparingUids.has(uid) && pendingQueue.indexOf(uid) < 0) {
+			pendingQueue.push(uid)
+			activeTaskVersion.value = activeTaskVersion.value + 1
+		}
+		pumpQueue()
+	}
+
+	function executeUploadRow(row: Record<string, any>, uid: string): void {
+		const filePath = readString(row, 'url', '')
+		if (filePath.length == 0) {
+			return
+		}
+		const startRealUpload = (): void => {
+			if (isDestroyed || findIndexByUid(uid) < 0) {
+				pumpQueue()
+				return
+			}
+			const prevTask = deleteActiveTask(uid)
+			if (prevTask != null) {
+				prevTask.abort()
+			}
+			let taskRef: ActiveUploadHandle | null = null
+			if (props.customRequest != null) {
+				let customAbort: (() => void) | null = null
+				const handle: ActiveUploadHandle = {
+					abort: () => {
+						if (customAbort != null) {
+							try {
+								customAbort()
+							} catch (_e) {}
+						}
+					},
+				}
+				taskRef = handle
+				setActiveTask(uid, handle)
+				let ret: any = null
+				try {
+					ret = props.customRequest({
+						url: props.action,
+						filePath: filePath,
+						name: props.name.length > 0 ? props.name : 'file',
+						headers: props.headers,
+						formData: props.formData,
+						onProgress: (rawPct: number) => {
+							if (isDestroyed || activeTasks.get(uid) != taskRef) {
+								return
+							}
+							const pct = rawPct < 0 ? 0 : rawPct > 100 ? 100 : Math.round(rawPct)
+							const prevPct = lastProgressPct.get(uid) ?? -1
+							if (pct == prevPct) {
+								return
+							}
+							lastProgressPct.set(uid, pct)
+							const idx = patchItemByUid(uid, { status: 'loading', percent: pct })
+							emit('progress', { index: idx, percent: pct, url: filePath } as Record<string, any>)
+						},
+						onSuccess: (res?: Record<string, any>) => {
+							if (isDestroyed || activeTasks.get(uid) != taskRef) {
+								return
+							}
+							deleteActiveTask(uid)
+							const remoteUrl = res != null && typeof res['url'] == 'string' && (res['url'] as string).length > 0 ? (res['url'] as string) : ''
+							const code = res != null && typeof res['statusCode'] == 'number' ? (res['statusCode'] as number) : 200
+							const patch: Record<string, any> = { status: 'done', percent: 100, statusCode: code }
+							if (remoteUrl.length > 0) {
+								patch['url'] = remoteUrl
+							}
+							if (res != null && res['data'] != null) {
+								patch['response'] = res['data']
+							}
+							const idx = patchItemByUid(uid, patch)
+							if (props.haptic) {
+								msConfig.triggerHaptic('light')
+							}
+							emit('success', {
+								index: idx,
+								response: res != null ? res['data'] : null,
+								statusCode: code,
+								url: remoteUrl.length > 0 ? remoteUrl : filePath,
+							} as Record<string, any>)
+							pumpQueue()
+						},
+						onFail: (errMsg?: string) => {
+							if (isDestroyed || activeTasks.get(uid) != taskRef) {
+								return
+							}
+							deleteActiveTask(uid)
+							const idx = patchItemByUid(uid, { status: 'failed', percent: 0 })
+							if (props.haptic) {
+								msConfig.triggerHaptic('medium')
+							}
+							emit('fail', {
+								index: idx,
+								errMsg: errMsg != null ? errMsg : '',
+								url: filePath,
+							} as Record<string, any>)
+							pumpQueue()
+						},
+					})
+				} catch (err: any) {
+					if (!isDestroyed && activeTasks.get(uid) == taskRef) {
+						deleteActiveTask(uid)
+						const idx = patchItemByUid(uid, { status: 'failed', percent: 0 })
+						emit('fail', {
+							index: idx,
+							errMsg: err != null && err.message != null ? String(err.message) : 'upload error',
+							url: filePath,
+						} as Record<string, any>)
+						pumpQueue()
+					}
+					return
+				}
+				if (ret != null && typeof ret.abort == 'function') {
+					customAbort = ret.abort
+				}
+				return
+			}
+			// 先登记占位 handle，彻底消灭 uni.uploadFile 同步触发 fail/success 时泄漏并发槽位竞态
+			let nativeTask: any = null
+			const handle: ActiveUploadHandle = {
+				abort: () => {
+					if (nativeTask != null && typeof nativeTask.abort == 'function') {
+						try {
+							nativeTask.abort()
+						} catch (_e) {}
+					}
+				},
+			}
+			taskRef = handle
+			setActiveTask(uid, handle)
+			try {
+				nativeTask = uni.uploadFile({
+					url: props.action,
+					filePath: filePath,
+					name: props.name.length > 0 ? props.name : 'file',
+					header: props.headers,
+					formData: props.formData,
+					success: (res) => {
+						if (isDestroyed || activeTasks.get(uid) != taskRef) {
+							return
+						}
+						deleteActiveTask(uid)
+						let ok = res.statusCode >= 200 && res.statusCode < 300
+						let finalUrl = ''
+						let failMsg = ''
+						if (props.parseResponse != null) {
+							try {
+								const parsed = props.parseResponse({
+									statusCode: res.statusCode,
+									data: res.data,
+									url: filePath,
+								} as Record<string, any>)
+								ok = parsed.ok
+								if (parsed.url != null && parsed.url.length > 0) {
+									finalUrl = parsed.url
+								}
+								if (parsed.message != null) {
+									failMsg = parsed.message
+								}
+							} catch (_e) {
+								ok = false
+								failMsg = msConfig.t('uploadParseFail', '响应解析失败')
+							}
+						}
+						const patch: Record<string, any> = {}
+						patch['status'] = ok ? 'done' : 'failed'
+						patch['percent'] = ok ? 100 : 0
+						patch['response'] = res.data
+						patch['statusCode'] = res.statusCode
+						if (ok && finalUrl.length > 0) {
+							patch['url'] = finalUrl
+						}
+						const idx = patchItemByUid(uid, patch)
+						if (ok) {
+							if (props.haptic) {
+								msConfig.triggerHaptic('light')
+							}
+							emit('success', {
+								index: idx,
+								response: res.data,
+								statusCode: res.statusCode,
+								url: finalUrl.length > 0 ? finalUrl : filePath,
+							} as Record<string, any>)
+						} else {
+							if (props.haptic) {
+								msConfig.triggerHaptic('medium')
+							}
+							emit('fail', {
+								index: idx,
+								statusCode: res.statusCode,
+								errMsg: failMsg,
+								url: filePath,
+							} as Record<string, any>)
+						}
+						pumpQueue()
+					},
+					fail: (err) => {
+						if (isDestroyed || activeTasks.get(uid) != taskRef) {
+							return
+						}
+						deleteActiveTask(uid)
+						const patch: Record<string, any> = { status: 'failed', percent: 0 }
+						const idx = patchItemByUid(uid, patch)
+						if (props.haptic) {
+							msConfig.triggerHaptic('medium')
+						}
+						emit('fail', {
+							index: idx,
+							errMsg: err != null && err.errMsg != null ? err.errMsg : '',
+							url: filePath,
+						} as Record<string, any>)
+						pumpQueue()
+					},
+				})
+			} catch (err: any) {
+				if (!isDestroyed && activeTasks.get(uid) == taskRef) {
+					deleteActiveTask(uid)
+					const idx = patchItemByUid(uid, { status: 'failed', percent: 0 })
+					emit('fail', {
+						index: idx,
+						errMsg: err != null && err.message != null ? String(err.message) : 'upload error',
+						url: filePath,
+					} as Record<string, any>)
+					pumpQueue()
+				}
+				return
+			}
+			if (nativeTask != null && typeof nativeTask.onProgressUpdate == 'function') {
+				nativeTask.onProgressUpdate((ev: any) => {
+					if (isDestroyed || activeTasks.get(uid) != taskRef) {
+						return
+					}
+					const pct = ev.progress < 0 ? 0 : ev.progress > 100 ? 100 : Math.round(ev.progress)
+					const prevPct = lastProgressPct.get(uid) ?? -1
+					const prevAt = lastProgressAt.get(uid) ?? 0
+					const now = Date.now()
+					if (pct == prevPct || (pct < 100 && pct - prevPct < 2 && now - prevAt < 120)) {
+						return
+					}
+					lastProgressPct.set(uid, pct)
+					lastProgressAt.set(uid, now)
+					const idx = patchItemByUid(uid, { status: 'loading', percent: pct })
+					emit('progress', { index: idx, percent: pct, url: filePath } as Record<string, any>)
+				})
+			}
+		}
+
+		if (props.beforeUpload != null) {
+			preparingUids.add(uid)
+			activeTaskVersion.value = activeTaskVersion.value + 1
+			let beforeRes: any = null
+			try {
+				beforeRes = props.beforeUpload(cloneRow(row))
+			} catch (_e) {
+				const stillReserved = preparingUids.delete(uid)
+				activeTaskVersion.value = activeTaskVersion.value + 1
+				if (!isDestroyed && stillReserved) {
+					patchItemByUid(uid, { status: 'failed', percent: 0 })
+				}
+				pumpQueue()
+				return
+			}
+			Promise.resolve(beforeRes)
+				.then((allow: boolean) => {
+					const stillReserved = preparingUids.delete(uid)
+					activeTaskVersion.value = activeTaskVersion.value + 1
+					if (isDestroyed || !stillReserved) {
+						pumpQueue()
+						return
+					}
+					if (!allow) {
+						patchItemByUid(uid, { status: 'failed', percent: 0 })
+						pumpQueue()
+						return
+					}
+					startRealUpload()
+				})
+				.catch(() => {
+					const stillReserved = preparingUids.delete(uid)
+					activeTaskVersion.value = activeTaskVersion.value + 1
+					if (!isDestroyed && stillReserved) {
+						patchItemByUid(uid, { status: 'failed', percent: 0 })
+					}
+					pumpQueue()
+				})
+			return
+		}
+		startRealUpload()
+	}
+
+	function retry(index: number): void {
+		if (_effDisabled.value || index < 0 || index >= innerList.value.length) {
+			return
+		}
+		const curStatus = readString(innerList.value[index], 'status', 'done')
+		if (curStatus == 'loading' || curStatus == 'done') {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('retry', index)
+		if (!hasUploader()) {
+			return
+		}
+		const next = cloneArray(innerList.value)
+		const target = next[index]
+		const uid = readString(target, '_msUid', nextUid())
+		target['_msUid'] = uid
+		target['status'] = 'loading'
+		target['percent'] = 0
+		commitList(next)
+		enqueueUpload(uid)
+	}
+
+	function abort(index?: number): void {
+		if (index != null) {
+			const src = innerList.value
+			if (index < 0 || index >= src.length) {
+				return
+			}
+			const uid = readString(src[index], '_msUid', '')
+			const wasQueued = removeFromQueue(uid)
+			const wasPreparing = preparingUids.delete(uid)
+			const task = uid.length > 0 ? deleteActiveTask(uid) : null
+			if (task != null) {
+				task.abort()
+			}
+			if (wasQueued || wasPreparing || task != null) {
+				activeTaskVersion.value = activeTaskVersion.value + 1
+				patchItemByUid(uid, { status: 'failed', percent: 0 })
+				pumpQueue()
+			}
+			return
+		}
+		const abortedUids: string[] = []
+		while (pendingQueue.length > 0) {
+			abortedUids.push(pendingQueue.shift()!)
+		}
+		preparingUids.forEach((uid) => {
+			abortedUids.push(uid)
+		})
+		preparingUids.clear()
+		const tasksToAbort: ActiveUploadHandle[] = []
+		activeTasks.forEach((task, uid) => {
+			abortedUids.push(uid)
+			tasksToAbort.push(task)
+		})
+		if (abortedUids.length == 0) {
+			return
+		}
+		activeTasks.clear()
+		lastProgressAt.clear()
+		lastProgressPct.clear()
+		activeTaskVersion.value = activeTaskVersion.value + 1
+		for (let i = 0; i < tasksToAbort.length; i++) {
+			try {
+				tasksToAbort[i].abort()
+			} catch (_e) {}
+		}
+		let changed = false
+		const next = cloneArray(innerList.value)
+		for (let i = 0; i < next.length; i++) {
+			const rowUid = readString(next[i], '_msUid', '')
+			if (rowUid.length > 0 && abortedUids.indexOf(rowUid) >= 0) {
+				next[i]['status'] = 'failed'
+				next[i]['percent'] = 0
+				changed = true
+			}
+		}
+		if (changed) {
+			commitList(next)
+		}
+	}
+
+	function uploadPending(): void {
+		if (_effDisabled.value || !hasUploader()) {
+			return
+		}
+		const next = cloneArray(innerList.value)
+		const toRunUids: string[] = []
+		for (let i = 0; i < next.length; i++) {
+			const row = next[i]
+			const st = readString(row, 'status', 'done')
+			if (st == 'pending' || st == 'failed') {
+				const uid = readString(row, '_msUid', nextUid())
+				row['_msUid'] = uid
+				row['status'] = 'loading'
+				row['percent'] = 0
+				toRunUids.push(uid)
+			}
+		}
+		if (toRunUids.length == 0) {
+			return
+		}
+		commitList(next)
+		for (let i = 0; i < toRunUids.length; i++) {
+			enqueueUpload(toRunUids[i])
+		}
+	}
+
+	function onTileTap(item: UploadItem): void {
+		emit('click', item.index)
+		if (item.status == 'failed' && !_effDisabled.value) {
+			retry(item.index)
+			return
+		}
+		// 禁用态仍允许图片放大预览，方便审核/只读详情页查看大图
+		if (!props.preview || item.url.length == 0) {
+			return
+		}
+		const urls: string[] = [] as string[]
+		let currentIdx = -1
+		for (let i = 0; i < items.value.length; i++) {
+			const row = items.value[i]
+			if (row.url.length > 0 && row.status != 'failed') {
+				if (row.index == item.index) {
+					currentIdx = urls.length
+				}
+				urls.push(row.url)
+			}
+		}
+		if (urls.length == 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		uni.previewImage({
+			urls: urls,
+			current: currentIdx >= 0 ? currentIdx : 0,
+		})
+	}
+
+	const removingUids = new Set<string>()
+
+	function performRemove(item: UploadItem): void {
+		if (item.uid.length > 0) {
+			removeFromQueue(item.uid)
+			const wasPrep = preparingUids.delete(item.uid)
+			const task = deleteActiveTask(item.uid)
+			if (task != null) {
+				try {
+					task.abort()
+				} catch (_e) {}
+			}
+			if (wasPrep || task != null) {
+				activeTaskVersion.value = activeTaskVersion.value + 1
+				pumpQueue()
+			}
+		}
+		const next: Record<string, any>[] = []
+		const src = innerList.value
+		let removedIdx = -1
+		for (let i = 0; i < src.length; i++) {
+			if (removedIdx < 0 && readString(src[i], '_msUid', '') == item.uid) {
+				removedIdx = i
+				continue
+			}
+			next.push(src[i])
+		}
+		if (removedIdx < 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		commitList(next)
+		emit('remove', removedIdx)
+	}
+
+	function onRemove(item: UploadItem): void {
+		if (!canRemove(item)) {
+			return
+		}
+		if (item.uid.length > 0 && removingUids.has(item.uid)) {
+			return
+		}
+		if (props.beforeRemove != null) {
+			const idx = item.uid.length > 0 ? findIndexByUid(item.uid) : item.index
+			if (idx < 0 || idx >= innerList.value.length) {
+				return
+			}
+			if (item.uid.length > 0) {
+				removingUids.add(item.uid)
+			}
+			const row = cloneRow(innerList.value[idx])
+			let beforeRes: any = null
+			try {
+				beforeRes = props.beforeRemove(row, idx)
+			} catch (_e) {
+				if (item.uid.length > 0) removingUids.delete(item.uid)
+				return
+			}
+			Promise.resolve(beforeRes)
+				.then((allow: boolean) => {
+					if (item.uid.length > 0) removingUids.delete(item.uid)
+					if (!isDestroyed && allow) {
+						performRemove(item)
+					}
+				})
+				.catch(() => {
+					if (item.uid.length > 0) removingUids.delete(item.uid)
+				})
+			return
+		}
+		performRemove(item)
+	}
+
+	function sourceTypes(): string[] {
+		if (props.source == 'album') {
+			return ['album']
+		}
+		if (props.source == 'camera') {
+			return ['camera']
+		}
+		return ['album', 'camera']
+	}
+
+	function ingestPicked(rawFiles: { url: string; size: number }[]): void {
+		const picked: Record<string, any>[] = []
+		const oversizedFiles: Record<string, any>[] = []
+		const useAction = hasUploader()
+		for (let i = 0; i < rawFiles.length; i++) {
+			const f = rawFiles[i]
+			if (props.sizeLimit > 0 && f.size > props.sizeLimit) {
+				oversizedFiles.push({ url: f.url, size: f.size })
+				continue
+			}
+			const row: Record<string, any> = {
+				url: f.url,
+				size: f.size,
+				_msUid: nextUid(),
+			}
+			if (useAction) {
+				row['status'] = props.autoUpload ? 'loading' : 'pending'
+				row['percent'] = 0
+			} else {
+				row['status'] = 'done'
+			}
+			picked.push(row)
+		}
+		if (oversizedFiles.length > 0) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			emit('oversize', {
+				reason: 'size',
+				sizeLimit: props.sizeLimit,
+				files: oversizedFiles,
+			} as Record<string, any>)
+		}
+		if (picked.length == 0) {
+			return
+		}
+		const remainSlots = props.max > 0 ? Math.max(0, props.max - innerList.value.length) : picked.length
+		if (remainSlots <= 0) {
+			emit('oversize', { reason: 'max', max: props.max } as Record<string, any>)
+			return
+		}
+		const accepted = remainSlots < picked.length ? picked.slice(0, remainSlots) : picked
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next = cloneArray(innerList.value)
+		for (let i = 0; i < accepted.length; i++) {
+			next.push(accepted[i])
+		}
+		commitList(next)
+		emit('add', accepted)
+		if (useAction && props.autoUpload) {
+			for (let i = 0; i < accepted.length; i++) {
+				enqueueUpload(readString(accepted[i], '_msUid', ''))
+			}
+		}
+	}
+
+	function handleChooseFail(err: any): void {
+		if (isDestroyed) {
+			return
+		}
+		const msg = err != null && err.errMsg != null ? String(err.errMsg) : ''
+		const lower = msg.toLowerCase()
+		// 仅静默用户主动取消；相册/相机权限拒绝等真实错误必须上报 fail
+		if (lower.indexOf('cancel') >= 0 || lower.indexOf('1101001') >= 0) {
+			return
+		}
+		emit('fail', { type: 'choose', errMsg: msg.length > 0 ? msg : msConfig.t('chooseImageFailed', '选图失败') } as Record<string, any>)
+	}
+
+	function choose(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		const remain = props.max <= 0 ? 9 : props.max - count.value
+		if (remain <= 0) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			emit('oversize', { reason: 'max', max: props.max } as Record<string, any>)
+			return
+		}
+		const pickCount = remain > 9 ? 9 : remain
+		// #ifdef MP-WEIXIN
+		uni.chooseMedia({
+			count: pickCount,
+			mediaType: ['image'],
+			sizeType: props.sizeType,
+			sourceType: sourceTypes(),
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const rawFiles: { url: string; size: number }[] = []
+				for (let i = 0; i < res.tempFiles.length; i++) {
+					const tf = res.tempFiles[i] as any
+					const bytes = typeof tf.byteSize == 'number' ? tf.byteSize : typeof tf.size == 'number' ? tf.size : 0
+					rawFiles.push({ url: tf.tempFilePath, size: bytes })
+				}
+				ingestPicked(rawFiles)
+			},
+			fail: handleChooseFail,
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		uni.chooseImage({
+			count: pickCount,
+			sizeType: props.sizeType,
+			sourceType: sourceTypes(),
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const rawFiles: { url: string; size: number }[] = []
+				for (let i = 0; i < res.tempFilePaths.length; i++) {
+					let fileSize = 0
+					if (res.tempFiles != null && i < res.tempFiles.length) {
+						fileSize = res.tempFiles[i].size
+					}
+					rawFiles.push({ url: res.tempFilePaths[i], size: fileSize })
+				}
+				ingestPicked(rawFiles)
+			},
+			fail: handleChooseFail,
+		})
+		// #endif
+	}
+
+	function getCount(): number {
+		return count.value
+	}
+
+	function onTileKeydown(e: any, item: UploadItem): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onTileTap(item)
+		}
+	}
+
+	function onRemoveKeydown(e: any, item: UploadItem): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onRemove(item)
+		}
+	}
+
+	function onAddKeydown(e: any): void {
+		if (_effDisabled.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			choose()
+		}
+	}
+
+	function syncUploadA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'group', 'aria-label': msConfig.t('a11yUpload', '图片上传') })
+	}
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncUploadA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncUploadA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		pendingQueue.length = 0
+		preparingUids.clear()
+		const tasksToAbort: ActiveUploadHandle[] = []
+		activeTasks.forEach((task) => {
+			tasksToAbort.push(task)
+		})
+		activeTasks.clear()
+		lastProgressAt.clear()
+		lastProgressPct.clear()
+		removingUids.clear()
+		for (let i = 0; i < tasksToAbort.length; i++) {
+			try {
+				tasksToAbort[i].abort()
+			} catch (_e) {}
+		}
+	})
+
+	defineExpose({ choose, getCount, retry, abort, uploadPending })
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view class="ms-upload__grid">
+			<view v-for="(line, rIdx) in gridRows" :key="rIdx" :class="rowClass(rIdx, gridRows.length)">
+				<view v-for="(slot, cIdx) in line" :key="tileKeyFor(rIdx, cIdx)" :class="tileClass(cIdx, line.length)">
+					<template v-if="slot.kind == 'item' && slot.item != null">
+						<slot name="item" :item="slot.item" :index="slot.item.index">
+							<view
+								:class="itemClass(slot.item)"
+								:style="tileBoxStyle"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: preview || !_effDisabled ? 0 : -1, 'aria-label': tileAriaLabel(slot.item) })"
+								:hover-class="preview || !_effDisabled ? 'ms-upload__box--pressed' : 'none'"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onTileTap(slot.item)"
+								@keydown="onTileKeydown($event, slot.item)"
+							>
+								<ms-image :src="slot.item.url" width="100%" :height="resolvedTileHeight" mode="aspectFill" />
+								<view
+									v-if="hasMask(slot.item)"
+									:class="slot.item.status == 'failed' && canRemove(slot.item) ? 'ms-upload__mask ms-upload__mask--failed' : 'ms-upload__mask'"
+								>
+									<ms-loading v-if="slot.item.status == 'loading'" size="xs" tone="inverse" text="" />
+									<ms-icon
+										v-else-if="slot.item.status == 'failed'"
+										name="refresh-line"
+										size="sm"
+										tone="inverse"
+										:pressable="false"
+									/>
+									<text class="ms-upload__mask-text">{{ statusText(slot.item) }}</text>
+									<view v-if="slot.item.status == 'loading'" class="ms-upload__progress-track">
+										<view class="ms-upload__progress-fill" :style="loadingBarStyle(slot.item)" />
+									</view>
+								</view>
+								<view v-else-if="slot.item.status == 'pending'" class="ms-upload__pending-bar">
+									<text class="ms-upload__pending-text">{{ pendingLabel }}</text>
+								</view>
+								<view
+									v-if="canRemove(slot.item)"
+									class="ms-upload__close"
+									:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': deleteAriaLabel })"
+									hover-class="ms-upload__close--pressed"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click.stop="onRemove(slot.item)"
+									@keydown.stop="onRemoveKeydown($event, slot.item)"
+								>
+									<view class="ms-upload__close-mark">
+										<ms-icon name="close-line" size="xs" tone="inverse" :pressable="false" />
+									</view>
+								</view>
+								<view v-if="_effDisabled && !_formField.formItemDisabled.value" class="ms-upload__disabled-mask" />
+							</view>
+							<text v-if="showName" class="ms-upload__name">{{ slot.item.name }}</text>
+						</slot>
+					</template>
+					<view
+						v-else-if="slot.kind == 'add'"
+						:class="addTileClass"
+						:style="tileBoxStyle"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false', 'aria-label': uploadAriaLabel })"
+						:hover-class="_effDisabled ? 'none' : 'ms-upload__add--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="choose"
+						@keydown="onAddKeydown"
+					>
+						<slot name="add">
+							<text class="ms-upload__add-icon">{{ addIconChar }}</text>
+						</slot>
+						<view v-if="_effDisabled && !_formField.formItemDisabled.value" class="ms-upload__disabled-mask" />
+					</view>
+				</view>
+			</view>
+		</view>
+		<text v-if="showCount" class="ms-upload__count">{{ countText }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-upload {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-upload__grid {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-upload__row {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-start;
+		margin-bottom: $ms-upload-tile-gap;
+	}
+
+	.ms-upload__row--last {
+		margin-bottom: 0;
+	}
+
+	.ms-upload__tile {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		margin-right: $ms-upload-tile-gap;
+	}
+
+	.ms-upload__tile--last {
+		margin-right: 0;
+	}
+
+	.ms-upload__box {
+		position: relative;
+		width: 100%;
+		height: $ms-upload-tile-size;
+		border-radius: $ms-upload-radius;
+		overflow: hidden;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-upload__box:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-upload__box--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-upload__box--failed {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-upload__mask {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+		box-sizing: border-box;
+	}
+
+	.ms-upload__mask--failed {
+		padding-top: 10px;
+	}
+
+	.ms-upload__mask-text {
+		width: 100%;
+		margin-top: 3px;
+		padding-left: 4px;
+		padding-right: 4px;
+		box-sizing: border-box;
+		line-height: 1.25;
+		text-align: center;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-upload__progress-track {
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		bottom: 7px;
+		height: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: rgba(255, 255, 255, 0.28);
+		overflow: hidden;
+	}
+
+	.ms-upload__progress-fill {
+		height: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-upload__pending-bar {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 22px;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-upload__pending-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 14px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-upload__close {
+		position: absolute;
+		top: 0;
+		right: 0;
+		width: $ms-upload-close-hit;
+		height: $ms-upload-close-hit;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-upload__close:hover {
+		opacity: 0.85;
+	}
+
+	.ms-upload__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-upload__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-upload__close-mark {
+		width: $ms-upload-close-mark;
+		height: $ms-upload-close-mark;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-upload__disabled-mask {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		opacity: $ms-opacity-disabled;
+		pointer-events: none;
+	}
+
+	.ms-upload__add {
+		position: relative;
+		width: 100%;
+		height: $ms-upload-tile-size;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-upload-radius;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		transition-property: background-color, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-upload__add:hover:not(.ms-upload__add--disabled) {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-upload__add:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-upload__add--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-upload__add--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-upload__add--pressed {
+		opacity: $ms-opacity-pressed;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-upload__add-icon {
+		font-family: ms-icons;
+		font-size: $ms-upload-add-icon;
+		line-height: $ms-upload-add-icon;
+		width: $ms-upload-add-icon;
+		height: $ms-upload-add-icon;
+		text-align: center;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-upload__name {
+		width: 100%;
+		text-align: left;
+		font-size: var(--ms-font-sm, #{$ms-upload-name-font});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-top: 2px;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-upload__count {
+		width: 100%;
+		margin-top: $ms-space-2;
+		text-align: right;
+		font-size: var(--ms-font-sm, #{$ms-upload-name-font});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+</style>

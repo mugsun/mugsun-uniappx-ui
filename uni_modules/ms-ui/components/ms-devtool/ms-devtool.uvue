@@ -1,0 +1,1547 @@
+<script setup lang="ts">
+	/**
+	 * 页内调试面板：请求记录（支持仅错过滤与单条详情展开）、环境/应用信息、本地存储查看、一键复制与悬浮抽屉模式。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-window-info.html · api/get-device-info.md · api/get-app-base-info.md · api/storage.md
+	 */
+	defineOptions({
+		name: 'MsDevtool',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	import { isMsConsentGranted, onMsConsentGranted } from '../../common/consent'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	type DevtoolTab = 'entries' | 'storage'
+
+	type StorageItem = {
+		key: string
+		preview: string
+	}
+
+	type NormalizedEntry = {
+		origIndex: number
+		key: string
+		api: string
+		status: string
+		time: string
+		isError: boolean
+		isSuccess: boolean
+		isSlow: boolean
+		detail: string
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 标题 */
+		title?: string
+		/** 宿主标识 */
+		host?: string
+		/** 条目列表 */
+		entries?: Record<string, any>[]
+		/** 是否打开（支持 v-model:open） */
+		open?: boolean
+		/** 是否打开（支持默认 v-model，优先级高于 open） */
+		modelValue?: boolean | null
+		/** 是否显示环境元信息 */
+		showEnv?: boolean
+		/** 是否显示一键复制诊断报告按钮 */
+		showCopy?: boolean
+		/** 是否显示过滤与存储工具条 */
+		filterable?: boolean
+		/** 点击记录行是否可内联展开详情 */
+		expandable?: boolean
+		/** 是否启用右下角悬浮球 + 抽屉形态 */
+		floating?: boolean
+		/** 面板列表最大高度（px） */
+		maxHeight?: number
+		/** 交互操作是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '调试面板',
+		host: '',
+		entries: (): Record<string, any>[] => [] as Record<string, any>[],
+		open: false,
+		modelValue: null,
+		showEnv: true,
+		showCopy: true,
+		filterable: true,
+		expandable: true,
+		floating: false,
+		maxHeight: 220,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:open',
+		'update:modelValue',
+		'clear',
+		'entry-click',
+		'copy',
+		'copy-error',
+	])
+	const msConfig = useMsConfig()
+
+	const { width: winWidth, height: winHeight, sheetMaxWidth } = useWindowSize()
+
+	const rootRef = ref<UniElement | null>(null)
+	const barRef = ref<UniElement | null>(null)
+	const clearBtnRef = ref<UniElement | null>(null)
+
+	const innerOpen = ref<boolean>(props.modelValue != null ? props.modelValue : props.open)
+	const activeTab = ref<DevtoolTab>('entries')
+	const errorOnly = ref<boolean>(false)
+	const expandedKey = ref<string>('')
+	const platformText = ref<string>('')
+	const appInfoText = ref<string>('')
+	const windowText = ref<string>('')
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '调试面板', 'devtoolTitle'))
+	const networkText = ref<string>(msConfig.t('devtoolDetecting', '检测中'))
+	const isOffline = ref<boolean>(false)
+	const storageSummary = ref<string>(msConfig.t('devtoolItemsZero', '0 项'))
+	const storageItems = ref<StorageItem[]>([] as StorageItem[])
+	const copied = ref<boolean>(false)
+	const copyFailed = ref<boolean>(false)
+	const safeBottomInset = ref<number>(0)
+
+	let isDestroyed = false
+	let copyTimer = -1
+	let copySeq = 0
+	let networkListenerBound = false
+	let unsubscribeConsent: (() => void) | null = null
+
+	const isOpen = computed((): boolean => innerOpen.value)
+
+	watch(
+		(): boolean | null => props.modelValue,
+		(next: boolean | null) => {
+			if (next != null) {
+				innerOpen.value = next
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.open,
+		(next: boolean) => {
+			if (props.modelValue == null) {
+				innerOpen.value = next
+			}
+		},
+	)
+
+	function stringifySafe(v: any): string {
+		if (v == null) {
+			return '—'
+		}
+		if (typeof v == 'string') {
+			const s = (v as string).trim()
+			return s.length > 0 ? s : '—'
+		}
+		if (typeof v == 'number' || typeof v == 'boolean') {
+			return v.toString()
+		}
+		try {
+			const json = JSON.stringify(v)
+			return json != null && json.length > 0 ? json : '—'
+		} catch (_err) {
+			return '—'
+		}
+	}
+
+	function textOf(row: Record<string, any> | null | undefined, key: string): string {
+		if (row == null) {
+			return '—'
+		}
+		return stringifySafe(row[key])
+	}
+
+	function isErrorStatus(statusText: string): boolean {
+		const trimmed = statusText.trim()
+		if (trimmed.length == 0 || trimmed == '—') {
+			return false
+		}
+		const upper = trimmed.toUpperCase()
+		if (
+			upper == '0' ||
+			upper.startsWith('-') ||
+			upper.includes('ERR') ||
+			upper.includes('TIMEOUT') ||
+			upper.includes('FAIL') ||
+			upper.includes('ABORT') ||
+			upper.includes('CANCEL')
+		) {
+			return true
+		}
+		const n = parseInt(trimmed, 10)
+		if (!isNaN(n) && (n <= 0 || n >= 400)) {
+			return true
+		}
+		return false
+	}
+
+	function buildRowDetail(row: Record<string, any>): string {
+		const keys = Object.keys(row)
+		const parts: string[] = []
+		for (let i = 0; i < keys.length; i++) {
+			const k = keys[i]
+			if (k == 'api' || k == 'status' || k == 'time' || k == 'id' || k == 'key') {
+				continue
+			}
+			const v = row[k]
+			if (v == null) {
+				continue
+			}
+			parts.push(k + ': ' + stringifySafe(v))
+		}
+		return parts.join('  |  ')
+	}
+
+	function isSuccessStatus(statusText: string): boolean {
+		const n = parseInt(statusText.trim(), 10)
+		return !isNaN(n) && n >= 200 && n < 300
+	}
+
+	function isSlowDuration(timeText: string): boolean {
+		const m = timeText.match(/(\d+(?:\.\d+)?)/)
+		if (m == null) return false
+		const ms = parseFloat(m[1])
+		return !isNaN(ms) && ms >= 500
+	}
+
+	function statusPillClass(entry: NormalizedEntry): string {
+		if (entry.isError) return 'ms-devtool__status-pill ms-devtool__status-pill--error'
+		if (entry.isSuccess) return 'ms-devtool__status-pill ms-devtool__status-pill--ok'
+		return 'ms-devtool__status-pill ms-devtool__status-pill--warn'
+	}
+
+	function statusPillTextClass(entry: NormalizedEntry): string {
+		if (entry.isError) return 'ms-devtool__status-text ms-devtool__status-text--error'
+		if (entry.isSuccess) return 'ms-devtool__status-text ms-devtool__status-text--ok'
+		return 'ms-devtool__status-text ms-devtool__status-text--warn'
+	}
+
+	const normalizedEntries = computed((): NormalizedEntry[] => {
+		const out: NormalizedEntry[] = []
+		const list = props.entries
+		for (let i = 0; i < list.length; i++) {
+			const row = list[i]
+			if (row == null) {
+				continue
+			}
+			const api = textOf(row, 'api')
+			const status = textOf(row, 'status')
+			const time = textOf(row, 'time')
+			const explicitId = row['id'] ?? row['key']
+			const key =
+				explicitId != null && ('' + explicitId).length > 0
+					? 'id-' + ('' + explicitId)
+					: 'row-' + i.toString() + '-' + api + '-' + status + '-' + time
+			const err = isErrorStatus(status)
+			out.push({
+				origIndex: i,
+				key,
+				api,
+				status,
+				time,
+				isError: err,
+				isSuccess: !err && isSuccessStatus(status),
+				isSlow: isSlowDuration(time),
+				detail: buildRowDetail(row),
+				raw: row,
+			} as NormalizedEntry)
+		}
+		return out
+	})
+
+	const errorCount = computed((): number => {
+		let count = 0
+		const list = normalizedEntries.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].isError) {
+				count = count + 1
+			}
+		}
+		return count
+	})
+
+	const displayEntries = computed((): NormalizedEntry[] => {
+		if (!errorOnly.value) {
+			return normalizedEntries.value
+		}
+		const out: NormalizedEntry[] = []
+		const list = normalizedEntries.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].isError) {
+				out.push(list[i])
+			}
+		}
+		return out
+	})
+
+	const isEmpty = computed((): boolean => props.entries.length == 0)
+	const isFilteredEmpty = computed((): boolean => displayEntries.value.length == 0)
+
+	const listHeightPx = computed((): number => {
+		const cap = props.maxHeight > 60 ? props.maxHeight : 220
+		if (activeTab.value == 'storage') {
+			const count = storageItems.value.length
+			if (count == 0) {
+				return 48
+			}
+			const est = count * 42 + 8
+			return est < cap ? est : cap
+		}
+		const count = displayEntries.value.length
+		if (count == 0) {
+			return 48
+		}
+		let hasExpanded = false
+		if (expandedKey.value.length > 0) {
+			for (let i = 0; i < count; i++) {
+				if (displayEntries.value[i].key == expandedKey.value) {
+					hasExpanded = true
+					break
+				}
+			}
+		}
+		const extra = hasExpanded ? 44 : 0
+		const est = count * 44 + extra
+		return est < cap ? est : cap
+	})
+
+	const listStyle = computed((): Record<string, string | number> => {
+		const cap = props.maxHeight > 60 ? props.maxHeight : 220
+		const style: Record<string, string | number> = {}
+		// #ifdef APP
+		style['height'] = listHeightPx.value.toString() + 'px'
+		// #endif
+		// #ifndef APP
+		style['max-height'] = cap.toString() + 'px'
+		// #endif
+		return style
+	})
+
+	const fabStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['bottom'] = (20 + safeBottomInset.value).toString() + 'px'
+		return style
+	})
+
+	const drawerStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['width'] = sheetMaxWidth.value
+		style['padding-bottom'] = (12 + safeBottomInset.value).toString() + 'px'
+		return style
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-devtool', 'custom-class']
+		if (props.floating) {
+			parts.push('ms-devtool--in-drawer')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	function formatRatio(raw: number): string {
+		if (!(raw > 0)) {
+			return '1'
+		}
+		const rounded = Math.round(raw * 100) / 100
+		return rounded.toString()
+	}
+
+	function updateWindowText(): void {
+		let pr = 1
+		let sb = 0
+		try {
+			const win = uni.getWindowInfo()
+			pr = win.pixelRatio > 0 ? win.pixelRatio : 1
+			sb = win.safeAreaInsets != null && win.safeAreaInsets.bottom > 0 ? Math.round(win.safeAreaInsets.bottom) : 0
+		} catch (_err) {
+			pr = 1
+			sb = 0
+		}
+		safeBottomInset.value = sb
+		windowText.value =
+			Math.round(winWidth.value).toString() +
+			' × ' +
+			Math.round(winHeight.value).toString() +
+			' @' +
+			formatRatio(pr) +
+			'x'
+	}
+
+	function refreshStorage(): void {
+		try {
+			const info = uni.getStorageInfoSync()
+			const keys = info != null && Array.isArray(info.keys) ? (info.keys as string[]) : ([] as string[])
+			const sizeKb = info != null && typeof info.currentSize == 'number' ? Math.round(info.currentSize) : 0
+			storageSummary.value = keys.length.toString() + ' ' + msConfig.t('devtoolItemsUnit', '项') + ' · ' + sizeKb.toString() + ' KB'
+			const items: StorageItem[] = []
+			const limit = keys.length > 50 ? 50 : keys.length
+			for (let i = 0; i < limit; i++) {
+				const k = keys[i]
+				let preview = '—'
+				try {
+					const val = uni.getStorageSync(k)
+					const s = stringifySafe(val)
+					preview = s.length > 48 ? s.substring(0, 48) + '…' : s
+				} catch (_err) {
+					preview = '—'
+				}
+				items.push({ key: k, preview } as StorageItem)
+			}
+			storageItems.value = items
+		} catch (_err) {
+			storageSummary.value = msConfig.t('devtoolUnavailable', '不可用')
+			storageItems.value = [] as StorageItem[]
+		}
+	}
+
+	function refreshEnv(): void {
+		updateWindowText()
+		if (!isMsConsentGranted()) {
+			platformText.value = '—'
+			appInfoText.value = '—'
+			if (unsubscribeConsent == null) {
+				unsubscribeConsent = onMsConsentGranted(() => {
+					if (isDestroyed) {
+						return
+					}
+					if (isOpen.value) {
+						refreshEnv()
+					} else {
+						envInitialized = false
+					}
+				})
+			}
+		} else {
+			try {
+				const dev = uni.getDeviceInfo()
+				const parts: string[] = []
+				const p = dev.platform != null ? (dev.platform as string).trim() : ''
+				const b = dev.deviceBrand != null ? (dev.deviceBrand as string).trim() : ''
+				if (p.length > 0) {
+					parts.push(p)
+				}
+				if (b.length > 0 && b.toLowerCase() != p.toLowerCase()) {
+					parts.push(b)
+				}
+				platformText.value = parts.length > 0 ? parts.join(' · ') : 'unknown'
+			} catch (_err) {
+				platformText.value = 'unknown'
+			}
+			try {
+				const base = uni.getAppBaseInfo() as Record<string, any>
+				const appParts: string[] = []
+				const appVer = base != null && base['appVersion'] != null ? ('' + base['appVersion']).trim() : ''
+				const sdkVer = base != null && base['SDKVersion'] != null ? ('' + base['SDKVersion']).trim() : ''
+				const uniVer = base != null && base['uniRuntimeVersion'] != null ? ('' + base['uniRuntimeVersion']).trim() : ''
+				if (appVer.length > 0) {
+					appParts.push('v' + appVer)
+				}
+				if (uniVer.length > 0) {
+					appParts.push('uni ' + uniVer)
+				} else if (sdkVer.length > 0) {
+					appParts.push('SDK ' + sdkVer)
+				}
+				appInfoText.value = appParts.length > 0 ? appParts.join(' · ') : '—'
+			} catch (_err) {
+				appInfoText.value = '—'
+			}
+		}
+		refreshStorage()
+		uni.getNetworkType({
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const nt = res.networkType == null ? 'unknown' : res.networkType!
+				isOffline.value = nt == 'none'
+				networkText.value = nt == 'none' ? msConfig.t('devtoolOffline', '离线') : nt
+			},
+			fail: () => {
+				if (!isDestroyed) {
+					networkText.value = msConfig.t('devtoolUnknown', '未知')
+				}
+			},
+		})
+	}
+
+	function onNetStatus(res: OnNetworkStatusChangeCallbackResult): void {
+		if (isDestroyed) {
+			return
+		}
+		const nt = res.networkType == null ? 'unknown' : res.networkType!
+		isOffline.value = !res.isConnected || nt == 'none'
+		networkText.value = isOffline.value ? msConfig.t('devtoolOffline', '离线') : nt
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function buildReport(): string {
+		const lines: string[] = ['[' + props.title + ']']
+		if (props.host.length > 0) {
+			lines.push('Host: ' + props.host)
+		}
+		if (platformText.value.length > 0) {
+			lines.push('Platform: ' + platformText.value)
+		}
+		if (appInfoText.value.length > 0 && appInfoText.value != '—') {
+			lines.push('App: ' + appInfoText.value)
+		}
+		if (windowText.value.length > 0) {
+			lines.push('Window: ' + windowText.value)
+		}
+		lines.push('Network: ' + networkText.value)
+		lines.push('Storage: ' + storageSummary.value)
+		lines.push('Entries (' + props.entries.length.toString() + '):')
+		for (let i = 0; i < normalizedEntries.value.length; i++) {
+			const row = normalizedEntries.value[i]
+			lines.push('  - ' + row.api + ' [' + row.status + '] ' + row.time)
+		}
+		return lines.join('\n')
+	}
+
+	function finishCopySuccess(report: string, seq: number): void {
+		if (isDestroyed || seq != copySeq) {
+			return
+		}
+		copied.value = true
+		copyFailed.value = false
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		clearCopyTimer()
+		copyTimer = setTimeout(() => {
+			copyTimer = -1
+			if (!isDestroyed && seq == copySeq) {
+				copied.value = false
+			}
+		}, 1800)
+		emit('copy', { text: report, count: props.entries.length, ok: true } as Record<string, any>)
+	}
+
+	function finishCopyFail(errMsg: string, seq: number): void {
+		if (isDestroyed || seq != copySeq) {
+			return
+		}
+		copied.value = false
+		copyFailed.value = true
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		clearCopyTimer()
+		copyTimer = setTimeout(() => {
+			copyTimer = -1
+			if (!isDestroyed && seq == copySeq) {
+				copyFailed.value = false
+			}
+		}, 1800)
+		emit('copy-error', { errMsg } as Record<string, any>)
+	}
+
+	// #ifdef WEB
+	function tryWebCopyFallback(text: string): boolean {
+		try {
+			const ta = document.createElement('textarea')
+			ta.value = text
+			ta.setAttribute('readonly', 'true')
+			ta.style.position = 'fixed'
+			ta.style.opacity = '0'
+			ta.style.left = '-9999px'
+			document.body.appendChild(ta)
+			ta.select()
+			const ok = typeof document.execCommand == 'function' && document.execCommand('copy')
+			document.body.removeChild(ta)
+			return ok
+		} catch (_err) {
+			return false
+		}
+	}
+	// #endif
+
+	function copyReport(): void {
+		const report = buildReport()
+		const seq = ++copySeq
+		uni.setClipboardData({
+			data: report,
+			showToast: false,
+			success: () => {
+				finishCopySuccess(report, seq)
+			},
+			fail: (err) => {
+				// #ifdef WEB
+				if (tryWebCopyFallback(report)) {
+					finishCopySuccess(report, seq)
+					return
+				}
+				// #endif
+				const msg = err != null && err.errMsg != null ? err.errMsg : msConfig.t('copyFailed', '复制失败')
+				finishCopyFail(msg, seq)
+			},
+		})
+	}
+
+	function toggle(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next = !innerOpen.value
+		innerOpen.value = next
+		if (next) {
+			refreshStorage()
+		}
+		emit('update:open', next)
+		emit('update:modelValue', next)
+	}
+
+	function setTab(tab: DevtoolTab): void {
+		if (activeTab.value == tab) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		activeTab.value = tab
+		if (tab == 'storage') {
+			refreshStorage()
+		}
+	}
+
+	function selectAllEntries(): void {
+		if (activeTab.value == 'entries' && !errorOnly.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		activeTab.value = 'entries'
+		errorOnly.value = false
+	}
+
+	function onMaskTouchMove(): void {
+		// 阻断遮罩下层滚动穿透
+	}
+
+	function toggleErrorOnly(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		activeTab.value = 'entries'
+		errorOnly.value = !errorOnly.value
+	}
+
+	function onClear(): void {
+		if (isEmpty.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		expandedKey.value = ''
+		const payload: Record<string, any> = {}
+		payload['count'] = props.entries.length
+		emit('clear', payload)
+	}
+
+	function onRow(entry: NormalizedEntry): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.expandable && entry.detail.length > 0) {
+			expandedKey.value = expandedKey.value == entry.key ? '' : entry.key
+		}
+		const payload: Record<string, any> = {}
+		payload['index'] = entry.origIndex
+		payload['api'] = entry.api
+		payload['status'] = entry.status
+		payload['time'] = entry.time
+		payload['row'] = entry.raw
+		emit('entry-click', payload)
+	}
+
+	function syncA11y(): void {
+		// #ifdef WEB
+		syncMsA11y(rootRef.value, {
+			role: 'region',
+			'aria-label': props.title,
+		})
+		syncMsA11y(barRef.value, {
+			role: 'button',
+			'aria-expanded': isOpen.value ? 'true' : 'false',
+			'aria-label': props.title,
+		})
+		syncMsA11y(clearBtnRef.value, {
+			role: 'button',
+			'aria-disabled': isEmpty.value ? 'true' : 'false',
+		})
+		// #endif
+	}
+
+	watch(
+		(): string => winWidth.value.toString() + 'x' + winHeight.value.toString(),
+		() => {
+			updateWindowText()
+		},
+	)
+
+	let envInitialized = false
+
+	watch(
+		(): string => isOpen.value.toString() + '|' + isEmpty.value.toString() + '|' + props.title,
+		() => {
+			if (isOpen.value && !envInitialized) {
+				envInitialized = true
+				refreshEnv()
+			}
+			nextTick(() => {
+				syncA11y()
+			})
+		},
+	)
+
+	// #ifdef WEB
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (evt.key == 'Escape' && props.floating && isOpen.value) {
+			toggle()
+		}
+	}
+	// #endif
+
+	onMounted(() => {
+		if (isOpen.value) {
+			envInitialized = true
+			refreshEnv()
+		}
+		syncA11y()
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+		try {
+			uni.onNetworkStatusChange(onNetStatus)
+			networkListenerBound = true
+		} catch (_err) {
+			/* ignore */
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearCopyTimer()
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+		if (unsubscribeConsent != null) {
+			unsubscribeConsent()
+			unsubscribeConsent = null
+		}
+		if (networkListenerBound) {
+			networkListenerBound = false
+			try {
+				uni.offNetworkStatusChange(onNetStatus)
+			} catch (_err) {
+				/* ignore */
+			}
+		}
+	})
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		// #ifdef WEB
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		fn()
+		// #endif
+	}
+
+	defineExpose({
+		refreshEnv,
+		refreshStorage,
+		copyReport,
+		toggle,
+		clear: onClear,
+	})
+</script>
+
+<template>
+	<view :class="floating ? 'ms-devtool-float-host' : 'ms-devtool-inline-host'">
+		<view
+			v-if="floating"
+			class="ms-devtool-fab"
+			:style="fabStyle"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': _i18nTitle, 'aria-expanded': isOpen ? 'true' : 'false' })"
+			hover-class="ms-devtool__bar--pressed"
+			:hover-start-time="0"
+			@click="toggle"
+			@keydown="(e: any) => onKeyAction(e, toggle)"
+		>
+			<ms-icon name="bug-outline" size="sm" tone="on-primary" :pressable="false" />
+			<text class="ms-devtool-fab__text" flatten>{{ entries.length }}</text>
+		</view>
+		<view v-if="floating && isOpen" class="ms-devtool-drawer-mask" @click="toggle" @touchmove.stop.prevent="onMaskTouchMove" />
+		<view v-if="!floating || isOpen" :class="floating ? 'ms-devtool-drawer-shell' : 'ms-devtool-inline-shell'">
+			<view :class="floating ? 'ms-devtool-drawer' : 'ms-devtool-inline-inner'" :style="floating ? drawerStyle : undefined">
+				<view v-if="floating" class="ms-devtool-drawer__grabber" />
+				<view ref="rootRef" :class="rootClass">
+					<view
+						:ref="(el: any) => { barRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-expanded': isOpen ? 'true' : 'false' }) }"
+						:class="floating ? 'ms-devtool__bar ms-devtool__bar--in-drawer' : 'ms-devtool__bar'"
+						hover-class="ms-devtool__bar--pressed"
+						:hover-start-time="0"
+						@click="toggle"
+						@keydown="(e: any) => onKeyAction(e, toggle)"
+					>
+						<view class="ms-devtool__bar-left" flatten>
+							<view :class="isOffline ? 'ms-devtool__dot ms-devtool__dot--offline' : 'ms-devtool__dot'" flatten />
+							<text class="ms-devtool__bar-title" flatten>{{ _i18nTitle }}</text>
+						</view>
+						<view class="ms-devtool__bar-count" flatten>
+							<text class="ms-devtool__bar-badge" flatten>{{ entries.length }} {{ msConfig.t('devCountUnit', '条') }}</text>
+						</view>
+						<view :class="isOpen ? 'ms-devtool__bar-chevron ms-devtool__bar-chevron--open' : 'ms-devtool__bar-chevron'">
+							<ms-icon name="chevron-down" size="md" tone="secondary" :pressable="false" />
+						</view>
+					</view>
+
+					<view v-if="isOpen" class="ms-devtool__body">
+						<view v-if="showEnv" class="ms-devtool__meta">
+							<view v-if="host.length > 0" class="ms-devtool__meta-row">
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devDomain', '请求域名') }}</text>
+								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ host }}</text>
+							</view>
+							<view class="ms-devtool__meta-row" flatten>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devPlatform', '平台') }}</text>
+								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ platformText }}</text>
+							</view>
+							<view v-if="appInfoText != '—'" class="ms-devtool__meta-row">
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devVersion', '运行版本') }}</text>
+								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ appInfoText }}</text>
+							</view>
+							<view class="ms-devtool__meta-row" flatten>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devWindow', '窗口') }}</text>
+								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ windowText }}</text>
+							</view>
+							<view class="ms-devtool__meta-row ms-devtool__meta-row--last" flatten>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devNetwork', '网络') }}</text>
+								<text :class="isOffline ? 'ms-devtool__meta-val ms-devtool__meta-val--offline' : 'ms-devtool__meta-val'" :max-lines="1" flatten>{{ networkText }}</text>
+							</view>
+						</view>
+
+						<view v-if="filterable" class="ms-devtool__toolbar">
+							<view
+								:class="activeTab == 'entries' && !errorOnly ? 'ms-devtool__pill ms-devtool__pill--active' : 'ms-devtool__pill'"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+								hover-class="ms-devtool__row--pressed"
+								:hover-start-time="0"
+								@click="selectAllEntries"
+								@keydown="(e: any) => onKeyAction(e, selectAllEntries)"
+							>
+								<text :class="activeTab == 'entries' && !errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('all', '全部') }} {{ entries.length }}</text>
+							</view>
+							<view
+								:class="activeTab == 'entries' && errorOnly ? 'ms-devtool__pill ms-devtool__pill--err-active' : 'ms-devtool__pill'"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+								hover-class="ms-devtool__row--pressed"
+								:hover-start-time="0"
+								@click="toggleErrorOnly"
+								@keydown="(e: any) => onKeyAction(e, toggleErrorOnly)"
+							>
+								<text :class="activeTab == 'entries' && errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--err' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devErrors', '异常') }} {{ errorCount }}</text>
+							</view>
+							<view
+								:class="activeTab == 'storage' ? 'ms-devtool__pill ms-devtool__pill--active' : 'ms-devtool__pill'"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+								hover-class="ms-devtool__row--pressed"
+								:hover-start-time="0"
+								@click="setTab('storage')"
+								@keydown="(e: any) => onKeyAction(e, () => setTab('storage'))"
+							>
+								<text :class="activeTab == 'storage' ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devStorage', '存储') }} {{ storageItems.length }}</text>
+							</view>
+						</view>
+
+						<!-- #ifdef APP -->
+						<list-view v-if="activeTab == 'entries' && !isFilteredEmpty" class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
+							<list-item
+								v-for="(item, idx) in displayEntries"
+								:key="item.key"
+								:type="1"
+								:class="idx == displayEntries.length - 1 ? 'ms-devtool__entry ms-devtool__entry--last' : 'ms-devtool__entry'"
+							>
+								<view
+									class="ms-devtool__row"
+									:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-expanded': expandedKey == item.key ? 'true' : 'false' })"
+									hover-class="ms-devtool__row--pressed"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onRow(item)"
+									@keydown="(e: any) => onKeyAction(e, () => onRow(item))"
+								>
+									<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ item.api }}</text>
+									<view :class="statusPillClass(item)" flatten>
+										<text :class="statusPillTextClass(item)" flatten>{{ item.status }}</text>
+									</view>
+									<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ item.time }}</text>
+								</view>
+								<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
+									<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
+								</view>
+							</list-item>
+						</list-view>
+						<list-view v-else-if="activeTab == 'storage' && storageItems.length > 0" class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
+							<list-item
+								v-for="(st, si) in storageItems"
+								:key="st.key"
+								:type="2"
+								:class="si == storageItems.length - 1 ? 'ms-devtool__row ms-devtool__row--last' : 'ms-devtool__row'"
+							>
+								<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
+								<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+							</list-item>
+						</list-view>
+						<text v-else class="ms-devtool__empty">{{ activeTab == 'storage' ? msConfig.t('devEmptyStorage', '暂无本地存储') : (errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录')) }}</text>
+						<!-- #endif -->
+
+						<!-- #ifndef APP -->
+						<scroll-view class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
+							<template v-if="activeTab == 'entries'">
+								<view
+									v-for="(item, idx) in displayEntries"
+									:key="item.key"
+									:class="idx == displayEntries.length - 1 ? 'ms-devtool__entry ms-devtool__entry--last' : 'ms-devtool__entry'"
+								>
+									<view
+										class="ms-devtool__row"
+										:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-expanded': expandedKey == item.key ? 'true' : 'false' })"
+										hover-class="ms-devtool__row--pressed"
+										:hover-start-time="0"
+										:hover-stay-time="70"
+										@click="onRow(item)"
+										@keydown="(e: any) => onKeyAction(e, () => onRow(item))"
+									>
+										<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ item.api }}</text>
+										<view :class="statusPillClass(item)" flatten>
+											<text :class="statusPillTextClass(item)" flatten>{{ item.status }}</text>
+										</view>
+										<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ item.time }}</text>
+									</view>
+									<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
+										<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
+									</view>
+								</view>
+								<text v-if="isFilteredEmpty" class="ms-devtool__empty">{{ errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录') }}</text>
+							</template>
+							<template v-else>
+								<view
+									v-for="(st, si) in storageItems"
+									:key="st.key"
+									:class="si == storageItems.length - 1 ? 'ms-devtool__row ms-devtool__row--last' : 'ms-devtool__row'"
+									flatten
+								>
+									<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
+									<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+								</view>
+								<text v-if="storageItems.length == 0" class="ms-devtool__empty">{{ msConfig.t('devEmptyStorage', '暂无本地存储') }}</text>
+							</template>
+						</scroll-view>
+						<!-- #endif -->
+
+						<view class="ms-devtool__actions">
+							<view
+								v-if="showCopy"
+								class="ms-devtool__action-btn ms-devtool__action-btn--gap"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+								hover-class="ms-devtool__clear--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="copyReport"
+								@keydown="(e: any) => onKeyAction(e, copyReport)"
+							>
+								<text class="ms-devtool__btn-label" flatten>{{ copied ? msConfig.t('copied', '已复制') : (copyFailed ? msConfig.t('copyFailed', '复制失败') : msConfig.t('copyReport', '复制报告')) }}</text>
+							</view>
+							<view
+								:ref="(el: any) => { clearBtnRef = el; bindMsA11y(el, { tabindex: isEmpty ? -1 : 0, role: 'button', 'aria-disabled': isEmpty ? 'true' : 'false' }) }"
+								:class="isEmpty ? 'ms-devtool__clear ms-devtool__clear--disabled' : 'ms-devtool__clear ms-devtool__clear--interactive'"
+								:hover-class="isEmpty ? 'none' : 'ms-devtool__clear--pressed'"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onClear"
+								@keydown="(e: any) => onKeyAction(e, onClear)"
+							>
+								<text class="ms-devtool__btn-label" flatten>{{ msConfig.t('clearLogs', '清空记录') }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-devtool-float-host {
+		width: 0px;
+		height: 0px;
+	}
+
+	.ms-devtool-inline-host,
+	.ms-devtool-inline-shell,
+	.ms-devtool-inline-inner {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-devtool-drawer-shell {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 911;
+		flex-direction: column;
+		align-items: center;
+		/* #ifdef WEB */
+		pointer-events: none;
+		/* #endif */
+	}
+
+	.ms-devtool-fab {
+		position: fixed;
+		right: $ms-space-4;
+		bottom: $ms-space-5;
+		z-index: 900;
+		min-height: 40px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		box-shadow: $ms-shadow-lg;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-devtool-fab__text {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool-drawer-mask {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 910;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		flex-direction: column;
+		justify-content: flex-end;
+		align-items: center;
+	}
+
+	.ms-devtool-drawer {
+		padding-top: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-top-left-radius: $ms-radius-sheet;
+		border-top-right-radius: $ms-radius-sheet;
+		align-items: center;
+		animation: ms-devtool-sheet-in 180ms ease-out;
+		/* #ifdef WEB */
+		pointer-events: auto;
+		/* #endif */
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	@keyframes ms-devtool-sheet-in {
+		0% {
+			opacity: 0;
+			transform: translateY(20px);
+		}
+		100% {
+			opacity: 1;
+			transform: translateY(0px);
+		}
+	}
+
+	.ms-devtool-drawer__grabber {
+		width: 36px;
+		height: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-devtool {
+		width: 100%;
+		flex-direction: column;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.ms-devtool--in-drawer {
+		border-width: 0;
+		border-radius: 0;
+		background-color: transparent;
+	}
+
+	.ms-devtool__bar {
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-devtool__bar--in-drawer {
+		background-color: transparent;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__bar--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-devtool__bar-left {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-devtool__dot {
+		width: 7px;
+		height: 7px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-success, #{$ms-color-success});
+		margin-right: 8px;
+		flex-shrink: 0;
+	}
+
+	.ms-devtool__dot--offline {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-devtool__bar-title {
+		flex: 1;
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-devtool__bar-count {
+		height: 22px;
+		padding-left: 8px;
+		padding-right: 8px;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-devtool__bar-badge {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool__bar-chevron {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-devtool__bar-chevron--open {
+		transform: rotate(180deg);
+	}
+
+	.ms-devtool__body {
+		flex-direction: column;
+		padding-top: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+	}
+
+	.ms-devtool__meta {
+		flex-direction: column;
+		padding-top: 8px;
+		padding-right: 10px;
+		padding-bottom: 8px;
+		padding-left: 10px;
+		margin-bottom: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__meta-row {
+		flex-direction: row;
+		align-items: center;
+		margin-bottom: 5px;
+	}
+
+	.ms-devtool__meta-row--last {
+		margin-bottom: 0;
+	}
+
+	.ms-devtool__meta-key {
+		width: 68px;
+		margin-right: 8px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		flex-shrink: 0;
+	}
+
+	.ms-devtool__meta-val {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool__meta-val--offline {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-devtool__toolbar {
+		flex-direction: row;
+		align-items: center;
+		padding: 3px;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-devtool__pill {
+		flex: 1;
+		height: 30px;
+		padding-left: 8px;
+		padding-right: 8px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-devtool__pill--active {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $ms-shadow-sm;
+	}
+
+	.ms-devtool__pill--err-active {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-devtool__pill-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool__pill-text--active {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-devtool__pill-text--err {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-devtool__list {
+		width: 100%;
+	}
+
+	.ms-devtool__entry {
+		flex-direction: column;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__entry--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-devtool__row {
+		padding-top: 9px;
+		padding-bottom: 9px;
+		padding-left: 4px;
+		padding-right: 4px;
+		border-radius: $ms-radius-sm;
+		flex-direction: row;
+		align-items: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-devtool__row--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-devtool__row--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-devtool__detail {
+		padding-top: 8px;
+		padding-right: 10px;
+		padding-bottom: 8px;
+		padding-left: 10px;
+		margin-bottom: 6px;
+		border-radius: $ms-radius-sm;
+		border-left-width: 3px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-devtool__detail-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		word-break: break-all;
+	}
+
+	.ms-devtool__cell {
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+	}
+
+	.ms-devtool__cell--api {
+		flex: 1;
+		min-width: 0;
+		font-weight: $ms-font-weight-medium;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		margin-right: 8px;
+	}
+
+	.ms-devtool__status-pill {
+		min-width: 44px;
+		height: 22px;
+		padding-left: 7px;
+		padding-right: 7px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		margin-right: 8px;
+	}
+
+	.ms-devtool__status-pill--ok {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-devtool__status-pill--warn {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-devtool__status-pill--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-devtool__status-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-semibold;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool__status-text--ok {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-devtool__status-text--warn {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-devtool__status-text--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-devtool__cell--time {
+		width: 60px;
+		text-align: right;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		flex-shrink: 0;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-devtool__cell--slow {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-devtool__cell--storage {
+		flex: 1;
+		min-width: 0;
+		text-align: right;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.ms-devtool__empty {
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		text-align: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-devtool__actions {
+		flex-direction: row;
+		justify-content: flex-end;
+		padding-top: $ms-space-2;
+		margin-top: $ms-space-2;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__action-btn,
+	.ms-devtool__clear {
+		height: 30px;
+		padding-left: 12px;
+		padding-right: 12px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-devtool-fab:hover,
+	.ms-devtool__bar:hover,
+	.ms-devtool__pill:hover,
+	.ms-devtool__action-btn:hover,
+	.ms-devtool__clear--interactive:hover {
+		opacity: 0.85;
+	}
+
+	.ms-devtool__row:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-devtool-fab:focus-visible,
+	.ms-devtool__bar:focus-visible,
+	.ms-devtool__pill:focus-visible,
+	.ms-devtool__row:focus-visible,
+	.ms-devtool__action-btn:focus-visible,
+	.ms-devtool__clear--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-devtool__clear--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-devtool__action-btn--gap {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-devtool__btn-label {
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-devtool__clear--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

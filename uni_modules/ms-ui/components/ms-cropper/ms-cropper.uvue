@@ -1,0 +1,571 @@
+<script setup lang="ts">
+	/**
+	 * 头像与矩形图片裁切器：在 ms-image-resizer 引擎之上封装开箱即用的比例预设（支持自定义）、
+	 * 头像圆形参考框切换、空态选图占位、相册/媒体换图与确定导出闭环（切换比例原地重算不毁画布）。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/choose-media.html · api/choose-image.html
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { msT, msTDefault } from '../../common/i18n'
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import IllustrationArt from '../ms-empty/illustration-art.uvue'
+
+	defineOptions({
+		name: 'MsCropper',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type CropperRatioOption = {
+		key: string
+		label: string
+		value: number
+	}
+
+	type Props = {
+		/** 待裁切图片地址（支持 v-model:src；默认空串并展示空态选图占位，绝不写死演示站路径） */
+		src?: string
+		/** 兼容默认 v-model（与 src 双向同步） */
+		modelValue?: string | null
+		/** 默认宽高比预设（支持 v-model:ratio） */
+		ratio?: string
+		/** 自定义比例选项列表 */
+		ratioOptions?: CropperRatioOption[] | null
+		/** 是否启用圆形头像参考框提示 */
+		circleGuide?: boolean
+		/** 是否显示圆形参考切换按钮 */
+		showCircleToggle?: boolean
+		/** 舞台高度（px） */
+		height?: number
+		/** 是否显示比例切换栏 */
+		showRatios?: boolean
+		/** 是否允许内部一键从相册换图 */
+		allowChoose?: boolean
+		/** 输出质量 0–1 */
+		quality?: number
+		/** 最大缩放倍率 */
+		maxScale?: number
+		/** 是否隐藏旋转按钮 */
+		hideRotate?: boolean
+		/** 是否隐藏镜像翻转按钮 */
+		hideFlip?: boolean
+		/** 是否允许拖拽四角缩放裁剪框 */
+		resizable?: boolean
+		/** 空态占位提示文案 */
+		emptyText?: string
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		modelValue: null,
+		ratio: '1:1',
+		ratioOptions: null,
+		circleGuide: false,
+		showCircleToggle: true,
+		height: 280,
+		showRatios: true,
+		allowChoose: true,
+		quality: 1,
+		maxScale: 3,
+		hideRotate: false,
+		hideFlip: false,
+		resizable: true,
+		emptyText: '点击选择待裁切图片',
+		haptic: true,
+		customClass: '',
+	})
+
+	const _i18nEmptyText = computed((): string => msTDefault(props.emptyText, '点击选择待裁切图片', 'cropEmpty'))
+
+	const emit = defineEmits(['update:src', 'update:modelValue', 'update:ratio', 'update:circleGuide', 'confirm', 'cancel', 'error', 'change', 'choose'])
+	const msConfig = useMsConfig()
+
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const resizerRef = ref<any>(null)
+	const currentSrc = ref(props.modelValue != null ? props.modelValue : props.src)
+	// 初始化即确保 circleGuide=true 时比例与 1:1 一致
+	const activeRatio = ref<string>(props.circleGuide ? '1:1' : props.ratio)
+	const circleMode = ref(props.circleGuide)
+	let isDestroyed = false
+
+	const optionsList = computed((): CropperRatioOption[] => {
+		if (props.ratioOptions != null && props.ratioOptions.length > 0) {
+			return props.ratioOptions
+		}
+		return [
+			{ key: '1:1', label: msT('ratioAvatar', '1:1 头像'), value: 1 },
+			{ key: '4:3', label: '4:3', value: 4 / 3 },
+			{ key: '16:9', label: '16:9', value: 16 / 9 },
+			{ key: 'free', label: msT('ratioFree', '自由'), value: 0 },
+		]
+	})
+
+	const showBar = computed((): boolean => {
+		return props.showRatios || props.showCircleToggle || props.allowChoose
+	})
+
+	const currentSpec = computed((): { value: number; w: number; h: number } => {
+		let ratioVal = 1
+		for (let i = 0; i < optionsList.value.length; i++) {
+			if (optionsList.value[i].key == activeRatio.value) {
+				ratioVal = optionsList.value[i].value
+				break
+			}
+		}
+		const maxH = Math.max(96, props.height - 56)
+		const stageWEst = Math.min(winSize.width.value > 48 ? winSize.width.value - 48 : 320, 480)
+		const maxW = Math.max(120, stageWEst - 48)
+		if (ratioVal <= 0) {
+			const w = Math.min(210, maxW)
+			const h = Math.min(180, maxH)
+			return { value: 0, w: Math.round(w), h: Math.round(h) }
+		}
+		let w = maxW
+		let h = w / ratioVal
+		if (h > maxH) {
+			h = maxH
+			w = h * ratioVal
+		}
+		const cap = Math.min(maxW, 240)
+		if (w > cap) {
+			w = cap
+			h = w / ratioVal
+		}
+		return { value: ratioVal, w: Math.max(64, Math.round(w)), h: Math.max(64, Math.round(h)) }
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-cropper', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			fn()
+		}
+	}
+
+	function selectRatio(key: string): void {
+		if (activeRatio.value == key) {
+			return
+		}
+		activeRatio.value = key
+		emit('update:ratio', key)
+		if (key != '1:1' && circleMode.value) {
+			circleMode.value = false
+			emit('update:circleGuide', false)
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function toggleCircle(): void {
+		if (activeRatio.value != '1:1') {
+			activeRatio.value = '1:1'
+			emit('update:ratio', '1:1')
+		}
+		circleMode.value = !circleMode.value
+		emit('update:circleGuide', circleMode.value)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function handleChooseFail(err: any): void {
+		if (isDestroyed) {
+			return
+		}
+		const msg = err != null && err.errMsg != null ? String(err.errMsg) : ''
+		const lower = msg.toLowerCase()
+		if (lower.indexOf('cancel') >= 0 || lower.indexOf('1101001') >= 0) {
+			return
+		}
+		emit('error', msg.length > 0 ? msg : msT('chooseImageFailed', '选择图片失败'))
+	}
+
+	function chooseImage(): void {
+		if (!props.allowChoose) {
+			return
+		}
+		// #ifdef MP-WEIXIN
+		uni.chooseMedia({
+			count: 1,
+			mediaType: ['image'],
+			sizeType: ['compressed'],
+			sourceType: ['album', 'camera'],
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const files = res.tempFiles
+				if (files != null && files.length > 0 && files[0].tempFilePath.length > 0) {
+					currentSrc.value = files[0].tempFilePath
+					emit('update:src', files[0].tempFilePath)
+					emit('update:modelValue', files[0].tempFilePath)
+					emit('choose', files[0].tempFilePath)
+				}
+			},
+			fail: handleChooseFail,
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		uni.chooseImage({
+			count: 1,
+			sizeType: ['compressed'],
+			sourceType: ['album', 'camera'],
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const paths = res.tempFilePaths
+				if (paths != null && paths.length > 0) {
+					currentSrc.value = paths[0]
+					emit('update:src', paths[0])
+					emit('update:modelValue', paths[0])
+					emit('choose', paths[0])
+				}
+			},
+			fail: handleChooseFail,
+		})
+		// #endif
+	}
+
+	function onConfirm(payload: any): void {
+		emit('confirm', payload)
+	}
+
+	function onCancel(): void {
+		emit('cancel')
+	}
+
+	function onError(err: any): void {
+		emit('error', err)
+	}
+
+	function onChange(payload: any): void {
+		emit('change', payload)
+	}
+
+	function setSource(src: string): void {
+		currentSrc.value = src
+		emit('update:src', src)
+		emit('update:modelValue', src)
+	}
+
+	function confirm(): void {
+		resizerRef.value?.confirm?.()
+	}
+
+	function reset(): void {
+		resizerRef.value?.reset?.()
+	}
+
+	function rotate(): void {
+		resizerRef.value?.rotate?.()
+	}
+
+	watch(
+		(): string => (props.modelValue != null ? props.modelValue : props.src),
+		(next: string) => {
+			if (next != currentSrc.value) {
+				currentSrc.value = next
+			}
+		},
+	)
+
+	watch(
+		(): string => props.ratio,
+		(next: string) => {
+			activeRatio.value = next
+			if (next != '1:1') {
+				circleMode.value = false
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.circleGuide,
+		(next: boolean) => {
+			circleMode.value = next
+			if (next && activeRatio.value != '1:1') {
+				activeRatio.value = '1:1'
+			}
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msT('a11yCropper', '图片裁切器') })
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+	})
+
+	defineExpose({ setSource, chooseImage, confirm, reset, rotate })
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="showBar" class="ms-cropper__bar">
+			<view v-if="showRatios" class="ms-cropper__ratios">
+				<view
+					v-for="opt in optionsList"
+					:key="opt.key"
+					:class="activeRatio == opt.key ? 'ms-cropper__chip ms-cropper__chip--on' : 'ms-cropper__chip'"
+					hover-class="ms-cropper__chip--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-pressed': activeRatio == opt.key ? 'true' : 'false' })"
+					@click="selectRatio(opt.key)"
+					@keydown="(e: any) => onKeyAction(e, () => selectRatio(opt.key))"
+				>
+					<text
+						:class="activeRatio == opt.key ? 'ms-cropper__chip-text ms-cropper__chip-text--on' : 'ms-cropper__chip-text'"
+						flatten
+					>{{ opt.label }}</text>
+				</view>
+			</view>
+			<view v-if="showCircleToggle || allowChoose" class="ms-cropper__tools">
+				<view
+					v-if="showCircleToggle"
+					:class="circleMode ? 'ms-cropper__tool ms-cropper__tool--on' : 'ms-cropper__tool'"
+					hover-class="ms-cropper__chip--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-pressed': circleMode ? 'true' : 'false' })"
+					@click="toggleCircle"
+					@keydown="(e: any) => onKeyAction(e, toggleCircle)"
+				>
+					<text
+						:class="circleMode ? 'ms-cropper__chip-text ms-cropper__chip-text--on' : 'ms-cropper__chip-text'"
+						flatten
+					>{{ msT('circleGuide', '圆形参考') }}</text>
+				</view>
+				<view
+					v-if="allowChoose"
+					class="ms-cropper__tool"
+					hover-class="ms-cropper__chip--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="chooseImage"
+					@keydown="(e: any) => onKeyAction(e, chooseImage)"
+				>
+					<ms-icon name="image-line" size="xs" tone="primary" :pressable="false" />
+					<text class="ms-cropper__tool-label" flatten>{{ currentSrc.length > 0 ? msT('changeImage', '换图') : msT('chooseImage', '选择图片') }}</text>
+				</view>
+				<view v-if="circleMode && currentSrc.length > 0" class="ms-cropper__circle-hint">
+					<text class="ms-cropper__circle-hint-text" flatten>{{ msT('avatarCropMode', '1:1 头像裁切模式') }}</text>
+				</view>
+			</view>
+		</view>
+
+		<view v-if="currentSrc.length > 0" class="ms-cropper__stage-wrap">
+			<!-- 不加 :key="activeRatio"，切换比例原地重算裁切框，保留已完成的旋转/翻转/缩放状态 -->
+			<ms-image-resizer
+				ref="resizerRef"
+				:src="currentSrc"
+				:height="height"
+				:crop-width="currentSpec.w"
+				:crop-height="currentSpec.h"
+				:aspect-ratio="currentSpec.value"
+				:quality="quality"
+				:max-scale="maxScale"
+				:hide-rotate="hideRotate"
+				:hide-flip="hideFlip"
+				:resizable="resizable"
+				:circle-guide="circleMode"
+				:haptic="haptic"
+				@confirm="onConfirm"
+				@cancel="onCancel"
+				@error="onError"
+				@change="onChange"
+			/>
+		</view>
+
+		<view
+			v-else
+			class="ms-cropper__empty"
+			:style="{ height: height.toString() + 'px' }"
+			:hover-class="allowChoose ? 'ms-cropper__chip--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: allowChoose ? 0 : -1, role: allowChoose ? 'button' : 'region' })"
+			@click="chooseImage"
+			@keydown="(e: any) => allowChoose && onKeyAction(e, chooseImage)"
+		>
+			<view class="ms-cropper__empty-badge">
+				<IllustrationArt name="cropper" :width="96" :height="86" />
+			</view>
+			<text class="ms-cropper__empty-text" flatten>{{ _i18nEmptyText }}</text>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-cropper {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-cropper__bar {
+		flex-direction: column;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-cropper__ratios {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.ms-cropper__tools {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-cropper__chip {
+		min-height: 36px;
+		padding: 6px $ms-space-3;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity, background-color, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cropper__chip--on {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cropper__chip--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-cropper__chip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-cropper__chip-text--on {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-cropper__tool {
+		height: 36px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: opacity, background-color, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cropper__tool--on {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cropper__tool-label {
+		margin-left: 4px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cropper__stage-wrap {
+		position: relative;
+		width: 100%;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.ms-cropper__circle-hint {
+		padding: 4px $ms-space-2;
+		min-height: 26px;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+		justify-content: center;
+		align-items: center;
+	}
+
+	.ms-cropper__circle-hint-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cropper__empty {
+		width: 100%;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cropper__empty-badge {
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-cropper__empty-text {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

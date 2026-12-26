@@ -1,0 +1,295 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsFormField } from '../../common/form-field'
+	import { cancelMsAnim } from '../../common/dom-util'
+
+	defineOptions({
+		name: 'MsCheckboxGroup',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Direction = 'vertical' | 'horizontal' | ''
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string[]
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 最大可选数，-1 不限 */
+		max?: number
+		/** 是否横向（与 direction="horizontal" 等价，保持向后兼容） */
+		horizontal?: boolean
+		/** 排列方向：vertical / horizontal；留空时跟随 horizontal */
+		direction?: Direction
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: (): string[] => [] as string[],
+		disabled: false,
+		max: -1,
+		horizontal: false,
+		direction: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'overlimit'])
+	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+	let overlimitAnim: UniAnimation | null = null
+
+	const selected = ref<string[]>(props.modelValue.slice())
+	const groupVersion = ref<number>(0)
+	const itemMap = new Map<string, boolean>()
+
+	const isHorizontal = computed((): boolean => {
+		if (props.direction == 'horizontal') {
+			return true
+		}
+		if (props.direction == 'vertical') {
+			return false
+		}
+		return props.horizontal
+	})
+
+	const rootClass = computed((): string => {
+		const base = isHorizontal.value
+			? 'ms-checkbox-group ms-checkbox-group--horizontal custom-class'
+			: 'ms-checkbox-group custom-class'
+		return props.customClass.length > 0 ? base + ' ' + props.customClass : base
+	})
+
+	function reachedMax(): boolean {
+		return props.max >= 0 && selected.value.length >= props.max
+	}
+
+	function isChecked(value: string): boolean {
+		return selected.value.includes(value)
+	}
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+
+	/** 仅受整组 disabled 控制；达 max 上限单独走 itemMaxBlocked，便于点击仍触发 overlimit 与触觉提示 */
+	function itemHardDisabled(): boolean {
+		return effectiveDisabled.value
+	}
+
+	function itemDisabled(value: string): boolean {
+		if (effectiveDisabled.value) {
+			return true
+		}
+		return reachedMax() && !isChecked(value)
+	}
+
+	function commit(next: string[]): void {
+		selected.value = next
+		groupVersion.value = groupVersion.value + 1
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function playOverlimitShake(): void {
+		overlimitAnim = cancelMsAnim(overlimitAnim)
+		if (msConfig.reducedMotion.value) return
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el != null && typeof el.animate == 'function') {
+			try {
+				overlimitAnim = el.animate(
+					[
+						{ transform: 'translateX(0px)' },
+						{ transform: 'translateX(-4px)' },
+						{ transform: 'translateX(4px)' },
+						{ transform: 'translateX(-2px)' },
+						{ transform: 'translateX(0px)' },
+					],
+					{ duration: 240, easing: 'ease-out' },
+				)
+			} catch (_e) {}
+		}
+		// #endif
+	}
+
+	function toggle(value: string): void {
+		const next: string[] = [] as string[]
+		let removed = false
+		for (const item of selected.value) {
+			if (item == value) {
+				removed = true
+			} else {
+				next.push(item)
+			}
+		}
+		if (!removed) {
+			if (reachedMax()) {
+				if (props.haptic) {
+					msConfig.triggerHaptic('medium')
+				}
+				playOverlimitShake()
+				emit('overlimit', props.max)
+				return
+			}
+			next.push(value)
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		commit(next)
+	}
+
+	function registerItem(value: string, disabled: boolean): void {
+		itemMap.set(value, disabled)
+	}
+
+	function unregisterItem(value: string): void {
+		itemMap.delete(value)
+	}
+
+	/** 批量全选 / 取消全选 / 反选（遵守单选项 disabled 与 max 上限） */
+	function toggleAll(checked?: boolean): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		let allEnabledSelected = true
+		let hasAnyEnabled = false
+		itemMap.forEach((disabled: boolean, val: string) => {
+			if (!disabled) {
+				hasAnyEnabled = true
+				if (!selected.value.includes(val)) {
+					allEnabledSelected = false
+				}
+			}
+		})
+		const targetOn =
+			checked != null
+				? checked
+				: hasAnyEnabled
+					? !allEnabledSelected
+					: false
+		const next: string[] = [] as string[]
+		if (!targetOn) {
+			// 保留禁用且已选的项
+			for (const val of selected.value) {
+				if (itemMap.get(val) == true) {
+					next.push(val)
+				}
+			}
+			if (props.haptic && next.length != selected.value.length) {
+				msConfig.triggerHaptic('light')
+			}
+			commit(next)
+			return
+		}
+		// 先保留已选的禁用项
+		for (const val of selected.value) {
+			if (itemMap.get(val) == true) {
+				next.push(val)
+			}
+		}
+		itemMap.forEach((disabled: boolean, val: string) => {
+			if (disabled || next.includes(val)) {
+				return
+			}
+			if (props.max >= 0 && next.length >= props.max) {
+				return
+			}
+			next.push(val)
+		})
+		if (props.haptic && next.length != selected.value.length) {
+			msConfig.triggerHaptic('light')
+		}
+		commit(next)
+	}
+
+	function clear(): void {
+		toggleAll(false)
+	}
+
+	defineExpose({
+		toggleAll,
+		clear,
+	})
+
+	provide('msCheckboxChecked', isChecked)
+	provide('msCheckboxDisabled', itemDisabled)
+	provide('msCheckboxHardDisabled', itemHardDisabled)
+	provide('msCheckboxToggle', toggle)
+	provide('msCheckboxRegister', registerItem)
+	provide('msCheckboxUnregister', unregisterItem)
+	/** 横排时告诉子项自己留出间距 */
+	provide(
+		'msCheckboxInline',
+		computed((): boolean => isHorizontal.value),
+	)
+	provide(
+		'msCheckboxGroupTick',
+		computed((): number => groupVersion.value),
+	)
+
+	watch(
+		(): string => props.modelValue.join('\u0000'),
+		() => {
+			if (props.modelValue.join('\u0000') == selected.value.join('\u0000')) {
+				return
+			}
+			selected.value = props.modelValue.slice()
+			groupVersion.value = groupVersion.value + 1
+		},
+	)
+
+	watch(
+		(): boolean => effectiveDisabled.value,
+		(dis: boolean) => {
+			syncMsA11y(rootRef.value, {
+				role: 'group',
+				'aria-disabled': dis ? 'true' : 'false',
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, {
+			role: 'group',
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	})
+
+	onBeforeUnmount(() => {
+		overlimitAnim = cancelMsAnim(overlimitAnim)
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'group', 'aria-disabled': effectiveDisabled ? 'true' : 'false' }) }" :class="rootClass">
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-checkbox-group {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	/* 横排按内容定宽：宿主才能靠左/靠右对齐（如表单项里值列右对齐）；纵排仍铺满 */
+	.ms-checkbox-group--horizontal {
+		width: auto;
+		flex-shrink: 1;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		/* 每个子项右边留了一份间距，这里收回最后一份：靠右对齐时最后一项才贴得到右缘（蒸汽不支持 gap） */
+		margin-right: -$ms-space-5;
+	}
+</style>

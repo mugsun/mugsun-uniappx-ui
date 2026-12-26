@@ -1,0 +1,718 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
+	import { useMsFormField } from '../../common/form-field'
+
+	/**
+	 * 多行输入：拒样式 props。聚焦边框 transition + UniElement.animate；
+	 * 边框态用单 class（禁 `.a.b`）；cite textarea.md / unielement.md#animate。
+	 */
+	defineOptions({
+		name: 'MsTextarea',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Align = 'left' | 'center' | 'right'
+	type Status = 'default' | 'error' | 'success' | 'warning'
+	type HeightSize = 'sm' | 'md' | 'lg'
+	type ConfirmType = 'return' | 'send' | 'search' | 'next' | 'go' | 'done'
+	type AdjustKeyboardTo = 'cursor' | 'bottom'
+	type Variant = 'outline' | 'filled'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string
+		/** 标签文案 */
+		label?: string
+		/** 占位文案 */
+		placeholder?: string
+		/** 外观风格：outline（描边白底）/ filled（轻填充） */
+		variant?: Variant
+		/** 状态：default / success / warning / error */
+		status?: Status
+		/** 提示文案 */
+		tips?: string
+		/** 是否可一键清空 */
+		clearable?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 最大输入长度；-1 不限 */
+		maxlength?: number
+		/** 是否显示字数统计 */
+		indicator?: boolean
+		/** 是否随内容增高 */
+		autoHeight?: boolean
+		/** autoHeight 时最大高度 px；0 不限制 */
+		maxHeight?: number
+		/** 固定高度档位；autoHeight 时作最小高度 */
+		height?: HeightSize
+		/** 文本对齐 */
+		align?: Align
+		/** 是否显示边框 */
+		bordered?: boolean
+		/** 键盘确认键类型 */
+		confirmType?: ConfirmType
+		/** 是否聚焦（边沿触发） */
+		focus?: boolean
+		/** 键盘弹起时是否自动上推页面（Web 端无效） */
+		adjustPosition?: boolean
+		/** 指定光标与键盘的距离（px） */
+		cursorSpacing?: number
+		/** 原生输入光标颜色；留空使用平台默认光标色 */
+		cursorColor?: string
+		/** 点击键盘右下角确认按钮时是否保持键盘不收起 */
+		confirmHold?: boolean
+		/** 聚焦时点击页面是否不收起键盘 */
+		holdKeyboard?: boolean
+		/** 光标起始位置，自动聚集时与 selectionEnd 搭配生效 */
+		selectionStart?: number
+		/** 光标结束位置，自动聚集时与 selectionStart 搭配生效 */
+		selectionEnd?: number
+		/** 键盘弹起时对齐光标或输入框底部（Web 端无效） */
+		adjustKeyboardTo?: AdjustKeyboardTo
+		/** 是否仅在失焦时自动裁剪首尾空白（输入过程不干涉） */
+		trim?: boolean
+		/** 是否启用轻触觉反馈（清空） */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		label: '',
+		placeholder: '',
+		variant: 'outline',
+		status: 'default',
+		tips: '',
+		clearable: false,
+		disabled: false,
+		readonly: false,
+		maxlength: -1,
+		indicator: false,
+		autoHeight: false,
+		maxHeight: 0,
+		height: 'md',
+		align: 'left',
+		bordered: true,
+		confirmType: 'return',
+		focus: false,
+		adjustPosition: true,
+		cursorSpacing: 16,
+		cursorColor: '',
+		confirmHold: false,
+		holdKeyboard: false,
+		selectionStart: -1,
+		selectionEnd: -1,
+		adjustKeyboardTo: 'cursor',
+		trim: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'input',
+		'focus',
+		'blur',
+		'confirm',
+		'linechange',
+		'keyboardheightchange',
+		'clear',
+	])
+	const msConfig = useMsConfig()
+
+	const innerValue = ref(props.modelValue)
+	const isFocused = ref(false)
+	const focused = ref(false)
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value)
+	const effectiveReadonly = computed((): boolean => props.readonly || formField.formReadonly.value)
+
+	/** 放在表单项里、表单项说了不要框：边框收起来（同 ms-input） */
+	const fieldPlain = inject('msFormItemPlain', computed((): boolean => false))
+	const effectiveStatus = computed((): string => {
+		return props.status != 'default' ? props.status : formField.formStatus.value
+	})
+	const boxed = computed((): boolean => props.bordered && !fieldPlain.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-textarea']
+		const st = effectiveStatus.value
+		if (boxed.value) {
+			if (props.variant == 'filled') {
+				parts.push('ms-textarea--filled')
+			} else {
+				parts.push('ms-textarea--bordered')
+			}
+			if (!effectiveDisabled.value && !effectiveReadonly.value && !isFocused.value && st == 'default') {
+				parts.push('ms-textarea--hoverable')
+			}
+			if (isFocused.value && st == 'default') {
+				parts.push('ms-textarea--focused-border')
+			}
+			if (st != 'default') {
+				parts.push('ms-textarea--status-' + st + '-border')
+			}
+		} else {
+			parts.push('ms-textarea--plain')
+		}
+		if (effectiveDisabled.value) {
+			parts.push('ms-textarea--disabled')
+			// 外层 ms-form-item 已统一降不透明度时（无论行内或顶标带框）不再二次叠乘 0.45*0.45=0.20
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-textarea--disabled-fade')
+			}
+			// 灰底只给有框形态，行内字段禁用只靠透明度（同 ms-input）
+			if (boxed.value) {
+				parts.push('ms-textarea--disabled-box')
+			}
+		}
+		if (effectiveReadonly.value) {
+			parts.push('ms-textarea--readonly')
+			if (boxed.value && !effectiveDisabled.value) {
+				parts.push('ms-textarea--readonly-box')
+			}
+		}
+		if (isFocused.value) {
+			parts.push('ms-textarea--focused')
+		}
+		if (st != 'default') {
+			parts.push('ms-textarea--status-' + st)
+		}
+		if (props.autoHeight) {
+			parts.push('ms-textarea--auto-height')
+		} else {
+			parts.push('ms-textarea--height-' + props.height)
+		}
+		return parts.join(' ')
+	})
+
+	const controlClass = computed((): string => {
+		const parts: string[] = ['ms-textarea__control']
+		parts.push('ms-textarea__control--align-' + props.align)
+		if (props.autoHeight) {
+			parts.push('ms-textarea__control--auto-height')
+		} else {
+			parts.push('ms-textarea__control--height-' + props.height)
+		}
+		return parts.join(' ')
+	})
+
+	const readonlyClass = computed((): string => {
+		const parts: string[] = ['ms-textarea__readonly-val']
+		parts.push('ms-textarea__control--align-' + props.align)
+		if (props.autoHeight) {
+			parts.push('ms-textarea__control--auto-height')
+		} else {
+			parts.push('ms-textarea__control--height-' + props.height)
+		}
+		if (innerValue.value.length == 0) {
+			parts.push('ms-textarea__readonly-val--placeholder')
+		}
+		return parts.join(' ')
+	})
+
+	/**
+	 * Web：auto-height + max-height 时内部 wrapper 仍随内容增高、被宿主裁掉且不可滚动；
+	 * 到顶后改定高让原生 textarea 滚动。App 已原生支持（docs/release.md iOS 修复），不介入。
+	 */
+	const heightCapped = ref(false)
+
+	const controlStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.autoHeight && props.maxHeight > 0) {
+			style['max-height'] = props.maxHeight.toString() + 'px'
+			if (heightCapped.value) {
+				style['height'] = props.maxHeight.toString() + 'px'
+			}
+		}
+		return style
+	})
+
+	const tipsClass = computed((): string => {
+		if (effectiveStatus.value == 'default') {
+			return 'ms-textarea__tips'
+		}
+		return 'ms-textarea__tips ms-textarea__tips--' + effectiveStatus.value
+	})
+
+	const showIndicator = computed((): boolean => {
+		return props.indicator && props.maxlength >= 0
+	})
+
+	const showClear = computed((): boolean => {
+		return props.clearable && !effectiveDisabled.value && !effectiveReadonly.value && innerValue.value.length > 0
+	})
+
+	const showFooter = computed((): boolean => {
+		return showIndicator.value || showClear.value
+	})
+
+	const charCount = computed((): number => {
+		return innerValue.value.length
+	})
+
+	const safeCursorSpacing = computed((): number => {
+		return props.cursorSpacing > 0 ? props.cursorSpacing : 0
+	})
+
+	const nativeCursorColor = computed((): string | undefined => {
+		return props.cursorColor.length > 0 ? props.cursorColor : undefined
+	})
+
+	function onInput(evt: UniInputEvent): void {
+		const value = evt.detail.value
+		innerValue.value = value
+		if (value.length == 0) {
+			heightCapped.value = false
+		}
+		emit('input', value)
+		emit('update:modelValue', value)
+		formField.notifyChange()
+	}
+
+	function onFocus(evt: UniTextareaFocusEvent): void {
+		isFocused.value = true
+		focused.value = true
+		emit('focus', evt)
+	}
+
+	const placeholderStyle = computed((): string => {
+		return msPlaceholderStyle(16, props.align)
+	})
+
+	function onBlur(evt: UniTextareaBlurEvent): void {
+		isFocused.value = false
+		focused.value = false
+		let didTrim = false
+		if (props.trim) {
+			const trimmed = innerValue.value.trim()
+			if (trimmed != innerValue.value) {
+				didTrim = true
+				innerValue.value = trimmed
+				emit('update:modelValue', trimmed)
+				emit('input', trimmed)
+				formField.notifyChange()
+			}
+		}
+		if (didTrim) {
+			nextTick(() => {
+				formField.notifyBlur()
+			})
+		} else {
+			formField.notifyBlur()
+		}
+		emit('blur', evt)
+	}
+
+	function onConfirm(evt: UniInputConfirmEvent): void {
+		emit('confirm', evt.detail.value)
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		emit('keyboardheightchange', evt)
+	}
+
+	function focus(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) {
+			return
+		}
+		focused.value = true
+	}
+
+	function blur(): void {
+		const wasFocused = focused.value || isFocused.value
+		focused.value = false
+		isFocused.value = false
+		if (wasFocused) {
+			// #ifndef WEB
+			uni.hideKeyboard()
+			// #endif
+		}
+	}
+
+	function clear(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		innerValue.value = ''
+		heightCapped.value = false
+		emit('update:modelValue', '')
+		emit('input', '')
+		emit('clear')
+		formField.notifyChange()
+	}
+
+	function onClearKeydown(evt: any): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		clear()
+	}
+
+	defineExpose({
+		focus,
+		blur,
+		clear,
+	})
+
+	function onLinechange(evt: UniTextareaLineChangeEvent): void {
+		// #ifdef WEB
+		if (props.autoHeight && props.maxHeight > 0) {
+			heightCapped.value = evt.detail.height >= props.maxHeight
+		}
+		// #endif
+		emit('linechange', evt)
+	}
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next != innerValue.value) {
+				innerValue.value = next
+				if (next.length == 0) {
+					heightCapped.value = false
+				}
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.focus,
+		(next: boolean) => {
+			if (next) {
+				focus()
+			} else {
+				blur()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => effectiveDisabled.value || effectiveReadonly.value,
+		(blocked: boolean) => {
+			if (blocked) {
+				blur()
+			}
+		},
+	)
+
+	onMounted(() => {
+		innerValue.value = props.modelValue
+		if (props.focus) {
+			focus()
+		}
+	})
+</script>
+
+<template>
+	<view :class="customClass.length > 0 ? 'ms-textarea-root custom-class ' + customClass : 'ms-textarea-root custom-class'">
+		<slot name="label">
+			<text v-if="label.length > 0" class="ms-textarea__label">{{ label }}</text>
+		</slot>
+		<view class="ms-textarea__main">
+			<view :class="rootClass">
+				<text
+					v-if="effectiveReadonly && !effectiveDisabled"
+					:class="readonlyClass"
+				>{{ innerValue.length > 0 ? innerValue : placeholder }}</text>
+				<textarea
+					v-else
+					:ref="(el: any) => bindMsA11y(el, { 'aria-invalid': effectiveStatus == 'error' ? 'true' : undefined })"
+					:class="controlClass"
+					:style="controlStyle"
+					:value="innerValue"
+					:focus="focused"
+					:placeholder="placeholder"
+					:placeholder-style="placeholderStyle"
+					placeholder-class="ms-textarea__placeholder"
+					:disabled="effectiveDisabled"
+					:maxlength="maxlength"
+					:auto-height="autoHeight && !heightCapped"
+					:confirm-type="confirmType"
+					:confirm-hold="confirmHold"
+					:hold-keyboard="holdKeyboard"
+					:adjust-position="adjustPosition"
+					:cursor-spacing="safeCursorSpacing"
+					:cursor-color="nativeCursorColor"
+					:selection-start="selectionStart"
+					:selection-end="selectionEnd"
+					:adjust-keyboard-to="adjustKeyboardTo"
+					@input="onInput"
+					@focus="onFocus"
+					@blur="onBlur"
+					@confirm="onConfirm"
+					@linechange="onLinechange"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view v-if="showFooter" class="ms-textarea__footer">
+					<view class="ms-textarea__footer-spacer" />
+					<view
+						v-if="showClear"
+						class="ms-textarea__clear"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('clear', '清空') })"
+						hover-class="ms-textarea__clear--press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="clear"
+						@keydown.stop="onClearKeydown"
+					>
+						<ms-icon name="close-circle-fill" size="md" tone="tertiary" :pressable="false" />
+					</view>
+					<text v-if="showIndicator" class="ms-textarea__indicator">
+						{{ charCount }} / {{ maxlength }}
+					</text>
+				</view>
+			</view>
+			<slot name="tips">
+				<text v-if="tips.length > 0" :class="tipsClass">{{ tips }}</text>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-textarea-root {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+	}
+
+	/* 字号/行高与 ms-input 一致（16/22），上距对齐正文首行 */
+	.ms-textarea__label {
+		width: $ms-input-label-width;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		padding-top: $ms-textarea-padding-v;
+		padding-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.ms-textarea__main {
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.ms-textarea {
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		padding-top: $ms-textarea-padding-v;
+		padding-bottom: $ms-textarea-padding-v;
+	}
+
+	.ms-textarea--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-textarea--filled {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/* #ifdef WEB */
+	.ms-textarea--hoverable:hover {
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+	/* #endif */
+
+	/** 单 class：禁 `.a.b` 复合选择器 */
+	.ms-textarea--focused-border {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-textarea--status-error-border {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-textarea--status-success-border {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-textarea--status-warning-border {
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	/* 无边框 = 行内字段：不缩进、透明底，文字与标签列对齐（同 ms-input--plain） */
+	.ms-textarea--plain {
+		padding-left: 0;
+		padding-right: 0;
+		background-color: transparent;
+	}
+
+	.ms-textarea--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-textarea--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-textarea--readonly {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-textarea--readonly-box {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-textarea__readonly-val {
+		width: 100%;
+		min-height: 60px;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-textarea__readonly-val--placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-textarea--disabled-box {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-textarea__control {
+		width: 100%;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-textarea__placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-textarea__control--height-sm {
+		height: $ms-textarea-height-sm;
+	}
+
+	.ms-textarea__control--height-md {
+		height: $ms-textarea-height-md;
+	}
+
+	.ms-textarea__control--height-lg {
+		height: $ms-textarea-height-lg;
+	}
+
+	.ms-textarea__control--auto-height {
+		height: auto;
+		min-height: $ms-textarea-height-sm;
+	}
+
+	.ms-textarea__control--align-left {
+		text-align: left;
+	}
+
+	.ms-textarea__control--align-center {
+		text-align: center;
+	}
+
+	.ms-textarea__control--align-right {
+		text-align: right;
+	}
+
+	.ms-textarea__footer {
+		flex-direction: row;
+		align-items: center;
+		min-height: 36px;
+		margin-top: $ms-space-2;
+	}
+
+	.ms-textarea__footer-spacer {
+		flex: 1;
+	}
+
+	.ms-textarea__clear {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		min-width: 32px;
+		min-height: 32px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		margin-right: $ms-space-1;
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-textarea__clear:hover {
+		opacity: 0.8;
+	}
+
+	.ms-textarea__clear:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-textarea__clear--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-textarea__indicator {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: right;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-textarea__tips {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: $ms-space-1;
+	}
+
+	.ms-textarea__tips--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-textarea__tips--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-textarea__tips--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+</style>

@@ -1,0 +1,821 @@
+/**
+ * 演示页共用样式：页头、分节标题、示例卡片，以及卡片里的排版。
+ *
+ * 每个演示页的结构都一样：
+ *   scroll-view.demo-page            整页滚动，灰底，自身不带内边距
+ *     view.demo-head                 页头：中文名 + 标签名 + 一句话说明
+ *     view.demo-part                 一节（左右留白在这一层）
+ *       view.demo-part-head            序号 + 标题
+ *       text.demo-part-desc            这一节的说明，可以没有
+ *       ms-sheet.demo-section          示例卡片
+ *     view.demo-probe-footer--screen-reader   给测试读的隐藏块
+ *
+ * 内边距不放在 scroll-view 上：Web 上它落在滚动区域外面，内容会在一圈固定的留白里滚动，
+ * 和其他三端不一致，页头也没法铺满整行。
+ *
+ * 弹层（ms-popup、ms-modal 等）写在滚动容器外面的页面，根节点换成 view：
+ *   view.demo-page
+ *     scroll-view.demo-scroll        里面还是上面那一套
+ *     ms-popup …
+ * 主题类名挂在根节点上，弹层在它里面才会跟着换深色。
+ */
+@import '../uni_modules/ms-ui/styles/tokens.scss';
+
+/* —— 页面 —— */
+.demo-page {
+	flex: 1;
+	background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+}
+
+/* 弹层写在滚动容器外面的页面：根节点换成 view.demo-page，滚动容器用本类撑满 */
+.demo-scroll {
+	flex: 1;
+}
+
+/* —— 页头：紧凑轻盈导语条，不与原生导航栏形成笨重双白底标题栏，首屏直出更多真实组件 —— */
+.demo-head {
+	padding-top: $ms-space-2;
+	padding-right: $ms-space-4;
+	padding-bottom: $ms-space-2;
+	padding-left: $ms-space-4;
+	margin-bottom: $ms-space-2;
+}
+
+.demo-head-row {
+	flex-direction: row;
+	align-items: center;
+}
+
+.demo-head-title {
+	font-size: $ms-font-lg;
+	line-height: 22px;
+	font-weight: $ms-font-weight-semibold;
+	color: var(--ms-color-text, #{$ms-color-text});
+}
+
+.demo-head-tag {
+	height: 20px;
+	margin-left: $ms-space-2;
+	padding-left: $ms-space-2;
+	padding-right: $ms-space-2;
+	justify-content: center;
+	align-items: center;
+	border-radius: $ms-radius-sm;
+	background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+}
+
+.demo-head-tag-text {
+	font-size: $ms-font-sm;
+	line-height: 16px;
+	font-weight: $ms-font-weight-medium;
+	color: var(--ms-color-primary, #{$ms-color-primary});
+}
+
+.demo-head-desc {
+	margin-top: $ms-space-1;
+	font-size: 13px;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+/* —— 一节：标题左缘与卡片严格对齐，去掉装饰性 01/02 序号 —— */
+/* 蒸汽模式的 view 默认裁切溢出，节里的气泡、下拉要冒出去，所以打开 */
+.demo-part {
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+	padding-bottom: $ms-space-5;
+	overflow: visible;
+}
+
+.demo-part-head {
+	flex-direction: row;
+	align-items: center;
+}
+
+/* 禁止无意义装饰编号：隐藏旧页面残留的 01/02 编号，标题左缘直接与卡片对齐 */
+.demo-part-no {
+	display: none;
+}
+
+.demo-part-title {
+	flex: 1;
+	font-size: $ms-font-md;
+	line-height: 20px;
+	font-weight: $ms-font-weight-semibold;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.demo-part-desc {
+	margin-top: $ms-space-1;
+	font-size: 13px;
+	line-height: 19px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+/* —— 示例卡片：ms-sheet 加本类；间距和溢出在这里定，不改组件内部 —— */
+.demo-section {
+	margin-top: $ms-space-2;
+}
+
+/* 无多余卡片包裹的居中交互舞台（用于卡片/列表/折叠等自带外框的组件，避免容器套容器） */
+.demo-stage {
+	margin-top: $ms-space-2;
+	overflow: visible;
+}
+
+/* 内容贴边的卡片（padding="none"）：要裁掉圆角外的内容 */
+.demo-section--flush {
+	overflow: hidden;
+}
+
+/* —— 卡片里的文字 —— */
+
+/* 卡片里的小标题 */
+.demo-subtitle {
+	font-size: 13px;
+	line-height: 18px;
+	font-weight: $ms-font-weight-medium;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	margin-bottom: $ms-space-3;
+}
+
+/* 接在控件后面的小标题：补上方留白 */
+.demo-subtitle--gap {
+	margin-top: $ms-space-4;
+}
+
+/* 贴边卡片（padding="none"）里的小标题：卡片不留白，左右自己补 */
+.demo-subtitle--inset {
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+}
+
+/* 贴边卡片里的第一个小标题：再补卡片顶部的留白 */
+.demo-subtitle--top {
+	padding-top: $ms-space-4;
+}
+
+/* 卡片里用细线隔开的下一组示例 */
+.demo-subsection {
+	margin-top: $ms-space-4;
+	padding-top: $ms-space-4;
+	border-top-width: 1px;
+	border-top-style: solid;
+	border-top-color: var(--ms-color-border, #{$ms-color-border});
+	overflow: visible;
+}
+
+/* 紧跟在示例控件下方的配套操作按钮区：无分割线，保持视觉归属 */
+.demo-ctrl-row {
+	margin-top: $ms-space-3;
+	overflow: visible;
+}
+
+/* 贴边卡片里的下一组示例：控件自己带底线，这里不再画线，只留上方留白 */
+.demo-subsection--flush {
+	margin-top: 0;
+	border-top-width: 0;
+}
+
+/* 节内说明：不带左右内边距（卡片已经留白）；贴边卡片里再加 demo-hint--inset */
+.demo-hint {
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	padding-top: $ms-space-1;
+	padding-bottom: $ms-space-2;
+}
+
+.demo-hint--inset {
+	padding-top: $ms-space-2;
+	padding-bottom: $ms-space-2;
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+}
+
+.demo-sheet-hint {
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	margin-bottom: $ms-space-2;
+}
+
+/* 示例下方的结果回写（如「已选：a」）：只留上距，放在节末不多出底部留白 */
+.demo-result {
+	margin-top: $ms-space-2;
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.demo-muted {
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+/* 一块示例上方的小标题 */
+.demo-block-label {
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	font-weight: $ms-font-weight-medium;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	padding-bottom: $ms-space-2;
+}
+
+/* —— 卡片里的排列（负边距抵消子项右/下外边距，确保卡片内上下左右留白严格对称） —— */
+
+/* 横排、放不下就换行 */
+.demo-wrap {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: center;
+	margin-right: -$ms-space-2;
+	margin-bottom: -$ms-space-2;
+	overflow: visible;
+}
+
+.demo-wrap-cell {
+	flex-shrink: 0;
+	padding-right: $ms-space-2;
+	padding-bottom: $ms-space-2;
+	overflow: visible;
+}
+
+/* 两列等宽（负边距抵消右侧与底部沟槽，左右对称） */
+.demo-variant-grid,
+.demo-theme-grid {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin-right: -$ms-space-2;
+	margin-bottom: -$ms-space-2;
+}
+
+.demo-variant-cell,
+.demo-theme-cell {
+	width: 50%;
+	padding-right: $ms-space-2;
+	padding-bottom: $ms-space-2;
+}
+
+/* 控件矩阵：上面是控件，下面是说明，同一行顶部对齐。负边距抵消尾部间距 */
+.demo-control-row {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	margin-right: -$ms-space-4;
+	margin-bottom: -$ms-space-3;
+	overflow: visible;
+}
+
+.demo-control-item {
+	flex-direction: column;
+	align-items: center;
+	margin-right: $ms-space-4;
+	margin-bottom: $ms-space-3;
+	overflow: visible;
+}
+
+.demo-control-caption {
+	width: 100%;
+	margin-top: $ms-space-2;
+	font-size: $ms-font-sm;
+	line-height: 16px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	text-align: center;
+}
+
+/* 形状对照：每项的宽度跟着内容走，不均分（负边距抵消尾部间距） */
+.demo-shape-row {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: flex-start;
+	justify-content: flex-start;
+	margin-right: -$ms-space-4;
+	margin-bottom: -$ms-space-2;
+}
+
+.demo-shape-item {
+	flex-direction: column;
+	align-items: center;
+	margin-right: $ms-space-4;
+	margin-bottom: $ms-space-2;
+}
+
+.demo-stack {
+	flex-direction: column;
+	margin-bottom: -$ms-space-2;
+}
+
+.demo-size-stack {
+	flex-direction: column;
+	margin-bottom: -$ms-space-3;
+}
+
+.demo-stack-gap {
+	margin-bottom: $ms-space-2;
+}
+
+.demo-size-item {
+	margin-bottom: $ms-space-3;
+}
+
+/* 通用横排：负边距抵消 .demo-row-gap 的右/下 8px，卡片内上下左右留白保持严格一致 */
+.demo-row {
+	flex-direction: row;
+	align-items: center;
+	flex-wrap: wrap;
+	margin-right: -$ms-space-2;
+	margin-bottom: -$ms-space-2;
+	overflow: visible;
+}
+
+.demo-row--lg {
+	margin-right: -$ms-space-4;
+	margin-bottom: -$ms-space-3;
+}
+
+.demo-row--center {
+	justify-content: center;
+}
+
+.demo-row--end {
+	align-items: flex-end;
+}
+
+.demo-row--between {
+	justify-content: space-between;
+	margin-right: 0;
+	margin-bottom: 0;
+}
+
+.demo-row--nowrap {
+	flex-wrap: nowrap;
+}
+
+.demo-row-gap {
+	margin-right: $ms-space-2;
+	margin-bottom: $ms-space-2;
+}
+
+.demo-row-gap-lg {
+	margin-right: $ms-space-4;
+	margin-bottom: $ms-space-3;
+}
+
+.demo-gap-t {
+	margin-top: $ms-space-3;
+}
+
+.demo-gap-b {
+	margin-bottom: $ms-space-3;
+}
+
+.demo-gap-r {
+	margin-right: $ms-space-3;
+}
+
+.demo-group-gap {
+	margin-top: $ms-space-3;
+}
+
+.demo-flex-1 {
+	flex: 1;
+	min-width: 0;
+}
+
+.demo-dark-surface {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: center;
+	padding: $ms-space-3 $ms-space-3 $ms-space-1;
+	border-radius: $ms-radius-md;
+	background-color: $ms-popover-dark-bg;
+}
+
+.demo-inline-text {
+	font-size: $ms-font-md;
+	line-height: 20px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.demo-split {
+	flex-direction: row;
+	align-items: center;
+}
+
+.demo-split-item {
+	flex: 1;
+	min-width: 0;
+	margin-right: $ms-space-3;
+}
+
+.demo-split-item--last {
+	margin-right: 0;
+}
+
+.demo-chip-row {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin-top: $ms-space-3;
+}
+
+.demo-chip {
+	padding: $ms-space-1 $ms-space-3;
+	border-radius: $ms-radius-pill;
+	margin-right: $ms-space-2;
+	margin-bottom: $ms-space-2;
+}
+
+.demo-chip--secondary {
+	background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+}
+
+.demo-chip--primary {
+	background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+}
+
+.demo-chip--danger {
+	background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+}
+
+.demo-chip--success {
+	background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+}
+
+.demo-chip--warning {
+	background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+}
+
+.demo-action-row {
+	padding-top: $ms-space-3;
+}
+
+.demo-sheet-footer {
+	padding: $ms-space-4;
+}
+
+/* 卡片（padding="md"）里放 ms-cell：向外扩到卡片边缘，单元格的文字和节内说明左缘对齐 */
+.demo-cell-bleed {
+	margin-left: -$ms-sheet-padding-md;
+	margin-right: -$ms-sheet-padding-md;
+}
+
+/* 演示 margin="page" 的容器：抵消一节的左右留白，避免留两层 */
+.demo-sheet-margin-frame {
+	margin-left: -$ms-space-4;
+	margin-right: -$ms-space-4;
+}
+
+/* 手写的示例卡片（不用 ms-sheet 时） */
+.demo-card {
+	margin-top: $ms-space-3;
+	padding: $ms-space-4;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+	border-radius: $ms-radius-lg;
+	overflow: visible;
+}
+
+/* —— 事件输出：页面最下方显示最近一次交互的结果，人能看，测试也读它 —— */
+.demo-probe-footer {
+	margin-top: $ms-space-2;
+	margin-left: $ms-space-4;
+	margin-right: $ms-space-4;
+	margin-bottom: 24px;
+	padding: $ms-space-3 $ms-space-4;
+	border-radius: $ms-radius-lg;
+	border-width: 1px;
+	border-style: solid;
+	border-color: var(--ms-color-border, #{$ms-color-border});
+}
+
+.demo-probe-caption {
+	font-size: $ms-font-sm;
+	line-height: 16px;
+	color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	margin-bottom: $ms-space-1;
+}
+
+.demo-probe-line {
+	font-size: $ms-font-sm;
+	line-height: 18px;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	margin-bottom: $ms-space-1;
+}
+
+.demo-probe-link {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-primary, #{$ms-color-primary});
+}
+
+/* 看不见、但节点还在，测试照常能读到 */
+.demo-probe-footer--screen-reader {
+	position: fixed;
+	left: -9999px;
+	top: 0;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	padding: 0;
+	border-width: 0;
+	overflow: hidden;
+}
+
+/* —— 场景模板页（pages/scene）—— */
+.scene-page {
+	flex: 1;
+	background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+}
+
+.scene-body {
+	flex: 1;
+	padding-top: $ms-space-3;
+	padding-bottom: $ms-space-5;
+}
+
+.scene-body--pad {
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+}
+
+.scene-body--tight {
+	padding-bottom: $ms-space-2;
+}
+
+.scene-body--no-top {
+	padding-top: 0;
+}
+
+.scene-copy-link {
+	margin-top: $ms-space-5;
+	margin-bottom: $ms-space-2;
+	align-items: center;
+	padding-top: $ms-space-2;
+	padding-bottom: $ms-space-2;
+}
+
+.scene-copy-link-text {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.scene-block {
+	margin-bottom: $ms-space-3;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+	border-radius: $ms-radius-lg;
+	overflow: hidden;
+}
+
+.scene-block--pad {
+	padding: $ms-space-4;
+}
+
+.scene-group {
+	margin-bottom: $ms-space-3;
+}
+
+.scene-footer-action {
+	margin-top: $ms-space-4;
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+}
+
+.scene-footer-action--flush {
+	margin-top: $ms-space-4;
+	padding-left: 0;
+	padding-right: 0;
+}
+
+.scene-footer-action--safe {
+	padding-bottom: $ms-space-5;
+}
+
+.scene-row-end {
+	flex-direction: row;
+	align-items: center;
+	justify-content: flex-end;
+}
+
+.scene-inline {
+	flex-direction: row;
+	flex-wrap: wrap;
+	align-items: center;
+}
+
+.scene-inline-gap {
+	margin-left: $ms-space-4;
+}
+
+.scene-feed-row {
+	padding: $ms-space-3 $ms-space-4;
+	border-bottom-width: 1px;
+	border-bottom-style: solid;
+	border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+}
+
+.scene-feed-row--last {
+	border-bottom-width: 0;
+}
+
+.scene-feed-title {
+	font-size: $ms-font-lg;
+	color: var(--ms-color-text, #{$ms-color-text});
+	margin-bottom: $ms-space-1;
+}
+
+.scene-feed-meta {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.scene-feed-card {
+	width: auto;
+	align-self: stretch;
+	margin-left: $ms-space-4;
+	margin-right: $ms-space-4;
+	margin-top: $ms-space-3;
+	border-radius: $ms-radius-lg;
+	overflow: hidden;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+}
+
+.scene-shell-panel {
+	flex: 1;
+	padding: $ms-space-4;
+}
+
+.scene-shell-panel--flush-x {
+	padding-left: 0;
+	padding-right: 0;
+}
+
+.scene-shell-title {
+	font-size: $ms-font-xl;
+	font-weight: $ms-font-weight-semibold;
+	color: var(--ms-color-text, #{$ms-color-text});
+	margin-bottom: $ms-space-2;
+}
+
+.scene-shell-desc {
+	font-size: $ms-font-md;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	line-height: 1.5;
+}
+
+.scene-hero-banner {
+	height: 140px;
+	border-radius: $ms-radius-lg;
+	background-color: var(--ms-color-primary, #{$ms-color-primary});
+	align-items: center;
+	justify-content: center;
+	margin-bottom: $ms-space-4;
+}
+
+.scene-hero-banner-text {
+	font-size: $ms-font-lg;
+	color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+}
+
+.scene-search-wrap {
+	padding: $ms-space-2 $ms-space-4 $ms-space-3;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+}
+
+.scene-shell-top {
+	padding: $ms-space-3 $ms-space-4 0;
+}
+
+.scene-filter-body {
+	padding: $ms-space-2 $ms-space-4 $ms-space-4;
+}
+
+.scene-filter-actions {
+	flex-direction: row;
+	justify-content: flex-end;
+	margin-top: $ms-space-3;
+}
+
+.scene-filter-btn {
+	margin-left: $ms-space-2;
+}
+
+.scene-filter-summary {
+	padding: $ms-space-2 $ms-space-4 $ms-space-3;
+}
+
+.scene-empty-wrap {
+	padding-top: $ms-space-5;
+	padding-bottom: $ms-space-5;
+}
+
+.scene-login-hero {
+	padding: $ms-space-5 $ms-space-4 $ms-space-4;
+	align-items: flex-start;
+}
+
+.scene-login-brand {
+	font-size: 28px;
+	line-height: 1.2;
+	font-weight: 400;
+	color: var(--ms-color-text, #{$ms-color-text});
+	margin-bottom: $ms-space-2;
+}
+
+.scene-login-welcome {
+	font-size: $ms-font-md;
+	line-height: 1.5;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.scene-card {
+	width: auto;
+	align-self: stretch;
+	margin-left: $ms-space-4;
+	margin-right: $ms-space-4;
+	margin-bottom: $ms-space-3;
+	border-radius: $ms-radius-lg;
+	overflow: hidden;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+}
+
+.scene-card--pad {
+	padding: $ms-space-4;
+}
+
+.scene-tabs-wrap {
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+	margin-bottom: $ms-space-3;
+}
+
+.scene-logout-card {
+	width: auto;
+	align-self: stretch;
+	margin-left: $ms-space-4;
+	margin-right: $ms-space-4;
+	margin-top: $ms-space-4;
+	border-radius: $ms-radius-lg;
+	overflow: hidden;
+	background-color: var(--ms-color-bg, #{$ms-color-bg});
+}
+
+.scene-logout-cell {
+	align-items: center;
+	justify-content: center;
+	padding-top: $ms-space-4;
+	padding-bottom: $ms-space-4;
+}
+
+.scene-logout-text {
+	font-size: $ms-font-lg;
+	color: var(--ms-color-danger, #{$ms-color-danger});
+}
+
+.scene-login-extra {
+	flex-direction: row;
+	justify-content: flex-end;
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+	margin-top: $ms-space-3;
+	margin-bottom: $ms-space-2;
+}
+
+.scene-login-link {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-primary, #{$ms-color-primary});
+}
+
+.scene-shell-greeting {
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+	margin-bottom: $ms-space-3;
+}
+
+.scene-shell-hi {
+	font-size: $ms-font-xl;
+	font-weight: $ms-font-weight-semibold;
+	color: var(--ms-color-text, #{$ms-color-text});
+	margin-bottom: $ms-space-1;
+}
+
+.scene-shell-sub {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+}
+
+.scene-toolbar-bar {
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	padding-left: $ms-space-4;
+	padding-right: $ms-space-4;
+	padding-top: $ms-space-2;
+	padding-bottom: $ms-space-2;
+}
+
+.scene-toolbar-meta {
+	font-size: $ms-font-sm;
+	color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	flex: 1;
+	padding-right: $ms-space-2;
+}

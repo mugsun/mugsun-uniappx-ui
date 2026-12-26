@@ -1,0 +1,186 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">分页</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-pagination</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">数据量较大时分页浏览与快速跳转。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认移动端分页</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-pagination
+					id="probe-pagination-simple"
+					v-model:value="simplePage"
+					:total="200"
+					@change="onSimpleChange"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">完整页码模式</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-pagination
+					id="probe-pagination"
+					v-model:value="fullPage"
+					mode="full"
+					:total="1000"
+					@change="onFullChange"
+				/>
+				<view class="demo-subsection">
+					<ms-pagination
+						v-model:value="fullPage"
+						mode="full"
+						:total="1000"
+						show-prev-next
+						@change="onFullChange"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快速跳转与每页条数</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-pagination
+						id="probe-pagination-jump"
+						v-model:value="jumpPage"
+						v-model:page-size="jumpPageSize"
+						mode="full"
+						:total="500"
+						:page-size-options="[10, 20, 50]"
+						show-prev-next
+						show-jumper
+						@change="onJumpChange"
+					/>
+				</ms-config-provider>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pagination-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<text id="demo-pagination-status" class="demo-result">当前第 {{ jumpPage }} 页 · {{ jumpPageSize }} 条/页 · 共 500 条</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用与尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">禁用状态</text>
+				<ms-pagination
+					id="probe-pagination-disabled"
+					:value="3"
+					:total="50"
+					disabled
+					@change="onDisabledChange"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">紧凑小号分页</text>
+					<ms-pagination
+						v-model:value="kbJumpPage"
+						mode="full"
+						size="sm"
+						align="center"
+						:total="120"
+						:page-size="10"
+						show-prev-next
+						@change="onKbJumpChange"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const fullPage = ref(5)
+	const simplePage = ref(3)
+	const jumpPage = ref(8)
+	const jumpPageSize = ref(20)
+	const kbJumpPage = ref(2)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function onFullChange(page: number): void {
+		fullPage.value = page
+		lastClick.value = 'ms-pagination change ' + page.toString()
+	}
+
+	function onSimpleChange(page: number): void {
+		simplePage.value = page
+		lastClick.value = 'ms-pagination simple ' + page.toString()
+	}
+
+	function onJumpChange(page: number): void {
+		jumpPage.value = page
+		lastClick.value = 'ms-pagination jump ' + page.toString()
+	}
+
+	function onKbJumpChange(page: number): void {
+		kbJumpPage.value = page
+		lastClick.value = 'ms-pagination kb-jump ' + page.toString()
+	}
+
+	function onDisabledChange(page: number): void {
+		lastClick.value = 'disabled-leak ' + page.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			paginationTap(): void {
+				fullPage.value = fullPage.value + 1
+				lastClick.value = 'ms-pagination change ' + fullPage.value.toString()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

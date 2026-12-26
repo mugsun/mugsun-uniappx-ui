@@ -1,0 +1,912 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	import { useMsConfig } from '../../common/config-context'
+	import { msT } from '../../common/i18n'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * 步进器：加减钮触控热区 hover-start=0 + GPU opacity/scale(0.95) 按压（减弱动态效果下退化为纯 opacity）。
+	 * 长按连加用 timers setTimeout/setInterval（cite timers.md）。
+	 * 点一下的步进走 click；触摸事件只管长按，按下时不步进。
+	 */
+	defineOptions({
+		name: 'MsStepper',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'normal' | 'filled' | 'outline' | 'plain'
+	type Size = 'sm' | 'md' | 'lg'
+	type BeforeChangeFn = (next: number) => boolean | Promise<boolean>
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: number
+		/** 最小值 */
+		min?: number
+		/** 最大值 */
+		max?: number
+		/** 步长 */
+		step?: number
+		/** 精度 */
+		precision?: number
+		/** 外观：normal 圆形灰底按钮（默认）/ filled 方块连输入框一起填充 / outline 圆形描边 / plain 无底色 */
+		theme?: Theme
+		/** 尺寸 */
+		size?: Size
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否禁用输入 */
+		disableInput?: boolean
+		/** 长按加减钮连续步进，默认开 */
+		longPress?: boolean
+		/** 值为 min 时自动隐藏减号按钮与输入框（外卖/购物车样式） */
+		autoHideMinus?: boolean
+		/** 变更前拦截钩子（同步布尔或异步 Promise<boolean>）；异步期间锁定重复操作 */
+		beforeChange?: BeforeChangeFn
+		/** 挂载时是否自动聚焦内部输入框（disabled 或 disableInput 时拦截） */
+		autoFocus?: boolean
+		/** 键盘弹起时是否自动上推页面（Web 端无效） */
+		adjustPosition?: boolean
+		/** 光标与键盘间距（px，负数钳位至 0） */
+		cursorSpacing?: number
+		/** 是否启用步进与越界触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: 0,
+		min: 0,
+		max: 100,
+		step: 1,
+		precision: 0,
+		theme: 'normal',
+		disabled: false,
+		disableInput: false,
+		longPress: true,
+		autoHideMinus: false,
+		beforeChange: undefined,
+		autoFocus: false,
+		adjustPosition: true,
+		cursorSpacing: 16,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'change',
+		'overlimit',
+		'focus',
+		'blur',
+		'keyboardheightchange',
+	])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+
+	function inferPrecision(): number {
+		if (props.precision > 0) {
+			return props.precision
+		}
+		const s = props.step.toString()
+		const dot = s.indexOf('.')
+		return dot >= 0 ? s.length - dot - 1 : 0
+	}
+
+	function round(value: number): number {
+		const prec = inferPrecision()
+		if (prec <= 0) {
+			return Math.round(value)
+		}
+		const factor = Math.pow(10, prec)
+		return Math.round(value * factor) / factor
+	}
+
+	function clamp(value: number): number {
+		if (value < props.min) {
+			return props.min
+		}
+		if (value > props.max) {
+			return props.max
+		}
+		return value
+	}
+
+	function formatValue(value: number): string {
+		const prec = inferPrecision()
+		if (prec > 0) {
+			return value.toFixed(prec)
+		}
+		return value.toString()
+	}
+
+	/** 首帧即取正确值：App 端 input 的 value 是初始内容，挂载后再改不一定回写原生输入框 */
+	const current = ref(clamp(round(props.modelValue)))
+	const inputText = ref(formatValue(current.value))
+	const innerFocused = ref(props.autoFocus && !_effDisabled.value && !props.disableInput)
+	const pending = ref(false)
+	let destroyed = false
+
+	const safeCursorSpacing = computed((): number => {
+		return props.cursorSpacing > 0 ? props.cursorSpacing : 0
+	})
+
+	/** Web 下 input[type=number] 内部保留右侧 spinbutton 槽位会导致居中数字左偏，改用 text + inputmode */
+	const nativeInputType = computed((): string => {
+		// #ifdef WEB
+		return 'text'
+		// #endif
+		// #ifndef WEB
+		return props.min < 0 ? 'text' : (inferPrecision() > 0 ? 'digit' : 'number')
+		// #endif
+	})
+
+	const hideMinusAndInput = computed((): boolean => {
+		return props.autoHideMinus && current.value <= props.min
+	})
+
+	const minusDisabled = computed((): boolean => {
+		return _effDisabled.value || pending.value || current.value <= props.min
+	})
+
+	const plusDisabled = computed((): boolean => {
+		return _effDisabled.value || pending.value || current.value >= props.max
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-stepper']
+		parts.push('ms-stepper--' + props.theme)
+		parts.push('ms-stepper--' + effectiveSize.value)
+		if (_effDisabled.value) {
+			parts.push('ms-stepper--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-stepper--disabled-fade')
+			}
+		}
+		return parts.join(' ')
+	})
+
+	const minusClass = computed((): string => {
+		const parts: string[] = ['ms-stepper__btn', 'ms-stepper__btn--' + effectiveSize.value]
+		parts.push('ms-stepper__btn--' + props.theme)
+		if (minusDisabled.value) {
+			parts.push('ms-stepper__btn--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	const plusClass = computed((): string => {
+		const parts: string[] = ['ms-stepper__btn', 'ms-stepper__btn--' + effectiveSize.value]
+		parts.push('ms-stepper__btn--' + props.theme)
+		if (plusDisabled.value) {
+			parts.push('ms-stepper__btn--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	const minusHitClass = computed((): string => {
+		const parts: string[] = [
+			'ms-stepper__hit',
+			'ms-stepper__hit--' + effectiveSize.value,
+			'ms-stepper__hit--start-' + effectiveSize.value,
+		]
+		if (minusDisabled.value) parts.push('ms-stepper__hit--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-stepper__motion--static')
+		return parts.join(' ')
+	})
+
+	const plusHitClass = computed((): string => {
+		const parts: string[] = [
+			'ms-stepper__hit',
+			'ms-stepper__hit--' + effectiveSize.value,
+			'ms-stepper__hit--end-' + effectiveSize.value,
+		]
+		if (plusDisabled.value) parts.push('ms-stepper__hit--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-stepper__motion--static')
+		return parts.join(' ')
+	})
+
+	const btnHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-stepper__btn--pressed-static' : 'ms-stepper__btn--pressed'
+	})
+
+	const inputClass = computed((): string => {
+		const parts: string[] = ['ms-stepper__input', 'ms-stepper__input--' + effectiveSize.value]
+		parts.push('ms-stepper__input--' + props.theme)
+		if (innerFocused.value) {
+			parts.push('ms-stepper__input--focused')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-stepper__motion--static')
+		}
+		return parts.join(' ')
+	})
+
+	/** 加减图标的档位跟着尺寸走：14 / 16 / 18 */
+	const signSize = computed((): string => {
+		if (effectiveSize.value == 'sm') {
+			return 'sm'
+		}
+		return effectiveSize.value == 'lg' ? 'lg' : 'md'
+	})
+
+	function isPromiseLike(val: unknown): boolean {
+		if (val == null || typeof val != 'object') {
+			return false
+		}
+		return typeof (val as Record<string, unknown>)['then'] == 'function'
+	}
+
+	function syncFromProp(next: number): void {
+		const bounded = clamp(round(next))
+		current.value = bounded
+		inputText.value = formatValue(bounded)
+	}
+
+	function commitValue(bounded: number): void {
+		if (destroyed) {
+			return
+		}
+		current.value = bounded
+		inputText.value = formatValue(bounded)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:modelValue', bounded)
+		emit('change', bounded)
+		_formField.notifyChange()
+	}
+
+	function apply(next: number): void {
+		const bounded = clamp(round(next))
+		if (bounded == current.value) {
+			inputText.value = formatValue(bounded)
+			return
+		}
+		const guard = props.beforeChange
+		if (guard == null) {
+			commitValue(bounded)
+			return
+		}
+		if (pending.value) {
+			inputText.value = formatValue(current.value)
+			return
+		}
+		let ret: boolean | Promise<boolean> = false
+		try {
+			ret = guard(bounded)
+		} catch (_e) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			inputText.value = formatValue(current.value)
+			return
+		}
+		if (!isPromiseLike(ret)) {
+			if (ret == true) {
+				commitValue(bounded)
+			} else {
+				if (props.haptic) {
+					msConfig.triggerHaptic('medium')
+				}
+				inputText.value = formatValue(current.value)
+			}
+			return
+		}
+		pending.value = true
+		;(ret as Promise<boolean>)
+			.then((ok: boolean) => {
+				if (destroyed) {
+					return
+				}
+				if (ok == true) {
+					commitValue(bounded)
+				} else {
+					if (props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					inputText.value = formatValue(current.value)
+				}
+			})
+			.catch(() => {
+				if (!destroyed) {
+					if (props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					inputText.value = formatValue(current.value)
+				}
+			})
+			.finally(() => {
+				if (!destroyed) {
+					pending.value = false
+				}
+			})
+	}
+
+	function onMinus(): void {
+		if (_effDisabled.value || pending.value) {
+			return
+		}
+		if (current.value <= props.min) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			emit('overlimit', 'minus')
+			return
+		}
+		const stepVal = props.step > 0 ? props.step : 1
+		apply(current.value - stepVal)
+	}
+
+	function onPlus(): void {
+		if (_effDisabled.value || pending.value) {
+			return
+		}
+		if (current.value >= props.max) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			emit('overlimit', 'plus')
+			return
+		}
+		const stepVal = props.step > 0 ? props.step : 1
+		apply(current.value + stepVal)
+	}
+
+	/** 按住这么久才开始连续步进，开始之后每隔 HOLD_REPEAT_MS 步进一次 */
+	const HOLD_DELAY_MS = 400
+	const HOLD_REPEAT_MS = 100
+	/** 按住期间手指挪动超过这么多（px）就不算长按：多半正带着页面滚 */
+	const HOLD_SLOP = 10
+	/** 长按步进过的那一轮，松手后这段时间内到的 click 不再步进（期间又按下算新的一轮，不受这个限制） */
+	const CLICK_AFTER_HOLD_MS = 400
+
+	let holdDelayId: number = 0
+	let holdRepeatId: number = 0
+	let holdDir: string = ''
+	let holdX: number = 0
+	let holdY: number = 0
+	/** 这一轮触摸里长按已经步进过 */
+	let holdStepped: boolean = false
+	let holdEndAt: number = 0
+
+	function clearHold(resetStepped: boolean = false): void {
+		if (holdDelayId != 0) {
+			clearTimeout(holdDelayId)
+			holdDelayId = 0
+		}
+		if (holdRepeatId != 0) {
+			clearInterval(holdRepeatId)
+			holdRepeatId = 0
+		}
+		holdDir = ''
+		if (resetStepped) {
+			holdStepped = false
+		}
+	}
+
+	/** 朝 dir 步进一次；值没动、已触边界或即将自动隐藏减号时返回 false 立即停止连发 */
+	function stepTo(dir: string): boolean {
+		const before = current.value
+		if (dir == 'minus') {
+			onMinus()
+			if (current.value == before || current.value <= props.min) {
+				return false
+			}
+			return true
+		} else if (dir == 'plus') {
+			onPlus()
+			if (current.value == before || current.value >= props.max) {
+				return false
+			}
+			return true
+		}
+		return false
+	}
+
+	/**
+	 * 按下只记位置、起定时器，不步进：点一下由 click 步进，手指从按钮上划走（带着页面滚）时平台不发 click。
+	 * 按住满 HOLD_DELAY_MS 才步进第一次，然后连续步进到松手。
+	 * 触达边界（含 autoHideMinus 卸载减号）立即停止连发，不触发多余越界提示。
+	 */
+	function startHold(dir: string, evt: UniTouchEvent): void {
+		if (!props.longPress || _effDisabled.value || evt.changedTouches.length == 0) {
+			return
+		}
+		clearHold(true)
+		const t = evt.changedTouches[0]
+		holdDir = dir
+		holdX = t.clientX
+		holdY = t.clientY
+		holdStepped = false
+		holdEndAt = 0
+		holdDelayId = setTimeout(() => {
+			holdDelayId = 0
+			holdStepped = true
+			if (!stepTo(holdDir)) {
+				clearHold(hideMinusAndInput.value)
+				return
+			}
+			holdRepeatId = setInterval(() => {
+				if (!stepTo(holdDir)) {
+					clearHold(hideMinusAndInput.value)
+				}
+			}, HOLD_REPEAT_MS) as number
+		}, HOLD_DELAY_MS) as number
+	}
+
+	function onMinusStart(evt: UniTouchEvent): void {
+		startHold('minus', evt)
+	}
+
+	function onPlusStart(evt: UniTouchEvent): void {
+		startHold('plus', evt)
+	}
+
+	/** 按住期间手指挪远了：还没开始的长按不再开始，已经在连续步进的停下 */
+	function onHoldMove(evt: UniTouchEvent): void {
+		if (holdDir == '' || evt.changedTouches.length == 0) {
+			return
+		}
+		const t = evt.changedTouches[0]
+		const dx = t.clientX - holdX
+		const dy = t.clientY - holdY
+		if (dx * dx + dy * dy > HOLD_SLOP * HOLD_SLOP) {
+			clearHold(true)
+		}
+	}
+
+	function onHoldEnd(): void {
+		clearHold()
+		if (holdStepped) {
+			holdStepped = false
+			holdEndAt = Date.now()
+		}
+	}
+
+	/** 长按已经步进过，松手时平台补来的这一下 click 不再算 */
+	function clickAfterHold(): boolean {
+		return holdStepped || Date.now() - holdEndAt < CLICK_AFTER_HOLD_MS
+	}
+
+	function onMinusKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onMinus()
+		}
+	}
+
+	function onPlusKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onPlus()
+		}
+	}
+
+	function onInputKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'ArrowUp') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onPlus()
+		} else if (key == 'ArrowDown') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onMinus()
+		}
+	}
+
+	function onMinusClick(): void {
+		if (clickAfterHold()) {
+			return
+		}
+		onMinus()
+	}
+
+	function onPlusClick(): void {
+		if (clickAfterHold()) {
+			return
+		}
+		onPlus()
+	}
+
+	/** 输入中不打断用户（不 clamp），失焦时统一归一 */
+	function onInput(event: UniInputEvent): void {
+		inputText.value = event.detail.value
+	}
+
+	function normalizeInput(): void {
+		const parsed = parseFloat(inputText.value)
+		if (isNaN(parsed)) {
+			inputText.value = formatValue(current.value)
+			return
+		}
+		apply(parsed)
+	}
+
+	function onInputFocus(event: UniInputFocusEvent): void {
+		if (_effDisabled.value || props.disableInput) {
+			innerFocused.value = false
+			return
+		}
+		innerFocused.value = true
+		emit('focus', event)
+	}
+
+	function onBlur(event: UniInputBlurEvent): void {
+		innerFocused.value = false
+		normalizeInput()
+		emit('blur', event)
+		_formField.notifyBlur()
+	}
+
+	function onConfirm(): void {
+		normalizeInput()
+	}
+
+	function onKeyboardHeightChange(event: any): void {
+		emit('keyboardheightchange', event)
+	}
+
+	function focus(): void {
+		if (_effDisabled.value || props.disableInput || pending.value || hideMinusAndInput.value) {
+			return
+		}
+		innerFocused.value = true
+	}
+
+	function blur(): void {
+		const wasFocused = innerFocused.value
+		innerFocused.value = false
+		if (wasFocused) {
+			// #ifndef WEB
+			uni.hideKeyboard()
+			// #endif
+		}
+	}
+
+	defineExpose({
+		focus,
+		blur,
+	})
+
+	watch(
+		(): number => props.modelValue,
+		(next: number) => {
+			syncFromProp(next)
+		},
+	)
+
+	const rootRef = ref<UniElement | null>(null)
+	const minusRef = ref<UniElement | null>(null)
+	const plusRef = ref<UniElement | null>(null)
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'spinbutton',
+			'aria-valuemin': props.min.toString(),
+			'aria-valuemax': props.max.toString(),
+			'aria-valuenow': current.value.toString(),
+			'aria-disabled': _effDisabled.value ? 'true' : 'false',
+		})
+		syncMsA11y(minusRef.value, {
+			role: 'button',
+			'aria-label': msT('decrease', '减少'),
+			'aria-disabled': minusDisabled.value ? 'true' : 'false',
+		})
+		syncMsA11y(plusRef.value, {
+			role: 'button',
+			'aria-label': msT('increase', '增加'),
+			'aria-disabled': plusDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => props.min.toString() + ':' + props.max.toString() + ':' + props.precision.toString() + ':' + props.step.toString(),
+		() => {
+			const prev = current.value
+			syncFromProp(current.value)
+			if (current.value != prev) {
+				emit('update:modelValue', current.value)
+				emit('change', current.value)
+		_formField.notifyChange()
+			}
+		},
+	)
+
+	watch(
+		(): string => current.value.toString() + '|' + (_effDisabled.value ? '1' : '0') + '|' + props.min.toString() + '|' + props.max.toString(),
+		() => {
+			applyA11y()
+		},
+	)
+
+	watch(
+		(): boolean => _effDisabled.value || props.disableInput,
+		(blocked: boolean) => {
+			if (blocked) {
+				clearHold(true)
+				blur()
+			}
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		applyA11y()
+		if (props.autoFocus && !_effDisabled.value && !props.disableInput) {
+			innerFocused.value = true
+		}
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearHold()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="customClass.length > 0 ? rootClass + ' custom-class ' + customClass : rootClass + ' custom-class'">
+		<view
+			v-show="!hideMinusAndInput"
+			:ref="(el: any) => { minusRef = el; bindMsA11y(el, { tabindex: minusDisabled ? -1 : 0, role: 'button' }) }"
+			:class="minusHitClass"
+			:hover-class="minusDisabled ? 'none' : btnHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onMinusClick"
+			@keydown="onMinusKeydown"
+			@touchstart.stop="onMinusStart"
+			@touchmove="onHoldMove"
+			@touchend.stop="onHoldEnd"
+			@touchcancel.stop="onHoldEnd"
+		>
+			<view :class="minusClass">
+				<ms-icon name="remove" :size="signSize" :pressable="false" />
+			</view>
+		</view>
+		<view v-show="!hideMinusAndInput" class="ms-stepper__val-wrap">
+			<text v-if="disableInput" :class="inputClass + ' ms-stepper__text-val ms-stepper__text-val--' + effectiveSize">{{ inputText }}</text>
+			<input
+				v-else
+				:class="inputClass"
+				:type="nativeInputType"
+				:value="inputText"
+				:focus="innerFocused"
+				:disabled="_effDisabled || disableInput || pending"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="safeCursorSpacing"
+				@input="onInput"
+				@focus="onInputFocus"
+				@blur="onBlur"
+				@confirm="onConfirm"
+				@keydown="onInputKeydown"
+				@keyboardheightchange="onKeyboardHeightChange"
+			/>
+		</view>
+		<view
+			:ref="(el: any) => { plusRef = el; bindMsA11y(el, { tabindex: plusDisabled ? -1 : 0, role: 'button' }) }"
+			:class="plusHitClass"
+			:hover-class="plusDisabled ? 'none' : btnHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onPlusClick"
+			@keydown="onPlusKeydown"
+			@touchstart.stop="onPlusStart"
+			@touchmove="onHoldMove"
+			@touchend.stop="onHoldEnd"
+			@touchcancel.stop="onHoldEnd"
+		>
+			<view :class="plusClass">
+				<ms-icon name="add" :size="signSize" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-stepper {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-stepper__val-wrap {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-stepper--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-stepper--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	/** 触控热区外壳：保障 sm/md/lg 均具备 >=36/40/44px 舒适点击热区，视觉图形居中 */
+	.ms-stepper__hit {
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		opacity: 1;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+	.ms-stepper__hit--sm {
+		min-width: 36px;
+		min-height: 36px;
+	}
+	.ms-stepper__hit--md {
+		min-width: 40px;
+		min-height: 40px;
+	}
+	.ms-stepper__hit--lg {
+		min-width: 44px;
+		min-height: 44px;
+	}
+	.ms-stepper__hit--start-sm,
+	.ms-stepper__hit--start-md {
+		margin-left: -4px;
+	}
+	.ms-stepper__hit--end-sm,
+	.ms-stepper__hit--end-md {
+		margin-right: -4px;
+	}
+	.ms-stepper__hit--start-lg {
+		margin-left: -2px;
+	}
+	.ms-stepper__hit--end-lg {
+		margin-right: -2px;
+	}
+	.ms-stepper__hit--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/** 按压态落在外层触控壳上，内层描边与填充图形居中微缩无裁切 */
+	.ms-stepper__btn {
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		box-sizing: border-box;
+	}
+	/* 方块：和中间的输入框排成一排灰底 */
+	.ms-stepper__btn--filled {
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+	.ms-stepper__btn--outline {
+		background-color: transparent;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	.ms-stepper__btn--plain {
+		background-color: transparent;
+	}
+	.ms-stepper__btn--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.95);
+	}
+	.ms-stepper__btn--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+	.ms-stepper__btn--sm {
+		width: $ms-stepper-btn-sm;
+		height: $ms-stepper-btn-sm;
+	}
+	.ms-stepper__btn--md {
+		width: $ms-stepper-btn-md;
+		height: $ms-stepper-btn-md;
+	}
+	.ms-stepper__btn--lg {
+		width: $ms-stepper-btn-lg;
+		height: $ms-stepper-btn-lg;
+	}
+	.ms-stepper__btn--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+	.ms-stepper__input {
+		width: $ms-stepper-input-width;
+		min-width: $ms-stepper-input-width;
+		flex-shrink: 0;
+		box-sizing: border-box;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: 0;
+		padding-right: 0;
+		text-align: center;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		border-radius: $ms-radius-sm;
+		margin-left: 2px;
+		margin-right: 2px;
+		transition-property: border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+		/* #ifdef WEB */
+		appearance: none;
+		-webkit-appearance: none;
+		-moz-appearance: textfield;
+		/* #endif */
+	}
+	.ms-stepper__input--filled {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-sm;
+	}
+	.ms-stepper__input--focused {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	.ms-stepper__input--sm {
+		height: $ms-stepper-btn-sm;
+		/* #ifndef APP-HARMONY */
+		line-height: $ms-stepper-btn-sm;
+		/* #endif */
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+	.ms-stepper__input--md {
+		height: $ms-stepper-btn-md;
+		/* #ifndef APP-HARMONY */
+		line-height: $ms-stepper-btn-md;
+		/* #endif */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+	.ms-stepper__input--lg {
+		height: $ms-stepper-btn-lg;
+		/* #ifndef APP-HARMONY */
+		line-height: $ms-stepper-btn-lg;
+		/* #endif */
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+	.ms-stepper__text-val {
+		text-align: center;
+	}
+	/* #ifdef APP-HARMONY */
+	.ms-stepper__text-val--sm {
+		line-height: $ms-stepper-btn-sm;
+	}
+	.ms-stepper__text-val--md {
+		line-height: $ms-stepper-btn-md;
+	}
+	.ms-stepper__text-val--lg {
+		line-height: $ms-stepper-btn-lg;
+	}
+	/* #endif */
+
+	.ms-stepper__motion--static {
+		transition-duration: 0ms;
+	}
+</style>

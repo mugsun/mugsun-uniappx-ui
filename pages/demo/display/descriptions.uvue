@@ -1,0 +1,275 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">描述列表</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-descriptions</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">结构化展示订单、账单与个人资料，支持一键复制与窄屏自适应。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">订单明细（可复制单号）</text>
+				<view class="demo-row">
+					<ms-button
+						id="probe-desc-locale-zh"
+						size="xs"
+						class="demo-row-gap"
+						:variant="descLocale == 'zh-CN' ? 'solid' : 'outline'"
+						@click="setDescLocale('zh-CN')"
+					>
+						中文
+					</ms-button>
+					<ms-button
+						id="probe-desc-locale-en"
+						size="xs"
+						class="demo-row-gap"
+						:variant="descLocale == 'en-US' ? 'solid' : 'outline'"
+						@click="setDescLocale('en-US')"
+					>
+						EN
+					</ms-button>
+				</view>
+			</view>
+			<ms-config-provider :locale="descLocale">
+				<ms-sheet id="probe-desc-order-card" radius="lg" padding="md" class="demo-section">
+					<ms-descriptions
+						:title="descLocale == 'en-US' ? 'Order Details' : '账单详情'"
+						:extra="descLocale == 'en-US' ? 'Completed' : '已完成'"
+						:items="activeOrderItems"
+						@copy="onCopyItem"
+						@item-click="onItemClick"
+					/>
+					<text v-if="feedbackLine.length > 0" id="probe-desc-feedback" class="demo-desc-feedback">
+						{{ feedbackLine }}
+					</text>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">双列网格与带边框</text>
+				<view class="demo-row">
+					<ms-button
+						id="probe-desc-bordered"
+						size="xs"
+						class="demo-row-gap"
+						:variant="gridBordered ? 'solid' : 'outline'"
+						@click="toggleGridBordered"
+					>
+						{{ gridBorderedLabel }}
+					</ms-button>
+					<ms-button
+						id="probe-desc-size"
+						size="xs"
+						class="demo-row-gap"
+						variant="outline"
+						@click="cycleGridSize"
+					>
+						{{ gridSizeLabel }}
+					</ms-button>
+				</view>
+			</view>
+			<ms-config-provider :locale="descLocale">
+				<view v-show="gridBordered" class="demo-stage">
+					<ms-descriptions
+						id="probe-desc-grid"
+						:items="activeDeviceItems"
+						:column="2"
+						layout="vertical"
+						:bordered="true"
+						:size="gridSize"
+						@copy="onCopyItem"
+					/>
+				</view>
+				<ms-sheet v-show="!gridBordered" id="probe-desc-grid-sheet" radius="lg" padding="md" class="demo-section">
+					<ms-descriptions
+						id="probe-desc-grid-plain"
+						:items="activeDeviceItems"
+						:column="2"
+						layout="vertical"
+						:bordered="false"
+						:size="gridSize"
+						@copy="onCopyItem"
+					/>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">固定标签宽度与冒号</text>
+			</view>
+			<ms-config-provider :locale="descLocale">
+				<ms-sheet radius="lg" padding="md" class="demo-section">
+					<ms-descriptions :items="activeProfileItems" label-width="72px" colon @copy="onCopyItem" />
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空态默认</text>
+			</view>
+			<ms-config-provider :locale="descLocale">
+				<ms-sheet id="probe-desc-empty" radius="lg" padding="md" class="demo-section">
+					<ms-descriptions />
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { MsCompactSize, MsDescriptionItem } from '@/uni_modules/ms-ui/types'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const descLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const gridBordered = ref<boolean>(true)
+	const gridSize = ref<MsCompactSize>('sm')
+	const lastClick = ref<string>('none')
+	const lastActionKind = ref<'none' | 'copy' | 'tap'>('none')
+	const lastActionVal = ref<string>('')
+
+	const gridBorderedLabel = computed((): string => {
+		if (descLocale.value == 'en-US') {
+			return gridBordered.value ? 'Bordered' : 'Plain'
+		}
+		return gridBordered.value ? '已带边框' : '无边框'
+	})
+
+	const gridSizeLabel = computed((): string => {
+		if (descLocale.value == 'en-US') {
+			if (gridSize.value == 'sm') return 'Compact'
+			if (gridSize.value == 'lg') return 'Large'
+			return 'Default'
+		}
+		if (gridSize.value == 'sm') return '紧凑'
+		if (gridSize.value == 'lg') return '宽松'
+		return '默认'
+	})
+
+	const feedbackLine = computed((): string => {
+		if (lastActionKind.value == 'copy') {
+			return descLocale.value == 'en-US' ? 'Copied: ' + lastActionVal.value : '已复制：' + lastActionVal.value
+		}
+		if (lastActionKind.value == 'tap') {
+			return descLocale.value == 'en-US' ? 'Selected: ' + lastActionVal.value : '已点击：' + lastActionVal.value
+		}
+		return ''
+	})
+
+	const orderItemsZh: MsDescriptionItem[] = [
+		{ label: '订单编号', value: 'MS202612208941', copyable: true, mono: true },
+		{ label: '支付金额', value: '¥ 299.00', tone: 'primary', mono: true },
+		{ label: '支付方式', value: '微信支付' },
+		{ label: '结算状态', value: '已入账', tone: 'success' },
+		{ label: '下单时间', value: '2026-12-20 14:28', mono: true },
+	]
+
+	const orderItemsEn: MsDescriptionItem[] = [
+		{ label: 'Order ID', value: 'MS202612208941', copyable: true, mono: true },
+		{ label: 'Amount', value: '$ 299.00', tone: 'primary', mono: true },
+		{ label: 'Method', value: 'WeChat Pay' },
+		{ label: 'Status', value: 'Settled', tone: 'success' },
+		{ label: 'Created', value: '2026-12-20 14:28', mono: true },
+	]
+
+	const activeOrderItems = computed((): MsDescriptionItem[] => {
+		return descLocale.value == 'en-US' ? orderItemsEn : orderItemsZh
+	})
+
+	const deviceItemsZh: MsDescriptionItem[] = [
+		{ label: '产品型号', value: 'Pro Studio 14' },
+		{ label: '服务状态', value: '保修中', tone: 'success' },
+		{ label: '序列号', value: 'C02X94K2MD', copyable: true, mono: true },
+		{ label: '到期日期', value: '2028-06-30', mono: true },
+		{ label: '配送地址', value: '上海市徐汇区漕河泾开发区云起中心 A 座 12F', span: 2 },
+	]
+
+	const deviceItemsEn: MsDescriptionItem[] = [
+		{ label: 'Model', value: 'Pro Studio 14' },
+		{ label: 'Warranty', value: 'Active', tone: 'success' },
+		{ label: 'Serial', value: 'C02X94K2MD', copyable: true, mono: true },
+		{ label: 'Expires', value: '2028-06-30', mono: true },
+		{ label: 'Shipping', value: '12F Tower A, Cloud Park, Xuhui District, Shanghai', span: 2 },
+	]
+
+	const activeDeviceItems = computed((): MsDescriptionItem[] => {
+		return descLocale.value == 'en-US' ? deviceItemsEn : deviceItemsZh
+	})
+
+	const profileItemsZh: MsDescriptionItem[] = [
+		{ label: '联系人', value: '林浅夏' },
+		{ label: '联系电话', value: '138 0013 8000', copyable: true, mono: true },
+		{ label: '所属团队', value: '移动端基础体验组' },
+	]
+
+	const profileItemsEn: MsDescriptionItem[] = [
+		{ label: 'Contact', value: 'Lin Qianxia' },
+		{ label: 'Phone', value: '138 0013 8000', copyable: true, mono: true },
+		{ label: 'Team', value: 'Mobile Experience' },
+	]
+
+	const activeProfileItems = computed((): MsDescriptionItem[] => {
+		return descLocale.value == 'en-US' ? profileItemsEn : profileItemsZh
+	})
+
+	function setDescLocale(loc: 'zh-CN' | 'en-US'): void {
+		descLocale.value = loc
+		lastClick.value = 'locale:' + loc
+	}
+
+	function toggleGridBordered(): void {
+		gridBordered.value = !gridBordered.value
+		lastClick.value = 'bordered:' + (gridBordered.value ? '1' : '0')
+	}
+
+	function cycleGridSize(): void {
+		if (gridSize.value == 'sm') {
+			gridSize.value = 'md'
+		} else if (gridSize.value == 'md') {
+			gridSize.value = 'lg'
+		} else {
+			gridSize.value = 'sm'
+		}
+		lastClick.value = 'size:' + gridSize.value
+	}
+
+	function onCopyItem(item: MsDescriptionItem): void {
+		lastActionKind.value = 'copy'
+		lastActionVal.value = item.value != null ? item.value.toString() : ''
+		lastClick.value = 'copy:' + lastActionVal.value
+	}
+
+	function onItemClick(item: MsDescriptionItem): void {
+		lastActionKind.value = 'tap'
+		lastActionVal.value = item.label
+		lastClick.value = 'tap:' + item.label
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-desc-feedback {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

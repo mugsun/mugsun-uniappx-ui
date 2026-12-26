@@ -1,0 +1,451 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * 链接按压：拒 :active/transform；hover-class opacity + hover-start=0（cite view.md#hover-class）。
+	 * 入场/退场无叠层，不调 UniElement.animate；嵌套 icon pressable=false。
+	 */
+	defineOptions({
+		name: 'MsLink',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	import { useMsConfig } from '../../common/config-context'
+	import { showMsToast } from '../../common/feedback'
+	import { msT } from '../../common/i18n'
+	import { normalizeMsTone } from '../../common/semantic'
+
+	type Theme = 'default' | 'primary' | 'brand' | 'danger' | 'error' | 'warning' | 'success'
+	type Size = 'sm' | 'md' | 'lg'
+	type OpenType = 'navigate' | 'redirect' | 'switchTab' | 'reLaunch' | 'navigateBack'
+
+	type Props = {
+		/** 主题色 */
+		theme?: Theme
+		/** 尺寸 */
+		size?: Size
+		/** 是否显示下划线 */
+		underline?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 链接地址 */
+		href?: string
+		/** 跳转方式：navigate / redirect / switchTab / reLaunch / navigateBack */
+		openType?: OpenType
+		/** 仅 openType="navigateBack" 时生效：返回的页面层数（内部钳位 >= 1） */
+		delta?: number
+		/** 非 Web 端点击 http(s):// 外链时是否自动复制并提示（默认 true） */
+		copyExternal?: boolean
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 后缀图标名 */
+		suffixIcon?: string
+		/** 文案；无默认插槽内容时使用 */
+		content?: string
+		/** 点击是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 超长时单行省略 */
+		ellipsis?: boolean
+		/** 跳转前拦截回调；返回 false 或 Promise<false> 取消跳转 */
+		beforeNavigate?: (() => boolean | Promise<boolean>) | null
+		/** 无障碍朗读文案 */
+		ariaLabel?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'primary',
+		underline: false,
+		disabled: false,
+		href: '',
+		openType: 'navigate',
+		delta: 1,
+		copyExternal: true,
+		icon: '',
+		suffixIcon: '',
+		content: '',
+		haptic: true,
+		ellipsis: false,
+		beforeNavigate: null,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'navigate-fail'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+	const normalizedTheme = computed((): string => normalizeMsTone(props.theme, 'primary'))
+
+	const rootRef = ref<UniElement | null>(null)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-link']
+		if (props.ellipsis) {
+			parts.push('ms-link--ellipsis')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const bodyClass = computed((): string => {
+		const parts: string[] = [
+			'ms-link__body',
+			'ms-link--' + normalizedTheme.value,
+			'ms-link--' + effectiveSize.value,
+		]
+		if (props.underline) {
+			parts.push('ms-link--underline')
+		}
+		if (props.disabled) {
+			parts.push('ms-link--disabled')
+		} else {
+			parts.push('ms-link__body--interactive')
+		}
+		return parts.join(' ')
+	})
+
+	const hoverClass = computed((): string => {
+		if (props.disabled) {
+			return ''
+		}
+		return 'ms-link--pressed'
+	})
+
+	const iconSize = computed((): string => {
+		if (effectiveSize.value == 'lg') {
+			return 'sm'
+		}
+		return 'xs'
+	})
+
+	const iconTone = computed((): string => {
+		if (normalizedTheme.value == 'default') {
+			return 'secondary'
+		}
+		return normalizedTheme.value
+	})
+
+	const labelClass = computed((): string => {
+		const parts: string[] = [
+			'ms-link__label',
+			'ms-link__label--' + effectiveSize.value,
+			'ms-link__label--' + normalizedTheme.value,
+		]
+		if (props.underline) {
+			parts.push('ms-link__label--underline')
+		}
+		if (props.ellipsis) {
+			parts.push('ms-link__label--ellipsis')
+		}
+		return parts.join(' ')
+	})
+
+	function navigate(): void {
+		if (props.openType == 'navigateBack') {
+			const steps = Math.max(1, Math.floor(props.delta))
+			uni.navigateBack({
+				delta: steps,
+				fail: (err: any) => {
+					emit('navigate-fail', err)
+				},
+			})
+			return
+		}
+		const url = props.href.trim()
+		if (url.length == 0) {
+			return
+		}
+		const lower = url.toLowerCase()
+		if (lower.indexOf('tel:') == 0) {
+			const phone = url.substring(4).trim()
+			if (phone.length > 0) {
+				// #ifdef WEB
+				try {
+					window.location.href = 'tel:' + phone
+				} catch (err) {
+					emit('navigate-fail', err)
+				}
+				// #endif
+				// #ifndef WEB
+				uni.makePhoneCall({
+					phoneNumber: phone,
+					fail: (err: any) => {
+						emit('navigate-fail', err)
+					},
+				})
+				// #endif
+			}
+			return
+		}
+		if (lower.indexOf('mailto:') == 0) {
+			// #ifdef WEB
+			try {
+				window.location.href = url
+			} catch (err) {
+				emit('navigate-fail', err)
+			}
+			// #endif
+			// #ifndef WEB
+			if (props.copyExternal) {
+				const addr = url.substring(7).trim()
+				uni.setClipboardData({
+					data: addr.length > 0 ? addr : url,
+					showToast: false,
+					success: () => {
+						showMsToast(msT('emailCopied', '已复制邮箱地址'))
+					},
+					fail: (err: any) => {
+						emit('navigate-fail', err)
+					},
+				})
+			}
+			// #endif
+			return
+		}
+		if (lower.indexOf('http://') == 0 || lower.indexOf('https://') == 0) {
+			// #ifdef WEB
+			try {
+				const win = window.open(url, '_blank', 'noopener,noreferrer')
+				if (win == null) {
+					window.location.href = url
+				}
+			} catch (err) {
+				emit('navigate-fail', err)
+			}
+			// #endif
+			// #ifndef WEB
+			if (props.copyExternal) {
+				uni.setClipboardData({
+					data: url,
+					showToast: false,
+					success: () => {
+						showMsToast(msT('linkCopiedOpenBrowser', '已复制链接，请在浏览器打开'))
+					},
+					fail: (err: any) => {
+						emit('navigate-fail', err)
+					},
+				})
+			}
+			// #endif
+			return
+		}
+		if (props.openType == 'redirect') {
+			uni.redirectTo({ url, fail: (err: any) => emit('navigate-fail', err) })
+			return
+		}
+		if (props.openType == 'switchTab') {
+			uni.switchTab({ url, fail: (err: any) => emit('navigate-fail', err) })
+			return
+		}
+		if (props.openType == 'reLaunch') {
+			uni.reLaunch({ url, fail: (err: any) => emit('navigate-fail', err) })
+			return
+		}
+		uni.navigateTo({
+			url,
+			fail: (err: any) => {
+				uni.switchTab({
+					url,
+					fail: () => {
+						emit('navigate-fail', err)
+					},
+				})
+			},
+		})
+	}
+
+	async function onTap(): Promise<void> {
+		if (props.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+		if (props.beforeNavigate != null) {
+			try {
+				const ok = await props.beforeNavigate()
+				if (!ok) {
+					return
+				}
+			} catch (_e) {
+				return
+			}
+		}
+		navigate()
+	}
+
+	function onKeydown(evt: any): void {
+		if (props.disabled) return
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onTap()
+	}
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view
+			:class="bodyClass"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: disabled ? -1 : 0, role: 'link', 'aria-disabled': disabled ? 'true' : 'false', 'aria-label': ariaLabel.length > 0 ? ariaLabel : (content.length > 0 ? content : undefined) })"
+			:hover-class="hoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTap"
+			@keydown="onKeydown"
+		>
+			<ms-icon
+				v-if="icon != ''"
+				class="ms-link__icon ms-link__icon--prefix"
+				:name="icon"
+				:size="iconSize"
+				:tone="iconTone"
+				:pressable="false"
+			/>
+			<!-- #ifdef APP -->
+			<text v-if="ellipsis" :class="labelClass" :max-lines="1">
+				<slot>{{ content }}</slot>
+			</text>
+			<text v-else :class="labelClass">
+				<slot>{{ content }}</slot>
+			</text>
+			<!-- #endif -->
+			<!-- #ifndef APP -->
+			<text :class="labelClass" flatten>
+				<slot>{{ content }}</slot>
+			</text>
+			<!-- #endif -->
+			<ms-icon
+				v-if="suffixIcon != ''"
+				class="ms-link__icon ms-link__icon--suffix"
+				:name="suffixIcon"
+				:size="iconSize"
+				:tone="iconTone"
+				:pressable="false"
+			/>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	/* 根节点只占位：竖排时不拉宽；横排时跟随父容器 align-items 居中对齐，与文字/复选框混排不偏上 */
+	.ms-link {
+		flex-direction: row;
+		align-items: flex-start;
+		flex-shrink: 0;
+	}
+
+	.ms-link--ellipsis {
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.ms-link__body {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 7px;
+		padding-bottom: 7px;
+		border-radius: $ms-radius-sm;
+		flex-shrink: 1;
+		min-width: 0;
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-link__body--interactive:hover {
+		opacity: 0.78;
+	}
+
+	.ms-link__body:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-link__label--ellipsis {
+		flex-shrink: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		white-space: nowrap;
+		/* #endif */
+	}
+
+	.ms-link__icon--prefix {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-link__icon--suffix {
+		margin-left: $ms-space-1;
+	}
+
+	.ms-link__label {
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-link__label--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+	}
+
+	.ms-link__label--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
+	}
+
+	.ms-link__label--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.45;
+	}
+
+	.ms-link__label--default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-link__label--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-link__label--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-link__label--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-link__label--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-link__label--underline {
+		text-decoration-line: underline;
+	}
+
+	.ms-link--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-link--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

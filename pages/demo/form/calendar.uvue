@@ -1,0 +1,347 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">日历</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-calendar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按月展示日期，支持单选、多选、区间与内嵌。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹层选择</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="默认日历" :note="defaultCalText || '请选择'" arrow @click="defaultCalVisible = true" />
+					<ms-cell title="单日选择" :note="singleText" arrow @click="singleVisible = true" />
+					<ms-cell title="多日选择" :note="multipleNote" arrow @click="multipleVisible = true" />
+					<ms-cell id="probe-cal-range-cell" title="日期区间" :note="rangeNote" arrow @click="rangeVisible = true" />
+					<ms-cell title="按月翻页" :note="switchText" arrow @click="switchVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标记与限制</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="带角标文案" :note="markText" arrow @click="markVisible = true" />
+					<ms-cell id="probe-cal-limited-cell" title="含禁用日期" :note="limitedNote" arrow @click="limitedVisible = true" />
+					<ms-cell title="周一起始 · 英文星期" :note="localeText" arrow @click="localeVisible = true" />
+					<ms-cell title="无确认按钮 · 即点即选" :note="noConfirmText" arrow @click="noConfirmVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内嵌日历</text>
+			</view>
+			<view class="cal-demo-inset">
+				<ms-calendar
+					id="probe-calendar-inline"
+					v-model:value="inlineText"
+					type="range"
+					switch-mode="month"
+					:use-popup="false"
+					:show-confirm="false"
+					min-date="2026-03-01"
+					max-date="2026-03-31"
+					:marks="inlineMarks"
+					@change="onInlineChange"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">程序化重置</text>
+			</view>
+			<view class="cal-demo-inset">
+				<ms-calendar
+					ref="resetCalRef"
+					value="2026-04-10"
+					type="single"
+					switch-mode="month"
+					:use-popup="false"
+					:show-confirm="false"
+					:auto-close="false"
+					min-date="2026-04-01"
+					max-date="2026-04-30"
+					@change="onResetCalChange"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button size="sm" variant="outline" @click="doCalReset">复位到默认日期</ms-button>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-calendar
+			id="probe-calendar-default"
+			v-model:visible="defaultCalVisible"
+			v-model:value="defaultCalText"
+			@confirm="onSingleConfirm"
+		/>
+		<ms-calendar
+			id="probe-calendar"
+			v-model:visible="singleVisible"
+			v-model:value="singleText"
+			title="单日选择"
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+			@confirm="onSingleConfirm"
+			@cancel="onSingleCancel"
+		/>
+		<ms-calendar
+			v-model:visible="multipleVisible"
+			v-model:value="multipleText"
+			type="multiple"
+			title="多日选择（最多 3 天）"
+			:max-days="3"
+			show-clear
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+			@overlimit="onCalOverlimit"
+		/>
+		<ms-calendar
+			v-model:visible="rangeVisible"
+			v-model:value="rangeText"
+			type="range"
+			title="日期区间"
+			allow-same-day
+			show-clear
+			:shortcuts="rangeShortcuts"
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+		/>
+		<ms-calendar
+			v-model:visible="switchVisible"
+			v-model:value="switchText"
+			type="single"
+			switch-mode="month"
+			title="按月翻页"
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+		/>
+		<ms-calendar
+			v-model:visible="markVisible"
+			v-model:value="markText"
+			type="single"
+			title="带角标文案"
+			:marks="markList"
+			min-date="2026-02-01"
+			max-date="2026-02-28"
+		/>
+		<ms-calendar
+			v-model:visible="limitedVisible"
+			v-model:value="limitedText"
+			type="range"
+			title="含禁用日期"
+			min-date="2026-03-01"
+			max-date="2026-03-20"
+			:disabled-dates="disabledList"
+			@disabled-range="onCalDisabledRange"
+		/>
+		<ms-calendar
+			v-model:visible="localeVisible"
+			v-model:value="localeText"
+			type="single"
+			title="Select Date"
+			:first-day-of-week="1"
+			:weekdays="enWeekdays"
+			confirm-text="Confirm"
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+		/>
+		<ms-calendar
+			v-model:visible="noConfirmVisible"
+			v-model:value="noConfirmText"
+			type="single"
+			title="即点即选"
+			:show-confirm="false"
+			min-date="2026-01-01"
+			max-date="2026-06-30"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('idle')
+	const lastAction = ref('—')
+
+	const defaultCalVisible = ref(false)
+	const singleVisible = ref(false)
+	const multipleVisible = ref(false)
+	const rangeVisible = ref(false)
+	const switchVisible = ref(false)
+	const markVisible = ref(false)
+	const limitedVisible = ref(false)
+	const localeVisible = ref(false)
+	const noConfirmVisible = ref(false)
+
+	const defaultCalText = ref('')
+	const singleText = ref('2026-03-15')
+	const multipleText = ref('2026-03-10,2026-03-12')
+	const rangeText = ref('2026-03-01,2026-03-08')
+	const switchText = ref('2026-03-01')
+	const markText = ref('2026-02-14')
+	const limitedText = ref('2026-03-05,2026-03-07')
+	const localeText = ref('2026-03-15')
+	const noConfirmText = ref('2026-03-20')
+	const inlineText = ref('2026-03-10,2026-03-18')
+
+	function shortDatePart(raw: string): string {
+		const parts = raw.trim().split('-')
+		if (parts.length >= 3) {
+			return parts[1] + '-' + parts[2]
+		}
+		return raw.trim()
+	}
+
+	function formatRangeDisplay(raw: string): string {
+		const parts = raw.split(',').filter((s: string): boolean => s.trim().length > 0)
+		if (parts.length >= 2) {
+			return shortDatePart(parts[0]) + ' 至 ' + shortDatePart(parts[1])
+		}
+		if (parts.length == 1) {
+			return parts[0].trim()
+		}
+		return '请选择'
+	}
+
+	const multipleNote = computed((): string => {
+		const parts = multipleText.value.split(',').filter((s: string): boolean => s.trim().length > 0)
+		if (parts.length == 0) return '请选择'
+		if (parts.length == 1) return parts[0].trim()
+		return '已选 ' + parts.length.toString() + ' 天'
+	})
+
+	const rangeNote = computed((): string => formatRangeDisplay(rangeText.value))
+	const limitedNote = computed((): string => formatRangeDisplay(limitedText.value))
+
+	const resetCalRef = ref<MsCalendarComponentPublicInstance | null>(null)
+
+	const disabledList = ['2026-03-08', '2026-03-09']
+	const enWeekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+	const rangeShortcuts = [
+		{ label: '3月上旬', value: '2026-03-01,2026-03-10' },
+		{ label: '清明假期', value: '2026-04-04,2026-04-06' },
+		{ label: '五一假期', value: '2026-05-01,2026-05-05' },
+	]
+
+	const inlineMarks = [
+		{ date: '2026-03-12', prefix: '', suffix: '¥60' } as Record<string, any>,
+		{ date: '2026-03-15', prefix: '休', suffix: '' } as Record<string, any>,
+	]
+
+	const markList = [
+		{ date: '2026-02-01', prefix: '初一', suffix: '' } as Record<string, any>,
+		{ date: '2026-02-14', prefix: '', suffix: '¥60' } as Record<string, any>,
+	]
+
+	function onSingleConfirm(v: string): void {
+		lastAction.value = 'confirm'
+		lastClick.value = 'ms-calendar confirm ' + v
+	}
+
+	function onSingleCancel(): void {
+		lastAction.value = 'cancel'
+		lastClick.value = 'ms-calendar cancel'
+	}
+
+	function onInlineChange(v: string): void {
+		lastClick.value = 'ms-calendar inline ' + v
+	}
+
+	function onResetCalChange(v: string): void {
+		lastClick.value = 'ms-calendar reset-draft ' + v
+	}
+
+	function onCalOverlimit(max: number): void {
+		lastClick.value = 'ms-calendar overlimit ' + max.toString()
+		showMsToast('最多选择 ' + max.toString() + ' 天')
+	}
+
+	function onCalDisabledRange(pair: string[]): void {
+		lastClick.value = 'ms-calendar disabled-range ' + pair.join('~')
+		showMsToast('所选区间包含不可选日期')
+	}
+
+	function doCalReset(): void {
+		resetCalRef.value?.reset()
+		lastClick.value = 'ms-calendar reset'
+		showMsToast('已复位至 2026-04-10')
+	}
+
+	function calendarConfirm(): void {
+		singleVisible.value = true
+		setTimeout(() => {
+			singleText.value = '2026-03-20'
+			lastAction.value = 'confirm'
+			lastClick.value = 'ms-calendar confirm 2026-03-20'
+			singleVisible.value = false
+		}, 80)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+			calendarConfirm: calendarConfirm,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.cal-demo-inset {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+</style>

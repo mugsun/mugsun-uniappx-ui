@@ -1,0 +1,171 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">时间轴</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-timeline</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">清晰呈现物流轨迹、审批节点与项目进展。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">物流追踪</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-timeline id="probe-timeline" :items="logisticsItems" :reverse="isReverse" clickable @item-click="onNodeTap" />
+				<view class="demo-tl-actions">
+					<ms-button id="probe-tl-reverse" size="sm" variant="outline" @click="toggleReverse">
+						{{ isReverse ? '恢复正序' : '按最新倒序' }}
+					</ms-button>
+				</view>
+				<text id="demo-tl-selected" class="demo-result">{{ selectedNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">审批流与图标节点</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-timeline :items="approvalItems" pending pending-text="财务复核处理中…" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">右侧轴线与紧凑间距</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-timeline :items="compactItems" mode="right" size="sm" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">{{ tlLocale == 'en-US' ? 'Empty & Pending' : '空态与多语言' }}</text>
+				<view class="demo-tl-lang">
+					<view class="demo-tl-lang-gap">
+						<ms-button size="xs" :variant="tlLocale == 'zh-CN' ? 'solid' : 'outline'" theme="primary" @click="setTlLocale('zh-CN')">中文</ms-button>
+					</view>
+					<ms-button size="xs" :variant="tlLocale == 'en-US' ? 'solid' : 'outline'" theme="primary" @click="setTlLocale('en-US')">EN</ms-button>
+				</view>
+			</view>
+			<ms-sheet id="demo-section-empty" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="tlLocale">
+					<ms-timeline id="probe-timeline-empty" />
+					<view class="demo-subsection">
+						<ms-timeline id="probe-timeline-pending" :items="pendingSampleItems" pending />
+					</view>
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { MsTimelineItem } from '@/uni_modules/ms-ui/types'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const isReverse = ref(false)
+	const tlLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const selectedNote = ref('点击或键盘选中任意节点查看反馈')
+	const pendingSampleItems = computed((): MsTimelineItem[] => {
+		if (tlLocale.value == 'en-US') {
+			return [{ title: 'Order confirmed', time: '09:40', tone: 'success', icon: 'checkmark' }]
+		}
+		return [{ title: '订单已确认', time: '09:40', tone: 'success', icon: 'checkmark' }]
+	})
+
+	const logisticsItems: MsTimelineItem[] = [
+		{
+			title: '已签收 · 智能快递柜',
+			desc: '您的快件已存入高新园区 3 号柜，取件码已发送至手机短信。',
+			time: '今天 14:26',
+			tone: 'success',
+			icon: 'checkmark',
+			active: true,
+		},
+		{
+			title: '派送中 · 张师傅',
+			desc: '快件正在派送途中，预计 30 分钟内送达。',
+			time: '今天 11:05',
+			tone: 'primary',
+		},
+		{
+			title: '到达上海虹桥转运中心',
+			desc: '已完成干线分拣并装车发往目的地网点。',
+			time: '昨天 22:18',
+		},
+		{
+			title: '商家已揽收',
+			desc: '示例速运已从杭州仓完成揽件扫描。',
+			time: '昨天 16:40',
+			lineStyle: 'dashed',
+		},
+	]
+
+	const approvalItems: MsTimelineItem[] = [
+		{
+			title: '发起采购申请',
+			desc: '林浅夏 · 提交年度设计协作软件续费申请',
+			time: '03-18 09:30',
+			tone: 'success',
+			icon: 'checkmark',
+		},
+		{
+			title: '部门负责人已通过',
+			desc: '周明远 · 同意采购方案，按预算执行',
+			time: '03-18 11:12',
+			tone: 'primary',
+			icon: 'checkmark',
+			lineStyle: 'dashed',
+		},
+	]
+
+	const compactItems: MsTimelineItem[] = [
+		{ title: '发布 v2.4 正式版', time: '10:00', tone: 'primary', active: true },
+		{ title: '完成四端真机回归', time: '09:15', tone: 'success' },
+		{ title: '合并性能压测补丁', time: '昨天 21:30' },
+	]
+
+	function setTlLocale(next: 'zh-CN' | 'en-US'): void {
+		tlLocale.value = next
+	}
+
+	function toggleReverse(): void {
+		isReverse.value = !isReverse.value
+	}
+
+	function onNodeTap(item: MsTimelineItem): void {
+		selectedNote.value = '已选中：' + item.title
+		showMsToast(item.title)
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tl-actions {
+		margin-top: $ms-space-3;
+		flex-direction: row;
+	}
+
+	.demo-tl-lang {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-tl-lang-gap {
+		margin-right: $ms-space-2;
+	}
+</style>

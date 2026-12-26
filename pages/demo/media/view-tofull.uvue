@@ -1,0 +1,327 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">全屏展开</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-view-tofull</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">点击把一块区域展开到全屏。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">点开展开</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-view-tofull>
+					<template #default="{ opened }">
+						<view class="demo-full-card demo-full-card--a" :class="opened ? 'demo-full-card--open' : ''">
+							<view class="demo-full-badge">
+								<text class="demo-full-badge-text">点击全屏</text>
+							</view>
+							<text class="demo-full-title demo-full-title--surface">点击展开全屏</text>
+							<text class="demo-full-note demo-full-note--surface">轻点直接展开全屏预览</text>
+						</view>
+					</template>
+				</ms-view-tofull>
+				<view class="demo-subsection">
+					<ms-view-tofull id="probe-view-tofull" v-model:opened="openedA" @opened="onOpened" @closed="onClosed">
+						<view class="demo-full-card demo-full-card--a" :class="openedA ? 'demo-full-card--open' : ''">
+							<view class="demo-full-badge">
+								<text class="demo-full-badge-text">图文画廊</text>
+							</view>
+							<text class="demo-full-title demo-full-title--surface">展开查看图文详情</text>
+							<text class="demo-full-note demo-full-note--surface">右上角可关闭并回落原位</text>
+							<view v-if="openedA" class="demo-full-extra">
+								<view class="demo-full-panel">
+									<text class="demo-full-panel-title">全屏预览概览</text>
+									<text class="demo-full-panel-desc">展开后自动占据整屏可视区，适配图文卡片、视频播放器、数据看板与高清画廊预览。</text>
+								</view>
+								<view class="demo-full-metrics">
+									<view class="demo-full-metric">
+										<text class="demo-full-metric-val">280ms</text>
+										<text class="demo-full-metric-key">平滑过渡</text>
+									</view>
+									<view class="demo-full-metric demo-full-metric--last">
+										<text class="demo-full-metric-val">Esc / 返回</text>
+										<text class="demo-full-metric-key">一键退出</text>
+									</view>
+								</view>
+								<view class="demo-full-panel">
+									<text class="demo-full-panel-title">体验要点</text>
+									<text class="demo-full-panel-desc">保留原位占位避免页面抖动，支持系统返回键与减弱动态效果模式自动降级。</text>
+								</view>
+							</view>
+						</view>
+					</ms-view-tofull>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多卡片与自定义时长</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<view class="demo-full-row">
+					<view class="demo-full-half">
+						<ms-view-tofull v-model:opened="openedB" :duration="180">
+							<view class="demo-full-card demo-full-card--b" :class="openedB ? 'demo-full-card--open' : ''">
+								<text class="demo-full-title demo-full-title--warning">快展开</text>
+								<text class="demo-full-note demo-full-note--warning">180ms</text>
+							</view>
+						</ms-view-tofull>
+					</view>
+					<view class="demo-full-half demo-full-half--last">
+						<ms-view-tofull v-model:opened="openedC" :show-close="false" :duration="450">
+							<view class="demo-full-card demo-full-card--c" :class="openedC ? 'demo-full-card--open' : ''" @click.stop="toggleNoClose">
+								<text class="demo-full-title demo-full-title--success">慢展开</text>
+								<text class="demo-full-note demo-full-note--success">{{ openedC ? '再点此区域关闭' : '450ms · 点画面关闭' }}</text>
+							</view>
+						</ms-view-tofull>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const openedA = ref(false)
+	const openedB = ref(false)
+	const openedC = ref(false)
+
+	function onOpened(): void {
+		lastClick.value = 'ms-view-tofull ready'
+	}
+
+	function onClosed(): void {
+		lastClick.value = 'ms-view-tofull closed'
+	}
+
+	function toggleNoClose(): void {
+		openedC.value = !openedC.value
+		lastClick.value = 'ms-view-tofull noclose'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			viewTofullTap(): void {
+				openedA.value = true
+				lastClick.value = 'ms-view-tofull ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-full-card {
+		width: 100%;
+		min-height: 112px;
+		padding: $ms-space-4;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-full-card--a {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-full-badge {
+		align-self: flex-start;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.demo-full-badge-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-full-card--b {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.demo-full-card--c {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.demo-full-card--open {
+		flex: 1;
+		/* #ifdef MP-WEIXIN */
+		min-height: 100vh;
+		/* #endif */
+		border-radius: 0;
+		border-width: 0;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.demo-full-title {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: 600;
+		margin-bottom: 6px;
+	}
+
+	.demo-full-title--surface {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-full-title--warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.demo-full-title--success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.demo-full-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.demo-full-note--surface {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-full-note--warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.demo-full-note--success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.demo-full-extra {
+		margin-top: $ms-space-5;
+		flex-direction: column;
+	}
+
+	.demo-full-panel {
+		padding: $ms-space-4;
+		margin-bottom: $ms-space-3;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		flex-direction: column;
+	}
+
+	.demo-full-panel-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-1;
+	}
+
+	.demo-full-panel-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.55;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-full-metrics {
+		flex-direction: row;
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-full-metric {
+		flex: 1;
+		min-width: 0;
+		padding: $ms-space-4;
+		margin-right: $ms-space-3;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		flex-direction: column;
+	}
+
+	.demo-full-metric--last {
+		margin-right: 0;
+	}
+
+	.demo-full-metric-val {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-bottom: 2px;
+	}
+
+	.demo-full-metric-key {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-full-row {
+		flex-direction: row;
+		width: 100%;
+	}
+
+	.demo-full-half {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-full-half--last {
+		margin-right: 0;
+	}
+</style>

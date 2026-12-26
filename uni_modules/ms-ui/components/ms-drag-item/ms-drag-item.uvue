@@ -1,0 +1,228 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsDragItem',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 排序序号（越小越靠前） */
+		order?: number
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		order: 0,
+		disabled: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+
+	const g = globalThis as Record<string, any>
+	const nextSeq = (typeof g['__msDragItemSeq__'] == 'number' ? (g['__msDragItemSeq__'] as number) : 0) + 1
+	g['__msDragItemSeq__'] = nextSeq
+	const itemId = 'ms-drag-item-' + nextSeq.toString()
+	const itemRef = ref<UniElement | null>(null)
+
+	const register = inject<(id: string, order: number, disabled: boolean, el: UniElement | null) => void>(
+		'msDragRegister',
+		(_id: string, _order: number, _disabled: boolean, _el: UniElement | null): void => {},
+	)
+	const updateEl = inject<(id: string, el: UniElement | null) => void>(
+		'msDragUpdateEl',
+		(_id: string, _el: UniElement | null): void => {},
+	)
+	const unregister = inject<(id: string) => void>('msDragUnregister', (_id: string): void => {})
+	const getStyleRef = inject<(id: string) => Ref<Record<string, any>>>(
+		'msDragStyleRef',
+		(_id: string): Ref<Record<string, any>> => ref<Record<string, any>>({}),
+	)
+	const isActive = inject<(id: string) => boolean>('msDragActive', (_id: string): boolean => false)
+	const shouldSuppressClick = inject<() => boolean>('msDragSuppressClick', (): boolean => false)
+	const moveByStep = inject<(id: string, delta: number) => boolean>('msDragMoveByStep', (_id: string, _d: number): boolean => false)
+	const isParentDisabled = inject<() => boolean>('msDragDisabled', (): boolean => false)
+	const getColCount = inject<() => number>('msDragColCount', (): number => 1)
+
+	const ownStyleRef = getStyleRef(itemId)
+	const effectiveDisabled = computed((): boolean => props.disabled || isParentDisabled())
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-drag-item']
+		if (effectiveDisabled.value) {
+			parts.push('ms-drag-item--disabled')
+		} else {
+			parts.push('ms-drag-item--interactive')
+		}
+		if (isActive(itemId)) {
+			parts.push('ms-drag-item--active')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-drag-item--static')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const itemStyle = computed((): Record<string, string | number> => {
+		return ownStyleRef.value
+	})
+
+	function onClick(): void {
+		if (effectiveDisabled.value || shouldSuppressClick()) {
+			return
+		}
+		emit('click')
+	}
+
+	function onKeydown(e: any): void {
+		// #ifdef WEB
+		if (effectiveDisabled.value) return
+		const k = e != null ? e.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof e.preventDefault == 'function') e.preventDefault()
+			onClick()
+			return
+		}
+		const cols = getColCount()
+		let delta = 0
+		if (k == 'ArrowUp') delta = -cols
+		else if (k == 'ArrowDown') delta = cols
+		else if (k == 'ArrowLeft' && cols > 1) delta = -1
+		else if (k == 'ArrowRight' && cols > 1) delta = 1
+		if (delta != 0) {
+			if (typeof e.preventDefault == 'function') e.preventDefault()
+			moveByStep(itemId, delta)
+		}
+		// #endif
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(itemRef.value, {
+			role: 'listitem',
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	watch(effectiveDisabled, () => {
+		applyA11y()
+	})
+
+	watch(
+		(): number => props.order,
+		(next: number) => {
+			register(itemId, next, props.disabled, itemRef.value)
+		},
+	)
+
+	watch(
+		(): boolean => props.disabled,
+		(next: boolean) => {
+			register(itemId, props.order, next, itemRef.value)
+		},
+	)
+
+	function onItemRef(el: any): void {
+		if (el != null) {
+			itemRef.value = el as UniElement
+			updateEl(itemId, el as UniElement)
+		}
+		bindMsA11y(el, {
+			role: 'listitem',
+			tabindex: effectiveDisabled.value ? -1 : 0,
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	onMounted(() => {
+		register(itemId, props.order, props.disabled, itemRef.value)
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		unregister(itemId)
+	})
+</script>
+
+<template>
+	<view
+		:ref="onItemRef"
+		:class="rootClass"
+		:style="itemStyle"
+		:hover-class="effectiveDisabled ? 'none' : 'ms-drag-item--pressed'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown="onKeydown"
+	>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	/* transform 由行内 :style 独占控制，使用 GPU translateX/translateY 驱动重排平滑过渡 */
+	.ms-drag-item {
+		position: absolute;
+		left: 0;
+		top: 0;
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+		transition-property: transform, opacity;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-drag-item--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-drag-item--interactive {
+		cursor: grab;
+	}
+
+	.ms-drag-item--interactive:hover {
+		opacity: 0.92;
+	}
+
+	.ms-drag-item--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-drag-item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/* 拖拽中的条目零延迟跟手，避免 200ms 拖滞；不在无圆角外框挂硬阴影，避免与圆角卡片脱节 */
+	.ms-drag-item--active {
+		opacity: 0.94;
+		z-index: 20;
+		transition-duration: 0ms;
+		/* #ifdef WEB */
+		cursor: grabbing;
+		/* #endif */
+	}
+
+	.ms-drag-item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

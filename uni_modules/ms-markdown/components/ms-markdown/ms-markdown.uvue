@@ -1,0 +1,1838 @@
+<script setup lang="ts">
+	// #ifdef WEB
+	import { syncMsWebA11ySel } from '../../../ms-ui/common/a11y'
+	// #endif
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { cancelMsAnim } from '../../../ms-ui/common/dom-util'
+	import { blocksToNativeHtml, isSafeRichUrl } from './markdown-html'
+	/**
+	 * Markdown 子集原生渲染：CommonMark 边界修复 + 预解析表格横向滚动 + 安全链接拦截 +
+	 * 多图联合预览 + 非响应式直驱流式光标 + 全量静态节点 flatten。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/text.html · component/view.md
+	 */
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../../../ms-ui/components/ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsMarkdown',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Seg = {
+		text: string
+		bold: boolean
+		italic: boolean
+		strike: boolean
+		code: boolean
+		href: string
+	}
+
+	type Block = {
+		kind: string
+		level: number
+		lang: string
+		text: string
+		segs: Seg[]
+		rows: string[]
+		tableGrid: Seg[][][]
+		marker: string
+		src: string
+		checked: boolean
+	}
+
+	type Props = {
+		/** 当前值 */
+		value?: string
+		/** 字号（px） */
+		fontSize?: number
+		/** 是否显示代码语言标签 */
+		showCodeLang?: boolean
+		/** 是否在代码块顶部显示一键复制按钮 */
+		copyCode?: boolean
+		/** 是否处于 AI 流式输出态（末尾显示呼吸光标） */
+		streaming?: boolean
+		/** 是否可选中文本 */
+		selectable?: boolean
+		/** 点击图片时是否自动调用 uni.previewImage 大图预览 */
+		previewImage?: boolean
+		/** 空内容占位文案（留空时走国际化默认文案） */
+		emptyText?: string
+		/** 复制代码、点击链接/图片时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 超长静态文档极速通道：App 蒸汽下走 C 语言 <rich-text mode="native"> */
+		fastMode?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: '',
+		fontSize: 14,
+		showCodeLang: true,
+		copyCode: true,
+		streaming: false,
+		selectable: false,
+		previewImage: false,
+		emptyText: '',
+		haptic: true,
+		fastMode: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['link', 'image', 'parsed', 'copy-code', 'task-toggle'])
+	const msConfig = useMsConfig()
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-markdown', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const resolvedEmptyText = computed((): string => {
+		if (props.emptyText.length > 0) {
+			return props.emptyText
+		}
+		const t = msConfig.t('markdownEmpty', '暂无内容')
+		return t.length > 0 ? t : '暂无内容'
+	})
+
+	function newSeg(text: string): Seg {
+		return {
+			text: text,
+			bold: false,
+			italic: false,
+			strike: false,
+			code: false,
+			href: '',
+		} as Seg
+	}
+
+	function pushSeg(out: Seg[], seg: Seg): void {
+		if (seg.text.length > 0) {
+			out.push(seg)
+		}
+	}
+
+	function indexFrom(src: string, token: string, from: number): number {
+		return src.indexOf(token, from)
+	}
+
+	function isHrLine(raw: string): boolean {
+		let ch = 0
+		let count = 0
+		const len = raw.length
+		for (let i = 0; i < len; i++) {
+			const c = raw.charCodeAt(i)
+			if (c == 32 || c == 9) {
+				continue
+			}
+			if (c != 45 && c != 42 && c != 95) {
+				return false
+			}
+			if (ch == 0) {
+				ch = c
+			} else if (c != ch) {
+				return false
+			}
+			count = count + 1
+		}
+		return count >= 3
+	}
+
+	function findBalancedParen(src: string, from: number): number {
+		let depth = 0
+		const len = src.length
+		for (let i = from; i < len; i++) {
+			const c = src.charCodeAt(i)
+			if (c == 92 && i + 1 < len) {
+				i = i + 1
+				continue
+			}
+			if (c == 40) {
+				depth = depth + 1
+			} else if (c == 41) {
+				if (depth == 0) {
+					return i
+				}
+				depth = depth - 1
+			}
+		}
+		return -1
+	}
+
+	function makeStyledSeg(text: string, bold: boolean, italic: boolean, strike: boolean, code: boolean, href: string): Seg {
+		return {
+			text: text,
+			bold: bold,
+			italic: italic,
+			strike: strike,
+			code: code,
+			href: href,
+		} as Seg
+	}
+
+	function hasInlineMarker(src: string): boolean {
+		const len = src.length
+		for (let i = 0; i < len; i++) {
+			const c = src.charCodeAt(i)
+			if (c == 92 || c == 96 || c == 42 || c == 126 || c == 91) {
+				return true
+			}
+		}
+		return false
+	}
+
+	function parseInlineRec(src: string, bold: boolean, italic: boolean, strike: boolean, depth: number): Seg[] {
+		const len = src.length
+		if (len == 0) {
+			return [] as Seg[]
+		}
+		if (!hasInlineMarker(src)) {
+			return [makeStyledSeg(src, bold, italic, strike, false, '')]
+		}
+		const out: Seg[] = []
+		let plainBuf = ''
+		let plainStart = 0
+		const flushPlain = (endIdx: number): void => {
+			if (endIdx > plainStart) {
+				plainBuf = plainBuf.length == 0 ? src.substring(plainStart, endIdx) : plainBuf + src.substring(plainStart, endIdx)
+			}
+			if (plainBuf.length > 0) {
+				out.push(makeStyledSeg(plainBuf, bold, italic, strike, false, ''))
+				plainBuf = ''
+			}
+		}
+		let i = 0
+		while (i < len) {
+			const c0 = src.charCodeAt(i)
+
+			// 反斜杠转义（\* \_ \` \[ \\ 等）
+			if (c0 == 92 && i + 1 < len) {
+				if (i > plainStart) {
+					plainBuf = plainBuf + src.substring(plainStart, i)
+				}
+				plainBuf = plainBuf + src.charAt(i + 1)
+				i = i + 2
+				plainStart = i
+				continue
+			}
+
+			// 行内代码优先，内部不解析嵌套样式
+			if (c0 == 96) {
+				const end = src.indexOf('`', i + 1)
+				if (end > i + 1) {
+					flushPlain(i)
+					out.push(makeStyledSeg(src.substring(i + 1, end), bold, italic, strike, true, ''))
+					i = end + 1
+					plainStart = i
+					continue
+				}
+			}
+
+			// 星号分支：***text*** / **text** / *text*
+			if (c0 == 42 && depth < 4) {
+				const c1 = i + 1 < len ? src.charCodeAt(i + 1) : 0
+				const c2 = i + 2 < len ? src.charCodeAt(i + 2) : 0
+				if (c1 == 42 && c2 == 42) {
+					const end = src.indexOf('***', i + 3)
+					if (end > i + 3 && src.charCodeAt(i + 3) != 32 && src.charCodeAt(end - 1) != 32) {
+						flushPlain(i)
+						const nested = parseInlineRec(src.substring(i + 3, end), true, true, strike, depth + 1)
+						for (let k = 0; k < nested.length; k++) {
+							pushSeg(out, nested[k])
+						}
+						i = end + 3
+						plainStart = i
+						continue
+					}
+				}
+				if (c1 == 42) {
+					const end = src.indexOf('**', i + 2)
+					if (end > i + 2 && src.charCodeAt(i + 2) != 32 && src.charCodeAt(end - 1) != 32) {
+						flushPlain(i)
+						const nested = parseInlineRec(src.substring(i + 2, end), true, italic, strike, depth + 1)
+						for (let k = 0; k < nested.length; k++) {
+							pushSeg(out, nested[k])
+						}
+						i = end + 2
+						plainStart = i
+						continue
+					}
+				} else if (c1 != 0 && c1 != 32) {
+					const end = src.indexOf('*', i + 1)
+					if (end > i + 1 && src.charCodeAt(end - 1) != 32) {
+						flushPlain(i)
+						const nested = parseInlineRec(src.substring(i + 1, end), bold, true, strike, depth + 1)
+						for (let k = 0; k < nested.length; k++) {
+							pushSeg(out, nested[k])
+						}
+						i = end + 1
+						plainStart = i
+						continue
+					}
+				}
+			}
+
+			// 删除线 ~~...~~
+			if (c0 == 126 && depth < 4 && i + 1 < len && src.charCodeAt(i + 1) == 126) {
+				const end = src.indexOf('~~', i + 2)
+				if (end > i + 2 && src.charCodeAt(i + 2) != 32 && src.charCodeAt(end - 1) != 32) {
+					flushPlain(i)
+					const nested = parseInlineRec(src.substring(i + 2, end), bold, italic, true, depth + 1)
+					for (let k = 0; k < nested.length; k++) {
+						pushSeg(out, nested[k])
+					}
+					i = end + 2
+					plainStart = i
+					continue
+				}
+			}
+
+			// 链接 [label](url)：支持 URL 内部成对括号
+			if (c0 == 91) {
+				const close = src.indexOf(']', i + 1)
+				if (close > i + 1 && close + 1 < len && src.charCodeAt(close + 1) == 40) {
+					const paren = findBalancedParen(src, close + 2)
+					if (paren > close + 2) {
+						flushPlain(i)
+						const href = src.substring(close + 2, paren).trim()
+						pushSeg(out, makeStyledSeg(src.substring(i + 1, close), bold, italic, strike, false, href))
+						i = paren + 1
+						plainStart = i
+						continue
+					}
+				}
+			}
+
+			i = i + 1
+		}
+		flushPlain(len)
+		return out
+	}
+
+	function parseInline(src: string): Seg[] {
+		return parseInlineRec(src, false, false, false, 0)
+	}
+
+	function newBlock(kind: string): Block {
+		return {
+			kind: kind,
+			level: 0,
+			lang: '',
+			text: '',
+			segs: [] as Seg[],
+			rows: [] as string[],
+			tableGrid: [] as Seg[][][],
+			marker: '',
+			src: '',
+			checked: false,
+		} as Block
+	}
+
+	/** 整行 `![alt](url)` → 图片块 */
+	function parseImageLine(line: string): Block | null {
+		if (line.length < 5 || line.substring(0, 2) != '![') {
+			return null
+		}
+		const close = indexFrom(line, ']', 2)
+		if (close < 0 || close + 1 >= line.length || line.substring(close + 1, close + 2) != '(') {
+			return null
+		}
+		const paren = indexFrom(line, ')', close + 2)
+		if (paren < 0 || paren != line.length - 1) {
+			return null
+		}
+		const block = newBlock('image')
+		block.text = line.substring(2, close)
+		block.src = line.substring(close + 2, paren)
+		return block
+	}
+
+	function trim(src: string): string {
+		return src.trim()
+	}
+
+	function splitCells(line: string): string[] {
+		const cells: string[] = []
+		const parts = line.split('|')
+		for (let i = 0; i < parts.length; i++) {
+			const cell = trim(parts[i])
+			if (i == 0 && cell.length == 0) {
+				continue
+			}
+			if (i == parts.length - 1 && cell.length == 0) {
+				continue
+			}
+			cells.push(cell)
+		}
+		return cells
+	}
+
+	function isDivider(line: string): boolean {
+		const t = trim(line)
+		if (t.length < 3) {
+			return false
+		}
+		for (let i = 0; i < t.length; i++) {
+			const c = t.substring(i, i + 1)
+			if (c != '-' && c != '|' && c != ' ' && c != ':') {
+				return false
+			}
+		}
+		return t.indexOf('-') >= 0
+	}
+
+	function parseBlocks(src: string): Block[] {
+		const blocks: Block[] = []
+		// 统一归一化 CRLF / CR，避免 Windows 换行符破坏标题/表格/代码块解析
+		const normalized = src.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+		const lines = normalized.split('\n')
+		let i = 0
+		while (i < lines.length) {
+			const raw = lines[i]
+			const line = trim(raw)
+
+			if (line.length == 0) {
+				i = i + 1
+				continue
+			}
+
+			if (line.length >= 3 && line.substring(0, 3) == '```') {
+				const block = newBlock('code')
+				block.lang = trim(line.substring(3))
+				let body = ''
+				i = i + 1
+				while (i < lines.length) {
+					const cur = trim(lines[i])
+					if (cur.length >= 3 && cur.substring(0, 3) == '```') {
+						i = i + 1
+						break
+					}
+					body = body.length == 0 ? lines[i] : body + '\n' + lines[i]
+					i = i + 1
+				}
+				block.text = body
+				blocks.push(block)
+				continue
+			}
+
+			if (isHrLine(line)) {
+				blocks.push(newBlock('hr'))
+				i = i + 1
+				continue
+			}
+
+			const imageBlock = parseImageLine(line)
+			if (imageBlock != null) {
+				blocks.push(imageBlock)
+				i = i + 1
+				continue
+			}
+
+			if (line.substring(0, 1) == '#') {
+				let level = 0
+				while (level < line.length && level < 6 && line.substring(level, level + 1) == '#') {
+					level = level + 1
+				}
+				// CommonMark 规范：# 后必须跟空格或行尾才算标题，避免把 #话题 误判为一级标题
+				if (level < line.length && line.substring(level, level + 1) == ' ') {
+					const block = newBlock('heading')
+					block.level = level > 3 ? 3 : level
+					block.segs = parseInline(trim(line.substring(level + 1)))
+					blocks.push(block)
+					i = i + 1
+					continue
+				}
+			}
+
+			if (line.substring(0, 1) == '>') {
+				const block = newBlock('quote')
+				let text = trim(line.substring(1))
+				i = i + 1
+				while (i < lines.length && trim(lines[i]).substring(0, 1) == '>') {
+					text = text + '\n' + trim(trim(lines[i]).substring(1))
+					i = i + 1
+				}
+				block.segs = parseInline(text)
+				blocks.push(block)
+				continue
+			}
+
+			if (line.indexOf('|') == 0 && i + 1 < lines.length && isDivider(lines[i + 1])) {
+				const block = newBlock('table')
+				block.rows = [] as string[]
+				block.tableGrid = [] as Seg[][][]
+				block.rows.push(lines[i])
+				block.tableGrid.push(splitCells(lines[i]).map((c: string): Seg[] => parseInline(c)))
+				i = i + 2
+				while (i < lines.length && trim(lines[i]).indexOf('|') == 0) {
+					block.rows.push(lines[i])
+					block.tableGrid.push(splitCells(lines[i]).map((c: string): Seg[] => parseInline(c)))
+					i = i + 1
+				}
+				blocks.push(block)
+				continue
+			}
+
+			const two = line.substring(0, 2)
+			if (two == '- ' || two == '* ' || two == '+ ') {
+				const rest = trim(line.substring(2))
+				const taskOpen = rest.length >= 3 && rest.substring(0, 3) == '[ ]'
+				const taskDone = rest.length >= 3 && (rest.substring(0, 3) == '[x]' || rest.substring(0, 3) == '[X]')
+				if (taskOpen || taskDone) {
+					const block = newBlock('task')
+					block.checked = taskDone
+					block.marker = taskDone ? '☑' : '☐'
+					block.segs = parseInline(trim(rest.substring(3)))
+					blocks.push(block)
+					i = i + 1
+					continue
+				}
+				const block = newBlock('li')
+				block.marker = '•'
+				block.segs = parseInline(rest)
+				blocks.push(block)
+				i = i + 1
+				continue
+			}
+
+			const dot = line.indexOf('. ')
+			if (dot > 0 && dot <= 9) {
+				const head = line.substring(0, dot)
+				let numeric = true
+				for (let k = 0; k < head.length; k++) {
+					const c = head.substring(k, k + 1)
+					if (c < '0' || c > '9') {
+						numeric = false
+					}
+				}
+				if (numeric) {
+					const block = newBlock('li')
+					block.marker = head + '.'
+					block.segs = parseInline(trim(line.substring(dot + 2)))
+					blocks.push(block)
+					i = i + 1
+					continue
+				}
+			}
+
+			const block = newBlock('p')
+			let text = line
+			i = i + 1
+			while (i < lines.length) {
+				const nxt = trim(lines[i])
+				if (nxt.length == 0) {
+					break
+				}
+				const head1 = nxt.substring(0, 1)
+				const head2 = nxt.substring(0, 2)
+				const isOrderedStart = /^\d{1,9}\.\s/.test(nxt)
+				const isHr = isHrLine(nxt)
+				if (
+					head1 == '#' ||
+					head1 == '>' ||
+					head1 == '|' ||
+					head2 == '- ' ||
+					head2 == '* ' ||
+					head2 == '+ ' ||
+					head2 == '![' ||
+					isOrderedStart ||
+					isHr ||
+					(nxt.length >= 3 && nxt.substring(0, 3) == '```')
+				) {
+					break
+				}
+				text = text + ' ' + nxt
+				i = i + 1
+			}
+			block.segs = parseInline(text)
+			blocks.push(block)
+		}
+		return blocks
+	}
+
+	const blocks = computed((): Block[] => parseBlocks(props.value))
+	const isEmpty = computed((): boolean => trim(props.value).length == 0)
+
+	const bodyStyle = computed((): Record<string, any> => {
+		if (props.fontSize <= 8 || props.fontSize == 14) {
+			return {}
+		}
+		const fs = props.fontSize
+		const lh = Math.round(fs * 1.58)
+		const style: Record<string, any> = {}
+		style['font-size'] = fs.toString() + 'px'
+		style['line-height'] = lh.toString() + 'px'
+		return style
+	})
+
+	const allImageUrls = computed((): string[] => {
+		const urls: string[] = []
+		const list = blocks.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].kind == 'image' && list[i].src.length > 0 && isSafeRichUrl(list[i].src, true)) {
+				urls.push(list[i].src)
+			}
+		}
+		return urls
+	})
+
+	/**
+	 * role 定字号/字色：App 上嵌套 text 不继承父级样式（cite: https://doc.dcloud.net.cn/uni-app-x/component/text.html），
+	 * 只写在外层 text 上时片段一律落回 16px 默认，标题与正文层级全乱。
+	 */
+	function segStyle(seg: Seg, includeBody: boolean = true): Record<string, any> {
+		const st: Record<string, any> = {}
+		if (includeBody) {
+			const base = bodyStyle.value
+			if (base['font-size'] != null) {
+				st['font-size'] = base['font-size']
+			}
+			if (base['line-height'] != null) {
+				st['line-height'] = base['line-height']
+			}
+		}
+		if (seg.strike) {
+			st['text-decoration-line'] = 'line-through'
+		}
+		return st
+	}
+
+	function segClass(seg: Seg, role: string): string {
+		let cls = 'ms-markdown__seg ms-markdown__seg--' + role
+		if (seg.bold) {
+			cls = cls + ' ms-markdown__seg--bold'
+		}
+		if (seg.italic) {
+			cls = cls + ' ms-markdown__seg--italic'
+		}
+		if (seg.strike) {
+			cls = cls + ' ms-markdown__seg--strike'
+		}
+		if (seg.code) {
+			cls = cls + ' ms-markdown__seg--code'
+		}
+		if (seg.href.length > 0) {
+			cls = cls + ' ms-markdown__seg--link'
+		}
+		return cls
+	}
+
+	/**
+	 * Android/iOS 蒸汽模式原地改嵌套 text 不可靠，通过双 32 位 FNV-1a 内容哈希驱动整块重建，
+	 * 避免把整篇 80KB 原文拼进 VNode key；Web/MP/鸿蒙原生支持原地补丁，直接用稳定短 key。
+	 */
+	function blockKey(block: Block, index: number): string {
+		// #ifdef APP-IOS || APP-ANDROID
+		let h1 = 0x811c9dc5
+		let h2 = 0x01000193
+		const segs = block.segs
+		for (let i = 0; i < segs.length; i++) {
+			const seg = segs[i]
+			const flags = (seg.bold ? 1 : 0) | (seg.italic ? 2 : 0) | (seg.strike ? 4 : 0) | (seg.code ? 8 : 0)
+			h1 = Math.imul(h1 ^ flags, 0x01000193) >>> 0
+			h2 = Math.imul(h2 ^ (seg.href.length + 17), 0x85ebca6b) >>> 0
+			for (let j = 0; j < seg.href.length; j++) {
+				const ch = seg.href.charCodeAt(j)
+				h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0
+				h2 = Math.imul(h2 ^ (ch + j), 0x85ebca6b) >>> 0
+			}
+			h1 = Math.imul(h1 ^ seg.text.length, 0x01000193) >>> 0
+			for (let j = 0; j < seg.text.length; j++) {
+				const ch = seg.text.charCodeAt(j)
+				h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0
+				h2 = Math.imul(h2 ^ (ch + j), 0x85ebca6b) >>> 0
+			}
+		}
+		return (
+			index.toString() +
+			':' +
+			block.kind +
+			block.level.toString() +
+			(block.checked ? 'x' : '') +
+			':' +
+			props.fontSize.toString() +
+			':' +
+			h1.toString(36) +
+			'-' +
+			h2.toString(36)
+		)
+		// #endif
+		// #ifndef APP-IOS || APP-ANDROID
+		return index.toString() + ':' + block.kind + ':' + block.level.toString() + ':' + props.fontSize.toString()
+		// #endif
+	}
+
+	const blockKeys = computed((): string[] => {
+		const list = blocks.value
+		const keys: string[] = []
+		for (let i = 0; i < list.length; i++) {
+			keys.push(blockKey(list[i], i))
+		}
+		return keys
+	})
+
+	// #ifdef APP-ANDROID
+	/**
+	 * Android 蒸汽模式下，运行时新建的嵌套 text 偶尔排不对（HBuilderX 5.34 真机实测，大约每十批新建碰上一次）：
+	 * 外层 text 拼出的文字少了末尾的片段，或者整段被压成几像素高，之后不会自己恢复。
+	 * 建好 SETTLE_MS 以后给外层 text 换一次类名，让它重排一遍就对了。
+	 * 复现代码和实测数字见 docs/vapor-upgrade/upstream-issues.md。
+	 */
+	const SETTLE_MS = 100
+	const SETTLE_POLL_MS = 50
+	const settleTick = ref<number>(0)
+	/** 上一次登记的各块 key；下面两个数组和它一一对应 */
+	let nestKeys: string[] = []
+	/** 各块外层 text 建出来的时刻；没有嵌套 text 的块、已经重排过的块记 0 */
+	let nestBorn: number[] = []
+	/** 各块的外层 text 是否已经重排过 */
+	let nestDone: boolean[] = []
+	let settleTimer = -1
+
+	function clearSettleTimer(): void {
+		if (settleTimer != -1) {
+			clearInterval(settleTimer)
+			settleTimer = -1
+		}
+	}
+
+	function settleNests(): void {
+		const now = Date.now()
+		let settled = false
+		let pending = false
+		for (let i = 0; i < nestBorn.length; i++) {
+			const at = nestBorn[i]
+			if (at <= 0) {
+				continue
+			}
+			if (now - at >= SETTLE_MS) {
+				nestBorn[i] = 0
+				nestDone[i] = true
+				settled = true
+			} else {
+				pending = true
+			}
+		}
+		if (settled) {
+			settleTick.value = settleTick.value + 1
+		}
+		if (!pending) {
+			clearSettleTimer()
+		}
+	}
+	// #endif
+
+	/** 外层 text 的附加类名：只有 Android 会给出类名，其他端一直是空串 */
+	function nestClass(index: number): string {
+		// #ifdef APP-ANDROID
+		const keys = blockKeys.value
+		if (
+			settleTick.value > 0 &&
+			index < keys.length &&
+			index < nestKeys.length &&
+			nestDone[index] &&
+			nestKeys[index] == keys[index]
+		) {
+			return 'ms-markdown__nest--settled'
+		}
+		// #endif
+		return ''
+	}
+
+	function onSegTap(seg: Seg): void {
+		if (seg.href.length == 0 || !isSafeRichUrl(seg.href, false)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('link', { text: seg.text, href: seg.href } as Record<string, any>)
+	}
+
+	function onTaskToggle(block: Block, bi: number): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('task-toggle', { index: bi, checked: !block.checked, text: block.segs.map((s: Seg): string => s.text).join('') } as Record<string, any>)
+	}
+
+	function onImageTap(block: Block): void {
+		if (block.src.length == 0 || !isSafeRichUrl(block.src, true)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.previewImage) {
+			const gallery = allImageUrls.value.length > 0 ? allImageUrls.value : ([block.src] as string[])
+			const curIdx = gallery.indexOf(block.src)
+			uni.previewImage({
+				urls: gallery,
+				current: curIdx >= 0 ? curIdx : 0,
+			})
+		}
+		emit('image', { alt: block.text, src: block.src } as Record<string, any>)
+	}
+
+
+	const FADE_MS = 180
+	const rootDomId = 'msmd-' + Math.floor(Math.random() * 100000000).toString() + '-root'
+	const rootRef = ref<UniElement | null>(null)
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+	let fadeTimer = -1
+	let fadeAnim: UniAnimation | null = null
+	let fadeSeq = 0
+	let fadeDone = false
+	let isDestroy = false
+
+	function clearFadeTimer(): void {
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+		fadeAnim = cancelMsAnim(fadeAnim)
+		if (fadeTimer != -1) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+	}
+
+	/** cite: unielement.md#animate —— 首次解析后淡入 */
+	function fadeInRoot(): void {
+		if (fadeDone || isDestroy) {
+			return
+		}
+		clearFadeTimer()
+		if (msConfig.reducedMotion.value) {
+			fadeDone = true
+			return
+		}
+		fadeSeq = fadeSeq + 1
+		const seq = fadeSeq
+		nextTick(() => {
+			if (fadeDone || isDestroy || seq != fadeSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el == null) {
+				return
+			}
+			fadeDone = true
+			// #ifdef MP-WEIXIN
+			mpFadePlay(fadeJob, el, ['0', '1'], FADE_MS, 'ease-out', false, null)
+			// #endif
+			// #ifndef MP-WEIXIN
+			const style = el.style
+			// #ifdef WEB
+			if (style != null) {
+				style.setProperty('opacity', '0')
+			}
+			// #endif
+			try {
+				fadeAnim = cancelMsAnim(fadeAnim)
+				fadeAnim = el.animate(
+					[
+						{ opacity: '0' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: FADE_MS,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						fill: 'forwards',
+					} as UniAnimationOption,
+				)
+			} catch (e) {
+				/* ignore */
+			}
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy || seq != fadeSeq) {
+					return
+				}
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, FADE_MS + 24)
+			// #endif
+		})
+	}
+
+	watch(
+		(): number => blocks.value.length,
+		(len: number) => {
+			const payload: Record<string, any> = {}
+			payload['blocks'] = len
+			emit('parsed', payload)
+			if (len > 0) {
+				fadeInRoot()
+			}
+		},
+		{ immediate: true } as WatchOptions,
+	)
+
+	// #ifdef WEB
+	function syncMarkdownWebA11y(): void {
+		const root = rootRef.value
+		if (root == null) return
+		syncMsWebA11ySel(root, '.ms-markdown__seg--link', { role: 'link', tabindex: '0' })
+		syncMsWebA11ySel(root, '.ms-markdown__task', (node) => {
+			const done = typeof node.querySelector == 'function' && node.querySelector('.ms-markdown__task-done') != null
+			return { role: 'checkbox', 'aria-checked': done ? 'true' : 'false', tabindex: '0' }
+		})
+		syncMsWebA11ySel(root, '.ms-markdown__image-wrap', { role: 'button', tabindex: '0', 'aria-label': msConfig.t('preview', '预览') })
+		syncMsWebA11ySel(root, '.ms-markdown__copy-btn', (node) => {
+			const done = typeof node.className == 'string' && node.className.includes('ms-markdown__copy-btn--done')
+			return { role: 'button', tabindex: '0', 'aria-label': done ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') }
+		})
+	}
+	onUpdated(syncMarkdownWebA11y)
+	// #endif
+
+	onMounted(() => {
+		if (blocks.value.length > 0) {
+			fadeInRoot()
+		}
+		// #ifdef WEB
+		syncMarkdownWebA11y()
+		// #endif
+	})
+
+	// #ifdef APP-ANDROID
+	watch(
+		(): string[] => blockKeys.value,
+		(keys: string[]) => {
+			const list = blocks.value
+			const now = Date.now()
+			const born: number[] = []
+			const done: boolean[] = []
+			let fresh = false
+			for (let i = 0; i < keys.length; i++) {
+				if (i >= list.length || list[i].segs.length == 0) {
+					born.push(0)
+					done.push(false)
+				} else if (i < nestKeys.length && nestKeys[i] == keys[i]) {
+					born.push(nestBorn[i])
+					done.push(nestDone[i])
+				} else {
+					born.push(now)
+					done.push(false)
+					fresh = true
+				}
+			}
+			nestKeys = keys
+			nestBorn = born
+			nestDone = done
+			if (fresh && settleTimer == -1) {
+				settleTimer = setInterval(() => {
+					settleNests()
+				}, SETTLE_POLL_MS)
+			}
+		},
+		{ immediate: true } as WatchOptions,
+	)
+	// #endif
+
+	const copiedIndex = ref(-1)
+	let copyTimer = -1
+	let copySeq = 0
+	const cursorRef = ref<UniElement | null>(null)
+	let cursorHigh = true
+	let cursorTimer = -1
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function clearCursorTimer(): void {
+		if (cursorTimer != -1) {
+			clearTimeout(cursorTimer)
+			cursorTimer = -1
+		}
+	}
+
+	/** 直写 cursorRef.style.opacity 驱动流式呼吸光标，避免 560ms 周期触发整组件 Vue Diff 重渲染 */
+	function applyCursorOpacity(alpha: string): void {
+		const el = cursorRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('opacity', alpha)
+		}
+	}
+
+	function stepCursor(): void {
+		clearCursorTimer()
+		if (isDestroy || !props.streaming || msConfig.reducedMotion.value) {
+			cursorHigh = true
+			applyCursorOpacity('1')
+			return
+		}
+		cursorTimer = setTimeout(() => {
+			cursorTimer = -1
+			if (isDestroy || !props.streaming || msConfig.reducedMotion.value) {
+				cursorHigh = true
+				applyCursorOpacity('1')
+				return
+			}
+			cursorHigh = !cursorHigh
+			applyCursorOpacity(cursorHigh ? '1' : '0.22')
+			stepCursor()
+		}, 560)
+	}
+
+	function kickCursor(): void {
+		clearCursorTimer()
+		if (!props.streaming || msConfig.reducedMotion.value) {
+			cursorHigh = true
+			applyCursorOpacity('1')
+			return
+		}
+		cursorHigh = true
+		applyCursorOpacity('1')
+		cursorTimer = setTimeout(() => {
+			cursorTimer = -1
+			if (!isDestroy && props.streaming && !msConfig.reducedMotion.value) {
+				cursorHigh = false
+				applyCursorOpacity('0.22')
+				stepCursor()
+			}
+		}, 48)
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		const key = evt != null ? String(evt.key ?? '') : ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			fn()
+		}
+	}
+
+	// #ifdef APP-HARMONY
+	const hmBlocksReady = ref(true)
+	let hmBlocksTimer = -1
+	function clearHmBlocksTimer(): void {
+		if (hmBlocksTimer != -1) {
+			clearTimeout(hmBlocksTimer)
+			hmBlocksTimer = -1
+		}
+	}
+	function kickHmBlocksLayout(): void {
+		clearHmBlocksTimer()
+		hmBlocksReady.value = false
+		hmBlocksTimer = setTimeout(() => {
+			hmBlocksTimer = -1
+			if (!isDestroy) {
+				hmBlocksReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		style['paddingBottom'] = hmBlocksReady.value ? '0px' : '1px'
+		// #endif
+		return style
+	})
+
+	watch(
+		(): string => props.value,
+		() => {
+			// 流式追加 token 时保留用户刚点复制的代码块反馈态
+			if (!props.streaming) {
+				copySeq = copySeq + 1
+				clearCopyTimer()
+				copiedIndex.value = -1
+			}
+			// #ifdef APP-HARMONY
+			kickHmBlocksLayout()
+			// #endif
+		},
+	)
+
+	watch(
+		(): boolean => props.streaming,
+		() => {
+			kickCursor()
+		},
+		{ immediate: true } as WatchOptions,
+	)
+
+	function blockClass(bi: number): string {
+		return bi == blocks.value.length - 1 ? 'ms-markdown__block ms-markdown__block--last' : 'ms-markdown__block'
+	}
+
+	function trClass(ri: number, total: number): string {
+		const parts = ['ms-markdown__tr']
+		if (ri == 0) {
+			parts.push('ms-markdown__tr--head')
+		}
+		if (ri == total - 1) {
+			parts.push('ms-markdown__tr--last')
+		}
+		return parts.join(' ')
+	}
+
+	function onTaskSegTap(block: Block, bi: number, seg: Seg): void {
+		if (seg.href.length > 0 && isSafeRichUrl(seg.href, false)) {
+			onSegTap(seg)
+			return
+		}
+		onTaskToggle(block, bi)
+	}
+
+	function tableStyle(block: Block): Record<string, any> {
+		const style: Record<string, any> = {}
+		const cols = block.tableGrid.length > 0 ? block.tableGrid[0].length : 0
+		if (cols >= 4) {
+			style['width'] = (cols * 96).toString() + 'px'
+		}
+		return style
+	}
+
+	function onCopyCode(block: Block, bi: number): void {
+		uni.setClipboardData({
+			data: block.text,
+			showToast: false,
+			success: () => {
+				if (isDestroy) {
+					return
+				}
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				copySeq = copySeq + 1
+				const seq = copySeq
+				copiedIndex.value = bi
+				clearCopyTimer()
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					if (!isDestroy && seq == copySeq) {
+						copiedIndex.value = -1
+					}
+				}, 1600)
+				emit('copy-code', { lang: block.lang, text: block.text } as Record<string, any>)
+			},
+			fail: () => {},
+		})
+	}
+
+	const useNativeFastMode = computed((): boolean => {
+		return !props.streaming && props.fastMode
+	})
+
+	const nativeHtmlNodes = computed((): string => {
+		if (!useNativeFastMode.value) {
+			return ''
+		}
+		return blocksToNativeHtml(blocks.value, msConfig.isDark.value)
+	})
+
+	// #ifdef WEB
+	function onWebFastRichClick(evt: any): void {
+		const target = evt != null ? (evt.target as HTMLElement | null) : null
+		if (target == null || typeof target.closest != 'function') return
+		const anchor = target.closest('a')
+		if (anchor != null) {
+			const href = anchor.getAttribute('href') ?? ''
+			if (isSafeRichUrl(href, false)) {
+				if (typeof evt.preventDefault == 'function') evt.preventDefault()
+				if (props.haptic) msConfig.triggerHaptic('light')
+				emit('link', { text: anchor.textContent ?? '', href } as Record<string, any>)
+			}
+			return
+		}
+		const img = target.closest('img')
+		if (img != null) {
+			const src = img.getAttribute('src') ?? ''
+			if (isSafeRichUrl(src, true)) {
+				if (props.haptic) msConfig.triggerHaptic('light')
+				emit('image', { alt: img.getAttribute('alt') ?? '', src } as Record<string, any>)
+				if (props.previewImage) {
+					uni.previewImage({ urls: [src], current: src })
+				}
+			}
+		}
+	}
+	// #endif
+
+	function onNativeRichClick(e: UniRichTextItemClickEvent): void {
+		const detail = e.detail
+		if (detail == null) {
+			return
+		}
+		if (detail.href != null && isSafeRichUrl(detail.href!, false)) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			const payload: Record<string, any> = {}
+			payload['text'] = ''
+			payload['href'] = detail.href!
+			emit('link', payload)
+		} else if (detail.src != null && isSafeRichUrl(detail.src!, true)) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			const payload: Record<string, any> = {}
+			payload['alt'] = ''
+			payload['src'] = detail.src!
+			emit('image', payload)
+			if (props.previewImage) {
+				uni.previewImage({ urls: [detail.src!], current: detail.src! })
+			}
+		}
+	}
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		fadeSeq = fadeSeq + 1
+		copySeq = copySeq + 1
+		clearFadeTimer()
+		clearCopyTimer()
+		clearCursorTimer()
+		// #ifdef APP-HARMONY
+		clearHmBlocksTimer()
+		// #endif
+		// #ifdef APP-ANDROID
+		clearSettleTimer()
+		// #endif
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :id="rootDomId" :class="rootClass" :style="rootStyle">
+		<slot v-if="isEmpty" name="empty">
+			<text class="ms-markdown__empty" flatten>{{ resolvedEmptyText }}</text>
+		</slot>
+		<!-- #ifdef APP -->
+		<rich-text
+			v-else-if="useNativeFastMode"
+			class="ms-markdown__native"
+			:style="bodyStyle"
+			mode="native"
+			:nodes="nativeHtmlNodes"
+			:user-select="selectable"
+			@itemclick="onNativeRichClick"
+		/>
+		<!-- #endif -->
+		<!-- #ifdef WEB -->
+		<rich-text
+			v-else-if="useNativeFastMode"
+			class="ms-markdown__native"
+			:style="bodyStyle"
+			:nodes="nativeHtmlNodes"
+			:user-select="selectable"
+			@click="onWebFastRichClick"
+		/>
+		<!-- #endif -->
+		<!-- #ifdef MP-WEIXIN -->
+		<rich-text
+			v-else-if="useNativeFastMode"
+			class="ms-markdown__native"
+			:style="bodyStyle"
+			:nodes="nativeHtmlNodes"
+			:user-select="selectable"
+		/>
+		<!-- #endif -->
+		<template v-else>
+			<view v-for="(block, bi) in blocks" :key="blockKeys[bi]" :class="blockClass(bi)">
+			<text
+				v-if="block.kind == 'heading' && block.level == 1"
+				class="ms-markdown__h1"
+				:class="nestClass(bi)"
+				:selectable="selectable"
+			>
+				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h1')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
+			</text>
+			<text
+				v-if="block.kind == 'heading' && block.level == 2"
+				class="ms-markdown__h2"
+				:class="nestClass(bi)"
+				:selectable="selectable"
+			>
+				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h2')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
+			</text>
+			<text
+				v-if="block.kind == 'heading' && block.level == 3"
+				class="ms-markdown__h3"
+				:class="nestClass(bi)"
+				:selectable="selectable"
+			>
+				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h3')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
+			</text>
+
+			<text
+				v-if="block.kind == 'p'"
+				class="ms-markdown__p"
+				:class="nestClass(bi)"
+				:style="bodyStyle"
+				:selectable="selectable"
+			>
+				<text
+					v-for="(seg, si) in block.segs"
+					:key="si"
+					:class="segClass(seg, 'body')"
+					:style="segStyle(seg)"
+					@click="onSegTap(seg)"
+					@keydown="(e: any) => seg.href.length > 0 && onKeyAction(e, () => onSegTap(seg))"
+					>{{ seg.text }}</text
+				>
+			</text>
+
+			<view v-if="block.kind == 'li'" class="ms-markdown__li">
+				<text class="ms-markdown__li-marker" flatten>{{ block.marker }}</text>
+				<text
+					class="ms-markdown__li-text"
+					:class="nestClass(bi)"
+					:style="bodyStyle"
+					:selectable="selectable"
+				>
+					<text
+						v-for="(seg, si) in block.segs"
+						:key="si"
+						:class="segClass(seg, 'body')"
+						:style="segStyle(seg)"
+						@click="onSegTap(seg)"
+						>{{ seg.text }}</text
+					>
+				</text>
+			</view>
+
+			<view
+				v-if="block.kind == 'task'"
+				class="ms-markdown__li ms-markdown__task"
+				hover-class="ms-markdown__task--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onTaskToggle(block, bi)"
+				@keydown="(e: any) => onKeyAction(e, () => onTaskToggle(block, bi))"
+			>
+				<text class="ms-markdown__li-marker ms-markdown__task-mark" flatten>{{ block.marker }}</text>
+				<text
+					class="ms-markdown__li-text"
+					:class="[block.checked ? 'ms-markdown__task-done' : '', nestClass(bi)]"
+					:style="bodyStyle"
+					:selectable="selectable"
+				>
+					<text
+						v-for="(seg, si) in block.segs"
+						:key="si"
+						:class="segClass(seg, block.checked ? 'done' : 'body')"
+						:style="segStyle(seg)"
+						@click.stop="onTaskSegTap(block, bi, seg)"
+						>{{ seg.text }}</text
+					>
+				</text>
+			</view>
+
+			<view
+				v-if="block.kind == 'image'"
+				class="ms-markdown__image-wrap"
+				hover-class="ms-markdown__image-wrap--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onImageTap(block)"
+				@keydown="(e: any) => onKeyAction(e, () => onImageTap(block))"
+			>
+				<image class="ms-markdown__image" :src="block.src" mode="widthFix" flatten />
+				<text v-if="block.text.length > 0" class="ms-markdown__image-alt">{{ block.text }}</text>
+			</view>
+
+			<view v-if="block.kind == 'quote'" class="ms-markdown__quote">
+				<view class="ms-markdown__quote-bar" />
+				<view class="ms-markdown__quote-body">
+					<text
+						class="ms-markdown__quote-text"
+						:class="nestClass(bi)"
+						:style="bodyStyle"
+						:selectable="selectable"
+					>
+						<text
+							v-for="(seg, si) in block.segs"
+							:key="si"
+							:class="segClass(seg, 'quote')"
+							:style="segStyle(seg)"
+							@click="onSegTap(seg)"
+							>{{ seg.text }}</text
+						>
+					</text>
+				</view>
+			</view>
+
+			<view v-if="block.kind == 'code'" class="ms-markdown__code">
+				<view v-if="(showCodeLang && block.lang.length > 0) || copyCode" class="ms-markdown__code-bar">
+					<text class="ms-markdown__code-lang" flatten>{{ showCodeLang && block.lang.length > 0 ? block.lang : 'code' }}</text>
+					<view
+						v-if="copyCode"
+						:class="copiedIndex == bi ? 'ms-markdown__copy-btn ms-markdown__copy-btn--done' : 'ms-markdown__copy-btn'"
+						hover-class="ms-markdown__copy-btn--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onCopyCode(block, bi)"
+						@keydown="(e: any) => onKeyAction(e, () => onCopyCode(block, bi))"
+					>
+						<text :class="copiedIndex == bi ? 'ms-markdown__copy-text ms-markdown__copy-text--done' : 'ms-markdown__copy-text'" flatten>{{ copiedIndex == bi ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') }}</text>
+					</view>
+				</view>
+				<scroll-view class="ms-markdown__code-scroll" direction="horizontal" :show-scrollbar="false" :bounces="false">
+					<view class="ms-markdown__code-lines">
+						<text
+							v-for="(codeLine, cli) in block.text.split('\n')"
+							:key="cli"
+							class="ms-markdown__code-body"
+							:selectable="selectable"
+							>{{ codeLine.length > 0 ? codeLine : ' ' }}</text
+						>
+					</view>
+				</scroll-view>
+			</view>
+
+			<view v-if="block.kind == 'hr'" class="ms-markdown__hr" />
+
+			<scroll-view v-if="block.kind == 'table'" class="ms-markdown__table-scroll" direction="horizontal" :show-scrollbar="false" :bounces="false">
+				<view class="ms-markdown__table" :style="tableStyle(block)">
+					<view v-for="(gridRow, ri) in block.tableGrid" :key="ri" :class="trClass(ri, block.tableGrid.length)">
+						<view
+							v-for="(cellSegs, ci) in gridRow"
+							:key="ci"
+							:class="gridRow.length >= 4 ? 'ms-markdown__td-cell ms-markdown__td-cell--wide' : 'ms-markdown__td-cell'"
+						>
+							<text :class="ri == 0 ? 'ms-markdown__td ms-markdown__td--head' : 'ms-markdown__td'">
+								<text
+									v-for="(cseg, csi) in cellSegs"
+									:key="csi"
+									:class="segClass(cseg, ri == 0 ? 'th' : 'td')"
+									:style="segStyle(cseg, false)"
+									@click="onSegTap(cseg)"
+									@keydown="(e: any) => cseg.href.length > 0 && onKeyAction(e, () => onSegTap(cseg))"
+									>{{ cseg.text }}</text
+								>
+							</text>
+						</view>
+					</view>
+				</view>
+			</scroll-view>
+		</view>
+		</template>
+		<view v-if="streaming" class="ms-markdown__cursor-row">
+			<view ref="cursorRef" :class="msConfig.reducedMotion.value ? 'ms-markdown__cursor ms-markdown__cursor--static' : 'ms-markdown__cursor'" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-markdown {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-markdown__block {
+		width: 100%;
+		margin-bottom: $ms-markdown-gap;
+	}
+
+	.ms-markdown__block--last {
+		margin-bottom: 0;
+	}
+
+	/* 只有 Android 用：块建好以后换上这个类名，让外层 text 重排一次（原因见脚本里 SETTLE_MS 的说明）。
+	   0.01px 的字距看不出来，只是要有一处样式变化 */
+	/* #ifdef APP-ANDROID */
+	.ms-markdown__nest--settled {
+		letter-spacing: 0.01px;
+	}
+	/* #endif */
+
+	.ms-markdown__empty {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+	}
+
+	.ms-markdown__native {
+		width: 100%;
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+	}
+
+	.ms-markdown__code-bar {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-markdown__copy-btn {
+		height: 36px;
+		box-sizing: border-box;
+		min-width: 52px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		background-color: rgba(255, 255, 255, 0.14);
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(255, 255, 255, 0.22);
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-markdown__copy-btn--done {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	/* #ifdef WEB */
+	.ms-markdown__copy-btn:hover {
+		opacity: 0.9;
+	}
+
+	.ms-markdown__task:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-markdown__seg--link:hover {
+		opacity: 0.78;
+	}
+
+	.ms-markdown__copy-btn:focus-visible,
+	.ms-markdown__task:focus-visible,
+	.ms-markdown__seg--link:focus-visible,
+	.ms-markdown__image-wrap:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-markdown__copy-btn--pressed,
+	.ms-markdown__task--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-markdown__copy-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-markdown__copy-text--done {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-markdown__cursor-row {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 4px;
+	}
+
+	.ms-markdown__cursor {
+		width: 7px;
+		height: 15px;
+		border-radius: 2px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transition-property: opacity;
+		transition-duration: 520ms;
+		transition-timing-function: ease-in-out;
+	}
+
+	.ms-markdown__cursor--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-markdown__seg--h1 {
+		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__seg--h2 {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__seg--h3 {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__seg--body {
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__seg--th {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__seg--td {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-markdown__seg--quote {
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-markdown__seg--done {
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-decoration-line: line-through;
+	}
+
+	.ms-markdown__seg--bold {
+		font-weight: bold;
+	}
+
+	.ms-markdown__seg--italic {
+		font-style: italic;
+	}
+
+	.ms-markdown__seg--strike {
+		/* cite: https://doc.dcloud.net.cn/uni-app-x/css/text-decoration-line.html — 蒸汽用 line 长属性，勿用 shorthand */
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-decoration-line: line-through;
+	}
+
+	.ms-markdown__seg--code {
+		font-family: monospace;
+		color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		font-weight: $ms-font-weight-semibold;
+		word-break: break-all;
+	}
+
+	.ms-markdown__seg--link {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-decoration-line: underline;
+		word-break: break-all;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-markdown__h1 {
+		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
+		line-height: 1.35;
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__h2 {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.35;
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-markdown__h3 {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: bold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	/* 正文显式字号 + 主文本色：缺省走 text 默认 16px 灰字，会比 h2/h3 还大、层级倒挂 */
+	.ms-markdown__p {
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.55;
+	}
+
+	.ms-markdown__li {
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	.ms-markdown__task {
+		min-height: 40px;
+		align-items: center;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-markdown__li-marker {
+		width: 22px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		line-height: 1.55;
+	}
+
+	.ms-markdown__li-text {
+		flex: 1;
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.55;
+	}
+
+	.ms-markdown__task-mark {
+		min-width: 24px;
+		line-height: 1.55;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-align: center;
+	}
+
+	.ms-markdown__task-done {
+		text-decoration-line: line-through;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-markdown__image-wrap {
+		width: 100%;
+		flex-direction: column;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-markdown__image-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-markdown__image {
+		width: 100%;
+		border-radius: $ms-markdown-radius;
+	}
+
+	.ms-markdown__image-alt {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-markdown__quote {
+		flex-direction: row;
+		align-items: stretch;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-radius: $ms-markdown-radius;
+		overflow: hidden;
+	}
+
+	.ms-markdown__quote-bar {
+		width: 4px;
+		flex-shrink: 0;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-markdown__quote-body {
+		flex: 1;
+		min-width: 0;
+		padding: 8px 10px;
+	}
+
+	.ms-markdown__quote-text {
+		font-size: var(--ms-font-md, #{$ms-markdown-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		line-height: 1.55;
+	}
+
+	.ms-markdown__code {
+		background-color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
+		border-radius: $ms-markdown-radius;
+		padding: 10px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-markdown__code-scroll {
+		width: 100%;
+	}
+
+	.ms-markdown__code-lines {
+		flex-direction: column;
+		align-self: flex-start;
+	}
+
+	.ms-markdown__code-lang {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		opacity: 0.72;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+	}
+
+	.ms-markdown__code-body {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		font-size: var(--ms-font-sm, #{$ms-markdown-code-fs});
+		line-height: 1.5;
+		white-space: pre;
+	}
+
+	.ms-markdown__hr {
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-markdown__table-scroll {
+		width: 100%;
+	}
+
+	.ms-markdown__table {
+		width: 100%;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-markdown-radius;
+		overflow: hidden;
+	}
+
+	.ms-markdown__tr {
+		flex-direction: row;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-markdown__tr--head {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-markdown__tr--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-markdown__td-cell {
+		flex: 1;
+		padding: 6px 8px;
+		min-width: 0;
+	}
+
+	.ms-markdown__td-cell--wide {
+		flex-shrink: 0;
+		min-width: 96px;
+	}
+
+	.ms-markdown__td {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-markdown__td--head {
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

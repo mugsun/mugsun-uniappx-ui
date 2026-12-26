@@ -1,0 +1,150 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">音频播放条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-audio</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">支持聊天语音气泡与音频播放卡片，点击即可播放与定位进度。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认语音气泡</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-audio id="probe-audio-default" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">会话语音消息</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<view class="demo-audio-msg demo-audio-msg--left">
+						<ms-avatar src="/static/demo-avatar-2.jpg" size="sm" />
+						<view class="demo-audio-gap" />
+						<ms-audio id="probe-audio-unread" :duration="8" :unread="unreadLeft" @read="onReadLeft" @play="onAudioEvent('左侧语音播放中')" @pause="onAudioEvent('左侧语音已暂停')" />
+					</view>
+					<view class="demo-audio-msg demo-audio-msg--right">
+						<ms-avatar src="/static/demo-avatar-1.jpg" size="sm" />
+						<view class="demo-audio-gap" />
+						<ms-audio direction="right" :duration="24" @play="onAudioEvent('右侧语音播放中')" @pause="onAudioEvent('右侧语音已暂停')" />
+					</view>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">音频卡片与倍速播放</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<ms-audio
+						id="probe-audio-card"
+						ref="cardAudioRef"
+						variant="card"
+						title="产品周会纪要"
+						subtitle="AI 纪要"
+						:duration="45"
+						show-rate
+						@play="onAudioEvent('卡片播放中')"
+						@pause="onAudioEvent('卡片已暂停')"
+						@seek="onCardSeek"
+					/>
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-audio-seek50" size="sm" variant="outline" @click="seekHalf">跳至 50%</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-audio-stop" size="sm" variant="outline" @click="stopCard">复位停止</ms-button>
+						</view>
+					</view>
+					<text id="probe-audio-status" class="demo-audio-status">{{ statusNote }}</text>
+					<ms-audio
+						variant="card"
+						title="离线语音备份"
+						subtitle="已禁用"
+						:duration="18"
+						disabled
+					/>
+				</ms-space>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const unreadLeft = ref(true)
+	const statusNote = ref('点击播放、倍速或进度条体验交互')
+	const cardAudioRef = ref<ComponentPublicInstance | null>(null)
+
+	function onReadLeft(): void {
+		unreadLeft.value = false
+		statusNote.value = '左侧未读语音已标记已读'
+	}
+
+	function onAudioEvent(msg: string): void {
+		statusNote.value = msg
+	}
+
+	function onCardSeek(sec: number): void {
+		statusNote.value = '已定位至 ' + Math.floor(sec).toString() + ' 秒'
+	}
+
+	function seekHalf(): void {
+		const inst = cardAudioRef.value as any
+		if (inst != null && typeof inst.seek == 'function') {
+			inst.seek(22.5)
+		}
+	}
+
+	function stopCard(): void {
+		const inst = cardAudioRef.value as any
+		if (inst != null && typeof inst.stop == 'function') {
+			inst.stop()
+		}
+		statusNote.value = '已停止并复位'
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-audio-msg {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-audio-msg--left {
+		justify-content: flex-start;
+	}
+
+	.demo-audio-msg--right {
+		flex-direction: row-reverse;
+		justify-content: flex-start;
+	}
+
+	.demo-audio-gap {
+		width: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.demo-audio-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

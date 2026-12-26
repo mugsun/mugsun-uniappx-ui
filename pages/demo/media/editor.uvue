@@ -1,0 +1,193 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">编辑器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-editor</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">Markdown 编辑器，带工具条和实时预览。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">编辑与预览</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-editor ref="richEditor" v-model="draft" show-count :maxlength="800" @command="onCommand" @change="onChange" @clear="onClear" @copy="onCopy" />
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-editor" size="sm" variant="outline" theme="primary" @click="insertHeading">插入标题</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onClearDraft">清空</ms-button>
+					</view>
+				</view>
+				<text id="demo-editor-feedback" class="demo-result">{{ editorFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">只读与自定义工具条</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认编辑器</text>
+				<ms-editor v-model="notes" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">精简工具条（纯源码）</text>
+					<ms-editor v-model="notes" :toolbar="slimToolbar" :show-preview="false" :height="110" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">只读预览</text>
+					<ms-editor :model-value="draft" read-only :height="140" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">键盘避让与高度监听</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<text class="demo-sheet-hint">键盘弹起时在 App 与小程序端自动上推内容区，避免输入焦点被遮挡。</text>
+				<ms-editor
+					v-model="kbDraft"
+					:toolbar="slimToolbar"
+					:show-preview="false"
+					:height="120"
+					:adjust-position="adjustPosOn"
+					:cursor-spacing="24"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view class="demo-row demo-subsection">
+					<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleAdjustPos">
+						键盘上推：{{ adjustPosOn ? '开' : '关' }}
+					</ms-button>
+				</view>
+				<text class="demo-result">键盘高度回显：{{ keyboardHeight }}px（触发 {{ keyboardCount }} 次）</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const editorFeedback = ref('点击工具栏或下方按钮即可实时编辑并查看预览')
+	const richEditor = ref<MsEditorComponentPublicInstance | null>(null)
+
+	const draft = ref(
+		'## 发布说明\n\n本次新增 **图表** 与 *Markdown* 渲染。\n\n- 支持折线与柱状\n- 支持饼图与环形\n',
+	)
+	const notes = ref('- 待办一\n- 待办二\n')
+	const kbDraft = ref('输入长篇内容时，移动端键盘弹起将自动避让当前焦点。\n')
+	const adjustPosOn = ref(true)
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+	const slimToolbar = ref(['bold', 'list', 'link', 'task', 'clear'] as string[])
+
+	function insertHeading(): void {
+		draft.value = draft.value + '\n### 追加小节\n'
+		editorFeedback.value = '已插入新的小节标题'
+		lastClick.value = 'ms-editor insert'
+	}
+
+	function onCommand(payload: Record<string, any>): void {
+		const n = payload['name']
+		const name = n == null ? '' : (n as string)
+		const cmdLabels: Record<string, string> = {
+			bold: '加粗',
+			italic: '斜体',
+			strike: '删除线',
+			code: '代码块',
+			h2: '二级标题',
+			h3: '三级标题',
+			quote: '引用',
+			list: '列表',
+			task: '任务清单',
+			link: '链接',
+			image: '图片',
+			table: '表格',
+			hr: '分割线',
+			undo: '撤销',
+			redo: '重做',
+			clear: '清空',
+			copy: '复制',
+		}
+		editorFeedback.value = '已执行操作：' + (cmdLabels[name] != null ? cmdLabels[name] : name)
+		lastClick.value = 'command ' + name
+	}
+
+	function onChange(_payload: Record<string, any>): void {}
+
+	function onClear(): void {
+		editorFeedback.value = '正文已清空，可点撤销恢复'
+		lastClick.value = 'ms-editor cleared'
+	}
+
+	function onCopy(payload: Record<string, any>): void {
+		const len = payload['length']
+		const count = len == null ? '0' : (len as number).toString()
+		editorFeedback.value = '已复制源码（共 ' + count + ' 字）'
+		lastClick.value = 'copy:' + count
+	}
+
+	function onClearDraft(): void {
+		richEditor.value?.clear()
+		editorFeedback.value = '已清空草稿内容'
+		lastClick.value = 'ms-editor clear-api'
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+		lastClick.value = 'ms-editor adjustPosition ' + (adjustPosOn.value ? 'on' : 'off')
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			editorTap(): void {
+				insertHeading()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

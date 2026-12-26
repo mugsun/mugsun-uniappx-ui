@@ -1,0 +1,78 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">头像与图片裁切器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-cropper</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">开箱即用的比例预设、圆形头像参考与相册换图裁切工作台。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">头像与比例裁切</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-cropper
+					id="probe-cropper-main"
+					ref="cropperRef"
+					v-model:src="cropSrc"
+					v-model:ratio="ratio"
+					v-model:circle-guide="circleGuide"
+					@confirm="onConfirm"
+				/>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-cropper-swap" size="sm" variant="outline" theme="primary" @click="onSwapImage">切换示例图</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">当前比例：{{ ratio }}{{ circleGuide ? '（圆形头像）' : '' }} · {{ resultText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认空态占位</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-cropper />
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const cropperRef = ref<any>(null)
+	const samples = ['/static/demo-cover-arch.jpg', '/static/demo-cover-coast.jpg', '/static/demo-cover-coffee.jpg']
+	const sampleIdx = ref(0)
+	const cropSrc = ref(samples[0])
+	const ratio = ref('1:1')
+	const circleGuide = ref(false)
+	const resultText = ref('拖动或缩放图片后点击确认导出')
+
+	function onSwapImage(): void {
+		sampleIdx.value = (sampleIdx.value + 1) % samples.length
+		cropSrc.value = samples[sampleIdx.value]
+		resultText.value = '已切换示例图片 #' + (sampleIdx.value + 1).toString()
+	}
+
+	function onConfirm(payload: any): void {
+		const w = payload != null && payload.width != null ? payload.width : 0
+		const h = payload != null && payload.height != null ? payload.height : 0
+		resultText.value = '已导出裁切结果（' + w.toString() + ' × ' + h.toString() + '）'
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

@@ -1,0 +1,265 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">动作面板</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-action-sheet</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">从底部弹出的一组操作菜单。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础用法</text>
+				</view>
+				<view id="demo-section-basic" class="demo-sheet-margin-frame demo-gap-t">
+					<ms-cell-group theme="card">
+						<ms-cell title="默认动作面板" arrow @click="openDefault" />
+						<ms-cell title="带图标菜单" arrow @click="openIcons" />
+						<ms-cell title="宫格菜单" note="宫格" arrow @click="openGrid" />
+					</ms-cell-group>
+				</view>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">选项与配置</text>
+				</view>
+				<view id="demo-section-config" class="demo-sheet-margin-frame demo-gap-t">
+					<ms-cell-group theme="card">
+						<ms-cell title="顶部说明文字" arrow @click="openDesc" />
+						<ms-cell title="选项状态" note="主色 / 危险 / 禁用" arrow @click="openStatus" />
+						<ms-cell title="选项附带说明" arrow @click="openItemDesc" />
+						<ms-cell title="左对齐" note="靠左排布" arrow @click="openLeft" />
+						<ms-cell id="cell-as-long" title="长列表滚动（10 项）" note="自动内部滚动" arrow @click="openLongList" />
+						<ms-cell title="隐藏取消按钮" arrow @click="openNoCancel" />
+					</ms-cell-group>
+				</view>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-action-sheet
+			:visible="defaultVisible"
+			:items="plainItems"
+			@update:visible="onDefaultVisibleChange"
+			@select="onDefaultSelect"
+			@cancel="onCancel"
+		/>
+
+		<ms-action-sheet
+			id="probe-action-sheet"
+			:visible="visible"
+			:items="items"
+			:theme="sheetTheme"
+			:align="sheetAlign"
+			:title="sheetTitle"
+			:description="sheetDesc"
+			:show-cancel="showCancel"
+			@update:visible="onVisibleChange"
+			@select="onSelect"
+			@cancel="onCancel"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type SheetTheme = 'list' | 'grid'
+	type SheetAlign = 'center' | 'left'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const visible = ref(false)
+	const defaultVisible = ref(false)
+	const items = ref([] as Record<string, any>[])
+	const sheetTheme = ref('list' as SheetTheme)
+	const sheetAlign = ref('center' as SheetAlign)
+	const sheetTitle = ref('')
+	const sheetDesc = ref('')
+	const showCancel = ref(true)
+	const lastClick = ref('none')
+
+	const plainItems: Record<string, any>[] = [
+		{ label: '拍照' },
+		{ label: '从相册选择' },
+		{ label: '保存图片' },
+	]
+
+	const iconItems: Record<string, any>[] = [
+		{ label: '分享', icon: 'share' },
+		{ label: '复制链接', icon: 'link' },
+		{ label: '收藏', icon: 'star' },
+		{ label: '下载', icon: 'download' },
+	]
+
+	const gridItems: Record<string, any>[] = [
+		{ label: '分享', icon: 'share' },
+		{ label: '复制', icon: 'copy' },
+		{ label: '收藏', icon: 'star' },
+		{ label: '下载', icon: 'download' },
+		{ label: '编辑', icon: 'create' },
+		{ label: '举报', icon: 'flag' },
+		{ label: '邮件', icon: 'mail' },
+		{ label: '书签', icon: 'bookmark' },
+	]
+
+	const statusItems: Record<string, any>[] = [
+		{ label: '置顶内容', tone: 'primary' },
+		{ label: '设为私密' },
+		{ label: '删除', tone: 'danger' },
+		{ label: '暂不可用', disabled: true },
+	]
+
+	const descItems: Record<string, any>[] = [
+		{ label: '公开可见', description: '所有人都可以查看这条内容' },
+		{ label: '仅好友可见', description: '仅互相关注的好友可以查看' },
+		{ label: '仅自己可见', description: '私密保存，他人不可见' },
+	]
+
+	const longItems: Record<string, any>[] = [
+		{ label: '导出为 PNG 高清图' },
+		{ label: '导出为 SVG 矢量图' },
+		{ label: '导出为 PDF 文档' },
+		{ label: '生成分享海报' },
+		{ label: '复制到剪贴板' },
+		{ label: '发送到微信好友' },
+		{ label: '保存到云盘' },
+		{ label: '设为封面图' },
+		{ label: '重命名文件' },
+		{ label: '移至回收站', tone: 'danger' },
+	]
+
+	function show(
+		nextItems: Record<string, any>[],
+		nextTheme: SheetTheme,
+		nextAlign: SheetAlign,
+		nextDesc: string,
+		nextShowCancel: boolean,
+		nextTitle: string = '',
+	): void {
+		items.value = nextItems
+		sheetTheme.value = nextTheme
+		sheetAlign.value = nextAlign
+		sheetTitle.value = nextTitle
+		sheetDesc.value = nextDesc
+		showCancel.value = nextShowCancel
+		visible.value = true
+	}
+
+	function openDefault(): void {
+		defaultVisible.value = true
+	}
+
+	function openList(): void {
+		show(plainItems, 'list', 'center', '', true)
+	}
+
+	function openIcons(): void {
+		show(iconItems, 'list', 'center', '', true)
+	}
+
+	function openGrid(): void {
+		show(gridItems, 'grid', 'center', '分享到', true)
+	}
+
+	function openDesc(): void {
+		show(
+			plainItems,
+			'list',
+			'center',
+			'上传后的图片将自动压缩并同步至团队云盘，最多支持两行自然折行说明文案展示。',
+			true,
+			'选择图片来源与同步方式',
+		)
+	}
+
+	function openStatus(): void {
+		show(statusItems, 'list', 'center', '', true)
+	}
+
+	function openItemDesc(): void {
+		show(descItems, 'list', 'left', '可见范围', true)
+	}
+
+	function openLeft(): void {
+		show(iconItems, 'list', 'left', '', true)
+	}
+
+	function openLongList(): void {
+		show(longItems, 'list', 'center', '共 10 项操作，超出安全高度自动内部滚动', true, '导出与管理')
+	}
+
+	function openNoCancel(): void {
+		show(plainItems, 'list', 'center', '', false)
+	}
+
+	function onVisibleChange(val: boolean): void {
+		visible.value = val
+	}
+
+	function onDefaultVisibleChange(val: boolean): void {
+		defaultVisible.value = val
+	}
+
+	function onDefaultSelect(index: number): void {
+		if (index >= 0 && index < plainItems.length) {
+			const label = plainItems[index]['label'] as string
+			lastClick.value = 'select:' + label
+			showMsToast(label)
+		}
+	}
+
+	function onSelect(index: number): void {
+		if (index >= 0 && index < items.value.length) {
+			const label = items.value[index]['label'] as string
+			lastClick.value = 'select:' + label
+			showMsToast(label)
+		}
+	}
+
+	function onCancel(): void {
+		lastClick.value = 'cancel'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			openList,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

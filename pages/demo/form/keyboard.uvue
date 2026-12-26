@@ -1,0 +1,273 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">安全键盘</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-keyboard</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">提供数字、密码、身份证与车牌号专用虚拟键盘。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">键盘类型</text>
+				<ms-button id="probe-kb-locale" size="xs" variant="outline" @click="toggleKbLocale">
+					{{ kbLocale == 'en-US' ? 'EN' : '中文' }}
+				</ms-button>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell id="probe-keyboard-default" title="默认安全键盘" :note="shownValue(defaultValue)" arrow @click="openDefault" />
+					<ms-cell id="probe-keyboard" title="数字键盘（含小数点）" :note="shownValue(numberValue)" arrow @click="openNumber" />
+					<ms-cell title="纯整数键盘" :note="shownValue(intValue)" arrow @click="openInt" />
+					<ms-cell id="probe-keyboard-pwd" title="密码键盘" :note="passwordMask" arrow @click="openPassword" />
+					<ms-cell id="probe-keyboard-idcard" title="身份证键盘" :note="shownValue(idcardValue)" arrow @click="openIdcard" />
+					<ms-cell id="probe-keyboard-car" title="车牌键盘" :note="shownValue(carValue)" arrow :bordered="false" @click="openCar" />
+				</ms-cell-group>
+				<text id="demo-kb-status" class="demo-result demo-kb-status">{{ statusHint }}</text>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">金额上限、乱序与保持打开</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="金额输入（上限 500）" :note="shownValue(customValue)" arrow @click="openCustom" />
+					<ms-cell id="probe-keyboard-random" title="安全乱序数字键盘" :note="shownValue(randomValue)" arrow @click="openRandom" />
+					<ms-cell title="确认后保持展开" :note="shownValue(holdValue)" arrow :bordered="false" @click="openHold" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-config-provider :locale="kbLocale">
+			<ms-keyboard v-model="defaultValue" v-model:visible="defaultVisible" @confirm="onDefaultConfirm" />
+			<ms-keyboard v-model="numberValue" v-model:visible="numberVisible" type="number" :max="100" :max-len="6" @confirm="onNumberConfirm" />
+			<ms-keyboard v-model="intValue" v-model:visible="intVisible" type="number" :digit="false" :max-len="8" @confirm="onIntConfirm" />
+			<ms-keyboard v-model="passwordValue" v-model:visible="passwordVisible" type="password" :max-len="12" @confirm="onPasswordConfirm" />
+			<ms-keyboard v-model="idcardValue" v-model:visible="idcardVisible" type="idcard" @confirm="onIdcardConfirm" />
+			<ms-keyboard v-model="carValue" v-model:visible="carVisible" type="car" @confirm="onCarConfirm" />
+			<ms-keyboard
+				v-model="customValue"
+				v-model:visible="customVisible"
+				type="number"
+				title="金额输入"
+				confirm-text="完成"
+				:max="500"
+				:max-len="8"
+				@confirm="onCustomConfirm"
+			/>
+			<ms-keyboard
+				v-model="randomValue"
+				v-model:visible="randomVisible"
+				type="number"
+				title="安全乱序键盘"
+				:digit="false"
+				:random-order="true"
+				:max-len="6"
+				@confirm="onRandomConfirm"
+			/>
+			<ms-keyboard
+				v-model="holdValue"
+				v-model:visible="holdVisible"
+				type="number"
+				title="连续录入"
+				:hold="true"
+				:digit="false"
+				:max-len="6"
+				@confirm="onHoldConfirm"
+			/>
+		</ms-config-provider>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const kbLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const statusHint = ref('点击任意一行唤起专用安全键盘，支持实体键盘输入与长按连删')
+	const defaultVisible = ref(false)
+	const defaultValue = ref('')
+	const numberVisible = ref(false)
+	const numberValue = ref('')
+	const intVisible = ref(false)
+	const intValue = ref('')
+	const passwordVisible = ref(false)
+	const passwordValue = ref('')
+	const idcardVisible = ref(false)
+	const idcardValue = ref('')
+	const carVisible = ref(false)
+	const carValue = ref('')
+	const customVisible = ref(false)
+	const customValue = ref('')
+	const randomVisible = ref(false)
+	const randomValue = ref('')
+	const holdVisible = ref(false)
+	const holdValue = ref('')
+
+	function shownValue(v: string): string {
+		return v.length > 0 ? v : '未输入'
+	}
+
+	const passwordMask = computed((): string => {
+		if (passwordValue.value.length == 0) {
+			return '未输入'
+		}
+		let mask = ''
+		for (let i = 0; i < passwordValue.value.length; i++) {
+			mask = mask + '•'
+		}
+		return mask
+	})
+
+	function openDefault(): void {
+		defaultVisible.value = true
+		lastClick.value = 'keyboard-open-default'
+	}
+
+	function openNumber(): void {
+		numberVisible.value = true
+		lastClick.value = 'keyboard-open-number'
+	}
+
+	function openInt(): void {
+		intVisible.value = true
+		lastClick.value = 'keyboard-open-int'
+	}
+
+	function openPassword(): void {
+		passwordVisible.value = true
+		lastClick.value = 'keyboard-open-password'
+	}
+
+	function openIdcard(): void {
+		idcardVisible.value = true
+		lastClick.value = 'keyboard-open-idcard'
+	}
+
+	function openCar(): void {
+		carVisible.value = true
+		lastClick.value = 'keyboard-open-car'
+	}
+
+	function openCustom(): void {
+		customVisible.value = true
+		lastClick.value = 'keyboard-open-custom'
+	}
+
+	function openRandom(): void {
+		randomVisible.value = true
+		lastClick.value = 'keyboard-open-random'
+	}
+
+	function openHold(): void {
+		holdVisible.value = true
+		lastClick.value = 'keyboard-open-hold'
+	}
+
+	function toggleKbLocale(): void {
+		kbLocale.value = kbLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'keyboard-locale-' + kbLocale.value
+		statusHint.value = kbLocale.value == 'en-US' ? '已切换为英文键盘界面，点击任意项体验' : '已切换为中文键盘界面，点击任意项体验'
+	}
+
+	function onDefaultConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard default ' + value
+		statusHint.value = value.length > 0 ? '已录入：' + value : '未输入内容'
+	}
+
+	function onNumberConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard number ' + value
+		statusHint.value = value.length > 0 ? '数字键盘已确认：' + value : '未输入数字'
+	}
+
+	function onIntConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard int ' + value
+		statusHint.value = value.length > 0 ? '纯整数已确认：' + value : '未输入整数'
+	}
+
+	function onPasswordConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard password ' + value.length.toString()
+		statusHint.value = value.length > 0 ? '已录入 ' + value.length.toString() + ' 位密码' : '未输入密码'
+	}
+
+	function onIdcardConfirm(value: string, pass: boolean): void {
+		lastClick.value = 'ms-keyboard idcard ' + (pass ? 'pass' : 'fail') + ' ' + value
+		statusHint.value = value.length > 0 ? '身份证录入：' + value + (pass ? '（校验通过）' : '（格式待完善）') : '未输入身份证号'
+	}
+
+	function onCarConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard car ' + value
+		statusHint.value = value.length > 0 ? '车牌已确认：' + value : '未输入车牌号'
+	}
+
+	function onCustomConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard custom ' + value
+		statusHint.value = value.length > 0 ? '金额已确认：' + value : '未输入金额'
+	}
+
+	function onRandomConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard random ' + value
+		statusHint.value = value.length > 0 ? '乱序键盘已确认：' + value : '未输入内容'
+	}
+
+	function onHoldConfirm(value: string): void {
+		lastClick.value = 'ms-keyboard hold ' + value
+		statusHint.value = value.length > 0 ? '连续录入已提交：' + value : '未输入内容'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			keyboardTap(): void {
+				numberVisible.value = true
+				lastClick.value = 'keyboard-open-number'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-kb-status {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+</style>

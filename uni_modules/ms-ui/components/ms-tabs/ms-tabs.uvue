@@ -1,0 +1,621 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import MsTabsNav from './tabs-nav.uvue'
+	import type { TabNavItem } from './tabs-nav.uvue'
+
+	/**
+	 * 选项卡：
+	 * - 支持受控/非受控双模式、数字下标或字符串 name 标识、beforeChange 异步拦截；
+	 * - 抽离单一导航轨道子组件消除模板重复，统一兜底线与滑块对齐基准，支持居中 scrollLeft 滚动、动态文案重测与外部滑动进度联动（setProgress）。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsTabs',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'line' | 'tag' | 'card'
+	type Size = 'md' | 'lg'
+
+	type Props = {
+		/** 选中项下标或 name（兼容 v-model:value） */
+		value?: number | string | null
+		/** 选中项下标或 name（兼容默认 v-model） */
+		modelValue?: number | string | null
+		/** 每项支持字符串简写，或对象 { label, name?, icon?, activeIcon?, count?, badge?, dot?, disabled?, content? } */
+		items?: any[]
+		/** 主题样式 */
+		theme?: Theme
+		/** 尺寸 */
+		size?: Size
+		/** 头部是否均分；false 时按内容撑开并可横向居中滚动 */
+		spaceEvenly?: boolean
+		/** line 主题是否显示底部分割线（卡片末行可传 false 避免贴合圆角） */
+		bordered?: boolean
+		/** line 主题是否显示底部激活条 */
+		showLine?: boolean
+		/** line 主题激活条是否与当前标签等宽 */
+		lineFull?: boolean
+		/** 是否渲染内容区（items[].content 或默认插槽） */
+		showContent?: boolean
+		/** 开启内容区手势左右滑动切换标签 */
+		swipeable?: boolean
+		/** 切换前异步拦截钩子，返回 false 阻止切换 */
+		beforeChange?: ((next: number | string, item: TabNavItem) => boolean | Promise<boolean>) | null
+		/** 切换选项卡时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: null,
+		modelValue: null,
+		items: (): any[] => [] as any[],
+		theme: 'line',
+		spaceEvenly: true,
+		bordered: true,
+		showLine: true,
+		lineFull: false,
+		showContent: false,
+		swipeable: false,
+		beforeChange: null,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'click', 'update:value', 'update:modelValue'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['md', 'lg']))
+	const slots = useSlots()
+	const hasTabSlot = computed((): boolean => slots['tab'] != null)
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const navRef = ref<any>(null)
+	const winSize = useWindowSize()
+	const idPrefix = 'mstabs-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
+
+	const scrollLeft = ref(0)
+	const scrollViewWidth = ref(0)
+	let barMeasureTimer = -1
+	let changeSeq = 0
+	let isDestroyed = false
+	// #ifdef WEB
+	let attachedRootDom: HTMLElement | null = null
+	// #endif
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : String(value)
+	}
+
+	function readBoolean(row: Record<string, any>, key: string): boolean {
+		const value = row[key]
+		return value == true
+	}
+
+	function readNumber(row: Record<string, any>, key: string): number {
+		const value = row[key]
+		return typeof value == 'number' ? value : 0
+	}
+
+	const normalized = computed((): TabNavItem[] => {
+		const list: TabNavItem[] = []
+		for (let i = 0; i < props.items.length; i++) {
+			const raw = props.items[i]
+			if (typeof raw == 'string') {
+				list.push({
+					label: raw as string,
+					name: i,
+					icon: '',
+					activeIcon: '',
+					badge: '',
+					count: 0,
+					dot: false,
+					disabled: false,
+					content: '',
+					index: i,
+				} as TabNavItem)
+				continue
+			}
+			const row = raw as Record<string, any>
+			const rawName = row['name']
+			list.push({
+				label: readString(row, 'label'),
+				name: rawName != null && rawName != '' ? (rawName as string | number) : i,
+				icon: readString(row, 'icon'),
+				activeIcon: readString(row, 'activeIcon'),
+				badge: readString(row, 'badge'),
+				count: readNumber(row, 'count'),
+				dot: readBoolean(row, 'dot'),
+				disabled: readBoolean(row, 'disabled'),
+				content: readString(row, 'content'),
+				index: i,
+			} as TabNavItem)
+		}
+		return list
+	})
+
+	const isControlled = computed((): boolean => props.modelValue != null || props.value != null)
+	const initialVal = (): number | string => {
+		if (props.modelValue != null) return props.modelValue
+		if (props.value != null) return props.value
+		return 0
+	}
+	const innerVal = ref<number | string>(initialVal())
+
+	const currentVal = computed((): number | string => {
+		if (props.modelValue != null) return props.modelValue
+		if (props.value != null) return props.value
+		return innerVal.value
+	})
+
+	const activeIndex = computed((): number => {
+		const cur = currentVal.value
+		const list = normalized.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].name == cur) return i
+		}
+		if (typeof cur == 'number' && cur >= 0 && cur < list.length) {
+			return cur
+		}
+		return 0
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-tabs',
+			'ms-tabs--' + props.theme,
+			'ms-tabs--' + effectiveSize.value,
+			props.spaceEvenly ? 'ms-tabs--evenly' : 'ms-tabs--scroll',
+			'custom-class',
+		]
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const activeContent = computed((): string => {
+		const idx = activeIndex.value
+		if (idx >= 0 && idx < normalized.value.length) {
+			return normalized.value[idx].content
+		}
+		return ''
+	})
+
+	/** 监听每个 Tab 的文案/图标/徽标变更，动态更新标题时也能重新对齐滑块 */
+	const itemsSignature = computed((): string => {
+		const list = normalized.value
+		const segs: string[] = [
+			list.length.toString(),
+			props.theme,
+			effectiveSize.value,
+			props.spaceEvenly ? '1' : '0',
+			props.showLine ? '1' : '0',
+			props.lineFull ? '1' : '0',
+		]
+		for (let i = 0; i < list.length; i++) {
+			const it = list[i]
+			segs.push(it.label + '#' + it.icon + '#' + it.badge + '#' + it.count.toString())
+		}
+		return segs.join('|')
+	})
+
+	function measureScrollViewport(then?: () => void): void {
+		if (props.spaceEvenly || isDestroyed || instance == null || instance.proxy == null) {
+			if (then != null) then()
+			return
+		}
+		const query = uni.createSelectorQuery().in(instance.proxy)
+		query
+			.select('.ms-tabs__scroll')
+			.boundingClientRect()
+			.exec((res: any) => {
+				if (!isDestroyed && Array.isArray(res) && res[0] != null && res[0].width > 0) {
+					scrollViewWidth.value = res[0].width
+				}
+				if (then != null) then()
+			})
+	}
+
+	let liveScrollLeft = 0
+
+	function onScroll(e: any): void {
+		if (e != null && e.detail != null && typeof e.detail.scrollLeft == 'number') {
+			liveScrollLeft = e.detail.scrollLeft
+		}
+	}
+
+	function onMeasuredCenter(itemCenterX: number): void {
+		if (props.spaceEvenly) return
+		const vw = scrollViewWidth.value > 0 ? scrollViewWidth.value : winSize.width.value
+		if (vw <= 0) return
+		const target = Math.max(0, Math.round(itemCenterX - vw / 2))
+		if (target == scrollLeft.value && Math.abs(liveScrollLeft - target) > 1) {
+			scrollLeft.value = Math.max(0, Math.round(liveScrollLeft))
+			nextTick(() => {
+				if (!isDestroyed) {
+					scrollLeft.value = target
+				}
+			})
+			return
+		}
+		scrollLeft.value = target
+	}
+
+	function clearBarMeasureTimer(): void {
+		if (barMeasureTimer != -1) {
+			clearTimeout(barMeasureTimer)
+			barMeasureTimer = -1
+		}
+	}
+
+	function measureAll(animate: boolean): void {
+		measureScrollViewport(() => {
+			if (!isDestroyed && navRef.value != null && typeof navRef.value.measureBar == 'function') {
+				navRef.value.measureBar(animate, 0)
+			}
+		})
+	}
+
+	function commitSelect(item: TabNavItem): void {
+		const outVal = item.name
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (!isControlled.value) {
+			innerVal.value = outVal
+		}
+		emit('update:value', outVal)
+		emit('update:modelValue', outVal)
+		emit('change', outVal)
+	}
+
+	let swipeStartX = 0
+	let swipeStartY = 0
+	let swipeTracking = false
+	let swipeLockedX = false
+	let swipeMoved = false
+
+	function onPanelTouchStart(e: any): void {
+		if (!props.swipeable) return
+		const t = e != null && e.touches != null && e.touches.length > 0 ? e.touches[0] : null
+		if (t == null) return
+		swipeStartX = t.clientX as number
+		swipeStartY = t.clientY as number
+		swipeTracking = true
+		swipeLockedX = false
+		swipeMoved = false
+	}
+
+	function onPanelTouchMove(e: any): void {
+		if (!props.swipeable || !swipeTracking) return
+		const t = e != null && e.touches != null && e.touches.length > 0 ? e.touches[0] : null
+		if (t == null) return
+		const dx = (t.clientX as number) - swipeStartX
+		const dy = (t.clientY as number) - swipeStartY
+		if (!swipeLockedX) {
+			if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return
+			if (Math.abs(dy) >= Math.abs(dx)) {
+				swipeTracking = false
+				return
+			}
+			swipeLockedX = true
+		}
+		swipeMoved = true
+		const vw = winSize.width.value > 0 ? winSize.width.value : 360
+		const frac = Math.max(-0.85, Math.min(0.85, -dx / (vw * 0.65)))
+		setProgress(activeIndex.value + frac)
+	}
+
+	function resetSwipeProgress(): void {
+		if (swipeMoved && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+			navRef.value.syncFastOrMeasure(true)
+		}
+		swipeTracking = false
+		swipeLockedX = false
+		swipeMoved = false
+	}
+
+	function onPanelTouchEnd(e: any): void {
+		if (!props.swipeable || !swipeTracking) return
+		const hadMove = swipeMoved
+		swipeTracking = false
+		swipeLockedX = false
+		swipeMoved = false
+		const t = e != null && e.changedTouches != null && e.changedTouches.length > 0 ? e.changedTouches[0] : null
+		if (t == null) {
+			if (hadMove && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+				navRef.value.syncFastOrMeasure(true)
+			}
+			return
+		}
+		const dx = (t.clientX as number) - swipeStartX
+		const dy = (t.clientY as number) - swipeStartY
+		if (Math.abs(dx) < 42 || Math.abs(dx) <= Math.abs(dy) * 1.3) {
+			if (hadMove && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+				navRef.value.syncFastOrMeasure(true)
+			}
+			return
+		}
+		const step = dx < 0 ? 1 : -1
+		const list = normalized.value
+		let next = activeIndex.value + step
+		while (next >= 0 && next < list.length) {
+			if (!list[next].disabled) {
+				onTapItem(list[next])
+				return
+			}
+			next = next + step
+		}
+		if (hadMove && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+			navRef.value.syncFastOrMeasure(true)
+		}
+	}
+
+	function onPanelTouchCancel(): void {
+		resetSwipeProgress()
+	}
+
+	function snapBarBack(): void {
+		if (!isDestroyed && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+			navRef.value.syncFastOrMeasure(true)
+		}
+	}
+
+	function onTapItem(item: TabNavItem): void {
+		if (item.disabled) return
+		emit('click', item.name)
+		if (item.index == activeIndex.value) {
+			snapBarBack()
+			return
+		}
+		if (props.beforeChange != null) {
+			const seq = ++changeSeq
+			Promise.resolve(props.beforeChange(item.name, item))
+				.then((allow) => {
+					if (isDestroyed || seq != changeSeq) return
+					if (allow != false) {
+						commitSelect(item)
+					} else {
+						snapBarBack()
+					}
+				})
+				.catch(() => {
+					if (!isDestroyed && seq == changeSeq) {
+						snapBarBack()
+					}
+				})
+			return
+		}
+		commitSelect(item)
+	}
+
+	// #ifdef WEB
+	function onRootKeyDown(evt: KeyboardEvent): void {
+		const list = normalized.value
+		if (list.length <= 1) return
+		if (evt.key == 'Home') {
+			evt.preventDefault()
+			for (let i = 0; i < list.length; i++) {
+				if (!list[i].disabled) {
+					onTapItem(list[i])
+					return
+				}
+			}
+			return
+		}
+		if (evt.key == 'End') {
+			evt.preventDefault()
+			for (let i = list.length - 1; i >= 0; i--) {
+				if (!list[i].disabled) {
+					onTapItem(list[i])
+					return
+				}
+			}
+			return
+		}
+		let step = 0
+		if (evt.key == 'ArrowRight') step = 1
+		else if (evt.key == 'ArrowLeft') step = -1
+		else return
+		evt.preventDefault()
+		let next = activeIndex.value
+		for (let tried = 0; tried < list.length; tried++) {
+			next = (next + step + list.length) % list.length
+			if (!list[next].disabled) {
+				onTapItem(list[next])
+				return
+			}
+		}
+	}
+	// #endif
+
+	function resize(): void {
+		nextTick(() => measureAll(false))
+	}
+
+	function setProgress(floatIndex: number): void {
+		if (navRef.value != null && typeof navRef.value.setProgress == 'function') {
+			navRef.value.setProgress(floatIndex)
+		}
+	}
+
+	watch(
+		(): number => activeIndex.value,
+		() => {
+			nextTick(() => {
+				if (!isDestroyed && navRef.value != null && typeof navRef.value.syncFastOrMeasure == 'function') {
+					navRef.value.syncFastOrMeasure(true)
+				}
+			})
+		},
+	)
+
+	watch(
+		(): string => itemsSignature.value,
+		() => {
+			resize()
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			resize()
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (navRef.value != null && typeof navRef.value.syncNavA11y == 'function') {
+				navRef.value.syncNavA11y()
+			}
+		},
+	)
+
+	onMounted(() => {
+		isDestroyed = false
+		// #ifdef WEB
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedRootDom = domEl
+			attachedRootDom.addEventListener('keydown', onRootKeyDown)
+		}
+		// #endif
+		clearBarMeasureTimer()
+		barMeasureTimer = setTimeout(() => {
+			barMeasureTimer = -1
+			if (!isDestroyed) measureAll(false)
+		}, 32)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		changeSeq = changeSeq + 1
+		clearBarMeasureTimer()
+		// #ifdef WEB
+		if (attachedRootDom != null) {
+			attachedRootDom.removeEventListener('keydown', onRootKeyDown)
+			attachedRootDom = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		resize,
+		setProgress,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<scroll-view
+			v-if="!spaceEvenly"
+			class="ms-tabs__scroll"
+			direction="horizontal"
+			:show-scrollbar="false"
+			:scroll-left="scrollLeft"
+			:scroll-with-animation="true"
+			@scroll="onScroll"
+		>
+			<MsTabsNav
+				ref="navRef"
+				:items="normalized"
+				:active-index="activeIndex"
+				:theme="theme"
+				:size="effectiveSize"
+				:space-evenly="false"
+				:bordered="bordered"
+				:show-line="showLine"
+				:line-full="lineFull"
+				:id-prefix="idPrefix"
+				:has-tab-slot="hasTabSlot"
+				:reduced-motion="msConfig.reducedMotion.value"
+				@tap-item="onTapItem"
+				@measured-center="onMeasuredCenter"
+			>
+				<template v-if="hasTabSlot" #tab="sp">
+					<slot name="tab" :item="sp.item" :index="sp.index" :active="sp.active" />
+				</template>
+			</MsTabsNav>
+		</scroll-view>
+
+		<MsTabsNav
+			v-else
+			ref="navRef"
+			:items="normalized"
+			:active-index="activeIndex"
+			:theme="theme"
+			:size="effectiveSize"
+			:space-evenly="true"
+			:bordered="bordered"
+			:show-line="showLine"
+			:line-full="lineFull"
+			:id-prefix="idPrefix"
+			:has-tab-slot="hasTabSlot"
+			:reduced-motion="msConfig.reducedMotion.value"
+			@tap-item="onTapItem"
+			@measured-center="onMeasuredCenter"
+		>
+			<template v-if="hasTabSlot" #tab="sp">
+				<slot name="tab" :item="sp.item" :index="sp.index" :active="sp.active" />
+			</template>
+		</MsTabsNav>
+
+		<view
+			v-if="showContent"
+			class="ms-tabs__panel"
+			@touchstart="onPanelTouchStart"
+			@touchmove="onPanelTouchMove"
+			@touchend="onPanelTouchEnd"
+			@touchcancel="onPanelTouchCancel"
+		>
+			<slot>
+				<text v-if="activeContent.length > 0" class="ms-tabs__panel-text">{{ activeContent }}</text>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-tabs {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	/* #ifdef WEB */
+	.ms-tabs:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-tabs__scroll {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+		/* #ifdef MP-WEIXIN */
+		height: auto;
+		/* #endif */
+	}
+
+	.ms-tabs__panel {
+		flex-direction: column;
+		padding: $ms-space-4;
+	}
+
+	.ms-tabs__panel-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.5;
+	}
+</style>

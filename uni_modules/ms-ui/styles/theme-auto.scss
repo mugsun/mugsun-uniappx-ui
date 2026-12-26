@@ -1,0 +1,19 @@
+/* 只跟随系统亮暗、不做手动切换的宿主，在 App.uvue 里引入这个文件，代替 theme.scss：
+   系统是暗色时变量换成暗色那一套，页面不用加类名，也不用引入 ../common/theme.ts。
+   App 端这段媒体查询看的是应用主题：在 onLaunch 里调一次 uni.setAppTheme({ theme: 'auto' })，让它跟着系统走。
+   要让用户手动切换亮暗，用 theme.scss 加 ../common/theme.ts，不要用这个文件。 */
+@import './theme-vars.scss';
+
+page {
+	@include ms-theme-vars-light;
+}
+
+.ms-theme-dark {
+	@include ms-theme-vars-dark;
+}
+
+@media (prefers-color-scheme: dark) {
+	page {
+		@include ms-theme-vars-dark;
+	}
+}

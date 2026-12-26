@@ -1,0 +1,254 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">弹幕</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-barrage</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">叠在内容上方的弹幕层。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础弹幕</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-barrage-clip">
+					<ms-barrage id="probe-barrage-main" ref="mainBarrage" :list="list" :height="104" :rows="3" loop clickable @complete="onComplete" @itemclick="onItemClick">
+						<view class="demo-barrage-stage">
+							<text class="demo-barrage-hint">多行轨道 · 点弹幕或点赞</text>
+							<view
+								id="probe-barrage-like"
+								class="demo-barrage-like"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+								hover-class="demo-barrage-like--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="likeStage"
+								@keydown="onLikeKeydown"
+							>
+								<text class="demo-barrage-like-text">点赞 {{ stageLikes }}</text>
+							</view>
+						</view>
+					</ms-barrage>
+				</view>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-barrage" size="sm" variant="outline" theme="primary" @click="restart">重新播放</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-barrage-pause" size="sm" variant="outline" theme="primary" @click="togglePause">{{ paused ? '继续' : '暂停' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-barrage-send" size="sm" variant="outline" @click="sendOne">发一条弹幕</ms-button>
+					</view>
+				</view>
+				<text id="demo-barrage-status" class="demo-result">{{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">轨道与速度</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认弹幕</text>
+				<view class="demo-barrage-clip">
+					<ms-barrage :list="slowList">
+						<view class="demo-barrage-stage">
+							<text class="demo-barrage-hint">默认三轨</text>
+						</view>
+					</ms-barrage>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">四轨快速</text>
+					<view class="demo-barrage-clip">
+						<ms-barrage :list="fastList" :height="132" :rows="4" :speed="120" loop>
+							<view class="demo-barrage-stage demo-barrage-stage--lg">
+								<text class="demo-barrage-hint">四轨快速滚动</text>
+							</view>
+						</ms-barrage>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { bindMsA11y } from '@/uni_modules/ms-ui/common/a11y'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const statusText = ref('弹幕播放中，支持发送高亮弹幕、暂停与点击互动')
+	const paused = ref(false)
+	const stageLikes = ref(0)
+	let pushSeq = 0
+	const mainBarrage = ref<MsBarrageComponentPublicInstance | null>(null)
+
+	const seed = [
+		'用户 A 下单成功',
+		{ text: 'VIP 用户已到场', highlight: true } as Record<string, any>,
+		'李** 已购买礼包',
+		'欢迎新同学',
+		'活动火热进行中',
+		'不错，推荐',
+		'库存告急',
+		'互动加一',
+	] as any[]
+	const list = ref(seed.slice(0) as any[])
+	const slowList = ['慢速弹幕一', '慢速弹幕二', '慢速弹幕三', '慢速弹幕四'] as string[]
+	const fastList = ['快速 A', '快速 B', '快速 C', '快速 D', '快速 E', '快速 F', '快速 G', '快速 H'] as string[]
+
+	function restart(): void {
+		paused.value = false
+		mainBarrage.value?.replay()
+		statusText.value = '已重新播放全部弹幕'
+		lastClick.value = 'ms-barrage ready'
+	}
+
+	function togglePause(): void {
+		paused.value = !paused.value
+		if (paused.value) {
+			mainBarrage.value?.pause()
+			statusText.value = '已暂停弹幕轨道'
+		} else {
+			mainBarrage.value?.resume()
+			statusText.value = '已恢复弹幕播放'
+		}
+		lastClick.value = paused.value ? 'ms-barrage paused' : 'ms-barrage resume'
+	}
+
+	function onComplete(): void {
+		lastClick.value = 'ms-barrage complete'
+	}
+
+	function onItemClick(raw: any): void {
+		const txt = typeof raw == 'string' ? raw : raw != null && raw.text != null ? String(raw.text) : '弹幕'
+		statusText.value = '已点击弹幕：「' + txt + '」'
+		lastClick.value = 'ms-barrage item ' + txt
+	}
+
+	function sendOne(): void {
+		pushSeq = pushSeq + 1
+		const txt = '实时新弹幕 #' + pushSeq.toString()
+		mainBarrage.value?.push({ text: txt, highlight: true })
+		statusText.value = '已发送高亮弹幕：「' + txt + '」'
+		lastClick.value = 'ms-barrage push ' + pushSeq.toString()
+	}
+
+	function likeStage(): void {
+		stageLikes.value = stageLikes.value + 1
+		statusText.value = '底层舞台点赞成功，当前 ' + stageLikes.value.toString() + ' 赞'
+		lastClick.value = 'ms-barrage stage-like ' + stageLikes.value.toString()
+	}
+
+	function onLikeKeydown(e: any): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			likeStage()
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			barrageTap(): void {
+				restart()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-barrage-clip {
+		width: 100%;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.demo-barrage-stage {
+		width: 100%;
+		height: 152px;
+		padding: 12px 14px;
+		box-sizing: border-box;
+		flex-direction: row;
+		justify-content: space-between;
+		align-items: flex-end;
+		background-color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-barrage-stage--sm {
+		height: 124px;
+	}
+
+	.demo-barrage-stage--lg {
+		height: 176px;
+	}
+
+	.demo-barrage-hint {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		opacity: 0.68;
+	}
+
+	.demo-barrage-like {
+		flex-shrink: 0;
+		min-height: 36px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		justify-content: center;
+		align-items: center;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-barrage-like--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.demo-barrage-like-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+</style>

@@ -1,0 +1,254 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">轻提示</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-toast</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">轻量的操作反馈，展示后自动消失。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础用法</text>
+				</view>
+				<ms-sheet id="demo-section-basic" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="probe-toast-default" title="默认轻提示" arrow @click="openDefault" />
+						<ms-cell id="probe-toast-multi" title="多行文字" arrow @click="openMulti" />
+						<ms-cell id="probe-toast-success" title="成功提示" arrow @click="openTheme('success', '保存成功')" />
+						<ms-cell title="警告提示" arrow @click="openTheme('warning', '请先完善信息')" />
+						<ms-cell title="错误提示" arrow @click="openTheme('error', '网络异常')" />
+						<ms-cell title="加载提示" arrow :bordered="false" @click="openLoading" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">浅色卡片风格（Light）</text>
+				</view>
+				<ms-sheet radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="probe-toast-light-success" title="浅色成功浮层" arrow @click="openLight('success', '已保存至云端')" />
+						<ms-cell title="浅色警告浮层" arrow @click="openLight('warning', '请检查表单填写')" />
+						<ms-cell title="浅色错误浮层" arrow :bordered="false" @click="openLight('error', '连接已断开，请重试')" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">图标与位置</text>
+				</view>
+				<ms-sheet id="demo-section-layout" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell title="横向图标" arrow @click="openIcon('horizontal')" />
+						<ms-cell id="probe-toast-icon-v" title="竖向图标" arrow @click="openIcon('vertical')" />
+						<ms-cell id="probe-toast-top" title="顶部展示" arrow @click="openPlacement('top', '顶部轻提示')" />
+						<ms-cell title="底部展示" arrow @click="openPlacement('bottom', '底部轻提示')" />
+						<ms-cell title="遮罩禁止点击" arrow @click="openOverlay" />
+						<ms-cell id="probe-toast-imperative" title="命令式跨层连点" arrow :bordered="false" @click="openImperative" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-toast :visible="defaultVisible" :trigger-key="defaultTriggerKey" @update:visible="onDefaultVisibleChange">
+			<text class="demo-toast-slot-text">操作成功</text>
+		</ms-toast>
+
+		<ms-toast
+			id="probe-toast"
+			:visible="visible"
+			:trigger-key="mainTriggerKey"
+			:message="message"
+			:theme="toastTheme"
+			:appearance="toastAppearance"
+			:icon="toastIcon"
+			:direction="direction"
+			:placement="placement"
+			:duration="duration"
+			:show-overlay="showOverlay"
+			@update:visible="onVisibleChange"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { hideMsToast, showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import type { MsToastType } from '@/uni_modules/ms-ui/common/feedback'
+
+	type ToastTheme = 'default' | 'success' | 'warning' | 'error' | 'loading'
+	type ToastAppearance = 'dark' | 'light'
+	type ToastDirection = 'horizontal' | 'vertical'
+	type ToastPlacement = 'top' | 'middle' | 'bottom'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const visible = ref(false)
+	const defaultVisible = ref(false)
+	const mainTriggerKey = ref(0)
+	const defaultTriggerKey = ref(0)
+	const message = ref('')
+	const toastTheme = ref('default' as ToastTheme)
+	const toastAppearance = ref('dark' as ToastAppearance)
+	const toastIcon = ref('')
+	const direction = ref('horizontal' as ToastDirection)
+	const placement = ref('middle' as ToastPlacement)
+	const duration = ref(2000)
+	const showOverlay = ref(false)
+	const lastClick = ref('none')
+	let loadTimer = -1
+	let imperativeSeq = 0
+
+	function clearLoadTimer(): void {
+		if (loadTimer != -1) {
+			clearTimeout(loadTimer)
+			loadTimer = -1
+		}
+	}
+
+	function trigger(
+		nextMessage: string,
+		nextTheme: ToastTheme,
+		nextIcon: string,
+		nextDir: ToastDirection,
+		nextPos: ToastPlacement,
+		nextDuration: number,
+		nextOverlay: boolean,
+		nextAppearance: ToastAppearance = 'dark',
+	): void {
+		clearLoadTimer()
+		defaultVisible.value = false
+		hideMsToast()
+		message.value = nextMessage
+		toastTheme.value = nextTheme
+		toastAppearance.value = nextAppearance
+		toastIcon.value = nextIcon
+		direction.value = nextDir
+		placement.value = nextPos
+		duration.value = nextDuration
+		showOverlay.value = nextOverlay
+		mainTriggerKey.value = mainTriggerKey.value + 1
+		visible.value = true
+		lastClick.value = nextMessage
+	}
+
+	function openDefault(): void {
+		clearLoadTimer()
+		visible.value = false
+		hideMsToast()
+		defaultTriggerKey.value = defaultTriggerKey.value + 1
+		defaultVisible.value = true
+		lastClick.value = '操作成功'
+	}
+
+	function openImperative(): void {
+		clearLoadTimer()
+		visible.value = false
+		defaultVisible.value = false
+		imperativeSeq = imperativeSeq + 1
+		const types: MsToastType[] = ['text', 'success', 'warning', 'error']
+		const labels = ['第 ' + imperativeSeq.toString() + ' 次提示', '已保存（#' + imperativeSeq.toString() + '）', '请注意核对（#' + imperativeSeq.toString() + '）', '提交失败（#' + imperativeSeq.toString() + '）']
+		const idx = (imperativeSeq - 1) % types.length
+		const msg = labels[idx]
+		showMsToast({
+			message: msg,
+			type: types[idx],
+			duration: 2000,
+		})
+		lastClick.value = msg
+	}
+
+	function onDefaultVisibleChange(val: boolean): void {
+		defaultVisible.value = val
+	}
+
+	function openText(): void {
+		trigger('操作成功', 'default', '', 'horizontal', 'middle', 2000, false)
+	}
+
+	function openMulti(): void {
+		trigger('这是一条较长的轻提示文案，超过宽度时自动换行显示', 'default', '', 'horizontal', 'middle', 2400, false)
+	}
+
+	function openTheme(theme: ToastTheme, text: string): void {
+		trigger(text, theme, '', 'horizontal', 'middle', 2000, false, 'dark')
+	}
+
+	function openLight(theme: ToastTheme, text: string): void {
+		trigger(text, theme, '', 'horizontal', 'middle', 2200, false, 'light')
+	}
+
+	function openLoading(): void {
+		trigger('加载中…', 'loading', '', 'vertical', 'middle', 0, false)
+		loadTimer = setTimeout(() => {
+			loadTimer = -1
+			visible.value = false
+		}, 1600)
+	}
+
+	function openIcon(dir: ToastDirection): void {
+		trigger(dir == 'vertical' ? '已收藏' : '横向图标提示', 'default', 'star', dir, 'middle', 2000, false)
+	}
+
+	function openPlacement(pos: ToastPlacement, text: string): void {
+		trigger(text, 'default', '', 'horizontal', pos, 2000, false)
+	}
+
+	function openOverlay(): void {
+		trigger('处理中，请稍候', 'default', '', 'horizontal', 'middle', 1800, true)
+	}
+
+	function onVisibleChange(val: boolean): void {
+		visible.value = val
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			openText,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		clearLoadTimer()
+		hideMsToast()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-toast-slot-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		line-height: 1.4;
+	}
+</style>

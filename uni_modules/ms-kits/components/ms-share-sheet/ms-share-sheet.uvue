@@ -1,0 +1,1060 @@
+<script setup lang="ts">
+	/**
+	 * 分享与海报面板：微信好友 / 朋友圈 / 生成分享海报（真 Canvas 绘海报 + 存相册）/ 复制链接闭环。
+	 * 微信小程序端微信好友渠道自动渲染原生 <button open-type="share"> 触发官方转发面板。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { msPrimaryHex } from '../../../ms-ui/common/brand'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { showMsToast } from '../../../ms-ui/common/feedback'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { encodeQrMatrix } from '../../../ms-ui/components/ms-qrcode/qrcode-matrix'
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
+	// #endif
+
+	defineOptions({
+		name: 'MsShareSheet',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type ShareOption = {
+		key: string
+		label: string
+		icon: string
+		tone?: 'primary' | 'success' | 'warning' | 'secondary'
+		/** 微信小程序原生按钮开放能力，如 'share'（默认 key='wechat' 自动启用） */
+		openType?: string
+	}
+
+	type Props = {
+		/** 是否打开面板（支持 v-model:visible） */
+		visible?: boolean | null
+		/** 兼容默认 v-model */
+		modelValue?: boolean | null
+		/** 面板标题 */
+		title?: string
+		/** 待分享链接（点「复制链接」与绘制海报二维码时使用） */
+		shareUrl?: string
+		/** 海报标题 */
+		posterTitle?: string
+		/** 海报副标题 */
+		posterSubtitle?: string
+		/** 海报底部提示文案 */
+		posterTip?: string
+		/** 自定义渠道列表 */
+		options?: ShareOption[] | null
+		/** 是否显示底部取消栏 */
+		showCancel?: boolean
+		/** 底部取消栏文案 */
+		cancelText?: string
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 弹层层级 z-index（0 使用全局弹层栈自动分配） */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: null,
+		modelValue: null,
+		title: '分享给好友',
+		shareUrl: '',
+		posterTitle: '',
+		posterSubtitle: '',
+		posterTip: '扫描二维码立即查看',
+		options: null,
+		showCancel: true,
+		cancelText: '取消',
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'select', 'close', 'save-poster', 'copy'])
+	const msConfig = useMsConfig()
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const slots = useSlots()
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '分享给好友', 'shareTitle'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nPosterTip = computed((): string => msConfig.tDefault(props.posterTip, '扫描二维码立即查看', 'shareScanTip'))
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+	const defaultOptions = computed((): ShareOption[] => [
+		{ key: 'wechat', label: msConfig.t('shareWechat', '微信好友'), icon: 'wechat-line', tone: 'success', openType: 'share' },
+		{ key: 'moments', label: msConfig.t('shareMoments', '朋友圈'), icon: 'share-line', tone: 'primary' },
+		{ key: 'poster', label: msConfig.t('sharePoster', '生成海报'), icon: 'qr-code-line', tone: 'warning' },
+		{ key: 'copy', label: msConfig.t('shareCopyLink', '复制链接'), icon: 'links-line', tone: 'secondary' },
+	])
+
+	const posterCanvasId = 'ms_share_poster_' + Math.random().toString(36).slice(2, 9)
+	const innerShown = ref<boolean>(
+		props.modelValue != null ? props.modelValue! : props.visible != null ? props.visible! : false,
+	)
+
+	const shown = computed((): boolean => {
+		if (props.modelValue != null) {
+			return props.modelValue!
+		}
+		if (props.visible != null) {
+			return props.visible!
+		}
+		return innerShown.value
+	})
+
+	const dialogRef = ref<UniElement | null>(null)
+	const posterCardRef = ref<UniElement | null>(null)
+	const showPoster = ref(false)
+	const posterEntered = ref(false)
+	const savingPoster = ref(false)
+	let posterCanvas: any = null
+	let posterCtx: any = null
+	let posterContext: any = null
+	let posterDrawSeq = 0
+	let posterEnterTimer: number = -1
+	let nativeShareCloseTimer: number = -1
+	let destroyed = false
+
+	const cellHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-share__cell--pressed-static' : 'ms-share__cell--pressed'
+	})
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-share__close ms-share__close--static' : 'ms-share__close'
+	})
+	const cellBaseClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-share__cell ms-share__cell--static' : 'ms-share__cell'
+	})
+	const cancelBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-share__cancel ms-share__cancel--static' : 'ms-share__cancel'
+	})
+	const posterWrapClass = computed((): string => {
+		const parts: string[] = ['ms-share__poster']
+		if (posterEntered.value || msConfig.reducedMotion.value) {
+			parts.push('ms-share__poster--shown')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-share__poster--static')
+		}
+		return parts.join(' ')
+	})
+
+	const list = computed((): ShareOption[] => (props.options != null ? props.options : defaultOptions.value))
+	const displayPosterTitle = computed((): string => (props.posterTitle.length > 0 ? props.posterTitle : _i18nTitle.value))
+	const hasShareUrl = computed((): boolean => props.shareUrl.trim().length > 0)
+	const hasPosterSlot = computed((): boolean => slots['poster'] != null)
+	const canSavePoster = computed((): boolean => hasShareUrl.value || hasPosterSlot.value)
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-share custom-class ' + props.customClass : 'ms-share custom-class'
+	})
+
+	const cellStyle = computed((): Record<string, any> => {
+		const cols = winSize.width.value >= 700 ? 6 : 4
+		const pct = Math.floor((10000 / cols)) / 100
+		return { width: pct.toString() + '%' } as Record<string, any>
+	})
+
+	const scrollStyle = computed((): Record<string, any> => {
+		const maxH = Math.max(220, Math.round(winSize.height.value * 0.62))
+		return { maxHeight: maxH.toString() + 'px' } as Record<string, any>
+	})
+
+	function isMpNativeShare(opt: ShareOption): boolean {
+		return opt.openType == 'share' || (opt.openType == null && opt.key == 'wechat')
+	}
+
+	function clearNativeShareCloseTimer(): void {
+		if (nativeShareCloseTimer != -1) {
+			clearTimeout(nativeShareCloseTimer)
+			nativeShareCloseTimer = -1
+		}
+	}
+
+	function clearPosterEnterTimer(): void {
+		if (posterEnterTimer != -1) {
+			clearTimeout(posterEnterTimer)
+			posterEnterTimer = -1
+		}
+	}
+
+	function schedulePosterEnter(): void {
+		clearPosterEnterTimer()
+		if (msConfig.reducedMotion.value) {
+			posterEntered.value = true
+			return
+		}
+		posterEntered.value = false
+		nextTick(() => {
+			if (destroyed || !showPoster.value) return
+			posterEnterTimer = setTimeout(() => {
+				posterEnterTimer = -1
+				if (!destroyed && showPoster.value) {
+					posterEntered.value = true
+				}
+			}, 16)
+		})
+	}
+
+	function resetPosterRefs(): void {
+		clearPosterEnterTimer()
+		posterEntered.value = false
+		posterDrawSeq = posterDrawSeq + 1
+		posterCanvas = null
+		posterCtx = null
+		posterContext = null
+	}
+
+	function backToChannels(): void {
+		showPoster.value = false
+		savingPoster.value = false
+		resetPosterRefs()
+	}
+
+	function syncDialogA11y(): void {
+		syncMsA11y(dialogRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-label': showPoster.value ? msConfig.t('sharePosterPreview', '分享海报预览') : _i18nTitle.value,
+		})
+	}
+
+	function syncVisible(next: boolean): void {
+		const prev = shown.value
+		clearNativeShareCloseTimer()
+		innerShown.value = next
+		emit('update:visible', next)
+		emit('update:modelValue', next)
+		if (!next) {
+			showPoster.value = false
+			savingPoster.value = false
+			resetPosterRefs()
+			if (prev) {
+				emit('close')
+			}
+		}
+	}
+
+	function onPopupUpdate(next: boolean): void {
+		if (!next) {
+			syncVisible(false)
+		}
+	}
+
+	function drawPosterCanvas(canvas: any, ctx: any): void {
+		const dpr = 2
+		const cssW = 300
+		const cssH = 340
+		const pxW = cssW * dpr
+		const pxH = cssH * dpr
+		canvas.width = pxW
+		canvas.height = pxH
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		// 卡片白底
+		ctx.fillStyle = '#ffffff'
+		ctx.fillRect(0, 0, pxW, pxH)
+		// 顶部品牌色条（随当前品牌预设实时同步）
+		ctx.fillStyle = msPrimaryHex(false)
+		ctx.fillRect(0, 0, pxW, 12)
+		// 标题
+		ctx.fillStyle = '#111827'
+		ctx.font = 'bold 34px sans-serif'
+		ctx.textAlign = 'center'
+		ctx.fillText(displayPosterTitle.value.slice(0, 16), pxW / 2, 92)
+		// 副标题
+		if (props.posterSubtitle.length > 0) {
+			ctx.fillStyle = '#6b7280'
+			ctx.font = '24px sans-serif'
+			ctx.fillText(props.posterSubtitle.slice(0, 24), pxW / 2, 136)
+		}
+		const qrTarget = props.shareUrl.trim()
+		const matrix = qrTarget.length > 0 ? encodeQrMatrix(qrTarget, 'M') : ([] as boolean[][])
+		if (matrix.length > 0) {
+			// 二维码区域白框 + 浅边（仅当配置了 shareUrl 时绘制二维码，绝不绘制空框废图）
+			const qrBox = 300
+			const qx = Math.round((pxW - qrBox) / 2)
+			const qy = 176
+			ctx.fillStyle = '#ffffff'
+			ctx.fillRect(qx, qy, qrBox, qrBox)
+			ctx.strokeStyle = '#e5e7eb'
+			ctx.lineWidth = 2
+			ctx.strokeRect(qx, qy, qrBox, qrBox)
+			const quiet = 2
+			const n = matrix.length
+			const total = n + quiet * 2
+			const inner = qrBox - 24
+			const ox = qx + 12
+			const oy = qy + 12
+			ctx.fillStyle = '#000000'
+			for (let r = 0; r < n; r++) {
+				const row = matrix[r]
+				const y0 = oy + Math.floor(((r + quiet) * inner) / total)
+				const y1 = oy + Math.floor(((r + quiet + 1) * inner) / total)
+				const h = y1 - y0 > 0 ? y1 - y0 : 1
+				let c = 0
+				while (c < n) {
+					if (!row[c]) {
+						c++
+						continue
+					}
+					let end = c + 1
+					while (end < n && row[end]) {
+						end++
+					}
+					const x0 = ox + Math.floor(((c + quiet) * inner) / total)
+					const x1 = ox + Math.floor(((end + quiet) * inner) / total)
+					const w = x1 - x0 > 0 ? x1 - x0 : 1
+					ctx.fillRect(x0, y0, w, h)
+					c = end
+				}
+			}
+			// 底部提示与链接摘要
+			ctx.fillStyle = '#6b7280'
+			ctx.font = '22px sans-serif'
+			ctx.fillText(_i18nPosterTip.value.slice(0, 26), pxW / 2, 540)
+			ctx.fillStyle = '#9ca3af'
+			ctx.font = '18px sans-serif'
+			const shortUrl = qrTarget.length > 34 ? qrTarget.slice(0, 34) + '…' : qrTarget
+			ctx.fillText(shortUrl, pxW / 2, 584)
+		}
+		ctx.restore()
+	}
+
+	function ensurePosterCanvas(): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			if (destroyed || !showPoster.value || instance == null || instance.proxy == null) {
+				resolve(false)
+				return
+			}
+			if (posterCanvas != null && posterCtx != null) {
+				drawPosterCanvas(posterCanvas, posterCtx)
+				resolve(true)
+				return
+			}
+			const seq = posterDrawSeq + 1
+			posterDrawSeq = seq
+			uni.createCanvasContextAsync({
+				id: posterCanvasId,
+				component: instance.proxy,
+				success: (context) => {
+					if (destroyed || !showPoster.value || seq != posterDrawSeq) {
+						resolve(false)
+						return
+					}
+					const local = context.getContext('2d')
+					if (local == null) {
+						resolve(false)
+						return
+					}
+					posterContext = context
+					posterCtx = local
+					posterCanvas = local.canvas
+					drawPosterCanvas(posterCanvas, posterCtx)
+					resolve(true)
+				},
+				fail: () => {
+					resolve(false)
+				},
+			})
+		})
+	}
+
+	function savePoster(): Promise<boolean> {
+		if (savingPoster.value) {
+			return Promise.resolve(false)
+		}
+		if (!canSavePoster.value) {
+			showMsToast(msConfig.t('shareNeedUrl', '暂未配置分享链接'))
+			emit('save-poster', { ok: false, errMsg: 'shareUrl required' })
+			return Promise.resolve(false)
+		}
+		savingPoster.value = true
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		return ensurePosterCanvas().then((ready: boolean): Promise<boolean> => {
+			if (!ready || posterCanvas == null || destroyed) {
+				savingPoster.value = false
+				emit('save-poster', { ok: false, errMsg: 'poster canvas unavailable' })
+				return Promise.resolve(false)
+			}
+			return new Promise<boolean>((resolve) => {
+				// #ifdef WEB
+				try {
+					const dataUrl = (posterCanvas as any).toDataURL('image/png') as string
+					const link = document.createElement('a')
+					link.href = dataUrl
+					link.download = 'share-poster.png'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+					savingPoster.value = false
+					showMsToast({ message: msConfig.t('sharePosterDownloaded', '海报已下载'), type: 'success' })
+					emit('save-poster', { ok: true, path: dataUrl })
+					resolve(true)
+				} catch (_e) {
+					savingPoster.value = false
+					emit('save-poster', { ok: false, errMsg: 'web export failed' })
+					resolve(false)
+				}
+				// #endif
+				// #ifdef MP-WEIXIN
+				const proxy = instance != null ? instance.proxy : null
+				exportMpCanvasPng(posterCanvas, proxy, 'ms_poster').then((fp: string) => {
+					if (destroyed || fp.length == 0) {
+						savingPoster.value = false
+						emit('save-poster', { ok: false, errMsg: 'mp export failed' })
+						resolve(false)
+						return
+					}
+					uni.saveImageToPhotosAlbum({
+						filePath: fp,
+						success: () => {
+							savingPoster.value = false
+							showMsToast({ message: msConfig.t('sharePosterSaved', '海报已保存到相册'), type: 'success' })
+							emit('save-poster', { ok: true, path: fp })
+							resolve(true)
+						},
+						fail: (err) => {
+							savingPoster.value = false
+							showMsToast({ message: msConfig.t('sharePosterSaveFail', '保存失败，请检查相册权限'), type: 'error' })
+							emit('save-poster', { ok: false, errMsg: err.errMsg })
+							resolve(false)
+						},
+					})
+				})
+				// #endif
+				// #ifdef APP
+				const saveAppFile = (fp: string): void => {
+					uni.saveImageToPhotosAlbum({
+						filePath: fp,
+						success: () => {
+							savingPoster.value = false
+							showMsToast({ message: msConfig.t('sharePosterSaved', '海报已保存到相册'), type: 'success' })
+							emit('save-poster', { ok: true, path: fp })
+							resolve(true)
+						},
+						fail: (err) => {
+							savingPoster.value = false
+							showMsToast({ message: msConfig.t('sharePosterSaveFail', '保存失败，请检查相册权限'), type: 'error' })
+							emit('save-poster', { ok: false, errMsg: err.errMsg })
+							resolve(false)
+						},
+					})
+				}
+				const cardEl = posterCardRef.value
+				if (cardEl != null) {
+					cardEl.takeSnapshot({
+						format: 'png',
+						success: (snapRes) => {
+							if (!destroyed && snapRes.tempFilePath.length > 0) {
+								saveAppFile(snapRes.tempFilePath)
+							} else {
+								savingPoster.value = false
+								emit('save-poster', { ok: false, errMsg: 'snapshot empty' })
+								resolve(false)
+							}
+						},
+						fail: () => {
+							// 回退至 CanvasContext.toDataURL()
+							try {
+								const dataUrl =
+									posterContext != null && typeof posterContext.toDataURL == 'function'
+										? (posterContext.toDataURL('image/png') as string)
+										: ''
+								const marker = 'base64,'
+								const idx = dataUrl.indexOf(marker)
+								const b64 = idx >= 0 ? dataUrl.slice(idx + marker.length) : ''
+								if (b64.length > 0 && typeof uni.getFileSystemManager == 'function') {
+									const fp = uni.env.CACHE_PATH + '/ms_poster_' + Date.now().toString() + '.png'
+									uni.getFileSystemManager().writeFile({
+										filePath: fp,
+										data: b64,
+										encoding: 'base64',
+										success: () => saveAppFile(fp),
+										fail: () => {
+											savingPoster.value = false
+											emit('save-poster', { ok: false, errMsg: 'writeFile failed' })
+											resolve(false)
+										},
+									} as any)
+									return
+								}
+							} catch (_e) {
+								/* ignore */
+							}
+							savingPoster.value = false
+							emit('save-poster', { ok: false, errMsg: 'app snapshot failed' })
+							resolve(false)
+						},
+					})
+					return
+				}
+				savingPoster.value = false
+				emit('save-poster', { ok: false, errMsg: 'poster card unavailable' })
+				resolve(false)
+				// #endif
+			})
+		})
+	}
+
+	function onOptionTap(opt: ShareOption): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (opt.key == 'copy') {
+			if (props.shareUrl.length == 0) {
+				showMsToast(msConfig.t('shareNoLink', '暂无可复制链接'))
+				emit('copy', { ok: false })
+				emit('select', opt)
+				return
+			}
+			uni.setClipboardData({
+				data: props.shareUrl,
+				showToast: false,
+				success: () => {
+					showMsToast({ message: msConfig.t('shareLinkCopied', '链接已复制'), type: 'success' })
+					emit('copy', { ok: true, url: props.shareUrl })
+				},
+				fail: () => {
+					showMsToast({ message: msConfig.t('shareLinkCopyFail', '复制失败，请手动复制'), type: 'error' })
+					emit('copy', { ok: false, url: props.shareUrl })
+				},
+			})
+			syncVisible(false)
+			emit('select', opt)
+			return
+		}
+		if (opt.key == 'poster') {
+			showPoster.value = true
+			resetPosterRefs()
+			schedulePosterEnter()
+			if (hasShareUrl.value) {
+				nextTick(() => {
+					ensurePosterCanvas()
+				})
+			}
+			emit('select', opt)
+			return
+		}
+		// #ifdef MP-WEIXIN
+		if (isMpNativeShare(opt)) {
+			emit('select', opt)
+			clearNativeShareCloseTimer()
+			nativeShareCloseTimer = setTimeout(() => {
+				nativeShareCloseTimer = -1
+				if (!destroyed) {
+					syncVisible(false)
+				}
+			}, 120)
+			return
+		}
+		// #endif
+		syncVisible(false)
+		emit('select', opt)
+	}
+
+	watch(
+		(): boolean => shown.value,
+		(next: boolean) => {
+			if (!next) {
+				showPoster.value = false
+				savingPoster.value = false
+				resetPosterRefs()
+			} else {
+				nextTick(() => {
+					syncDialogA11y()
+				})
+			}
+		},
+	)
+
+	watch(
+		() => [showPoster.value, msConfig.locale.value],
+		() => {
+			if (shown.value) {
+				nextTick(() => {
+					syncDialogA11y()
+				})
+			}
+		},
+	)
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearPosterEnterTimer()
+		clearNativeShareCloseTimer()
+		resetPosterRefs()
+	})
+
+	defineExpose({
+		open: (): void => syncVisible(true),
+		close: (): void => syncVisible(false),
+		savePoster,
+	})
+</script>
+
+<template>
+	<ms-popup
+		:visible="shown"
+		placement="bottom"
+		:round="true"
+		:body-padding="false"
+		:z-index="zIndex"
+		@update:visible="onPopupUpdate"
+	>
+		<view ref="dialogRef" :class="rootClass">
+			<view class="ms-share__head">
+				<slot name="header">
+					<text class="ms-share__title" flatten>{{ showPoster ? msConfig.t('sharePosterPreview', '分享海报预览') : _i18nTitle }}</text>
+				</slot>
+				<view
+					:class="closeBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+					:hover-class="cellHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="syncVisible(false)"
+					@keydown.enter.prevent="syncVisible(false)"
+					@keydown.space.prevent="syncVisible(false)"
+				>
+					<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+
+			<scroll-view class="ms-share__scroll" direction="vertical" :show-scrollbar="false" :bounces="false" :style="scrollStyle">
+				<view v-if="showPoster" :class="posterWrapClass">
+					<slot name="poster">
+						<view ref="posterCardRef" class="ms-share__poster-card">
+							<view class="ms-share__poster-body">
+								<view class="ms-share__poster-accent" flatten />
+								<text class="ms-share__poster-title" flatten>{{ displayPosterTitle }}</text>
+								<text v-if="posterSubtitle.length > 0" class="ms-share__poster-sub">{{ posterSubtitle }}</text>
+								<view v-if="hasShareUrl" class="ms-share__poster-qr">
+									<ms-qrcode :value="shareUrl" size="sm" />
+								</view>
+								<view v-else class="ms-share__poster-empty">
+									<ms-icon name="qr-code-line" size="32" tone="tertiary" :pressable="false" />
+									<text class="ms-share__poster-empty-text" flatten>{{ msConfig.t('shareNeedUrl', '暂未配置分享链接') }}</text>
+								</view>
+								<text v-if="hasShareUrl" class="ms-share__poster-tip">{{ _i18nPosterTip }}</text>
+							</view>
+						</view>
+					</slot>
+					<!-- 离屏高分海报画布：供全端保存相册/下载 PNG -->
+					<canvas :id="posterCanvasId" type="2d" class="ms-share__poster-canvas" />
+					<view class="ms-share__poster-actions">
+						<view class="ms-share__action-item">
+							<ms-button variant="outline" size="md" :block="true" @click="backToChannels">{{ msConfig.t('backToChannels', '返回渠道') }}</ms-button>
+						</view>
+						<view class="ms-share__action-item ms-share__action-item--primary">
+							<ms-button
+								variant="solid"
+								theme="primary"
+								size="md"
+								:block="true"
+								:disabled="!canSavePoster"
+								:loading="savingPoster"
+								@click="savePoster"
+							>{{ msConfig.t('savePoster', '保存海报') }}</ms-button>
+						</view>
+					</view>
+				</view>
+
+				<view v-else class="ms-share__grid">
+					<template v-for="opt in list" :key="opt.key">
+						<!-- #ifdef MP-WEIXIN -->
+						<button
+							v-if="isMpNativeShare(opt)"
+							:class="cellBaseClass + ' ms-share__native-btn'"
+							:style="cellStyle"
+							open-type="share"
+							:hover-class="cellHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOptionTap(opt)"
+						>
+							<view class="ms-share__icon-box" flatten>
+								<ms-icon :name="opt.icon" size="24" :tone="opt.tone ?? 'primary'" :pressable="false" />
+							</view>
+							<text class="ms-share__label" flatten>{{ opt.label }}</text>
+						</button>
+						<view
+							v-else
+							:class="cellBaseClass"
+							:style="cellStyle"
+							:hover-class="cellHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOptionTap(opt)"
+						>
+							<view class="ms-share__icon-box" flatten>
+								<ms-icon :name="opt.icon" size="24" :tone="opt.tone ?? 'primary'" :pressable="false" />
+							</view>
+							<text class="ms-share__label" flatten>{{ opt.label }}</text>
+						</view>
+						<!-- #endif -->
+						<!-- #ifndef MP-WEIXIN -->
+						<view
+							:class="cellBaseClass"
+							:style="cellStyle"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+							:hover-class="cellHoverClass"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onOptionTap(opt)"
+							@keydown.enter.prevent="onOptionTap(opt)"
+							@keydown.space.prevent="onOptionTap(opt)"
+						>
+							<view class="ms-share__icon-box" flatten>
+								<ms-icon :name="opt.icon" size="24" :tone="opt.tone ?? 'primary'" :pressable="false" />
+							</view>
+							<text class="ms-share__label" flatten>{{ opt.label }}</text>
+						</view>
+						<!-- #endif -->
+					</template>
+				</view>
+			</scroll-view>
+
+			<slot name="footer">
+				<view v-if="showCancel && !showPoster" class="ms-share__cancel-wrap">
+					<view class="ms-share__cancel-gap" flatten />
+					<view
+						:class="cancelBtnClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-share__cancel--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="syncVisible(false)"
+						@keydown.enter.prevent="syncVisible(false)"
+						@keydown.space.prevent="syncVisible(false)"
+					>
+						<text class="ms-share__cancel-text" flatten>{{ _i18nCancelText }}</text>
+					</view>
+				</view>
+			</slot>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-share {
+		width: 100%;
+		padding: 0;
+		flex-direction: column;
+	}
+
+	.ms-share__head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-1;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-share__title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-share__close {
+		width: 40px;
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-share__close--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-share__scroll {
+		width: 100%;
+	}
+
+	.ms-share__grid {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: flex-start;
+		justify-content: flex-start;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-4;
+	}
+
+	.ms-share__cell {
+		align-items: center;
+		flex-direction: column;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-2;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-share__cell--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-share__native-btn {
+		display: flex;
+		padding: 0;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-2;
+		margin: 0;
+		border-width: 0;
+		background-color: transparent;
+		line-height: normal;
+	}
+
+	.ms-share__native-btn::after {
+		border-width: 0;
+	}
+	/* #endif */
+
+	.ms-share__cell--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.95);
+	}
+
+	.ms-share__cell--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-share__icon-box {
+		width: 54px;
+		height: 54px;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-share__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		padding-left: 2px;
+		padding-right: 2px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	/* #ifdef WEB */
+	.ms-share__close:hover,
+	.ms-share__cell:hover {
+		opacity: 0.82;
+	}
+
+	.ms-share__cancel:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-share__close:focus-visible,
+	.ms-share__cell:focus-visible,
+	.ms-share__cancel:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+		border-radius: $ms-radius-sm;
+	}
+	/* #endif */
+
+	.ms-share__poster {
+		position: relative;
+		flex-direction: column;
+		align-items: center;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-4;
+		opacity: 0;
+		transform: scale(0.96);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-share__poster--shown {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-share__poster--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-share__poster-card {
+		width: 100%;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+		align-items: center;
+		flex-direction: column;
+	}
+
+	.ms-share__poster-accent {
+		width: 36px;
+		height: 3px;
+		border-radius: $ms-radius-pill;
+		margin-bottom: $ms-space-3;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-share__poster-body {
+		width: 100%;
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-5;
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+		align-items: center;
+		flex-direction: column;
+	}
+
+	.ms-share__poster-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.ms-share__poster-sub {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-share__poster-qr {
+		margin-top: $ms-space-4;
+		margin-bottom: $ms-space-3;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-share__poster-empty {
+		margin-top: $ms-space-4;
+		margin-bottom: $ms-space-2;
+		min-width: 168px;
+		min-height: 124px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		flex-direction: column;
+	}
+
+	.ms-share__poster-empty-text {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-share__poster-tip {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-share__poster-canvas {
+		position: absolute;
+		left: -9999px;
+		top: -9999px;
+		width: 300px;
+		height: 340px;
+	}
+
+	.ms-share__poster-actions {
+		width: 100%;
+		margin-top: $ms-space-4;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-share__action-item {
+		flex: 1;
+	}
+
+	.ms-share__action-item--primary {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-share__cancel-wrap {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-share__cancel-gap {
+		width: 100%;
+		height: $ms-space-2;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.ms-share__cancel {
+		width: 100%;
+		height: 52px;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		transition-property: background-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-share__cancel--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-share__cancel--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-share__cancel-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

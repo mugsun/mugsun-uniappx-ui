@@ -1,0 +1,295 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">单选</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-radio</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">在一组互斥选项中进行单项选择，支持多种选项值与自定义卡片。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<ms-radio-group id="probe-radio-group" v-model="basicVal" @change="onChange">
+					<ms-radio value="a" label="选项一" block />
+					<ms-radio value="b" label="选项二" content="附带补充说明文案" block />
+					<ms-radio value="c" label="选项三" block />
+				</ms-radio-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">横向、快捷数据与可取消</text>
+			</view>
+			<ms-sheet id="demo-section-horizontal" radius="lg" padding="md" class="demo-section">
+				<ms-radio-group id="probe-radio-horiz" v-model="horizVal" horizontal allow-uncheck>
+					<ms-radio value="1" label="微信" />
+					<ms-radio value="2" label="支付宝" />
+					<ms-radio value="3" label="银行卡" />
+				</ms-radio-group>
+				<view class="demo-subsection">
+					<ms-radio-group id="probe-radio-options" v-model="quickOptVal" direction="horizontal" :options="quickOptions" />
+					<text id="demo-radio-quick-info" class="radio-demo-numeric-info">配送偏好：{{ quickOptVal }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标样式与右侧勾选</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-radio-group v-model="styleVal">
+					<ms-radio value="circle" label="实心圆点（默认）" icon="circle" placement="right" block />
+					<ms-radio value="dot" label="环心圆点" icon="dot" placement="right" block />
+					<ms-radio value="line" label="线条勾选" icon="line" placement="right" block />
+				</ms-radio-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-disabled" radius="lg" padding="md" class="demo-section">
+				<ms-radio-group model-value="a" disabled horizontal>
+					<ms-radio value="a" label="禁用已选" />
+					<ms-radio value="b" label="禁用未选" />
+				</ms-radio-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义卡片单选</text>
+			</view>
+			<ms-sheet id="demo-section-card" radius="lg" padding="none" class="demo-section demo-radio-card-sheet">
+				<ms-radio-group v-model="cardVal" @change="onCardChange">
+					<ms-radio
+						v-for="item in cardOptions"
+						:key="item.value"
+						:value="item.value"
+						:disabled="item.disabled"
+						icon="none"
+						block
+					>
+						<template #default="{ checked, disabled }">
+							<view
+								:class="
+									'radio-demo-card'
+									+ (checked ? ' radio-demo-card--active' : '')
+									+ (disabled ? ' radio-demo-card--disabled' : '')
+								"
+							>
+								<view class="radio-demo-card-main">
+									<text :class="checked ? 'radio-demo-card-title radio-demo-card-title--active' : 'radio-demo-card-title'">{{ item.title }}</text>
+									<text class="radio-demo-card-desc">{{ item.desc }}</text>
+								</view>
+								<text :class="checked ? 'radio-demo-card-state radio-demo-card-state--active' : 'radio-demo-card-state'">
+									{{ disabled ? '暂不可用' : (checked ? '当前方案' : '选择') }}
+								</text>
+							</view>
+						</template>
+					</ms-radio>
+				</ms-radio-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态筛选与可反选</text>
+			</view>
+			<ms-sheet id="demo-section-numeric" radius="lg" padding="md" class="demo-section">
+				<ms-radio-group v-model="numericVal" horizontal allow-uncheck @change="onNumericChange">
+					<ms-radio :value="0" label="待处理" />
+					<ms-radio :value="1" label="进行中" />
+					<ms-radio :value="2" label="已完成" />
+					<ms-radio value="1" label="加急中" />
+				</ms-radio-group>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-num-0" size="sm" theme="default" @click="setNumeric(0)">切至待处理</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-num-2" size="sm" theme="default" @click="setNumeric(2)">切至已完成</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-num-str1" size="sm" theme="default" variant="outline" @click="setNumeric('1')">切至加急</ms-button>
+						</view>
+					</view>
+				</view>
+				<text id="demo-radio-numeric-info" class="radio-demo-numeric-info">当前筛选：{{ numericDisplay }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type RadioValue = string | number | null
+	type CardOption = {
+		value: string
+		title: string
+		desc: string
+		disabled: boolean
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const basicVal = ref<RadioValue>('a')
+	const horizVal = ref<RadioValue>('1')
+	const quickOptions = ['工作日送达', '周末送达', '放智能快递柜']
+	const quickOptVal = ref<RadioValue>('工作日送达')
+	const styleVal = ref<RadioValue>('circle')
+	const cardVal = ref<RadioValue>('standard')
+	const numericVal = ref<RadioValue>(0)
+	const lastClick = ref<string>('none')
+
+	const cardOptions: CardOption[] = [
+		{ value: 'standard', title: '标准配送', desc: '预计 2-3 个工作日送达', disabled: false },
+		{ value: 'express', title: '次日达', desc: '今日 18:00 前下单次日送达', disabled: false },
+		{ value: 'pickup', title: '门店自提', desc: '当前区域暂无可自提门店', disabled: true },
+	]
+
+	const numericDisplay = computed((): string => {
+		const v = numericVal.value
+		if (v == null) return '未选择'
+		if (typeof v == 'string') return '加急中'
+		if (v == 0) return '待处理'
+		if (v == 1) return '进行中'
+		if (v == 2) return '已完成'
+		return v.toString()
+	})
+
+	function onChange(val: RadioValue): void {
+		lastClick.value = 'radio:' + String(val)
+	}
+
+	function onCardChange(val: RadioValue): void {
+		lastClick.value = 'card:' + String(val)
+	}
+
+	function onNumericChange(val: RadioValue): void {
+		lastClick.value = 'num:' + typeof val + ':' + String(val)
+	}
+
+	function setNumeric(val: RadioValue): void {
+		numericVal.value = val
+		lastClick.value = 'set-num:' + typeof val + ':' + String(val)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getValue: (): string => String(basicVal.value),
+			getNumeric: (): string => typeof numericVal.value + ':' + String(numericVal.value),
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+	@import '../../../uni_modules/ms-ui/styles/tokens.scss';
+
+	.demo-radio-card-sheet {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.radio-demo-card {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.radio-demo-card--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.radio-demo-card--disabled {
+		/* 禁用透明度交由外层 ms-radio--disabled 统一控制，避免双重淡化降低对比度 */
+		border-style: dashed;
+	}
+
+	.radio-demo-card-main {
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.radio-demo-card-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.radio-demo-card-title--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.radio-demo-card-desc {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.radio-demo-card-state {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 0;
+	}
+
+	.radio-demo-card-state--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.radio-demo-numeric-info {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

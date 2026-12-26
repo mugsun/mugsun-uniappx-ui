@@ -1,0 +1,406 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+
+	import {
+		pickerElevatedMaskBottomStyle,
+		pickerElevatedMaskStyle,
+		pickerElevatedMaskTopStyle,
+		pickerIndicatorStyle,
+		pickerMaskBottomStyle,
+		pickerMaskStyle,
+		pickerMaskTopStyle,
+	} from '../ms-picker/picker-view-style'
+
+	defineOptions({
+		name: 'PickerCityPanel',
+		styleIsolation: 'isolated',
+	})
+
+	export type RegionNode = {
+		value: string
+		label: string
+		parent: string
+	}
+
+	export type RegionColumn = {
+		column: number
+		items: RegionNode[]
+	}
+
+	type Props = {
+		inline?: boolean
+		disabled?: boolean
+		header?: boolean
+		title?: string
+		cancelText?: string
+		confirmText?: string
+		isEmpty?: boolean
+		picking?: boolean
+		columns?: RegionColumn[]
+		draft?: number[]
+		itemHeight?: number
+		visibleItemCount?: number
+		mountWheel?: boolean
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		inline: false,
+		disabled: false,
+		header: true,
+		title: '选择地区',
+		cancelText: '取消',
+		confirmText: '确定',
+		isEmpty: false,
+		picking: false,
+		columns: (): RegionColumn[] => [] as RegionColumn[],
+		draft: (): number[] => [] as number[],
+		itemHeight: 44,
+		visibleItemCount: 5,
+		mountWheel: true,
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '选择地区', 'selectRegion'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nEmptyText = computed((): string => msConfig.t('noRegionData', '暂无区划数据'))
+	const _i18nEmptyDesc = computed((): string => msConfig.t('noRegionDataDesc', '暂无可选择的行政区划数据'))
+
+	const emit = defineEmits(['pick-change', 'pick-start', 'pick-end', 'cancel', 'confirm'])
+
+	const actionWrapClass = computed((): string => {
+		const parts: string[] = ['ms-picker-city__action-wrap']
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-picker-city__action-wrap--no-motion')
+		}
+		if (!props.disabled) {
+			parts.push('ms-picker-city__action-wrap--interactive')
+		}
+		return parts.join(' ')
+	})
+
+	const _formField = useMsFormField()
+
+	const panelClass = computed((): string => {
+		const parts: string[] = ['ms-picker-city']
+		if (props.inline) {
+			parts.push('ms-picker-city--inline')
+		}
+		if (props.disabled) {
+			parts.push('ms-picker-city--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-picker-city--disabled-fade')
+			}
+		}
+		return parts.join(' ')
+	})
+
+	const confirmActionClass = computed((): string => {
+		return props.picking || props.isEmpty
+			? 'ms-picker-city__action ms-picker-city__action--primary ms-picker-city__action--picking'
+			: 'ms-picker-city__action ms-picker-city__action--primary'
+	})
+
+	const viewStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = (props.itemHeight * props.visibleItemCount).toString() + 'px'
+		return style
+	})
+
+	const itemStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = props.itemHeight.toString() + 'px'
+		return style
+	})
+
+	const indicatorStyle = computed((): string => {
+		return pickerIndicatorStyle(props.itemHeight)
+	})
+	const resolvedMaskStyle = computed((): string => (props.inline ? pickerMaskStyle : pickerElevatedMaskStyle))
+	const resolvedMaskTopStyle = computed((): string => (props.inline ? pickerMaskTopStyle : pickerElevatedMaskTopStyle))
+	const resolvedMaskBottomStyle = computed((): string => (props.inline ? pickerMaskBottomStyle : pickerElevatedMaskBottomStyle))
+
+	function isPicked(column: RegionColumn, index: number): boolean {
+		const picked = column.column < props.draft.length ? props.draft[column.column] : 0
+		return picked == index
+	}
+
+	function labelClass(column: RegionColumn, index: number): string {
+		return isPicked(column, index)
+			? 'ms-picker-city__label ms-picker-city__label--picked'
+			: 'ms-picker-city__label ms-picker-city__label--idle'
+	}
+
+	function onPickChange(event: UniPickerViewChangeEvent): void {
+		emit('pick-change', event)
+	}
+
+	function onPickStart(): void {
+		emit('pick-start')
+	}
+
+	function onPickEnd(): void {
+		emit('pick-end')
+	}
+
+	function onCancel(): void {
+		emit('cancel')
+	}
+
+	function onConfirm(): void {
+		emit('confirm')
+	}
+</script>
+
+<template>
+	<view :class="panelClass">
+		<view v-if="header" class="ms-picker-city__header">
+			<view
+				:class="actionWrapClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : 'ms-picker-city__action-wrap--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCancel"
+				@keydown.enter.prevent="onCancel"
+				@keydown.space.prevent="onCancel"
+			>
+				<text class="ms-picker-city__action" flatten>{{ _i18nCancelText }}</text>
+			</view>
+			<text v-if="title.length > 0" class="ms-picker-city__title">{{ _i18nTitle }}</text>
+			<view
+				:class="actionWrapClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : 'ms-picker-city__action-wrap--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onConfirm"
+				@keydown.enter.prevent="onConfirm"
+				@keydown.space.prevent="onConfirm"
+			>
+				<text :class="confirmActionClass" flatten>{{ _i18nConfirmText }}</text>
+			</view>
+		</view>
+		<view v-if="isEmpty" class="ms-picker-city__empty">
+			<ms-empty size="sm" :title="_i18nEmptyText" :description="_i18nEmptyDesc" />
+		</view>
+		<view v-else class="ms-picker-city__wheel-wrap">
+			<picker-view
+				v-if="mountWheel"
+				class="ms-picker-city__view"
+				:style="viewStyle"
+				:value="draft"
+				:immediate-change="true"
+				:indicator-style="indicatorStyle"
+				indicator-class="ms-picker-city__indicator"
+				:mask-style="resolvedMaskStyle"
+				:mask-top-style="resolvedMaskTopStyle"
+				:mask-bottom-style="resolvedMaskBottomStyle"
+				@change="onPickChange"
+				@pickstart="onPickStart"
+				@pickend="onPickEnd"
+			>
+				<picker-view-column v-for="col in columns" :key="col.column">
+					<view
+						v-for="(opt, idx) in col.items"
+						:key="opt.value"
+						class="ms-picker-city__opt"
+						:style="itemStyle"
+					>
+						<text :class="labelClass(col, idx)">{{ opt.label }}</text>
+					</view>
+				</picker-view-column>
+			</picker-view>
+			<view v-else class="ms-picker-city__view" :style="viewStyle" />
+			<!-- #ifdef WEB -->
+			<view v-if="disabled" class="ms-picker-city__wheel-lock" @touchstart.stop.prevent @touchmove.stop.prevent @wheel.stop.prevent @click.stop />
+			<!-- #endif -->
+			<!-- #ifndef WEB -->
+			<view v-if="disabled" class="ms-picker-city__wheel-lock" @touchstart.stop.prevent @touchmove.stop.prevent @click.stop />
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-picker-city {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-picker-city--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-picker-city--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-city--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-picker-city__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-picker-city__title {
+		flex: 1;
+		min-width: 0;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-picker-city__action-wrap {
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-picker-city__action-wrap--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-picker-city__action-wrap--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-picker-city__action-wrap--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-picker-city__action-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker-city__action {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-picker-city__action--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker-city__action--picking {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-picker-city__wheel-wrap {
+		position: relative;
+		width: 100%;
+	}
+
+	.ms-picker-city__wheel-lock {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-city__view {
+		width: 100%;
+	}
+
+	/* #ifdef APP */
+	.ms-picker-city__indicator {
+		border-radius: $ms-radius-sm;
+		/* #ifdef APP-ANDROID */
+		border-radius: 0;
+		/* #endif */
+		background-color: var(--ms-color-picker-indicator, #{$ms-color-picker-indicator});
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+	/* #ifndef APP */
+	.ms-picker-city__indicator::before,
+	.ms-picker-city__indicator::after {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-picker-city__opt {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		box-sizing: border-box;
+	}
+
+	.ms-picker-city__label {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-picker-city__label--picked {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker-city__label--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker-city__empty {
+		min-height: $ms-picker-city-empty-h;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+	}
+</style>

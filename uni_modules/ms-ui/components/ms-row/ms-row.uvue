@@ -1,0 +1,222 @@
+<script setup lang="ts">
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsRow',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Justify = 'start' | 'end' | 'center' | 'space-between' | 'space-around' | 'space-evenly'
+	type Align = 'start' | 'center' | 'end' | 'stretch'
+
+	type Props = {
+		/** 列间水平间距（px），或 [水平间距, 垂直间距] 数组简写；0/8/12/16/24 走预设类名零行内样式 */
+		gutter?: number | number[]
+		/** 换行时行间垂直间距（px），用底内边距+负底外边距抵消末行余白 */
+		gutterY?: number
+		/** 主轴对齐 */
+		justify?: Justify
+		/** 交叉轴对齐 */
+		align?: Align
+		/** 是否允许换行 */
+		wrap?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		gutter: 0,
+		gutterY: 0,
+		justify: 'start',
+		align: 'start',
+		wrap: true,
+		customClass: '',
+	})
+
+	const { width: winWidth } = useWindowSize()
+
+	const breakpoint = computed((): string => {
+		const w = winWidth.value
+		if (w >= 960) {
+			return 'lg'
+		}
+		if (w >= 640) {
+			return 'md'
+		}
+		if (w >= 480) {
+			return 'sm'
+		}
+		return 'xs'
+	})
+
+	function toFiniteNonNeg(v: number): number {
+		return Number.isFinite(v) && v > 0 ? v : 0
+	}
+
+	const safeGutter = computed((): number => {
+		if (Array.isArray(props.gutter)) {
+			const arr = props.gutter as number[]
+			return arr.length > 0 ? toFiniteNonNeg(arr[0]) : 0
+		}
+		return toFiniteNonNeg(props.gutter as number)
+	})
+
+	const safeGutterY = computed((): number => {
+		if (Array.isArray(props.gutter) && (props.gutter as number[]).length > 1) {
+			const fromTuple = toFiniteNonNeg((props.gutter as number[])[1])
+			if (fromTuple > 0) {
+				return fromTuple
+			}
+		}
+		return toFiniteNonNeg(props.gutterY)
+	})
+
+	provide('msRowGutter', safeGutter)
+	provide('msRowGutterY', safeGutterY)
+	provide('msRowBreakpoint', breakpoint)
+
+	const isPresetGutter = computed((): boolean => {
+		const g = safeGutter.value
+		return g == 0 || g == 8 || g == 12 || g == 16 || g == 24
+	})
+
+	const rootClass = computed((): string => {
+		const parts = [
+			'ms-row',
+			'ms-row--justify-' + props.justify,
+			'ms-row--align-' + props.align,
+		]
+		if (isPresetGutter.value) {
+			parts.push('ms-row--gutter-' + safeGutter.value.toString())
+		} else {
+			parts.push('ms-row--gutter-custom')
+		}
+		if (!props.wrap) {
+			parts.push('ms-row--nowrap')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (!isPresetGutter.value && safeGutter.value > 0) {
+			const half = '-' + (safeGutter.value / 2).toString() + 'px'
+			style['margin-left'] = half
+			style['margin-right'] = half
+		}
+		if (safeGutterY.value > 0) {
+			style['margin-bottom'] = '-' + safeGutterY.value.toString() + 'px'
+		}
+		return style
+	})
+
+	defineExpose({
+		getBreakpoint(): string {
+			return breakpoint.value
+		},
+	})
+</script>
+
+<template>
+	<view :class="rootClass" :style="rootStyle">
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-row {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: 100%;
+	}
+
+	.ms-row--nowrap {
+		flex-wrap: nowrap;
+	}
+
+	/** 负边距抵消 col 半 gutter，边缘与容器齐平；width:100% 下负边距只会整体左移，故有 gutter 时改 auto + stretch */
+	.ms-row--gutter-0 {
+		margin-left: 0;
+		margin-right: 0;
+	}
+
+	.ms-row--gutter-8 {
+		width: auto;
+		align-self: stretch;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.ms-row--gutter-12 {
+		width: auto;
+		align-self: stretch;
+		margin-left: -6px;
+		margin-right: -6px;
+	}
+
+	.ms-row--gutter-16 {
+		width: auto;
+		align-self: stretch;
+		margin-left: -8px;
+		margin-right: -8px;
+	}
+
+	.ms-row--gutter-24 {
+		width: auto;
+		align-self: stretch;
+		margin-left: -12px;
+		margin-right: -12px;
+	}
+
+	.ms-row--gutter-custom {
+		width: auto;
+		align-self: stretch;
+	}
+
+	.ms-row--justify-start {
+		justify-content: flex-start;
+	}
+
+	.ms-row--justify-end {
+		justify-content: flex-end;
+	}
+
+	.ms-row--justify-center {
+		justify-content: center;
+	}
+
+	.ms-row--justify-space-between {
+		justify-content: space-between;
+	}
+
+	.ms-row--justify-space-around {
+		justify-content: space-around;
+	}
+
+	.ms-row--justify-space-evenly {
+		justify-content: space-evenly;
+	}
+
+	.ms-row--align-start {
+		align-items: flex-start;
+	}
+
+	.ms-row--align-center {
+		align-items: center;
+	}
+
+	.ms-row--align-end {
+		align-items: flex-end;
+	}
+
+	.ms-row--align-stretch {
+		align-items: stretch;
+	}
+</style>

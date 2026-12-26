@@ -1,0 +1,158 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">分格验证码</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-otp-input</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">承接短信自动填充与粘贴拆分，支持方框、填充、下划线与密文模式。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-otp-input />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">受控输入与状态切换</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-otp-input
+					id="probe-otp-main"
+					ref="otpRef"
+					v-model="code"
+					:length="6"
+					:mask="masked"
+					:mask-delay="masked ? 400 : 0"
+					:error="hasError"
+					error-text="验证码有误，请核对后重新输入"
+					:variant="variant"
+					@change="onCodeChange"
+					@complete="onComplete"
+				/>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-otp-fill" size="sm" variant="outline" @click="fillSample">填入 246810</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-otp-mask" size="sm" variant="outline" @click="toggleMask">{{ masked ? '明文显示' : '密文圆点' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-otp-error" size="sm" variant="outline" @click="toggleError">{{ hasError ? '恢复正常' : '模拟错误' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-otp-variant" size="sm" variant="outline" @click="cycleVariant">样式：{{ variantLabel }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-otp-clear" size="sm" variant="outline" @click="clearCode">清空</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">当前值：{{ code.length > 0 ? code : '空' }} · {{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸阶梯、胶囊、下划线与禁用态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-otp-input v-model="pillCode" :length="4" size="sm" variant="pill" />
+				<view class="demo-gap-t">
+					<ms-otp-input v-model="lineCode" :length="4" size="md" variant="underline" />
+				</view>
+				<view class="demo-gap-t">
+					<ms-otp-input model-value="79" :length="4" size="lg" variant="filled" readonly active-cursor />
+				</view>
+				<view class="demo-gap-t">
+					<ms-otp-input model-value="1234" :length="4" variant="filled" disabled />
+				</view>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type Variant = 'box' | 'filled' | 'underline' | 'pill'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const otpRef = ref<any>(null)
+	const code = ref('')
+	const pillCode = ref('8042')
+	const lineCode = ref('5190')
+	const masked = ref(false)
+	const hasError = ref(false)
+	const variant = ref<Variant>('box')
+	const variantLabel = computed((): string => {
+		if (variant.value == 'filled') return '填充'
+		if (variant.value == 'underline') return '下划线'
+		if (variant.value == 'pill') return '胶囊'
+		return '方框'
+	})
+	const statusText = ref('等待输入 6 位验证码')
+
+	function fillSample(): void {
+		hasError.value = false
+		code.value = '246810'
+		statusText.value = '已自动拆分填入'
+	}
+
+	function toggleMask(): void {
+		masked.value = !masked.value
+	}
+
+	function toggleError(): void {
+		hasError.value = !hasError.value
+	}
+
+	function cycleVariant(): void {
+		if (variant.value == 'box') {
+			variant.value = 'filled'
+		} else if (variant.value == 'filled') {
+			variant.value = 'underline'
+		} else if (variant.value == 'underline') {
+			variant.value = 'pill'
+		} else {
+			variant.value = 'box'
+		}
+	}
+
+	function clearCode(): void {
+		hasError.value = false
+		code.value = ''
+		statusText.value = '已清空'
+		if (otpRef.value != null && typeof otpRef.value.clear == 'function') {
+			otpRef.value.clear()
+		}
+	}
+
+	function onCodeChange(val: string): void {
+		if (hasError.value) {
+			hasError.value = false
+		}
+		if (val.length < 6) {
+			statusText.value = val.length > 0 ? '已输入 ' + val.length.toString() + ' 位' : '等待输入 6 位验证码'
+		}
+	}
+
+	function onComplete(val: string): void {
+		statusText.value = '填满触发校验：' + val
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

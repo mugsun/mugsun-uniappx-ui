@@ -1,0 +1,227 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">通知栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-notice-bar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">展示公告与重要提示，多条时支持纵向轮播。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">语义主题</text>
+			</view>
+			<view id="demo-section-theme" class="demo-notice-stack">
+				<view class="demo-notice-item"><ms-notice-bar content="默认公告（主色）" /></view>
+				<view class="demo-notice-item"><ms-notice-bar theme="default" content="中性灰底公告" /></view>
+				<view class="demo-notice-item"><ms-notice-bar theme="success" content="成功状态公告" /></view>
+				<view class="demo-notice-item"><ms-notice-bar theme="warning" content="警告提醒公告" /></view>
+				<view class="demo-notice-item demo-notice-item--last"><ms-notice-bar theme="danger" content="危险告警公告" /></view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">跑马灯、折行与纵向轮播</text>
+			</view>
+			<view id="demo-section-direction" class="demo-notice-stack">
+				<view class="demo-notice-item">
+					<ms-notice-bar
+						id="probe-marquee-notice"
+						theme="primary"
+						scrollable
+						content="横向跑马灯公告：版本升级完成后将自动启用全新主题引擎与触觉反馈体验，长文案平滑循环播报"
+					/>
+				</view>
+				<view class="demo-notice-item">
+					<ms-notice-bar
+						id="probe-wrap-notice"
+						theme="default"
+						wrapable
+						content="多行折行公告：当重要说明不宜截断时开启多行折行，图标与首行基线光学对齐，兼顾亮色与暗黑层次。"
+					/>
+				</view>
+				<view class="demo-notice-item demo-notice-item--last">
+					<ms-notice-bar direction="vertical" theme="warning" :list="verticalList" :interval="2400" />
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">操作、图标与关闭</text>
+			</view>
+			<view id="demo-section-action" class="demo-notice-stack">
+				<view class="demo-notice-item demo-notice-item--tight">
+					<ms-notice-bar
+						id="probe-operation-notice"
+						theme="primary"
+						content="点右侧「详情」查看说明，点整条跳转"
+						operation="详情"
+						suffix-icon="arrow-right-s-line"
+						@operation="onOperation"
+						@click="onNoticeClick"
+					/>
+				</view>
+				<text class="demo-result demo-notice-result">操作 {{ operationCount }} 次 · 主体点击 {{ clickCount }} 次</text>
+				<view class="demo-notice-item">
+					<ms-notice-bar theme="danger" content="自定义左侧图标" icon="volume-up-line" />
+				</view>
+				<view class="demo-notice-item">
+					<ms-notice-bar theme="success" content="隐藏左侧图标的简洁通知" :show-icon="false" />
+				</view>
+				<view id="probe-close-notice" class="demo-notice-item demo-notice-item--last demo-notice-slot">
+					<view :class="showClosable ? 'demo-notice-reset demo-notice-reset--muted' : 'demo-notice-reset'">
+						<ms-button size="sm" variant="outline" @click="showClosable = true">重新显示公告</ms-button>
+					</view>
+					<view v-if="showClosable" class="demo-notice-front">
+						<ms-notice-bar theme="warning" content="点击右侧关闭图标后平滑淡出" closable @close="onNoticeClose" />
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多操作组合</text>
+			</view>
+			<view id="demo-section-depth" class="demo-notice-stack">
+				<view class="demo-notice-item">
+					<ms-notice-bar
+						theme="warning"
+						scrollable
+						content="系统检测到版本更新，建议在网络稳定环境下完成升级以获得完整体验"
+						operation="查看说明"
+						suffix-icon="arrow-right-s-line"
+						@operation="onOperation"
+						@click="onNoticeClick"
+					/>
+				</view>
+				<view class="demo-notice-item demo-notice-item--last">
+					<ms-notice-bar
+						theme="danger"
+						scrollable
+						content="紧急告警：网络切换期间数据将自动暂存至本地缓存队列"
+						operation="处理"
+						closable
+						@operation="onOperation"
+					/>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const verticalList = ['系统将于今晚 23:00 进行例行维护', '新版本已支持深色主题自动切换', '点击通知栏可查看完整公告详情']
+	const showClosable = ref<boolean>(true)
+	const lastClick = ref<string>('')
+	const operationCount = ref<number>(0)
+	const clickCount = ref<number>(0)
+
+	function onNoticeClose(): void {
+		lastClick.value = 'ms-notice-bar close'
+		showClosable.value = false
+	}
+
+	function onOperation(): void {
+		operationCount.value = operationCount.value + 1
+		lastClick.value = 'ms-notice-bar operation'
+	}
+
+	function onNoticeClick(): void {
+		clickCount.value = clickCount.value + 1
+		lastClick.value = 'ms-notice-bar click'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getOperationCount: (): number => operationCount.value,
+			getClickCount: (): number => clickCount.value,
+			noticeClose: (): void => onNoticeClose(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-notice-stack {
+		flex-direction: column;
+	}
+
+	.demo-notice-item {
+		margin-bottom: $ms-space-3;
+		width: 100%;
+	}
+
+	.demo-notice-item--last {
+		margin-bottom: 0;
+	}
+
+	.demo-notice-item--tight {
+		margin-bottom: 0;
+	}
+
+	.demo-notice-result {
+		margin-top: $ms-space-2;
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-notice-slot {
+		position: relative;
+		min-height: 44px;
+		justify-content: center;
+	}
+
+	.demo-notice-reset {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		flex-direction: row;
+		align-items: center;
+		z-index: 1;
+		opacity: 1;
+	}
+
+	.demo-notice-reset--muted {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.demo-notice-front {
+		position: relative;
+		width: 100%;
+		z-index: 2;
+	}
+</style>

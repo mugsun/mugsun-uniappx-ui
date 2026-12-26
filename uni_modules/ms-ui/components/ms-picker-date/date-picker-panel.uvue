@@ -1,0 +1,438 @@
+<script setup lang="ts">
+	/**
+	 * ms-picker-date 共用滚轮面板：弹窗与内联共用同一套模板，消除 90 行重复模板与行为分叉。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		pickerElevatedMaskBottomStyle,
+		pickerElevatedMaskStyle,
+		pickerElevatedMaskTopStyle,
+		pickerIndicatorStyle,
+		pickerMaskBottomStyle,
+		pickerMaskStyle,
+		pickerMaskTopStyle,
+	} from '../ms-picker/picker-view-style'
+
+	defineOptions({
+		name: 'MsPickerDatePanel',
+		styleIsolation: 'isolated',
+	})
+
+	export type StaticDateOption = {
+		label: string
+		value: number
+		index: number
+	}
+
+	export type StaticDateColumn = {
+		type: string
+		items: StaticDateOption[]
+	}
+
+	type Props = {
+		inline: boolean
+		disabled: boolean
+		header: boolean
+		title: string
+		cancelText: string
+		confirmText: string
+		showToday: boolean
+		todayText: string
+		columns: StaticDateColumn[]
+		pickedIndexes: number[]
+		wheelValue: number[]
+		disabledFlags: boolean[][]
+		itemHeight: number
+		visibleItemCount: number
+		rolling: boolean
+		mountWheel?: boolean
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		mountWheel: true,
+	})
+	const emit = defineEmits(['pick-change', 'pick-start', 'pick-end', 'cancel', 'confirm', 'today'])
+	const msConfig = useMsConfig()
+	const _formField = useMsFormField()
+
+	const panelRef = ref<UniElement | null>(null)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-picker-date']
+		if (props.inline) parts.push('ms-picker-date--inline')
+		if (props.disabled) {
+			parts.push('ms-picker-date--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-picker-date--disabled-fade')
+			}
+		}
+		return parts.join(' ')
+	})
+
+	const viewStyle = computed((): Record<string, string | number> => ({
+		height: (props.itemHeight * props.visibleItemCount).toString() + 'px',
+	}))
+
+	const itemStyle = computed((): Record<string, string | number> => ({
+		height: props.itemHeight.toString() + 'px',
+	}))
+
+	const indicatorStyle = computed((): string => pickerIndicatorStyle(props.itemHeight))
+	const resolvedMaskStyle = computed((): string => (props.inline ? pickerMaskStyle : pickerElevatedMaskStyle))
+	const resolvedMaskTopStyle = computed((): string => (props.inline ? pickerMaskTopStyle : pickerElevatedMaskTopStyle))
+	const resolvedMaskBottomStyle = computed((): string => (props.inline ? pickerMaskBottomStyle : pickerElevatedMaskBottomStyle))
+	const isCompactColumns = computed((): boolean => props.columns.length >= 5)
+
+	const actionWrapClass = computed((): string => {
+		const parts: string[] = ['ms-picker-date__action-wrap']
+		if (props.disabled) {
+			parts.push('ms-picker-date__action-wrap--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-picker-date__action-wrap--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const confirmWrapClass = computed((): string => {
+		const parts: string[] = ['ms-picker-date__action-wrap']
+		if (props.disabled) {
+			parts.push('ms-picker-date__action-wrap--disabled')
+		}
+		if (props.rolling) {
+			parts.push('ms-picker-date__action-wrap--busy')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-picker-date__action-wrap--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	function labelClass(colIdx: number, optIdx: number): string {
+		const parts: string[] = ['ms-picker-date__label']
+		if (isCompactColumns.value) parts.push('ms-picker-date__label--compact')
+		const flags = props.disabledFlags[colIdx]
+		if (flags != null && flags[optIdx] == true) {
+			parts.push('ms-picker-date__label--disabled')
+			return parts.join(' ')
+		}
+		if (props.pickedIndexes[colIdx] == optIdx) {
+			parts.push('ms-picker-date__label--picked')
+		} else {
+			parts.push('ms-picker-date__label--idle')
+		}
+		return parts.join(' ')
+	}
+
+	function syncPanelA11y(): void {
+		syncMsA11y(panelRef.value, {
+			role: 'group',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yDatePicker', '日期时间选择器'),
+		})
+	}
+
+	watch(
+		() => [props.title, msConfig.locale.value],
+		() => {
+			syncPanelA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncPanelA11y()
+	})
+</script>
+
+<template>
+	<view ref="panelRef" :class="rootClass">
+		<view v-if="header" class="ms-picker-date__header">
+			<view class="ms-picker-date__header-left">
+				<view
+					:class="actionWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0 })"
+					:hover-class="disabled ? 'none' : 'ms-picker-date__action-wrap--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('cancel')"
+					@keydown.enter.prevent="emit('cancel')"
+					@keydown.space.prevent="emit('cancel')"
+				>
+					<text class="ms-picker-date__action" flatten>{{ cancelText }}</text>
+				</view>
+			</view>
+			<text v-if="title.length > 0" class="ms-picker-date__title">{{ title }}</text>
+			<view class="ms-picker-date__header-right">
+				<view
+					v-if="showToday && !disabled"
+					:class="actionWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+					hover-class="ms-picker-date__action-wrap--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('today')"
+					@keydown.enter.prevent="emit('today')"
+					@keydown.space.prevent="emit('today')"
+				>
+					<text class="ms-picker-date__action" flatten>{{ todayText }}</text>
+				</view>
+				<view
+					:class="confirmWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled || rolling ? -1 : 0 })"
+					:hover-class="disabled || rolling ? 'none' : 'ms-picker-date__action-wrap--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('confirm')"
+					@keydown.enter.prevent="emit('confirm')"
+					@keydown.space.prevent="emit('confirm')"
+				>
+					<text class="ms-picker-date__action ms-picker-date__action--primary" flatten>{{ confirmText }}</text>
+				</view>
+			</view>
+		</view>
+
+		<view class="ms-picker-date__wheel-wrap">
+			<picker-view
+				v-if="mountWheel"
+				class="ms-picker-date__view"
+				:style="viewStyle"
+				:value="wheelValue"
+				:indicator-style="indicatorStyle"
+				indicator-class="ms-picker-date__indicator"
+				:mask-style="resolvedMaskStyle"
+				:mask-top-style="resolvedMaskTopStyle"
+				:mask-bottom-style="resolvedMaskBottomStyle"
+				:immediate-change="true"
+				@pickstart="emit('pick-start')"
+				@pickend="emit('pick-end')"
+				@change="emit('pick-change', $event)"
+			>
+				<picker-view-column v-for="(col, ci) in columns" :key="col.type">
+					<view v-for="opt in col.items" :key="opt.index" class="ms-picker-date__opt" :style="itemStyle">
+						<text :class="labelClass(ci, opt.index)" flatten>{{ opt.label }}</text>
+					</view>
+				</picker-view-column>
+			</picker-view>
+			<view v-else class="ms-picker-date__view" :style="viewStyle" />
+			<!-- #ifdef WEB -->
+			<view v-if="disabled" class="ms-picker-date__wheel-lock" @touchstart.stop.prevent @touchmove.stop.prevent @wheel.stop.prevent @click.stop />
+			<!-- #endif -->
+			<!-- #ifndef WEB -->
+			<view v-if="disabled" class="ms-picker-date__wheel-lock" @touchstart.stop.prevent @touchmove.stop.prevent @click.stop />
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-picker-date {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-picker-date--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-picker-date--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-date--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-picker-date__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: 10px;
+		padding-right: 10px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-picker-date__header-left {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+	}
+
+	.ms-picker-date__title {
+		flex: 2;
+		min-width: 0;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-picker-date__header-right {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+	}
+
+	.ms-picker-date__action-wrap {
+		flex-shrink: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-date__action-wrap--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-picker-date__action-wrap--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-date__action-wrap--busy {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-picker-date__action-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker-date__action {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		padding-top: 12px;
+		padding-bottom: 12px;
+		padding-left: 6px;
+		padding-right: 6px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* #ifdef WEB */
+	.ms-picker-date__action-wrap:hover {
+		opacity: 0.78;
+	}
+
+	.ms-picker-date__action-wrap--disabled:hover,
+	.ms-picker-date__action-wrap--busy:hover {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-picker-date__action-wrap:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+		border-radius: $ms-radius-sm;
+	}
+	/* #endif */
+
+	.ms-picker-date__action--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker-date__wheel-wrap {
+		position: relative;
+		width: 100%;
+	}
+
+	.ms-picker-date__wheel-lock {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-date__view {
+		width: 100%;
+	}
+
+	/* #ifdef APP */
+	.ms-picker-date__indicator {
+		border-radius: $ms-radius-sm;
+		/* #ifdef APP-ANDROID */
+		border-radius: 0;
+		/* #endif */
+		background-color: var(--ms-color-picker-indicator, #{$ms-color-picker-indicator});
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+	/* #ifndef APP */
+	.ms-picker-date__indicator::before,
+	.ms-picker-date__indicator::after {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-picker-date__opt {
+		align-items: center;
+		justify-content: center;
+		padding-left: 2px;
+		padding-right: 2px;
+		box-sizing: border-box;
+	}
+
+	.ms-picker-date__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-picker-date__label--compact {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+	}
+
+	.ms-picker-date__label--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker-date__label--picked {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker-date__label--disabled {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		opacity: $ms-opacity-disabled;
+	}
+</style>

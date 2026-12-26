@@ -1,0 +1,406 @@
+<template>
+	<view :class="pageClass" class="demo-bt-root">
+	<scroll-view
+		class="demo-bt-page-scroll"
+		direction="vertical"
+		:scroll-top="pageScrollTop"
+		@scroll="onPageScroll"
+		:show-scrollbar="false"
+	 :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">回到顶部</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-backtop</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">滚动超过阈值后出现，点击快速返回顶部。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外观与内容</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<view class="demo-bt-row">
+					<view class="demo-bt-cell">
+						<ms-backtop :scroll-top="999" :visibility-height="0" :fixed="false" theme="round" />
+						<text class="demo-bt-caption">圆形</text>
+					</view>
+					<view class="demo-bt-cell">
+						<ms-backtop :scroll-top="999" :visibility-height="0" :fixed="false" theme="round" text="顶部" />
+						<text class="demo-bt-caption">带文案</text>
+					</view>
+					<view class="demo-bt-cell">
+						<ms-backtop :scroll-top="999" :visibility-height="0" :fixed="false" theme="half-round" text="返回" />
+						<text class="demo-bt-caption">半圆</text>
+					</view>
+					<view class="demo-bt-cell">
+						<ms-backtop :scroll-top="999" :visibility-height="0" :fixed="false" theme="round-dark" />
+						<text class="demo-bt-caption">主色圆形</text>
+					</view>
+					<view class="demo-bt-cell">
+						<ms-backtop
+							:scroll-top="999"
+							:visibility-height="0"
+							:fixed="false"
+							theme="half-round-dark"
+							text="回顶"
+							icon="arrow-up-s-line"
+						/>
+						<text class="demo-bt-caption">主色半圆</text>
+					</view>
+					<view class="demo-bt-cell">
+						<ms-backtop :scroll-top="999" :visibility-height="0" :fixed="false" theme="round-dark">
+							<text class="demo-bt-slot">TOP</text>
+						</ms-backtop>
+						<text class="demo-bt-caption">自定义内容</text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-bt-glass-stage">
+						<image class="demo-bt-glass-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill" />
+						<view class="demo-bt-glass-row">
+							<view class="demo-bt-glass-item">
+								<ms-backtop
+									id="probe-backtop-glass"
+									:scroll-top="999"
+									:visibility-height="0"
+									:fixed="false"
+									theme="round"
+									glass
+									@to-top="onProbeToTop"
+								/>
+							</view>
+							<view class="demo-bt-glass-item">
+								<ms-backtop
+									:scroll-top="999"
+									:visibility-height="0"
+									:fixed="false"
+									theme="round"
+									glass
+									glass-style="clear"
+									text="顶部"
+									@to-top="onProbeToTop"
+								/>
+							</view>
+						</view>
+						<ms-backtop
+							id="probe-backtop-glass-half"
+							:scroll-top="999"
+							:visibility-height="0"
+							local
+							:right="0"
+							:bottom="26"
+							theme="half-round"
+							glass
+							text="液态玻璃"
+							@to-top="onProbeToTop"
+						/>
+					</view>
+				</view>
+				<text id="demo-backtop-status" class="demo-result">{{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">局部滚动回顶</text>
+			</view>
+			<ms-sheet id="demo-section-local" radius="lg" padding="md" class="demo-section">
+				<view class="demo-bt-local">
+					<scroll-view
+						id="demo-bt-local-scroller"
+						class="demo-bt-local-scroll"
+						direction="vertical"
+						:scroll-top="localScrollTop"
+						@scroll="onLocalScroll"
+						:show-scrollbar="false"
+					 :bounces="false">
+						<view class="demo-bt-local-inner">
+							<view class="demo-bt-hint-row">
+								<text class="demo-bt-hint">向下滚动 40px 出现局部回顶</text>
+							</view>
+							<view
+								v-for="(item, idx) in localRows"
+								:key="item"
+								:class="['demo-bt-item', idx == localRows.length - 1 ? 'demo-bt-item--last' : '']"
+							>
+								<text class="demo-bt-item-text">{{ item }}</text>
+							</view>
+						</view>
+					</scroll-view>
+					<ms-backtop
+						id="probe-backtop-local"
+						:scroll-top="localScrollY"
+						:visibility-height="40"
+						local
+						theme="round-dark"
+						@to-top="onLocalToTop"
+					/>
+				</view>
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-backtop-scroll-local" size="sm" variant="outline" @click="scrollLocalDown">滚动预览局部回顶</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">页面滚动回顶</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-bt-hint">向下滚动页面超过 200px，右下角会出现默认悬浮回顶按钮（当前：{{ Math.round(pageScrollY) }}px）。</text>
+				<view class="demo-bt-spacer-page" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-backtop">
+				<ms-backtop
+					:scroll-top="999"
+					:visibility-height="0"
+					:fixed="false"
+					theme="round"
+					text="探针"
+					local
+					@to-top="onProbeToTop"
+				/>
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+	<ms-backtop
+		:scroll-top="pageScrollY"
+		@to-top="onPageToTop"
+	/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const localRows = [
+		'动态记录 01 · 订单已支付',
+		'动态记录 02 · 仓库打包完成',
+		'动态记录 03 · 示例速运已揽件',
+		'动态记录 04 · 发往上海转运中心',
+		'动态记录 05 · 到达派送网点',
+		'动态记录 06 · 快递员正在派送',
+		'动态记录 07 · 签收确认完成',
+	]
+
+	const pageScrollY = ref(0)
+	const pageScrollTop = ref(0)
+	const localScrollY = ref(0)
+	const localScrollTop = ref(0)
+	const lastClick = ref('')
+	const statusText = ref('点击任意外观或滚动下方容器体验回顶')
+
+	function onPageScroll(e: UniScrollEvent): void {
+		pageScrollY.value = e.detail.scrollTop
+	}
+
+	function onLocalScroll(e: UniScrollEvent): void {
+		localScrollY.value = e.detail.scrollTop
+	}
+
+	function scrollLocalDown(): void {
+		localScrollTop.value = 132
+		localScrollY.value = 132
+		statusText.value = '局部列表已滚至 132px，可点击右下角局部回顶'
+	}
+
+	/** 演示页以 scroll-view 为滚动根，需回写 scroll-top 触发归零 */
+	function onPageToTop(): void {
+		lastClick.value = 'ms-backtop page-top'
+		statusText.value = '已触发整页回到顶部'
+		pageScrollTop.value = pageScrollY.value
+		nextTick(() => {
+			pageScrollTop.value = 0
+			pageScrollY.value = 0
+		})
+	}
+
+	function onLocalToTop(): void {
+		lastClick.value = 'ms-backtop local-top'
+		statusText.value = '已触发局部列表回顶'
+		localScrollTop.value = localScrollY.value
+		nextTick(() => {
+			localScrollTop.value = 0
+			localScrollY.value = 0
+		})
+	}
+
+	function onProbeToTop(): void {
+		lastClick.value = 'ms-backtop to-top'
+		statusText.value = '已触发液态玻璃回顶按钮'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			backtopTap: (): void => onProbeToTop(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-bt-root {
+		flex: 1;
+		height: 100%;
+		padding: 0;
+		position: relative;
+	}
+
+	.demo-bt-page-scroll {
+		flex: 1;
+		height: 100%;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-5;
+		box-sizing: border-box;
+	}
+
+	.demo-bt-row {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		overflow: visible;
+	}
+
+	.demo-bt-cell {
+		width: 33.33%;
+		padding-bottom: $ms-space-3;
+		align-items: center;
+		overflow: visible;
+	}
+
+	.demo-bt-caption {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: $ms-space-2;
+	}
+
+	.demo-bt-slot {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.demo-bt-hint {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-bt-local {
+		position: relative;
+		height: 220px;
+		width: 100%;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.demo-bt-local-scroll {
+		height: 220px;
+		width: 100%;
+	}
+
+	.demo-bt-local-inner {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.demo-bt-hint-row {
+		height: 44px;
+		justify-content: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-bt-item {
+		height: 44px;
+		justify-content: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-bt-item--last {
+		border-bottom-width: 0;
+	}
+
+	.demo-bt-item-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-bt-spacer-page {
+		height: 360px;
+	}
+
+	.demo-bt-glass-stage {
+		position: relative;
+		width: 100%;
+		height: 96px;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		justify-content: center;
+	}
+
+	.demo-bt-glass-bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-bt-glass-row {
+		position: relative;
+		z-index: 1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		padding-left: $ms-space-4;
+		padding-right: 112px;
+	}
+
+	.demo-bt-glass-item {
+		margin-right: $ms-space-4;
+		overflow: visible;
+	}
+</style>

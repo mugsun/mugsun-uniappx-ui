@@ -1,0 +1,230 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">二维码</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-qrcode</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">将文本或链接编码为高对比度二维码，支持中心 Logo 与状态遮罩刷新。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认样式</text>
+			</view>
+			<ms-sheet id="demo-section-default" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row demo-qr-row--center">
+					<view class="demo-control-item">
+						<ms-qrcode :value="demoValue" />
+						<text class="demo-control-caption">默认二维码</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">带 Logo 与操作</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row demo-qr-row--center">
+					<view class="demo-control-item">
+						<ms-qrcode
+							ref="qrRef"
+							id="probe-qrcode"
+							:value="demoValue"
+							logo="/static/logo.png"
+							level="H"
+							copyable
+							@copy="onCopyQr"
+							@save="onSaveQr"
+						/>
+						<text class="demo-control-caption">带 Logo（点击可复制）</text>
+					</view>
+				</view>
+				<view class="demo-wrap demo-action-row demo-qr-actions">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-qr-copy" size="sm" variant="outline" @click="doCopyQr">复制内容</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-qr-save" size="sm" theme="primary" @click="doSaveQr">保存二维码</ms-button>
+					</view>
+				</view>
+				<text id="probe-qr-feedback" class="demo-result demo-qr-feedback">{{ actionHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态遮罩与点击刷新</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row demo-qr-row--center">
+					<view class="demo-control-item">
+						<ms-qrcode
+							id="probe-qrcode-expired"
+							:value="liveValue"
+							:status="liveStatus"
+							size="sm"
+							@refresh="onRefreshQr"
+						/>
+						<text class="demo-control-caption">{{ liveCaption }}</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-qrcode :value="demoValue" status="loading" size="sm" />
+						<text class="demo-control-caption">加载中</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-qrcode :value="demoValue" status="scanned" size="sm" />
+						<text class="demo-control-caption">已扫描</text>
+					</view>
+				</view>
+				<text id="probe-qr-refresh-hint" class="demo-result">{{ refreshHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与无静区</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-control-row demo-qr-row--center demo-qr-row--end">
+					<view class="demo-control-item">
+						<ms-qrcode :value="demoValue" size="sm" :margin="false" />
+						<text class="demo-control-caption">小 · 无静区</text>
+					</view>
+					<view class="demo-control-item">
+						<ms-qrcode :value="demoValue" size="lg" />
+						<text class="demo-control-caption">大</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const demoValue = 'https://mugsun.example/qr'
+	const qrRef = ref<MsQrcodeComponentPublicInstance | null>(null)
+	const liveValue = ref('https://mugsun.example/qr?v=1')
+	const liveStatus = ref('expired')
+	const refreshCount = ref(0)
+	const refreshHint = ref('点击左侧已过期二维码体验刷新流程')
+	const actionHint = ref('点击二维码或按钮可复制内容或导出图片')
+	const lastClick = ref('none')
+	let refreshTimer = -1
+
+	const liveCaption = computed((): string => {
+		if (liveStatus.value == 'loading') {
+			return '刷新中'
+		}
+		if (liveStatus.value == 'active') {
+			return '已生效'
+		}
+		return '已过期'
+	})
+
+	function doCopyQr(): void {
+		qrRef.value?.copyValue()
+	}
+
+	function doSaveQr(): void {
+		qrRef.value?.saveToAlbum('mugsun-qr.png')
+	}
+
+	function onCopyQr(val: string): void {
+		actionHint.value = '已复制链接：' + val
+		lastClick.value = 'qrcode-copy:' + val
+	}
+
+	function onSaveQr(payload: Record<string, any>): void {
+		const ok = payload['ok'] == true
+		actionHint.value = ok ? '二维码图片已保存' : '保存取消或受限'
+		lastClick.value = ok ? 'qrcode-save-ok' : 'qrcode-save-fail'
+	}
+
+	function onRefreshQr(): void {
+		if (refreshTimer != -1) {
+			clearTimeout(refreshTimer)
+			refreshTimer = -1
+		}
+		liveStatus.value = 'loading'
+		refreshHint.value = '正在重新生成二维码…'
+		lastClick.value = 'qrcode-refresh'
+		refreshTimer = setTimeout(() => {
+			refreshTimer = -1
+			refreshCount.value = refreshCount.value + 1
+			liveValue.value = 'https://mugsun.example/qr?v=' + (refreshCount.value + 1).toString()
+			liveStatus.value = 'active'
+			refreshHint.value = '已刷新第 ' + refreshCount.value.toString() + ' 次，当前可扫码'
+		}, 360)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			qrcodePing(): void {
+				lastClick.value = 'ms-qrcode ready'
+			},
+			qrcodeAuditInventory(): string {
+				return 'demo-page demo-head demo-part ms-qrcode 已过期 加载中 已扫描'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (refreshTimer != -1) {
+			clearTimeout(refreshTimer)
+			refreshTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-qr-row--center {
+		justify-content: space-around;
+	}
+
+	.demo-qr-row--end {
+		align-items: flex-end;
+	}
+
+	.demo-qr-actions {
+		justify-content: center;
+	}
+
+	.demo-qr-feedback {
+		text-align: center;
+	}
+</style>

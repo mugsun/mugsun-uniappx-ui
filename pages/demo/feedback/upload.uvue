@@ -1,0 +1,351 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">上传</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-upload</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">图片宫格选取与上传状态展示。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础上传</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认（点击加号选图）</text>
+				<ms-upload v-model="defaultList" @add="onCmdAdd" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">预填图片与删除</text>
+					<ms-upload id="probe-upload" v-model:fileList="basicList" :max="9" @remove="onRemove" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">3 列网格与文件名展示</text>
+					<ms-upload v-model:fileList="namedList" :column="3" :show-name="true" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">上传状态</text>
+				<ms-button id="probe-upload-locale" size="xs" variant="outline" @click="toggleDemoLocale">
+					{{ demoLocale == 'en-US' ? 'EN' : '中文' }}
+				</ms-button>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">上传进度与失败点击重试</text>
+				<ms-config-provider :locale="demoLocale">
+					<ms-upload
+						id="probe-upload-status"
+						v-model:fileList="statusList"
+						:addable="false"
+						@retry="onStatusRetry"
+					/>
+				</ms-config-provider>
+				<text id="demo-upload-feedback" class="demo-result">{{ statusFeedback }}</text>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">禁用态</text>
+					<ms-upload :file-list="disabledList" :disabled="true" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">数量与大小限制</text>
+			</view>
+			<ms-sheet id="demo-section-limit" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">已达最大数量上限（2/2）</text>
+				<ms-upload :file-list="fullList" :max="2" :column="3" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">单图大小上限（200 KB）</text>
+					<ms-upload
+						v-model:fileList="limitList"
+						:max="3"
+						:size-limit="204800"
+						@oversize="onOversize"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手动发起上传与中止</text>
+			</view>
+			<ms-sheet id="demo-section-cmd" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">关闭自动上传后先标记「待上传」，点击下方按钮体验进度、中止与重试</text>
+				<ms-upload
+					ref="cmdUpload"
+					id="probe-upload-action"
+					v-model:fileList="cmdList"
+					:max="4"
+					:addable="false"
+					:auto-upload="false"
+					:custom-request="mockUploadRequest"
+					@add="onCmdAdd"
+					@success="onUploadSuccess"
+					@fail="onUploadFail"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" @click="onCmdChoose">选择图片</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-upload-start" size="sm" variant="outline" theme="primary" @click="onUploadStart">
+								发起上传
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-upload-abort" size="sm" variant="outline" @click="onUploadAbort">
+								中止上传
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onResetCmdList">重置</ms-button>
+						</view>
+					</view>
+				</view>
+				<text class="demo-result">{{ cmdFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { MsUploadRequestContext, MsUploadRequestHandle } from '@/uni_modules/ms-ui/components/ms-upload/ms-upload.uvue'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const COVER = '/static/demo-cover-coast.jpg'
+	const CROP = '/static/demo-cover-arch.jpg'
+
+	const lastClick = ref('idle')
+	const demoLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const statusFeedback = ref('点击失败磁贴可触发重试，点击右上角可删除')
+	const defaultList = ref([] as Record<string, any>[])
+
+	const basicList = ref([
+		{ url: COVER, status: 'done' } as Record<string, any>,
+		{ url: CROP, status: 'done' } as Record<string, any>,
+		{ url: COVER, status: 'done' } as Record<string, any>,
+	])
+
+	const namedList = ref([
+		{ url: CROP, name: '合同扫描件.png', status: 'done' } as Record<string, any>,
+		{ url: COVER, name: '身份证正面.png', status: 'done' } as Record<string, any>,
+	])
+
+	const statusList = ref([
+		{ url: CROP, status: 'loading', percent: 68 } as Record<string, any>,
+		{ url: COVER, status: 'loading' } as Record<string, any>,
+		{ url: CROP, status: 'failed' } as Record<string, any>,
+	])
+
+	const disabledList = [
+		{ url: COVER, status: 'done' } as Record<string, any>,
+		{ url: CROP, status: 'done' } as Record<string, any>,
+	]
+
+	const fullList = [
+		{ url: CROP, status: 'done' } as Record<string, any>,
+		{ url: COVER, status: 'done' } as Record<string, any>,
+	]
+
+	const limitList = ref([] as Record<string, any>[])
+	const cmdFeedback = ref('当前 2 张待上传，点击「发起上传」查看模拟进度')
+	const cmdList = ref([
+		{ url: COVER, status: 'pending' } as Record<string, any>,
+		{ url: CROP, status: 'pending' } as Record<string, any>,
+	])
+	const cmdUpload = ref<MsUploadComponentPublicInstance | null>(null)
+	const mockTimers = new Set<number>()
+
+	function clearAllMockTimers(): void {
+		mockTimers.forEach((id: number) => {
+			clearInterval(id)
+		})
+		mockTimers.clear()
+	}
+
+	function mockUploadRequest(ctx: MsUploadRequestContext): MsUploadRequestHandle {
+		let pct = 12
+		let stopped = false
+		ctx.onProgress(pct)
+		const timerId = setInterval(() => {
+			if (stopped) return
+			pct = pct + 22
+			if (pct >= 100) {
+				clearInterval(timerId)
+				mockTimers.delete(timerId)
+				ctx.onProgress(100)
+				ctx.onSuccess({ statusCode: 200, url: ctx.filePath })
+			} else {
+				ctx.onProgress(pct)
+			}
+		}, 320) as number
+		mockTimers.add(timerId)
+		return {
+			abort: () => {
+				stopped = true
+				clearInterval(timerId)
+				mockTimers.delete(timerId)
+			},
+		}
+	}
+
+	function toggleDemoLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'ms-upload locale ' + demoLocale.value
+		statusFeedback.value = demoLocale.value == 'en-US' ? 'Switched status labels to English (en-US)' : '已切换为中文状态文案'
+	}
+
+	function onRemove(index: number): void {
+		lastClick.value = 'ms-upload remove ' + index.toString()
+		statusFeedback.value = '已移除第 ' + (index + 1).toString() + ' 张图片'
+	}
+
+	function onStatusRetry(index: number): void {
+		lastClick.value = 'ms-upload retry ' + index.toString()
+		statusFeedback.value =
+			demoLocale.value == 'en-US'
+				? 'Retried item #' + (index + 1).toString() + ' successfully'
+				: '第 ' + (index + 1).toString() + ' 张图片重试成功'
+		const next: Record<string, any>[] = []
+		for (let i = 0; i < statusList.value.length; i++) {
+			const row = statusList.value[i]
+			if (i == index) {
+				next.push({ url: row['url'], status: 'done' } as Record<string, any>)
+			} else {
+				next.push(row)
+			}
+		}
+		statusList.value = next
+	}
+
+	function onOversize(): void {
+		lastClick.value = 'ms-upload oversize'
+		showMsToast('图片不能超过 200KB')
+	}
+
+	function onCmdAdd(picked: Record<string, any>[]): void {
+		lastClick.value = 'ms-upload choose ' + picked.length.toString()
+	}
+
+	function onCmdChoose(): void {
+		cmdUpload.value?.choose()
+		lastClick.value = 'ms-upload cmd choose'
+	}
+
+	function onUploadStart(): void {
+		let hasRunnable = false
+		for (let i = 0; i < cmdList.value.length; i++) {
+			const st = cmdList.value[i]['status']
+			if (st == 'pending' || st == 'failed') {
+				hasRunnable = true
+				break
+			}
+		}
+		if (!hasRunnable) {
+			cmdFeedback.value = '暂无待上传图片，可点击「重置」或「选择图片」'
+			showMsToast('暂无待上传图片')
+			return
+		}
+		cmdFeedback.value = '正在上传队列，可点击「中止上传」体验中断'
+		cmdUpload.value?.uploadPending()
+		lastClick.value = 'ms-upload start'
+	}
+
+	function onUploadAbort(): void {
+		cmdUpload.value?.abort()
+		cmdFeedback.value = '已中止上传，点击失败磁贴可单张重试'
+		showMsToast('已中止上传')
+		lastClick.value = 'ms-upload abort'
+	}
+
+	function onResetCmdList(): void {
+		cmdUpload.value?.abort()
+		cmdList.value = [
+			{ url: COVER, status: 'pending' } as Record<string, any>,
+			{ url: CROP, status: 'pending' } as Record<string, any>,
+		]
+		cmdFeedback.value = '已重置为 2 张待上传图片'
+		lastClick.value = 'ms-upload cmd reset'
+	}
+
+	function onUploadSuccess(payload: Record<string, any>): void {
+		cmdFeedback.value = '上传完成（状态码 ' + (payload['statusCode'] ?? 200).toString() + '）'
+		lastClick.value = 'ms-upload success ' + (payload['statusCode'] ?? 200).toString()
+	}
+
+	function onUploadFail(_payload: Record<string, any>): void {
+		cmdFeedback.value = '上传未完成，点击磁贴可重试'
+		lastClick.value = 'ms-upload fail'
+	}
+
+	function uploadRemoveFirst(): void {
+		const next: Record<string, any>[] = []
+		for (let i = 1; i < basicList.value.length; i++) {
+			next.push(basicList.value[i])
+		}
+		basicList.value = next
+		lastClick.value = 'ms-upload remove 0'
+	}
+
+	function uploadReset(): void {
+		basicList.value = [
+			{ url: CROP, status: 'done' } as Record<string, any>,
+			{ url: COVER, status: 'done' } as Record<string, any>,
+			{ url: CROP, status: 'done' } as Record<string, any>,
+		]
+		lastClick.value = 'idle'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getUploadCount(): number {
+				return basicList.value.length
+			},
+			uploadRemoveFirst: uploadRemoveFirst,
+			uploadReset: uploadReset,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBeforeUnmount(() => {
+		clearAllMockTimers()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

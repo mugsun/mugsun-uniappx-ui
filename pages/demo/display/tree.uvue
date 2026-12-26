@@ -1,0 +1,551 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">树</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tree</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">展示多层级树形结构，支持异步懒加载、结构化勾选汇总、深层级缩进与自定义节点槽。</text>
+		</view>
+
+		<view id="demo-section-base" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础展开与折叠</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-tree-bar">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-tree-expand-all" size="sm" variant="outline" theme="primary" @click="expandAll">全部展开</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-tree-collapse-all" size="sm" variant="outline" @click="collapseAll">全部折叠</ms-button>
+					</view>
+				</view>
+				<view class="demo-tree-search">
+					<ms-input id="probe-tree-filter" v-model="filterText" placeholder="搜索组织节点（如：商城）" clearable />
+				</view>
+				<ms-tree
+					id="probe-tree"
+					v-model:folder-ids="basicFolders"
+					v-model:selected-id="selectedNodeId"
+					:list="treeList"
+					:checkable="false"
+					:filter-text="filterText"
+					selectable
+					@expand-change="onBasicExpand"
+					@node-click="onNodeClick"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-check" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">勾选联动与结构化输出</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-tree-bar">
+					<view class="demo-wrap-cell">
+						<ms-button
+							size="sm"
+							:variant="parentLink ? 'solid' : 'outline'"
+							theme="primary"
+							@click="toggleParentLink"
+						>{{ parentLink ? '父子联动：开' : '父子联动：关' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							size="sm"
+							:variant="disabledParent ? 'solid' : 'outline'"
+							@click="toggleDisabledParent"
+						>{{ disabledParent ? '禁父框：开' : '禁父框：关' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="readCheckedDetail">读取分类</ms-button>
+					</view>
+				</view>
+				<ms-tree
+					ref="checkTreeRef"
+					v-model:value="checkValue"
+					v-model:folder-ids="checkFolders"
+					:list="treeList"
+					:parent-link="parentLink"
+					:disabled-parent="disabledParent"
+					checkable
+					@change="onCheckChange"
+					@node-click="onNodeClick"
+				/>
+				<text class="demo-tree-note">已选节点：{{ checkSummary }}</text>
+				<text class="demo-tree-note">{{ detailSummary }}</text>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-async" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">异步懒加载与失败重试</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-tree-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="clearAsyncCache">清空加载缓存</ms-button>
+					</view>
+				</view>
+				<ms-tree
+					ref="asyncTreeRef"
+					v-model:value="asyncValue"
+					v-model:folder-ids="asyncFolders"
+					:list="asyncList"
+					:load-children="loadAsyncChildren"
+					parent-link
+					@load-error="onLoadError"
+					@node-click="onNodeClick"
+				/>
+				<text class="demo-tree-note">{{ asyncNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-slot" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义节点插槽</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-tree
+					v-model:value="slotValue"
+					v-model:folder-ids="slotFolders"
+					:list="slotList"
+					parent-link
+					@node-click="onNodeClick"
+				>
+					<template #node="{ node, label, hasChildren }">
+						<view class="demo-tree-slot-row">
+							<text class="demo-tree-slot-title">{{ label }}</text>
+							<ms-tag
+								v-if="node.badge != null"
+								size="sm"
+								variant="light"
+								:theme="hasChildren ? 'primary' : 'success'"
+							>{{ node.badge }}</ms-tag>
+							<view
+								class="demo-tree-slot-action"
+								hover-class="demo-tree-slot-action--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click.stop="onSlotInspect(node.id)"
+							>
+								<text class="demo-tree-slot-action-text">详情</text>
+							</view>
+						</view>
+					</template>
+				</ms-tree>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-custom" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义字段、禁用与深层级</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认树形（零额外配置）</text>
+				<ms-tree :list="treeList" @node-click="onNodeClick" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">自定义字段名</text>
+					<ms-tree
+						v-model:folder-ids="customFolders"
+						:list="customKeyList"
+						:checkable="false"
+						id-key="key"
+						label-key="name"
+						@node-click="onNodeClick"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">整树禁用（可展开，勾选只读）</text>
+					<ms-tree
+						v-model:folder-ids="disabledFolders"
+						:list="treeList"
+						:value="disabledChecked"
+						disabled
+					/>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">深层级自适应缩进</text>
+					<ms-tree
+						v-model:folder-ids="deepFolders"
+						:list="deepList"
+						:checkable="false"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-depth" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">深层级长标题省略</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-tree
+					v-model:value="depthValue"
+					v-model:folder-ids="deepFolders"
+					:list="deepLongList"
+					parent-link
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	function treeNode(
+		id: string,
+		text: string,
+		children: Record<string, any>[] | null = null,
+		disabled: boolean = false,
+	): Record<string, any> {
+		const node: Record<string, any> = { id: id, text: text, disabled: disabled }
+		if (children != null) {
+			node['children'] = children
+		}
+		return node
+	}
+
+	const treeList = [
+		treeNode('1', '研发中心', [
+			treeNode('1-1', '平台组', [treeNode('1-1-1', '构建工具'), treeNode('1-1-2', '发布系统')], true),
+			treeNode('1-2', '应用组', [treeNode('1-2-1', '商城小程序'), treeNode('1-2-2', '管理后台')]),
+		]),
+		treeNode('2', '市场中心', [
+			treeNode('2-1', '品牌组', [treeNode('2-1-1', '活动策划'), treeNode('2-1-2', '内容运营')]),
+			treeNode('2-2', '渠道拓展'),
+		]),
+	] as Record<string, any>[]
+
+	const asyncList = [
+		{ id: 'r1', text: '华东大区（展开 3 级懒加载）', hasChildren: true },
+		{ id: 'r2', text: '华南大区（首次模拟失败可重试）', hasChildren: true },
+	] as Record<string, any>[]
+
+	const slotList = [
+		{
+			id: 's1',
+			text: '核心服务',
+			badge: '2 模块',
+			children: [
+				{ id: 's1-1', text: '用户认证', badge: '正常' },
+				{ id: 's1-2', text: '订单结算', badge: '运行中' },
+			] as Record<string, any>[],
+		},
+		{
+			id: 's2',
+			text: '边缘节点',
+			badge: '1 模块',
+			children: [
+				{ id: 's2-1', text: '静态加速', badge: '正常' },
+			] as Record<string, any>[],
+		},
+	] as Record<string, any>[]
+
+	const customKeyList = [
+		{
+			key: 'a',
+			name: '文档目录',
+			children: [
+				{ key: 'a-1', name: '快速上手' } as Record<string, any>,
+				{ key: 'a-2', name: '设计规范' } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+	] as Record<string, any>[]
+
+	const deepList = [
+		treeNode('d0', '第 1 级 根节点', [
+			treeNode('d1', '第 2 级 事业部', [
+				treeNode('d2', '第 3 级 产研中心', [
+					treeNode('d3', '第 4 级 终端工程', [
+						treeNode('d4', '第 5 级 跨端组件', [
+							treeNode('d5', '第 6 级 数据展示', [
+								treeNode('d6', '第 7 级 树形节点'),
+							]),
+						]),
+					]),
+				]),
+			]),
+		]),
+	] as Record<string, any>[]
+
+	const deepLongList = [
+		treeNode('d0', '第 1 级 超长组织路径展示验证节点', [
+			treeNode('d1', '第 2 级 跨区域业务运营与协作中心', [
+				treeNode('d2', '第 3 级 移动端体验基础架构组', [
+					treeNode('d3', '第 4 级 通用展示组件研发小组', [
+						treeNode('d4', '第 5 级 多端布局适配与主题校验子组', [
+							treeNode('d5', '第 6 级 窄屏超长路径自动省略示例'),
+						]),
+					]),
+				]),
+			]),
+		]),
+	] as Record<string, any>[]
+
+	const allFolderIds = ['1', '1-1', '1-2', '2', '2-1'] as string[]
+
+	const checkTreeRef = ref<ComponentPublicInstance | null>(null)
+	const asyncTreeRef = ref<ComponentPublicInstance | null>(null)
+
+	const basicFolders = ref<string[]>(['1', '2'])
+	const selectedNodeId = ref<string>('2-2')
+	const filterText = ref<string>('')
+	const checkFolders = ref<string[]>(['1', '1-2', '2'])
+	const checkValue = ref<string[]>(['1-2-1'])
+	const asyncFolders = ref<string[]>([])
+	const asyncValue = ref<string[]>([])
+	const slotFolders = ref<string[]>(['s1', 's2'])
+	const slotValue = ref<string[]>(['s1-1'])
+	const customFolders = ref<string[]>(['a'])
+	const disabledFolders = ref<string[]>(['1'])
+	const disabledChecked = ref<string[]>(['1-2-1'])
+	const deepFolders = ref<string[]>(['d0', 'd1', 'd2', 'd3', 'd4', 'd5'])
+	const depthValue = ref<string[]>(['d5'])
+	const parentLink = ref<boolean>(true)
+	const disabledParent = ref<boolean>(false)
+	const lastClick = ref<string>('none')
+	const detailSummary = ref<string>('勾选后展示父/叶/半选分类')
+	const asyncNote = ref<string>('点击左侧箭头按需拉取子节点，不修改源数据')
+	let failOnceDone = false
+
+	const checkSummary = computed((): string => {
+		return checkValue.value.length == 0 ? '无' : checkValue.value.join(', ')
+	})
+
+	function formatDetail(detail: Record<string, any>): string {
+		const parents = (detail['parentIds'] as string[]) ?? ([] as string[])
+		const leaves = (detail['leafIds'] as string[]) ?? ([] as string[])
+		const half = (detail['halfCheckedIds'] as string[]) ?? ([] as string[])
+		return (
+			'父(' +
+			parents.length.toString() +
+			')：' +
+			(parents.length == 0 ? '-' : parents.join(',')) +
+			' · 叶(' +
+			leaves.length.toString() +
+			')：' +
+			(leaves.length == 0 ? '-' : leaves.join(',')) +
+			' · 半选(' +
+			half.length.toString() +
+			')：' +
+			(half.length == 0 ? '-' : half.join(','))
+		)
+	}
+
+	function expandAll(): void {
+		basicFolders.value = allFolderIds
+		lastClick.value = 'tree-expand-all'
+	}
+
+	function collapseAll(): void {
+		basicFolders.value = [] as string[]
+		lastClick.value = 'tree-collapse-all'
+	}
+
+	function toggleParentLink(): void {
+		parentLink.value = !parentLink.value
+		lastClick.value = parentLink.value ? 'tree-parent-link-on' : 'tree-parent-link-off'
+	}
+
+	function toggleDisabledParent(): void {
+		disabledParent.value = !disabledParent.value
+		lastClick.value = disabledParent.value ? 'tree-disabled-parent-on' : 'tree-disabled-parent-off'
+	}
+
+	function onBasicExpand(ids: string[]): void {
+		lastClick.value = 'tree-expand ' + ids.length.toString()
+	}
+
+	function onCheckChange(ids: string[], detail?: Record<string, any>): void {
+		lastClick.value = 'tree-check ' + ids.length.toString()
+		if (detail != null) {
+			detailSummary.value = formatDetail(detail)
+		}
+	}
+
+	function readCheckedDetail(): void {
+		const inst = checkTreeRef.value
+		if (inst == null) {
+			return
+		}
+		const detail = (inst as any).getCheckedDetail() as Record<string, any>
+		detailSummary.value = formatDetail(detail)
+		lastClick.value = 'tree-detail-read'
+	}
+
+	function loadAsyncChildren(_node: Record<string, any>, id: string): Promise<Record<string, any>[]> {
+		return new Promise<Record<string, any>[]>((resolve, reject) => {
+			setTimeout(() => {
+				if (id == 'r2' && !failOnceDone) {
+					failOnceDone = true
+					reject(new Error('模拟网络超时，请再次点击重试'))
+					return
+				}
+				if (id == 'r1') {
+					asyncNote.value = '已懒加载节点 ' + id + ' 的 2 个子节点'
+					resolve([
+						{ id: 'r1-1', text: '上海分部', hasChildren: true },
+						{ id: 'r1-2', text: '杭州分部', hasChildren: true },
+					] as Record<string, any>[])
+					return
+				}
+				if (id == 'r1-1') {
+					asyncNote.value = '已懒加载节点 ' + id + ' 的 2 个子节点'
+					resolve([
+						{ id: 'r1-1-1', text: '浦东中心', hasChildren: true },
+						{ id: 'r1-1-2', text: '徐汇中心' },
+					] as Record<string, any>[])
+					return
+				}
+				if (id == 'r1-1-1') {
+					asyncNote.value = '已懒加载节点 ' + id + ' 的 2 个子节点'
+					resolve([
+						{ id: 'r1-1-1-1', text: '张江研发基地（第 4 级）' },
+						{ id: 'r1-1-1-2', text: '陆家嘴运营组（第 4 级）' },
+					] as Record<string, any>[])
+					return
+				}
+				if (id == 'r1-2') {
+					asyncNote.value = '已懒加载节点 ' + id + ' 的 2 个子节点'
+					resolve([
+						{ id: 'r1-2-1', text: '西湖研发组' },
+						{ id: 'r1-2-2', text: '滨江数据组' },
+					] as Record<string, any>[])
+					return
+				}
+				asyncNote.value = '节点 ' + id + ' 重试成功，已加载 2 个子节点'
+				resolve([
+					{ id: id + '-a', text: '深圳南山点' },
+					{ id: id + '-b', text: '广州天河点' },
+				] as Record<string, any>[])
+			}, 300)
+		})
+	}
+
+	function onLoadError(payload: Record<string, any>): void {
+		const id = payload['id'] == null ? '' : ('' + payload['id'])
+		const msg = payload['message'] == null ? '加载失败' : ('' + payload['message'])
+		asyncNote.value = '节点 ' + id + ' 加载失败：' + msg
+		lastClick.value = 'tree-load-error ' + id
+	}
+
+	function clearAsyncCache(): void {
+		const inst = asyncTreeRef.value
+		if (inst != null) {
+			;(inst as any).clearLoadedCache()
+		}
+		asyncFolders.value = [] as string[]
+		failOnceDone = false
+		asyncNote.value = '已清空懒加载缓存，可重新展开拉取'
+		lastClick.value = 'tree-clear-cache'
+	}
+
+	function onSlotInspect(id: string): void {
+		lastClick.value = 'tree-slot-action ' + id
+	}
+
+	function onNodeClick(id: string): void {
+		lastClick.value = 'tree-' + id
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			treeTap(): void {
+				onNodeClick('1')
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tree-bar {
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-tree-search {
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-tree-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-tree-slot-row {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-tree-slot-title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-tree-slot-action {
+		margin-left: $ms-space-2;
+		min-height: 28px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-tree-slot-action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.demo-tree-slot-action-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

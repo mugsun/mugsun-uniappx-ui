@@ -1,0 +1,912 @@
+<script setup lang="ts">
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import IllustrationArt from '../ms-empty/illustration-art.uvue'
+
+	defineOptions({
+		name: 'MsImage',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Shape = 'square' | 'round' | 'circle'
+
+	type Props = {
+		/** 资源地址 */
+		src?: string
+		/** 模式 */
+		mode?: string
+		/** 外形 */
+		shape?: Shape
+		/** 宽度（px 或 %） */
+		width?: string
+		/** 高度（px）；传了 ratio 时自动按比例换算 */
+		height?: string
+		/** 通栏宽度（等价 width="100%"，常配 ratio 使用） */
+		block?: boolean
+		/** 宽高比，如 "16:9" / "4:3" / "1:1"；空串则使用 height */
+		ratio?: string
+		/** 点击后自动调用 uni.previewImage 预览大图 */
+		preview?: boolean
+		/** 单图预览时使用的高清原图地址（空串则复用 src） */
+		previewSrc?: string
+		/** 多图预览列表；空数组时预览 previewSrc 或当前 src */
+		previewUrls?: string[]
+		/** 是否懒加载 */
+		lazy?: boolean
+		/** 长按识别小程序码菜单（只在微信小程序有效，别的端不起作用，见 image.md） */
+		showMenuByLongpress?: boolean
+		/** 加载中是否显示柔和呼吸占位（告别呆板白闪） */
+		shimmer?: boolean
+		/** 加载失败时点击是否自动重试 */
+		retryable?: boolean
+		/** 加载超时兜底时长（ms，0 表示不限；>0 时超时自动切入失败态支持重试） */
+		timeout?: number
+		/** 点击预览或重试时是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义圆角（如 "12px"，传值时覆盖 shape） */
+		radius?: string
+		/** 无障碍替代文本 */
+		alt?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		mode: 'aspectFill',
+		shape: 'square',
+		width: '72px',
+		height: '72px',
+		block: false,
+		ratio: '',
+		preview: false,
+		previewSrc: '',
+		previewUrls: (): string[] => [] as string[],
+		lazy: false,
+		showMenuByLongpress: false,
+		shimmer: true,
+		retryable: false,
+		timeout: 0,
+		haptic: true,
+		radius: '',
+		alt: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['load', 'error', 'click', 'retry'])
+	const msConfig = useMsConfig()
+
+	const { width: winWidth, height: winHeight } = useWindowSize()
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const sheenRef = ref<UniElement | null>(null)
+	const measuredWidth = ref(0)
+	let sheenAnim: UniAnimation | null = null
+	let sheenSeq = 0
+
+	/**
+	 * 初始状态在这里按 src 定好，不要等到 onMounted 再重置。
+	 * App 蒸汽模式下，本地图片和缓存过的图片的 load 事件比组件的 mounted 来得早
+	 * （实测 iOS 早 7～10ms，Android 早 2～4ms），mounted 里再重置会把刚收到的「加载完成」盖掉，
+	 * 图片就一直停在加载中
+	 */
+	const isLoading = ref(props.src.length > 0)
+	const maskMounted = ref(props.src.length > 0)
+	const isError = ref(props.src.length == 0)
+	const imgVisible = ref(false)
+	const pulseOpacity = ref(1)
+	const retrySeed = ref(0)
+	const reloading = ref(false)
+	let revealTimer = -1
+	let maskHideTimer = -1
+	let pulseKickTimer = -1
+	let measureTimer = -1
+	let loadTimeoutTimer = -1
+	let isDestroyed = false
+
+	function clearRevealTimer(): void {
+		if (revealTimer != -1) {
+			clearTimeout(revealTimer)
+			revealTimer = -1
+		}
+		if (maskHideTimer != -1) {
+			clearTimeout(maskHideTimer)
+			maskHideTimer = -1
+		}
+		if (pulseKickTimer != -1) {
+			clearTimeout(pulseKickTimer)
+			pulseKickTimer = -1
+		}
+	}
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	function clearLoadTimeout(): void {
+		if (loadTimeoutTimer != -1) {
+			clearTimeout(loadTimeoutTimer)
+			loadTimeoutTimer = -1
+		}
+	}
+
+	function startLoadTimeout(): void {
+		clearLoadTimeout()
+		if (isDestroyed || !isLoading.value || props.timeout <= 0) {
+			return
+		}
+		loadTimeoutTimer = setTimeout(() => {
+			loadTimeoutTimer = -1
+			if (!isDestroyed && isLoading.value) {
+				onError({} as UniImageErrorEvent)
+			}
+		}, props.timeout) as number
+	}
+
+	function stopSheenAnim(): void {
+		sheenSeq = sheenSeq + 1
+		if (sheenAnim != null) {
+			try {
+				sheenAnim.cancel()
+			} catch (_) {}
+			sheenAnim = null
+		}
+	}
+
+	const allowShimmer = computed((): boolean => props.shimmer && msConfig.allowAmbientMotion.value)
+
+	function startSheenAnim(): void {
+		stopSheenAnim()
+		if (isDestroyed || !allowShimmer.value || !isLoading.value) {
+			return
+		}
+		// #ifdef APP
+		const seq = sheenSeq
+		nextTick(() => {
+			if (isDestroyed || seq != sheenSeq || !allowShimmer.value || !isLoading.value) return
+			const el = sheenRef.value
+			if (el != null && typeof (el as any).animate == 'function') {
+				try {
+					sheenAnim = el.animate(
+						[
+							{ transform: 'translateX(-120%) rotate(-12deg)', opacity: '0' },
+							{ transform: 'translateX(45%) rotate(-12deg)', opacity: '0.45', offset: 0.45 },
+							{ transform: 'translateX(260%) rotate(-12deg)', opacity: '0' },
+						] as UniAnimationKeyframe[],
+						{
+							duration: 1400,
+							iterations: Infinity,
+							easing: 'ease-in-out',
+						} as UniAnimationEffectTiming,
+					)
+				} catch (_) {
+					sheenAnim = null
+				}
+			}
+		})
+		// #endif
+	}
+
+	function kickPulse(): void {
+		if (!allowShimmer.value || !isLoading.value) {
+			pulseOpacity.value = 1
+			stopSheenAnim()
+			return
+		}
+		if (pulseKickTimer != -1) {
+			clearTimeout(pulseKickTimer)
+			pulseKickTimer = -1
+		}
+		pulseOpacity.value = 1
+		startSheenAnim()
+		pulseKickTimer = setTimeout(() => {
+			pulseKickTimer = -1
+			if (!isDestroyed && isLoading.value && allowShimmer.value) {
+				pulseOpacity.value = 0.52
+			}
+		}, 48)
+	}
+
+	function onPulseEnd(): void {
+		if (isDestroyed || !isLoading.value || !allowShimmer.value) {
+			return
+		}
+		pulseOpacity.value = pulseOpacity.value > 0.7 ? 0.52 : 1
+	}
+
+	const shimmerStyle = computed((): Record<string, string | number> => {
+		return {
+			opacity: pulseOpacity.value.toString(),
+		} as Record<string, string | number>
+	})
+
+	const resolvedSrc = computed((): string => {
+		if (props.src.length == 0 || retrySeed.value == 0) {
+			return props.src
+		}
+		if (!props.src.startsWith('http://') && !props.src.startsWith('https://')) {
+			return props.src
+		}
+		const sep = props.src.indexOf('?') >= 0 ? '&' : '?'
+		return props.src + sep + '_r=' + retrySeed.value.toString()
+	})
+
+	function scheduleReveal(): void {
+		clearRevealTimer()
+		if (msConfig.reducedMotion.value) {
+			imgVisible.value = true
+			maskMounted.value = false
+			return
+		}
+		imgVisible.value = false
+		revealTimer = setTimeout(() => {
+			revealTimer = -1
+			if (isDestroyed) {
+				return
+			}
+			imgVisible.value = true
+			// 保持占位层直到图片淡入完毕，彻底消除加载完成瞬间的空白反闪
+			maskHideTimer = setTimeout(() => {
+				maskHideTimer = -1
+				if (!isDestroyed && !isLoading.value) {
+					maskMounted.value = false
+				}
+			}, 220) as number
+		}, 16) as number
+	}
+
+	const hasSrc = computed((): boolean => {
+		return props.src.length > 0
+	})
+
+	function parseRatio(raw: string): number {
+		if (raw.length == 0) {
+			return 0
+		}
+		const sep = raw.indexOf(':') >= 0 ? ':' : '/'
+		const parts = raw.split(sep)
+		if (parts.length != 2) {
+			return 0
+		}
+		const rw = parseFloat(parts[0])
+		const rh = parseFloat(parts[1])
+		if (isNaN(rw) || isNaN(rh) || rw <= 0 || rh <= 0) {
+			return 0
+		}
+		return rh / rw
+	}
+
+	function parsePx(raw: string): number {
+		if (raw.endsWith('px')) {
+			const val = parseFloat(raw.slice(0, raw.length - 2))
+			if (!isNaN(val) && val > 0) {
+				return val
+			}
+		}
+		return 0
+	}
+
+	const isInteractive = computed((): boolean => {
+		if (isError.value && props.retryable && hasSrc.value) {
+			return true
+		}
+		return props.preview && hasSrc.value && !isError.value
+	})
+
+	const hoverClass = computed((): string => {
+		return isInteractive.value ? 'ms-image--pressed' : 'none'
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-image',
+			'ms-image--shape-' + props.shape,
+		]
+		if (props.block) {
+			parts.push('ms-image--block')
+		}
+		if (isInteractive.value) {
+			parts.push('ms-image--clickable')
+		}
+		if (isLoading.value) {
+			parts.push('ms-image--loading')
+		}
+		if (isError.value) {
+			parts.push('ms-image--failed')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-image--reduced-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const isAutoHeightMode = computed((): boolean => {
+		return props.mode == 'widthFix' && parseRatio(props.ratio) <= 0
+	})
+
+	const boxStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const resolvedWidth = props.block ? '100%' : props.width
+		style['width'] = resolvedWidth
+		if (props.radius.length > 0) {
+			style['border-radius'] = props.radius
+		}
+		const factor = parseRatio(props.ratio)
+		if (factor > 0) {
+			const pxW = props.block ? measuredWidth.value : parsePx(props.width)
+			const baseW = pxW > 0 ? pxW : (measuredWidth.value > 0 ? measuredWidth.value : Math.max(240, winWidth.value - 32))
+			style['height'] = Math.round(baseW * factor).toString() + 'px'
+		} else if (!isAutoHeightMode.value) {
+			style['height'] = props.height
+		}
+		return style
+	})
+
+	function measureBoxWidth(allowRetry: boolean = true): void {
+		if (isDestroyed || parseRatio(props.ratio) <= 0) {
+			return
+		}
+		if (!props.block && parsePx(props.width) > 0) {
+			return
+		}
+		nextTick(() => {
+			if (isDestroyed) {
+				return
+			}
+			// #ifndef MP-WEIXIN
+			const el = rootRef.value
+			if (el != null) {
+				el.getBoundingClientRectAsync()
+					.then((rect) => {
+						if (isDestroyed) {
+							return
+						}
+						if (rect.width > 0) {
+							measuredWidth.value = Math.round(rect.width)
+						} else if (allowRetry) {
+							clearMeasureTimer()
+							measureTimer = setTimeout(() => {
+								measureTimer = -1
+								measureBoxWidth(false)
+							}, 64)
+						}
+					})
+					.catch(() => {})
+				return
+			}
+			// #endif
+			if (instance == null || instance.proxy == null) {
+				return
+			}
+			uni.createSelectorQuery()
+				.in(instance.proxy)
+				.select('.ms-image')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (isDestroyed || ret.length == 0 || ret[0] == null) {
+						return
+					}
+					const box = ret[0] as NodeInfo
+					if (box.width != null && box.width > 0) {
+						measuredWidth.value = Math.round(box.width)
+					} else if (allowRetry) {
+						clearMeasureTimer()
+						measureTimer = setTimeout(() => {
+							measureTimer = -1
+							measureBoxWidth(false)
+						}, 64)
+					}
+				})
+		})
+	}
+
+	const showImage = computed((): boolean => {
+		return hasSrc.value && !isError.value && !reloading.value
+	})
+
+	const imgClass = computed((): string => {
+		const parts: string[] = ['ms-image__img']
+		if (isAutoHeightMode.value) {
+			parts.push('ms-image__img--auto-h')
+		}
+		if (imgVisible.value) {
+			parts.push('ms-image__img--visible')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-image__img--static')
+		}
+		return parts.join(' ')
+	})
+
+	function resetState(): void {
+		clearRevealTimer()
+		clearLoadTimeout()
+		imgVisible.value = false
+		if (!hasSrc.value) {
+			isLoading.value = false
+			maskMounted.value = false
+			isError.value = true
+			return
+		}
+		isLoading.value = true
+		maskMounted.value = true
+		isError.value = false
+		kickPulse()
+		startLoadTimeout()
+	}
+
+	function onLoad(evt: UniImageLoadEvent): void {
+		clearLoadTimeout()
+		isLoading.value = false
+		isError.value = false
+		stopSheenAnim()
+		scheduleReveal()
+		emit('load', evt)
+	}
+
+	function onError(evt: UniImageErrorEvent): void {
+		clearLoadTimeout()
+		isLoading.value = false
+		maskMounted.value = false
+		isError.value = true
+		stopSheenAnim()
+		clearRevealTimer()
+		imgVisible.value = false
+		emit('error', evt)
+	}
+
+	function retry(): void {
+		if (!hasSrc.value) {
+			return
+		}
+		retrySeed.value = retrySeed.value + 1
+		resetState()
+		// 本地/相对路径无法追加 _r 参数，短卸载一次 image 强制重新触发加载
+		if (!props.src.startsWith('http://') && !props.src.startsWith('https://')) {
+			reloading.value = true
+			nextTick(() => {
+				if (!isDestroyed) {
+					reloading.value = false
+				}
+			})
+		}
+		emit('retry', retrySeed.value)
+	}
+
+	function onClick(): void {
+		if (isError.value && props.retryable && hasSrc.value) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			retry()
+			return
+		}
+		emit('click')
+		if (props.preview && hasSrc.value && !isError.value) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			const singleUrl = props.previewSrc.length > 0 ? props.previewSrc : props.src
+			const urls: string[] = props.previewUrls.length > 0 ? props.previewUrls : [singleUrl]
+			const idx = urls.indexOf(singleUrl)
+			// #ifdef MP-WEIXIN
+			const resolveMpUrl = (raw: string): Promise<string> => {
+				if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('wxfile://') || raw.startsWith('cloud://') || raw.startsWith('data:')) {
+					return Promise.resolve(raw)
+				}
+				return new Promise<string>((resolve) => {
+					uni.getImageInfo({
+						src: raw,
+						success: (info) => {
+							resolve(info.path != null && info.path.length > 0 ? info.path : raw)
+						},
+						fail: () => {
+							resolve(raw)
+						},
+					})
+				})
+			}
+			Promise.all(urls.map((u) => resolveMpUrl(u))).then((resolvedUrls: string[]) => {
+				if (isDestroyed) return
+				uni.previewImage({
+					urls: resolvedUrls,
+					current: idx >= 0 ? idx : 0,
+					fail: () => {},
+				})
+			})
+			// #endif
+			// #ifndef MP-WEIXIN
+			uni.previewImage({
+				urls,
+				current: idx >= 0 ? idx : 0,
+				fail: () => {},
+			})
+			// #endif
+		}
+	}
+
+	watch((): string => props.src, () => {
+		retrySeed.value = 0
+		resetState()
+	})
+
+	watch(
+		(): string => props.ratio + '|' + (props.block ? '1' : '0') + '|' + props.width,
+		() => {
+			measureBoxWidth()
+		}
+	)
+
+	watch([winWidth, winHeight], () => {
+		if (!isDestroyed) {
+			measureBoxWidth(false)
+		}
+	})
+
+	const retryText = computed((): string => msConfig.t('clickToRetry', '点击重试'))
+	const retryShortText = computed((): string => msConfig.t('retry', '重试'))
+	const errorLabel = computed((): string => msConfig.t('imageLoadFailed', '图片加载失败'))
+
+	const isCompactBox = computed((): boolean => {
+		if (props.block) {
+			return false
+		}
+		const w = parsePx(props.width)
+		const h = parsePx(props.height)
+		if (w > 0 && w < 112) {
+			return true
+		}
+		if (h > 0 && h < 112) {
+			return true
+		}
+		return false
+	})
+
+	const resolvedAriaLabel = computed((): string => {
+		if (props.alt.length > 0) {
+			return props.alt
+		}
+		if (isError.value && props.retryable && hasSrc.value) {
+			return retryText.value
+		}
+		if (props.preview && hasSrc.value && !isError.value) {
+			return msConfig.t('a11yPreviewImage', '预览图片')
+		}
+		return ''
+	})
+
+	function onKeydown(evt: any): void {
+		if (!isInteractive.value) {
+			return
+		}
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			onClick()
+		}
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: isInteractive.value ? 'button' : 'img',
+			'aria-label': resolvedAriaLabel.value,
+		})
+	}
+
+	watch([rootRef, isInteractive, resolvedAriaLabel], () => {
+		applyA11y()
+	})
+
+	watch(
+		(): boolean => allowShimmer.value,
+		(on: boolean) => {
+			if (!on) {
+				stopSheenAnim()
+				pulseOpacity.value = 1
+			} else if (isLoading.value) {
+				kickPulse()
+			}
+		},
+	)
+
+	onMounted(() => {
+		isDestroyed = false
+		measureBoxWidth()
+		applyA11y()
+		if (isLoading.value) {
+			kickPulse()
+			startLoadTimeout()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		stopSheenAnim()
+		clearRevealTimer()
+		clearMeasureTimer()
+		clearLoadTimeout()
+	})
+
+	defineExpose({ retry })
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: isInteractive ? 'button' : 'img', tabindex: isInteractive ? 0 : -1, 'aria-label': resolvedAriaLabel }) }"
+		:class="rootClass"
+		:style="boxStyle"
+		:hover-class="hoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown="onKeydown"
+	>
+		<view
+			v-if="maskMounted && !isError"
+			:class="!allowShimmer || msConfig.reducedMotion.value ? 'ms-image__mask ms-image__mask--shimmer ms-image__mask--static' : 'ms-image__mask ms-image__mask--shimmer'"
+			:style="shimmerStyle"
+			@transitionend="onPulseEnd"
+		>
+			<view v-if="allowShimmer" ref="sheenRef" class="ms-image__sheen" />
+			<slot name="loading">
+				<view :class="isCompactBox ? 'ms-image__medallion ms-image__medallion--compact' : 'ms-image__medallion'">
+					<ms-icon name="image-line" :size="isCompactBox ? 'sm' : 'md'" tone="tertiary" :pressable="false" />
+				</view>
+			</slot>
+		</view>
+		<view v-else-if="isError" class="ms-image__mask ms-image__mask--error">
+			<slot name="error">
+				<IllustrationArt
+					v-if="!retryable || !isCompactBox"
+					name="broken"
+					:width="isCompactBox ? 44 : 62"
+					:height="isCompactBox ? 40 : 56"
+					:animated="false"
+				/>
+				<view v-if="retryable" :class="isCompactBox ? 'ms-image__retry-chip ms-image__retry-chip--compact' : 'ms-image__retry-chip'">
+					<ms-icon name="refresh" size="xs" tone="primary" :pressable="false" />
+					<text class="ms-image__retry-text">{{ isCompactBox ? retryShortText : retryText }}</text>
+				</view>
+				<text v-else-if="!isCompactBox" class="ms-image__error-label">{{ errorLabel }}</text>
+			</slot>
+		</view>
+		<!-- 长按识别小程序码的菜单只有微信小程序支持（component/image.md），别的端不带这个属性 -->
+		<!-- #ifdef MP-WEIXIN -->
+		<image
+			v-if="showImage"
+			:class="imgClass"
+			:src="resolvedSrc"
+			:mode="mode"
+			:lazy-load="lazy"
+			:show-menu-by-longpress="showMenuByLongpress"
+			@load="onLoad"
+			@error="onError"
+		/>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<image
+			v-if="showImage"
+			:class="imgClass"
+			:src="resolvedSrc"
+			:mode="mode"
+			:lazy-load="lazy"
+			@load="onLoad"
+			@error="onError"
+		/>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-image {
+		position: relative;
+		overflow: hidden;
+		flex-shrink: 0;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.ms-image--loading,
+	.ms-image--failed {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-image--block {
+		align-self: stretch;
+	}
+
+	.ms-image--shape-square {
+		border-radius: 0;
+	}
+
+	.ms-image--shape-round {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-image--shape-circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-image__mask {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-2;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-image__medallion {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-image__medallion--compact {
+		width: 32px;
+		height: 32px;
+	}
+
+	.ms-image__retry-chip {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		margin-top: $ms-space-2;
+		padding-top: 5px;
+		padding-bottom: 5px;
+		padding-left: 12px;
+		padding-right: 12px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-image__retry-chip--compact {
+		margin-top: 0;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		padding-left: 8px;
+		padding-right: 9px;
+	}
+
+	.ms-image__retry-text {
+		margin-left: 4px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-medium;
+		line-height: 16px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.ms-image__error-label {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		text-align: center;
+	}
+
+	.ms-image__mask--shimmer {
+		overflow: hidden;
+		transition-property: opacity;
+		transition-duration: 780ms;
+		transition-timing-function: ease-in-out;
+	}
+
+	.ms-image__sheen {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 45%;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		opacity: 0.35;
+		pointer-events: none;
+		transform: translateX(-120%) rotate(-12deg);
+		/* #ifdef WEB || MP-WEIXIN */
+		animation: ms-img-sheen-kf 1400ms ease-in-out infinite;
+		/* #endif */
+	}
+
+	/* #ifdef WEB || MP-WEIXIN */
+	@keyframes ms-img-sheen-kf {
+		0% {
+			transform: translateX(-120%) rotate(-12deg);
+			opacity: 0;
+		}
+		45% {
+			transform: translateX(45%) rotate(-12deg);
+			opacity: 0.45;
+		}
+		100% {
+			transform: translateX(260%) rotate(-12deg);
+			opacity: 0;
+		}
+	}
+	/* #endif */
+
+	.ms-image__mask--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-image__img {
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-image__img--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-image__img--auto-h {
+		height: auto;
+	}
+
+	.ms-image__img--visible {
+		opacity: 1;
+	}
+
+	.ms-image--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-image--clickable {
+		cursor: pointer;
+		transition-property: opacity, box-shadow;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-image--clickable:hover {
+		opacity: 0.92;
+	}
+
+	.ms-image--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-image--reduced-motion {
+		transition-duration: 0ms;
+	}
+</style>

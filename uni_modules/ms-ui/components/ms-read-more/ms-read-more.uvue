@@ -1,0 +1,631 @@
+<script setup lang="ts">
+	/**
+	 * 多行展开收起：支持纯文本 content 与默认插槽内容；
+	 * 基于原生高度测量自动判定是否超行溢出（不超行自动隐藏展开按钮），联动窗口尺寸变化重测，
+	 * 支持收起态底部渐变遮罩、受控/非受控切换与全端无障碍语义。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msFontScale } from '../../common/theme'
+	import { msActiveFontScaleLg } from '../../common/brand'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsReadMore',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Size = 'sm' | 'md' | 'lg'
+	type Tone = 'default' | 'primary' | 'secondary' | 'tertiary' | 'success' | 'warning' | 'danger'
+	type Align = 'left' | 'center' | 'right'
+
+	type Props = {
+		/** 正文内容（未传默认插槽时渲染；空串不渲染广告占位） */
+		content?: string
+		/** 收起时最多展示行数（>0 生效） */
+		lines?: number
+		/** 传默认插槽时的收起最大高度（px，默认按 lines × 24px 推导） */
+		maxHeight?: number
+		/** 任意块收起高度别名（兼容旧 more 的 collapsedHeight） */
+		collapsedHeight?: number
+		/** 展开态（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 展开态（兼容 v-model:expanded） */
+		expanded?: boolean | null
+		/** 展开文案 */
+		expandText?: string
+		/** 收起文案 */
+		collapseText?: string
+		/** 是否允许展开后再次收起 */
+		collapsible?: boolean
+		/** 收起且溢出时是否在正文底部显示柔和渐变遮罩 */
+		showFade?: boolean
+		/** 正文字号（透传给内部 ms-paragraph） */
+		size?: Size
+		/** 正文色调（透传给内部 ms-paragraph） */
+		tone?: Tone
+		/** 正文对齐方式（透传给内部 ms-paragraph） */
+		align?: Align
+		/** 是否允许长按选中正文 */
+		selectable?: boolean
+		/** 展开/收起按钮对齐方式 */
+		actionAlign?: Align
+		/** 触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		content: '',
+		lines: 2,
+		maxHeight: 0,
+		collapsedHeight: 0,
+		modelValue: null,
+		expanded: null,
+		expandText: '展开全文',
+		collapseText: '收起',
+		collapsible: true,
+		showFade: true,
+		tone: 'default',
+		align: 'left',
+		selectable: false,
+		actionAlign: 'left',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'update:expanded', 'toggle'])
+	const msConfig = useMsConfig()
+	const _i18nExpandText = computed((): string => msConfig.tDefault(props.expandText, '展开全文', 'expandFull'))
+	const _i18nCollapseText = computed((): string => msConfig.tDefault(props.collapseText, '收起', 'collapse'))
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+	const slots = useSlots()
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+
+	const hasSlot = computed((): boolean => slots.default != null)
+
+	const innerExpanded = ref<boolean>(
+		props.modelValue != null ? props.modelValue! : props.expanded != null ? props.expanded! : false,
+	)
+
+	const isExpanded = computed((): boolean => {
+		if (props.modelValue != null) {
+			return props.modelValue!
+		}
+		if (props.expanded != null) {
+			return props.expanded!
+		}
+		return innerExpanded.value
+	})
+
+	const clampRef = ref<UniElement | null>(null)
+	const fullRef = ref<UniElement | null>(null)
+	const actionRef = ref<UniElement | null>(null)
+	const isOverflowing = ref(false)
+	let measureSeq = 0
+	let measureTimer = -1
+	let destroyed = false
+
+	const isWebScaleLg = ref(false)
+	// #ifdef WEB
+	let scaleObserver: MutationObserver | null = null
+	// #endif
+
+	const lineHeightPx = computed((): number => {
+		const isLg = msFontScale.value == 'lg' || msActiveFontScaleLg.value || isWebScaleLg.value
+		const mult = isLg ? 1.18 : 1
+		let base = 24
+		if (effectiveSize.value == 'sm') {
+			base = 20
+		} else if (effectiveSize.value == 'lg') {
+			base = 28
+		}
+		return Math.ceil(base * mult)
+	})
+
+	const effectiveMaxHeight = computed((): number => {
+		if (props.maxHeight > 0) return props.maxHeight
+		if (props.collapsedHeight > 0) return props.collapsedHeight
+		return 0
+	})
+
+	const hasClampLimit = computed((): boolean => {
+		return props.lines > 0 || (hasSlot.value && effectiveMaxHeight.value > 0)
+	})
+
+	const slotClampHeight = computed((): number => {
+		if (effectiveMaxHeight.value > 0) {
+			return effectiveMaxHeight.value
+		}
+		const n = props.lines > 0 ? props.lines : 2
+		return n * lineHeightPx.value
+	})
+
+	const slotBodyStyle = computed((): Record<string, string | number> => {
+		if (!hasSlot.value || isExpanded.value || !hasClampLimit.value) {
+			return {} as Record<string, string | number>
+		}
+		return {
+			'max-height': slotClampHeight.value.toString() + 'px',
+			overflow: 'hidden',
+		} as Record<string, any>
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-read-more', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const actionClass = computed((): string => {
+		const parts: string[] = ['ms-read-more__action']
+		if (props.actionAlign == 'center') {
+			parts.push('ms-read-more__action--center')
+		} else if (props.actionAlign == 'right') {
+			parts.push('ms-read-more__action--right')
+		}
+		return parts.join(' ')
+	})
+
+	const hasContent = computed((): boolean => hasSlot.value || props.content.length > 0)
+
+	const showToggle = computed((): boolean => {
+		if (!hasContent.value || !hasClampLimit.value) {
+			return false
+		}
+		if (isExpanded.value) {
+			return props.collapsible && isOverflowing.value
+		}
+		return isOverflowing.value
+	})
+
+	const showFadeOverlay = computed((): boolean => {
+		return props.showFade && hasSlot.value && !isExpanded.value && isOverflowing.value && hasContent.value
+	})
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	const probeActive = ref(true)
+	let zeroRetryCount = 0
+
+	function applyMeasuredHeights(clampH: number, fullH: number): void {
+		if (destroyed) {
+			return
+		}
+		if (fullH <= 0) {
+			if (zeroRetryCount < 3) {
+				zeroRetryCount = zeroRetryCount + 1
+				scheduleMeasure(120)
+				return
+			}
+			probeActive.value = false
+			isOverflowing.value = false
+			return
+		}
+		zeroRetryCount = 0
+		probeActive.value = false
+		if (hasSlot.value) {
+			isOverflowing.value = fullH > slotClampHeight.value + 2
+			return
+		}
+		if (clampH > 0) {
+			isOverflowing.value = fullH > clampH + 2
+		} else {
+			isOverflowing.value = fullH > props.lines * lineHeightPx.value + 2
+		}
+	}
+
+	function runMeasure(): void {
+		if (destroyed) {
+			return
+		}
+		if (!hasContent.value || !hasClampLimit.value) {
+			isOverflowing.value = false
+			probeActive.value = false
+			return
+		}
+		if (!hasSlot.value && !probeActive.value) {
+			probeActive.value = true
+			nextTick(() => {
+				if (!destroyed) runMeasure()
+			})
+			return
+		}
+		const seq = ++measureSeq
+		// #ifdef MP-WEIXIN
+		if (instance == null || instance.proxy == null) {
+			return
+		}
+		const q = uni.createSelectorQuery().in(instance.proxy)
+		q.select('.ms-read-more__clamp-probe').boundingClientRect()
+		q.select('.ms-read-more__full-probe').boundingClientRect()
+		q.exec((res: any) => {
+			if (destroyed || seq != measureSeq || !Array.isArray(res) || res.length < 2) {
+				return
+			}
+			const cRect = res[0] as any
+			const fRect = res[1] as any
+			const ch = cRect != null && typeof cRect.height == 'number' ? (cRect.height as number) : 0
+			const fh = fRect != null && typeof fRect.height == 'number' ? (fRect.height as number) : 0
+			applyMeasuredHeights(ch, fh)
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		const fullEl = fullRef.value
+		const clampEl = clampRef.value
+		if (fullEl == null) {
+			return
+		}
+		fullEl
+			.getBoundingClientRectAsync()
+			.then((fRect) => {
+				if (destroyed || seq != measureSeq) {
+					return
+				}
+				const fh = fRect != null ? fRect.height : 0
+				if (hasSlot.value || clampEl == null) {
+					applyMeasuredHeights(0, fh)
+					return
+				}
+				clampEl
+					.getBoundingClientRectAsync()
+					.then((cRect) => {
+						if (destroyed || seq != measureSeq) {
+							return
+						}
+						const ch = cRect != null ? cRect.height : 0
+						applyMeasuredHeights(ch, fh)
+					})
+					.catch(() => {
+						applyMeasuredHeights(0, fh)
+					})
+			})
+			.catch(() => {
+				/* ignore */
+			})
+		// #endif
+	}
+
+	function scheduleMeasure(delayMs: number = 0): void {
+		clearMeasureTimer()
+		if (delayMs > 0) {
+			measureTimer = setTimeout(() => {
+				measureTimer = -1
+				runMeasure()
+			}, delayMs)
+			return
+		}
+		nextTick(() => {
+			runMeasure()
+		})
+	}
+
+	function setExpanded(next: boolean): void {
+		if (next == isExpanded.value) {
+			return
+		}
+		innerExpanded.value = next
+		emit('update:modelValue', next)
+		emit('update:expanded', next)
+		emit('toggle', next)
+	}
+
+	function toggle(): void {
+		if (isExpanded.value && !props.collapsible) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		setExpanded(!isExpanded.value)
+	}
+
+	function onActionKeydown(e: any): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			toggle()
+		}
+	}
+
+	watch(
+		(): string =>
+			props.content +
+			'|' +
+			props.lines.toString() +
+			'|' +
+			effectiveMaxHeight.value.toString() +
+			'|' +
+			effectiveSize.value +
+			'|' +
+			lineHeightPx.value.toString() +
+			'|' +
+			msConfig.locale.value +
+			'|' +
+			winSize.width.value.toString(),
+		() => {
+			scheduleMeasure(24)
+		},
+	)
+
+	function syncActionA11y(): void {
+		syncMsA11y(actionRef.value, {
+			role: 'button',
+			'aria-expanded': isExpanded.value ? 'true' : 'false',
+			'aria-label': isExpanded.value ? _i18nCollapseText.value : _i18nExpandText.value,
+		})
+		if (!hasSlot.value) {
+			syncMsA11y(clampRef.value, { 'aria-hidden': 'true' })
+			syncMsA11y(fullRef.value, { 'aria-hidden': 'true' })
+		}
+	}
+
+	watch(
+		(): string => (isExpanded.value ? '1' : '0') + '|' + _i18nExpandText.value + '|' + _i18nCollapseText.value + '|' + (showToggle.value ? '1' : '0'),
+		() => {
+			nextTick(() => {
+				syncActionA11y()
+			})
+		},
+	)
+
+	onMounted(() => {
+		// #ifdef WEB
+		if (typeof document != 'undefined' && document.documentElement != null) {
+			const syncScale = (): void => {
+				isWebScaleLg.value = document.documentElement.classList.contains('ms-scale-lg')
+			}
+			syncScale()
+			if (typeof MutationObserver != 'undefined') {
+				scaleObserver = new MutationObserver(syncScale)
+				scaleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+			}
+		}
+		// #endif
+		scheduleMeasure(0)
+		nextTick(() => {
+			syncActionA11y()
+		})
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		measureSeq = measureSeq + 1
+		clearMeasureTimer()
+		// #ifdef WEB
+		if (scaleObserver != null) {
+			scaleObserver.disconnect()
+			scaleObserver = null
+		}
+		// #endif
+	})
+
+	const chevronClass = computed((): string => {
+		const parts: string[] = ['ms-read-more__chevron']
+		if (isExpanded.value) parts.push('ms-read-more__chevron--open')
+		if (msConfig.reducedMotion.value) parts.push('ms-read-more__chevron--no-motion')
+		return parts.join(' ')
+	})
+
+	defineExpose({ toggle, setExpanded, remeasure: (): void => scheduleMeasure(0) })
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view class="ms-read-more__stage">
+			<!-- 主展示区 -->
+			<view v-if="hasSlot" class="ms-read-more__slot-wrap" :style="slotBodyStyle">
+				<view ref="fullRef" class="ms-read-more__full-probe">
+					<slot />
+				</view>
+			</view>
+			<view v-else-if="content.length > 0" class="ms-read-more__text-wrap">
+				<ms-paragraph
+					:content="content"
+					:lines="isExpanded ? 0 : lines"
+					:size="effectiveSize"
+					:tone="tone"
+					:align="align"
+					:selectable="selectable"
+				/>
+				<!-- 按需轻量探针：测完即卸载，避免常驻双 ms-paragraph 树与多余窗口监听 -->
+				<view v-if="probeActive" ref="clampRef" class="ms-read-more__probe ms-read-more__clamp-probe">
+					<ms-paragraph :content="content" :lines="lines" :size="effectiveSize" :align="align" />
+				</view>
+				<view v-if="probeActive" ref="fullRef" class="ms-read-more__probe ms-read-more__full-probe">
+					<ms-paragraph :content="content" :lines="0" :size="effectiveSize" :align="align" />
+				</view>
+			</view>
+
+			<!-- 收起态底部三层纯色羽化遮罩：避免 iOS CoreGraphics linear-gradient(transparent) 灰带 -->
+			<view v-if="showFadeOverlay" class="ms-read-more__fade">
+				<view class="ms-read-more__fade-step ms-read-more__fade-step--top" />
+				<view class="ms-read-more__fade-step ms-read-more__fade-step--mid" />
+				<view class="ms-read-more__fade-step ms-read-more__fade-step--bot" />
+			</view>
+		</view>
+
+		<view
+			v-if="showToggle"
+			:ref="(el: any) => { actionRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-expanded': isExpanded ? 'true' : 'false', 'aria-label': isExpanded ? _i18nCollapseText : _i18nExpandText }) }"
+			:class="actionClass"
+			hover-class="ms-read-more__action--pressed"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="toggle"
+			@keydown="onActionKeydown"
+		>
+			<text class="ms-read-more__btn">{{ isExpanded ? _i18nCollapseText : _i18nExpandText }}</text>
+			<view :class="chevronClass">
+				<ms-icon name="arrow-down-s-line" size="md" tone="primary" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-read-more {
+		width: 100%;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.ms-read-more__stage {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-read-more__slot-wrap {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-read-more__full-probe {
+		width: 100%;
+		flex-shrink: 0;
+		flex-direction: column;
+	}
+
+	.ms-read-more__text-wrap {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-read-more__probe {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		opacity: 0;
+		pointer-events: none;
+		z-index: -1;
+	}
+
+	.ms-read-more__fade {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 20px;
+		flex-direction: column;
+		pointer-events: none;
+		/* #ifndef APP-IOS || APP-HARMONY */
+		background-image: linear-gradient(to bottom, transparent, var(--ms-color-bg, #{$ms-color-bg}));
+		/* #endif */
+	}
+
+	.ms-read-more__fade-step {
+		flex: 1;
+		width: 100%;
+		/* #ifdef APP-IOS || APP-HARMONY */
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		/* #endif */
+		/* #ifndef APP-IOS || APP-HARMONY */
+		opacity: 0;
+		/* #endif */
+	}
+
+	.ms-read-more__fade-step--top {
+		/* #ifdef APP-IOS || APP-HARMONY */
+		opacity: 0.14;
+		/* #endif */
+	}
+
+	.ms-read-more__fade-step--mid {
+		/* #ifdef APP-IOS || APP-HARMONY */
+		opacity: 0.44;
+		/* #endif */
+	}
+
+	.ms-read-more__fade-step--bot {
+		/* #ifdef APP-IOS || APP-HARMONY */
+		opacity: 0.82;
+		/* #endif */
+	}
+
+	.ms-read-more__action {
+		margin-top: -2px;
+		margin-bottom: -10px;
+		min-height: 40px;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		flex-direction: row;
+		align-items: center;
+		align-self: flex-start;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-read-more__action:hover {
+		opacity: 0.85;
+	}
+
+	.ms-read-more__action:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-read-more__action--center {
+		align-self: center;
+		padding-left: $ms-space-2;
+	}
+
+	.ms-read-more__action--right {
+		align-self: flex-end;
+		padding-left: $ms-space-2;
+		padding-right: 0;
+	}
+
+	.ms-read-more__action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-read-more__btn {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: 2px;
+	}
+
+	.ms-read-more__chevron {
+		align-items: center;
+		justify-content: center;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-read-more__chevron--open {
+		transform: rotate(180deg);
+	}
+
+	.ms-read-more__chevron--no-motion {
+		transition-duration: 0ms;
+	}
+</style>

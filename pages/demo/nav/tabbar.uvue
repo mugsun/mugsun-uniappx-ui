@@ -1,0 +1,363 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">标签栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tabbar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面底部一级导航，支持图标、徽标与悬浮胶囊形态。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础形态</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabbar
+					id="probe-tabbar"
+					v-model:value="textIndex"
+					:items="textItems"
+					:bordered="false"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+					@change="onTextChange"
+					@double-click="onTextDoubleClick"
+				/>
+				<ms-tabbar
+					v-model:value="iconTextIndex"
+					:items="iconTextItems"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+				<ms-tabbar
+					v-model:value="iconIndex"
+					:items="iconItems"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">毛玻璃与中间凸起主按钮</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+				<view class="demo-mid-stage">
+					<ms-tabbar
+						id="probe-tabbar-mid"
+						v-model:value="iconTextIndex"
+						:items="iconTextItems"
+						blur
+						mid-button
+						mid-icon="add-line"
+						mid-label="发布"
+						:fixed="false"
+						:safe-area-inset-bottom="false"
+						@mid-click="onMidClick"
+					/>
+				</view>
+				<view class="demo-tabbar-status">
+					<text id="demo-tabbar-mid-info" class="demo-tabbar-safe-line">{{ midFeedback }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">徽标与禁用</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabbar
+					id="probe-tabbar-badge"
+					v-model:value="badgeIndex"
+					:items="badgeItems"
+					:bordered="false"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+				<ms-tabbar
+					id="probe-tabbar-disabled"
+					v-model:value="disabledIndex"
+					:items="disabledItems"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">风格与形状</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabbar
+					id="probe-tabbar-tag"
+					v-model:value="tagIndex"
+					:items="iconTextItems"
+					theme="tag"
+					:bordered="false"
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+				<ms-tabbar
+					v-model:value="splitIndex"
+					:items="textItems"
+					split
+					:fixed="false"
+					:safe-area-inset-bottom="false"
+				/>
+				<view class="demo-tabbar-round-wrap">
+					<ms-tabbar
+						id="probe-tabbar-round"
+						v-model:value="roundIndex"
+						:items="iconItems"
+						shape="round"
+						:fixed="false"
+						:safe-area-inset-bottom="false"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">动态安全区与占位同步</text>
+			</view>
+			<ms-sheet id="demo-section-safe" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<view class="demo-tabbar-safe-info">
+					<text class="demo-tabbar-safe-line">底部安全区：{{ windowSafeBottom }}px · 底栏占高：{{ safeBarHeight }}px（实时回传：{{ reportedHeight }}px）</text>
+					<view class="demo-wrap demo-tabbar-safe-actions">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" theme="primary" @click="onToggleSafeArea">
+								{{ safeInsetEnabled ? '关闭安全区' : '开启安全区' }}
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onToggleFixedPreview">
+								{{ fixedPreview ? '关闭吸底占位预览' : '开启吸底占位预览' }}
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onToggleDefaultBar">
+								{{ defaultBarPreview ? '收起默认底栏' : '预览默认底栏' }}
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onReadSafeHeight">读取高度</ms-button>
+						</view>
+					</view>
+				</view>
+				<ms-tabbar v-if="defaultBarPreview" v-model:value="safeIndex" :items="iconTextItems" />
+				<ms-tabbar
+					ref="safeTabbar"
+					v-model:value="safeIndex"
+					:items="iconTextItems"
+					:bordered="false"
+					:fixed="fixedPreview"
+					:placeholder="fixedPreview"
+					:safe-area-inset-bottom="safeInsetEnabled"
+					@height-change="onSafeHeightChange"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const textItems = [
+		{ label: '首页' } as Record<string, any>,
+		{ label: '应用' } as Record<string, any>,
+		{ label: '消息' } as Record<string, any>,
+		{ label: '我的' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const iconTextItems = [
+		{ label: '首页', icon: 'home', activeIcon: 'home-fill' } as Record<string, any>,
+		{ label: '发现', icon: 'compass', activeIcon: 'compass-fill' } as Record<string, any>,
+		{ label: '消息', icon: 'megaphone', activeIcon: 'megaphone-fill' } as Record<string, any>,
+		{ label: '我的', icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const iconItems = [
+		{ icon: 'home', activeIcon: 'home-fill' } as Record<string, any>,
+		{ icon: 'compass', activeIcon: 'compass-fill' } as Record<string, any>,
+		{ icon: 'megaphone', activeIcon: 'megaphone-fill' } as Record<string, any>,
+		{ icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const badgeItems = [
+		{ label: '首页', icon: 'home', activeIcon: 'home-fill', count: 16 } as Record<string, any>,
+		{ label: '发现', icon: 'compass', activeIcon: 'compass-fill', dot: true } as Record<string, any>,
+		{ label: '消息', icon: 'megaphone', activeIcon: 'megaphone-fill', badge: 'New' } as Record<string, any>,
+		{ label: '我的', icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const disabledItems = [
+		{ label: '首页', icon: 'home', activeIcon: 'home-fill' } as Record<string, any>,
+		{ label: '发现', icon: 'compass', activeIcon: 'compass-fill' } as Record<string, any>,
+		{ label: '停用', icon: 'megaphone', disabled: true } as Record<string, any>,
+		{ label: '我的', icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const textIndex = ref(0)
+	const iconTextIndex = ref(0)
+	const iconIndex = ref(0)
+	const badgeIndex = ref(0)
+	const disabledIndex = ref(0)
+	const tagIndex = ref(1)
+	const splitIndex = ref(0)
+	const roundIndex = ref(0)
+	const safeIndex = ref(0)
+	const safeInsetEnabled = ref(true)
+	const fixedPreview = ref(false)
+	const defaultBarPreview = ref(false)
+	const windowSafeBottom = ref(0)
+	const safeBarHeight = ref(60)
+	const reportedHeight = ref(60)
+	const safeTabbar = ref<MsTabbarComponentPublicInstance | null>(null)
+	const lastClick = ref('none')
+	const midFeedback = ref('点击中间凸起按钮体验主操作反馈')
+	let midClickCount = 0
+
+	function onMidClick(): void {
+		midClickCount = midClickCount + 1
+		midFeedback.value = '已触发中间发布按钮（第 ' + midClickCount.toString() + ' 次）'
+		lastClick.value = 'ms-tabbar mid ' + midClickCount.toString()
+	}
+
+	function readWindowBottom(): number {
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null && info.safeAreaInsets != null && info.safeAreaInsets.bottom != null) {
+				const val = Math.round(info.safeAreaInsets.bottom)
+				return val > 0 ? val : 0
+			}
+		} catch (_e) {
+			return 0
+		}
+		return 0
+	}
+
+	windowSafeBottom.value = readWindowBottom()
+
+	function onToggleSafeArea(): void {
+		safeInsetEnabled.value = !safeInsetEnabled.value
+		nextTick(() => {
+			onReadSafeHeight()
+		})
+		lastClick.value = 'ms-tabbar safe ' + (safeInsetEnabled.value ? 'on' : 'off')
+	}
+
+	function onToggleFixedPreview(): void {
+		fixedPreview.value = !fixedPreview.value
+		lastClick.value = 'ms-tabbar fixed ' + (fixedPreview.value ? 'on' : 'off')
+	}
+
+	function onToggleDefaultBar(): void {
+		defaultBarPreview.value = !defaultBarPreview.value
+		lastClick.value = 'ms-tabbar default ' + (defaultBarPreview.value ? 'on' : 'off')
+	}
+
+	function onReadSafeHeight(): void {
+		const h = safeTabbar.value?.getHeight() ?? 0
+		safeBarHeight.value = h
+		lastClick.value = 'ms-tabbar height ' + h.toString()
+	}
+
+	function onSafeHeightChange(height: number): void {
+		reportedHeight.value = height
+		safeBarHeight.value = height
+	}
+
+	function onTextChange(index: number): void {
+		textIndex.value = index
+		lastClick.value = 'ms-tabbar text ' + index.toString()
+	}
+
+	function onTextDoubleClick(index: number): void {
+		lastClick.value = 'ms-tabbar double ' + index.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			tabbarTap(): void {
+				onTextChange(1)
+			},
+			getTabbarIndex(): number {
+				return textIndex.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tabbar-round-wrap {
+		padding-top: $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-tabbar-safe-info {
+		padding: $ms-space-3;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-tabbar-safe-line {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-tabbar-safe-actions {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-mid-stage {
+		padding-top: 28px;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		overflow: visible;
+	}
+
+	.demo-tabbar-status {
+		padding: $ms-space-2 $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+</style>

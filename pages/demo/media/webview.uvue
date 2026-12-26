@@ -1,0 +1,190 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">网页容器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-webview</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面内嵌网页，带导航工具条。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础网页</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-webview
+					ref="reloadRef"
+					:src="src"
+					:allow-hosts="allowedHosts"
+					:height="190"
+					show-copy
+					@load="onLoad"
+					@error="onError"
+					@navigate="onNavigate"
+					@copy="onCopyUrl"
+					@blocked="onBlocked"
+				/>
+				<view class="demo-wv-grid demo-action-row">
+					<view class="demo-wv-cell">
+						<ms-button id="probe-webview" size="sm" variant="outline" theme="primary" block @click="swap">切换地址</ms-button>
+					</view>
+					<view class="demo-wv-cell">
+						<ms-button size="sm" variant="outline" block @click="doReload">刷新网页</ms-button>
+					</view>
+				</view>
+				<view class="demo-wv-grid demo-wv-grid--mt">
+					<view class="demo-wv-cell">
+						<ms-button id="probe-webview-block" size="sm" variant="outline" block @click="testBlock">测试拦截</ms-button>
+					</view>
+					<view class="demo-wv-cell">
+						<ms-button id="probe-webview-empty" size="sm" variant="outline" block @click="clearSrc">清空地址</ms-button>
+					</view>
+				</view>
+				<text id="probe-webview-note" class="demo-result">{{ actionNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">无工具条与空态</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">无工具条</text>
+				<ms-webview :src="staticSrc" :allow-hosts="allowedHosts" :height="140" :show-toolbar="false" :show-status="false" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">默认空地址占位</text>
+					<ms-webview />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const actionNote = ref('可点击上方按钮切换网页地址、刷新或测试白名单拦截')
+	const src = ref('https://doc.dcloud.net.cn/uni-app-x/')
+	const staticSrc = ref('https://doc.dcloud.net.cn/uni-app-x/')
+	const allowedHosts = ref(['doc.dcloud.net.cn', 'uniapp.dcloud.net.cn'] as string[])
+	const reloadRef = ref<ComponentPublicInstance | null>(null)
+
+	function swap(): void {
+		const isDoc = src.value == 'https://doc.dcloud.net.cn/uni-app-x/'
+		src.value = isDoc ? 'https://uniapp.dcloud.net.cn/' : 'https://doc.dcloud.net.cn/uni-app-x/'
+		actionNote.value = isDoc ? '已切换至 uni-app 官网' : '已切换至 uni-app x 文档'
+		lastClick.value = 'ms-webview swap'
+	}
+
+	function doReload(): void {
+		const inst = reloadRef.value
+		if (inst != null) {
+			;(inst as any).reload()
+		}
+		actionNote.value = '已重新加载当前页面'
+		lastClick.value = 'ms-webview reload'
+	}
+
+	// 加载结果不进渲染文案：网络时序会让视觉基线抖动，只留给探针读取。
+	const loadedUrl = ref('')
+
+	function onLoad(payload: Record<string, any>): void {
+		const u = payload['url']
+		loadedUrl.value = u == null ? '' : '' + u!
+	}
+
+	function onError(_payload: Record<string, any>): void {
+		loadedUrl.value = 'error'
+	}
+
+	function onNavigate(payload: Record<string, any>): void {
+		const a = payload['action']
+		const act = a == null ? '' : '' + a!
+		actionNote.value = act == 'reload' ? '已刷新当前页面' : '已执行导航操作'
+		lastClick.value = 'navigate ' + act
+	}
+
+	function onCopyUrl(url: string): void {
+		actionNote.value = '已复制当前网页链接'
+		lastClick.value = 'webview-copy:' + url
+	}
+
+	function onBlocked(payload: Record<string, any>): void {
+		actionNote.value = '非白名单地址已被自动拦截'
+		lastClick.value = 'webview-blocked:' + (payload['url'] ?? '')
+	}
+
+	function testBlock(): void {
+		src.value = 'https://blocked.invalid/'
+		actionNote.value = '非白名单地址已被自动拦截'
+	}
+
+	function clearSrc(): void {
+		src.value = ''
+		actionNote.value = '已清空地址，展示空态占位'
+		lastClick.value = 'ms-webview empty'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getLoadedUrl(): string {
+				return loadedUrl.value
+			},
+			webviewTap(): void {
+				swap()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-wv-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-wv-grid--mt {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-wv-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+</style>

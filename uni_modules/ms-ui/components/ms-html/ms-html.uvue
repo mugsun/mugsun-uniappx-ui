@@ -1,0 +1,1121 @@
+<script setup lang="ts">
+	/**
+	 * HTML 富文本渲染组件：
+	 * 全端统一采用纯 TS 轻子集安全词法清洗与扁平块树渲染，支持安全行内色/对齐、嵌套引用/列表、
+	 * 代码块横向滚动与一键复制、配图懒加载防抖占位、全宽表格（含 colspan 与单元格图片）及 App 长文原生 <rich-text mode="native"> 通道。
+	 */
+	import { msT } from '../../common/i18n'
+	import {
+		MsHtmlBlock,
+		MsHtmlParseResult,
+		MsHtmlRun,
+		MsHtmlSpace,
+		MsHtmlTableCell,
+		buildNativeThemedHtml,
+		isSafeUrl,
+		parseHtml,
+	} from './html-parser'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+
+	defineOptions({
+		name: 'MsHtml',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 待渲染的 HTML 字符串 */
+		content?: string
+		/** 连续空格显示模式：'' / 'ensp' / 'emsp' / 'nbsp' */
+		space?: MsHtmlSpace
+		/** 字号档位：sm | md | lg */
+		size?: 'sm' | 'md' | 'lg'
+		/** 文本是否可选中复制 */
+		selectable?: boolean
+		/** 点击富文本内图片时是否自动调起 uni.previewImage */
+		previewImage?: boolean
+		/** content 为空且未提供 #empty 插槽时的可选占位文案 */
+		emptyText?: string
+		/** 是否在代码块右上角提供一键复制按钮 */
+		copyCode?: boolean
+		/** 点击链接或图片时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** App 蒸汽模式是否强制走 C 语言原生 <rich-text mode="native">（超过 4000 字长文默认自动启用） */
+		nativeRichText?: boolean
+		/** App 原生通道是否使用暗色文字（为空时自动读取系统 osTheme） */
+		nativeDark?: boolean | null
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		content: '',
+		space: '',
+		selectable: true,
+		previewImage: true,
+		emptyText: '',
+		copyCode: true,
+		haptic: true,
+		nativeRichText: false,
+		nativeDark: null,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['item-click', 'link-click', 'image-click', 'code-copy'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): 'sm' | 'md' | 'lg' => {
+		return msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg'])
+	})
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const renderVersion = ref<number>(1)
+	const copiedCodeIdx = ref<number>(-1)
+	const loadedImgMap = ref<Record<string, boolean>>({})
+	const failedImgMap = ref<Record<string, boolean>>({})
+	let copyTimer = -1
+
+	const parsed = computed((): MsHtmlParseResult => {
+		return parseHtml(props.content, props.space)
+	})
+
+	const isEmpty = computed((): boolean => {
+		return props.content.trim().length == 0 || parsed.value.safeHtml.trim().length == 0
+	})
+
+	const hasEmptyContent = computed((): boolean => {
+		return slots['empty'] != null || props.emptyText.length > 0
+	})
+
+	const blocks = computed((): MsHtmlBlock[] => {
+		return parsed.value.blocks
+	})
+
+	const baseFontSize = computed((): number => {
+		if (effectiveSize.value == 'sm') {
+			return 13
+		}
+		if (effectiveSize.value == 'lg') {
+			return 16
+		}
+		return 14
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-html', 'ms-html--' + effectiveSize.value, 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const useNativeRichText = computed((): boolean => {
+		return props.nativeRichText || props.content.length >= 4000
+	})
+
+	const nativeThemedHtml = computed((): string => {
+		const dark = props.nativeDark != null ? props.nativeDark : msConfig.isDark.value
+		return buildNativeThemedHtml(parsed.value.safeHtml, dark, baseFontSize.value)
+	})
+
+	// #ifdef APP-HARMONY
+	const hmBlocksNudge = ref(false)
+	let hmBlocksTimer = -1
+	let isHtmlDestroyed = false
+	const hmBlocksStyle = computed((): Record<string, string> => {
+		return hmBlocksNudge.value ? { paddingBottom: '1px' } : {}
+	})
+	function triggerHmBlocksNudge(): void {
+		if (hmBlocksTimer != -1) {
+			clearTimeout(hmBlocksTimer)
+			hmBlocksTimer = -1
+		}
+		hmBlocksNudge.value = true
+		hmBlocksTimer = setTimeout(() => {
+			hmBlocksTimer = -1
+			if (!isHtmlDestroyed) hmBlocksNudge.value = false
+		}, 32)
+	}
+	// #endif
+
+	watch(
+		() => [props.content, props.space, props.selectable, effectiveSize.value],
+		() => {
+			// #ifndef APP
+			renderVersion.value = renderVersion.value + 1
+			// #endif
+			// #ifdef APP-HARMONY
+			triggerHmBlocksNudge()
+			// #endif
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'article',
+		})
+	}
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+		// #ifdef APP-HARMONY
+		isHtmlDestroyed = true
+		if (hmBlocksTimer != -1) {
+			clearTimeout(hmBlocksTimer)
+			hmBlocksTimer = -1
+		}
+		// #endif
+	})
+
+	function getImageUrls(): string[] {
+		return parsed.value.imageUrls.slice()
+	}
+
+	function handleLink(href: string): void {
+		const trimmed = href.trim()
+		if (trimmed.length == 0 || !isSafeUrl(trimmed, false)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('item-click', {
+			type: 'link',
+			href: trimmed,
+			src: '',
+		})
+		emit('link-click', trimmed)
+	}
+
+	function handleImage(src: string): void {
+		const trimmed = src.trim()
+		if (trimmed.length == 0 || !isSafeUrl(trimmed, true)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const urls = getImageUrls()
+		const previewList = urls.indexOf(trimmed) >= 0 ? urls : [trimmed]
+		emit('item-click', {
+			type: 'image',
+			href: '',
+			src: trimmed,
+		})
+		emit('image-click', {
+			src: trimmed,
+			urls: previewList,
+		})
+		if (props.previewImage) {
+			try {
+				uni.previewImage({
+					current: trimmed,
+					urls: previewList,
+					fail: () => {},
+				})
+			} catch (_) {}
+		}
+	}
+
+	function onRunTap(run: MsHtmlRun): void {
+		if (run.href.length > 0) {
+			handleLink(run.href)
+		}
+	}
+
+	function onRunKeydown(evt: any, run: MsHtmlRun): void {
+		if (run.href.length == 0) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			handleLink(run.href)
+		}
+	}
+
+	function onImageTap(src: string): void {
+		handleImage(src)
+	}
+
+	function onImageKeydown(evt: any, src: string): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			handleImage(src)
+		}
+	}
+
+	function onImageLoad(src: string): void {
+		if (loadedImgMap.value[src] != true) {
+			loadedImgMap.value = { ...loadedImgMap.value, [src]: true }
+		}
+	}
+
+	function onImageError(src: string): void {
+		if (failedImgMap.value[src] != true) {
+			failedImgMap.value = { ...failedImgMap.value, [src]: true }
+		}
+	}
+
+	function onCopyCodeTap(code: string, blockIdx: number): void {
+		if (code.length == 0) {
+			return
+		}
+		uni.setClipboardData({
+			data: code,
+			showToast: false,
+			success: () => {
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				copiedCodeIdx.value = blockIdx
+				emit('code-copy', code)
+				if (copyTimer != -1) {
+					clearTimeout(copyTimer)
+				}
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					copiedCodeIdx.value = -1
+				}, 1800)
+			},
+			fail: () => {},
+		})
+	}
+
+	function onCopyCodeKeydown(evt: any, code: string, blockIdx: number): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onCopyCodeTap(code, blockIdx)
+		}
+	}
+
+	function headingClass(level: number): string {
+		if (level <= 1) {
+			return 'ms-html__h1'
+		}
+		if (level == 2) {
+			return 'ms-html__h2'
+		}
+		if (level == 3) {
+			return 'ms-html__h3'
+		}
+		if (level == 4) {
+			return 'ms-html__h4'
+		}
+		return 'ms-html__h5'
+	}
+
+	function blockAlignStyle(block: MsHtmlBlock): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		if (block.textAlign.length > 0) {
+			style['text-align'] = block.textAlign
+		}
+		if (block.kind == 'list-item' && block.listDepth > 1) {
+			style['padding-left'] = ((block.listDepth - 1) * 16).toString() + 'px'
+		}
+		return style
+	}
+
+	const bodySizeClass = computed((): string => 'ms-html__fs--' + effectiveSize.value)
+
+	function runClass(run: MsHtmlRun, role: string): string {
+		const parts: string[] = ['ms-html__run', 'ms-html__run--' + role]
+		if (role == 'body' || role == 'quote') {
+			parts.push(bodySizeClass.value)
+		}
+		if (run.strong) {
+			parts.push('ms-html__run--strong')
+		}
+		if (run.em) {
+			parts.push('ms-html__run--em')
+		}
+		if (run.underline) {
+			parts.push('ms-html__run--underline')
+		}
+		if (run.strike) {
+			parts.push('ms-html__run--strike')
+		}
+		if (run.code) {
+			parts.push('ms-html__run--code')
+		}
+		if (run.href.length > 0) {
+			parts.push('ms-html__run--link')
+		}
+		return parts.join(' ')
+	}
+
+	function runInlineStyle(run: MsHtmlRun, _isBody: boolean = false): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		if (run.color.length > 0 && run.href.length == 0) {
+			style['color'] = run.color
+		}
+		return style
+	}
+
+	function cellClass(isHeader: boolean, isLast: boolean): string {
+		let cls = isHeader ? 'ms-html__cell ms-html__cell--head' : 'ms-html__cell'
+		if (isLast) {
+			cls = cls + ' ms-html__cell--last'
+		}
+		return cls
+	}
+
+	function cellFlexStyle(cell: MsHtmlTableCell): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		const span = cell.colspan > 1 ? cell.colspan : 1
+		style['flex-grow'] = span.toString()
+		style['min-width'] = (span * 96).toString() + 'px'
+		return style
+	}
+
+	function cellTextStyle(cell: MsHtmlTableCell): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		if (cell.align.length > 0) {
+			style['text-align'] = cell.align
+		}
+		if (cell.color.length > 0) {
+			style['color'] = cell.color
+		}
+		return style
+	}
+
+	function tableStyle(block: MsHtmlBlock): Record<string, string | number> {
+		let maxCols = 0
+		for (let i = 0; i < block.rows.length; i++) {
+			let rowSpan = 0
+			for (let j = 0; j < block.rows[i].length; j++) {
+				rowSpan = rowSpan + (block.rows[i][j].colspan > 1 ? block.rows[i][j].colspan : 1)
+			}
+			if (rowSpan > maxCols) {
+				maxCols = rowSpan
+			}
+		}
+		const style: Record<string, string | number> = {}
+		if (maxCols >= 2) {
+			const px = (maxCols * 108).toString() + 'px'
+			style['min-width'] = px
+		}
+		style['width'] = '100%'
+		return style
+	}
+
+	function onNativeRichClick(e: UniRichTextItemClickEvent): void {
+		const detail = e.detail
+		if (detail == null) {
+			return
+		}
+		const href = detail.href != null ? detail.href! : ''
+		const src = detail.src != null ? detail.src! : ''
+		if (href.length > 0) {
+			handleLink(href)
+			return
+		}
+		if (src.length > 0) {
+			handleImage(src)
+		}
+	}
+
+	function splitCodeLines(raw: string): string[] {
+		const lines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+		const out: string[] = []
+		for (let i = 0; i < lines.length; i++) {
+			const line = lines[i]
+			out.push(line.length > 0 ? line.replace(/ /g, '\u00A0') : '\u00A0')
+		}
+		return out
+	}
+
+	defineExpose({
+		getImageUrls,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="isEmpty && hasEmptyContent" class="ms-html__empty-wrap">
+			<slot name="empty">
+				<text v-if="emptyText.length > 0" class="ms-html__empty">{{ emptyText }}</text>
+			</slot>
+		</view>
+
+		<!-- #ifdef APP -->
+		<rich-text
+			v-else-if="!isEmpty && useNativeRichText"
+			class="ms-html__native"
+			mode="native"
+			:nodes="nativeThemedHtml"
+			:space="space"
+			:user-select="selectable"
+			@itemclick="onNativeRichClick"
+		/>
+		<!-- #endif -->
+
+		<!-- #ifdef APP-HARMONY -->
+		<view v-else-if="!isEmpty" class="ms-html__blocks" :style="hmBlocksStyle">
+		<!-- #endif -->
+		<!-- #ifdef APP-ANDROID || APP-IOS -->
+		<view v-else-if="!isEmpty" class="ms-html__blocks">
+		<!-- #endif -->
+		<!-- #ifndef APP -->
+		<view v-else-if="!isEmpty" :key="renderVersion" class="ms-html__blocks">
+		<!-- #endif -->
+			<view
+				v-for="(block, bi) in blocks"
+				:key="bi"
+				:class="bi == blocks.length - 1 ? 'ms-html__block ms-html__block--last' : 'ms-html__block'"
+			>
+				<text
+					v-if="block.kind == 'heading'"
+					:class="headingClass(block.level)"
+					:style="blockAlignStyle(block)"
+					:selectable="selectable"
+				>
+					<text
+						v-for="(run, ri) in block.runs"
+						:key="ri"
+						:class="runClass(run, 'h' + (block.level <= 3 ? block.level.toString() : '4'))"
+						:style="runInlineStyle(run)"
+						@click="onRunTap(run)"
+						>{{ run.text }}</text
+					>
+				</text>
+
+				<text
+					v-else-if="block.kind == 'paragraph'"
+					:class="'ms-html__p ' + bodySizeClass"
+					:style="blockAlignStyle(block)"
+					:selectable="selectable"
+				>
+					<text
+						v-for="(run, ri) in block.runs"
+						:key="ri"
+						:class="runClass(run, 'body')"
+						:style="runInlineStyle(run, true)"
+						:ref="(el: any) => bindMsA11y(el, { tabindex: run.href.length > 0 ? 0 : -1, role: run.href.length > 0 ? 'link' : '' })"
+						@click="onRunTap(run)"
+						@keydown="(e: any) => onRunKeydown(e, run)"
+						>{{ run.text }}</text
+					>
+				</text>
+
+				<view
+					v-else-if="block.kind == 'list-item'"
+					:class="block.inQuote ? 'ms-html__li ms-html__li--quote' : 'ms-html__li'"
+					:style="blockAlignStyle(block)"
+				>
+					<view v-if="block.marker == '•'" class="ms-html__li-bullet-wrap">
+						<view class="ms-html__li-bullet" />
+					</view>
+					<text v-else :class="'ms-html__li-marker ' + bodySizeClass">{{ block.marker }}</text>
+					<text :class="'ms-html__li-body ' + bodySizeClass" :selectable="selectable">
+						<text
+							v-for="(run, ri) in block.runs"
+							:key="ri"
+							:class="runClass(run, 'body')"
+							:style="runInlineStyle(run, true)"
+							:ref="(el: any) => bindMsA11y(el, { tabindex: run.href.length > 0 ? 0 : -1, role: run.href.length > 0 ? 'link' : '' })"
+							@click="onRunTap(run)"
+							@keydown="(e: any) => onRunKeydown(e, run)"
+							>{{ run.text }}</text
+						>
+					</text>
+				</view>
+
+				<view v-else-if="block.kind == 'blockquote'" class="ms-html__quote">
+					<view class="ms-html__quote-bar" flatten />
+					<view class="ms-html__quote-body">
+						<text :class="'ms-html__quote-text ' + bodySizeClass" :style="blockAlignStyle(block)" :selectable="selectable">
+							<text
+								v-for="(run, ri) in block.runs"
+								:key="ri"
+								:class="runClass(run, 'quote')"
+								:style="runInlineStyle(run, true)"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: run.href.length > 0 ? 0 : -1, role: run.href.length > 0 ? 'link' : '' })"
+								@click="onRunTap(run)"
+								@keydown="(e: any) => onRunKeydown(e, run)"
+								>{{ run.text }}</text
+							>
+						</text>
+					</view>
+				</view>
+
+				<view v-if="block.kind == 'code'" class="ms-html__code">
+					<view v-if="copyCode" class="ms-html__code-bar">
+						<view
+							class="ms-html__code-copy"
+							hover-class="ms-html__code-copy--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+							@click="onCopyCodeTap(block.text, bi)"
+							@keydown="(e: any) => onCopyCodeKeydown(e, block.text, bi)"
+						>
+							<text :class="copiedCodeIdx == bi ? 'ms-html__code-copy-text ms-html__code-copy-text--ok' : 'ms-html__code-copy-text'">{{ copiedCodeIdx == bi ? msT('copied', '已复制') : msT('copy', '复制') }}</text>
+						</view>
+					</view>
+					<scroll-view class="ms-html__code-scroll" direction="horizontal" :show-scrollbar="false" :bounces="false">
+						<view class="ms-html__code-lines">
+							<text
+								v-for="(codeLine, cli) in splitCodeLines(block.text)"
+								:key="cli"
+								class="ms-html__code-text"
+								:selectable="selectable"
+								>{{ codeLine }}</text
+							>
+						</view>
+					</scroll-view>
+				</view>
+
+				<view
+					v-else-if="block.kind == 'image'"
+					class="ms-html__img-wrap"
+					hover-class="ms-html__img-wrap--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="onImageTap(block.src)"
+					@keydown="(e: any) => onImageKeydown(e, block.src)"
+				>
+					<image
+						v-if="!failedImgMap[block.src]"
+						:class="loadedImgMap[block.src] ? 'ms-html__img' : 'ms-html__img ms-html__img--pending'"
+						:src="block.src"
+						mode="widthFix"
+						:lazy-load="true"
+						@load="onImageLoad(block.src)"
+						@error="onImageError(block.src)"
+					/>
+					<view v-else class="ms-html__img-fallback">
+						<text class="ms-html__img-fallback-text" flatten>{{ block.alt.length > 0 ? block.alt : msT('imageLoadFailed', '图片加载失败') }}</text>
+					</view>
+					<text v-if="block.alt.length > 0 && !failedImgMap[block.src]" class="ms-html__img-alt">{{ block.alt }}</text>
+				</view>
+
+				<view v-if="block.kind == 'hr'" class="ms-html__hr" />
+
+				<scroll-view
+					v-else-if="block.kind == 'table'"
+					class="ms-html__table-scroll"
+					direction="horizontal"
+					:show-scrollbar="false"
+				>
+					<view class="ms-html__table" :style="tableStyle(block)">
+						<view
+							v-for="(row, ri) in block.rows"
+							:key="ri"
+							:class="ri == block.rows.length - 1 ? 'ms-html__tr ms-html__tr--last' : 'ms-html__tr'"
+						>
+							<view
+								v-for="(cell, ci) in row"
+								:key="ci"
+								:class="cellClass(cell.isHeader, ci == row.length - 1)"
+								:style="cellFlexStyle(cell)"
+							>
+								<text
+									v-if="cell.runs.length > 0"
+									:class="cell.isHeader ? 'ms-html__cell-text ms-html__cell-text--head' : 'ms-html__cell-text'"
+									:style="cellTextStyle(cell)"
+									:selectable="selectable"
+								>
+									<text
+										v-for="(cRun, cri) in cell.runs"
+										:key="cri"
+										:class="runClass(cRun, 'cell')"
+										:style="runInlineStyle(cRun, false)"
+										@click="onRunTap(cRun)"
+										>{{ cRun.text }}</text
+									>
+								</text>
+								<text
+									v-else-if="cell.text.length > 0"
+									:class="cell.isHeader ? 'ms-html__cell-text ms-html__cell-text--head' : 'ms-html__cell-text'"
+									:style="cellTextStyle(cell)"
+									:selectable="selectable"
+								>
+									{{ cell.text }}
+								</text>
+								<image
+									v-for="(cImg, imi) in cell.images"
+									:key="imi"
+									class="ms-html__cell-img"
+									:src="cImg.src"
+									mode="widthFix"
+									:lazy-load="true"
+									@click="onImageTap(cImg.src)"
+								/>
+							</view>
+						</view>
+					</view>
+				</scroll-view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-html {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-html__native {
+		width: 100%;
+	}
+
+	.ms-html__empty-wrap {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-html__empty {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.55;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__blocks {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-html__block {
+		width: 100%;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-html__block--last {
+		margin-bottom: 0;
+	}
+
+	.ms-html__h1 {
+		font-size: var(--ms-font-2xl, #{$ms-title-h2});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__h2 {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.42;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__h3 {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.45;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__h4 {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__h5 {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__p {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
+		color: var(--ms-color-text, #{$ms-color-text});
+		word-break: normal;
+		/* #ifndef APP */
+		word-break: break-word;
+		/* #endif */
+	}
+
+	.ms-html__run {
+		word-break: normal;
+		/* #ifndef APP */
+		word-break: break-word;
+		/* #endif */
+	}
+
+	.ms-html__run--h1 {
+		font-size: var(--ms-font-2xl, #{$ms-title-h2});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--h2 {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--h3 {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--h4 {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--body {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--quote {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__fs--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-html__fs--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-html__fs--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-html__run--cell {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-html__run--strong {
+		font-weight: 700;
+	}
+
+	.ms-html__run--em {
+		font-style: italic;
+	}
+
+	.ms-html__run--underline {
+		text-decoration-line: underline;
+	}
+
+	.ms-html__run--strike {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-decoration-line: line-through;
+	}
+
+	.ms-html__run--code {
+		color: var(--ms-color-text, #{$ms-color-text});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		font-weight: $ms-font-weight-medium;
+		/* #ifndef APP */
+		padding: 1px 5px;
+		border-radius: 4px;
+		/* #endif */
+	}
+
+	.ms-html__run--link {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-decoration-line: underline;
+		word-break: break-all;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-html__li {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-start;
+		box-sizing: border-box;
+	}
+
+	.ms-html__li--quote {
+		padding-left: $ms-space-3;
+		border-left-width: 3px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-html__li-bullet-wrap {
+		width: 24px;
+		height: 22px;
+		padding-left: 6px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		flex-shrink: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-html__li-bullet {
+		width: 5px;
+		height: 5px;
+		border-radius: 3px;
+		background-color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__li-marker {
+		width: 24px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 0;
+	}
+
+	.ms-html__li-body {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
+		color: var(--ms-color-text, #{$ms-color-text});
+		word-break: normal;
+		/* #ifndef APP */
+		word-break: break-word;
+		/* #endif */
+	}
+
+	.ms-html__quote {
+		width: 100%;
+		flex-direction: row;
+		align-items: stretch;
+		border-radius: $ms-radius-sm;
+		overflow: hidden;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		box-sizing: border-box;
+	}
+
+	.ms-html__quote-bar {
+		width: 4px;
+		flex-shrink: 0;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-html__quote-body {
+		flex: 1;
+		min-width: 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-html__quote-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.58;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__code {
+		width: 100%;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		flex-direction: column;
+		box-sizing: border-box;
+	}
+
+	.ms-html__code-bar {
+		width: 100%;
+		flex-direction: row;
+		justify-content: flex-end;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-html__code-copy {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-html__code-copy--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-html__code-copy-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__code-copy-text--ok {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-html__code-scroll {
+		width: 100%;
+	}
+
+	.ms-html__code-lines {
+		flex-direction: column;
+		align-self: flex-start;
+		flex-shrink: 0;
+	}
+
+	.ms-html__code-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.55;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		flex-shrink: 0;
+	}
+
+	.ms-html__img-wrap {
+		width: 100%;
+		flex-direction: column;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-html__img-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-html__img {
+		width: 100%;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-html__img--pending {
+		min-height: 120px;
+	}
+
+	.ms-html__img-fallback {
+		width: 100%;
+		min-height: 96px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-html__img-fallback-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-html__img-alt {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-html__hr {
+		width: 100%;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-html__table-scroll {
+		width: 100%;
+		flex-direction: row;
+	}
+
+	.ms-html__table {
+		flex-direction: column;
+		flex-shrink: 0;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-sm;
+		overflow: hidden;
+		box-sizing: border-box;
+	}
+
+	.ms-html__tr {
+		flex-direction: row;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-html__tr--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-html__cell {
+		min-width: 96px;
+		flex: 1;
+		flex-direction: column;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+	}
+
+	.ms-html__cell--last {
+		border-right-width: 0;
+	}
+
+	.ms-html__cell--head {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-html__cell-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text, #{$ms-color-text});
+		word-break: normal;
+		/* #ifndef APP */
+		word-break: break-word;
+		/* #endif */
+	}
+
+	.ms-html__cell-text--head {
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-html__cell-img {
+		width: 100%;
+		margin-top: $ms-space-1;
+		border-radius: $ms-radius-sm;
+	}
+</style>

@@ -1,0 +1,378 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	defineOptions({
+		name: 'MsAvatar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Shape = 'circle' | 'round' | 'square'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Tone = 'default' | 'primary' | 'success' | 'warning' | 'danger'
+
+	type Props = {
+		/** 头像图片地址 */
+		src?: string
+		/** 无图时展示的文字（自动取去空后的首字并转大写） */
+		text?: string
+		/** 无图无文时的图标名 */
+		icon?: string
+		/** 外形：circle / round / square */
+		shape?: Shape
+		/** 尺寸档位：xs / sm / md / lg / xl */
+		size?: Size
+		/** 字符/图标头像语义色调 */
+		tone?: Tone
+		/** 图片裁剪模式（透传给 image） */
+		mode?: string
+		/** 是否显示细描边环 */
+		bordered?: boolean
+		/** 是否开启按压态与 Web 手型光标（不影响 @click 触发） */
+		clickable?: boolean
+		/** 有图时点击是否直接调用原生大图预览 */
+		preview?: boolean
+		/** 可点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		text: '',
+		icon: '',
+		shape: 'circle',
+		tone: 'default',
+		mode: 'aspectFill',
+		bordered: false,
+		clickable: false,
+		preview: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'error'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const imgFailed = ref(false)
+	const imgLoaded = ref(false)
+
+	const showImage = computed((): boolean => {
+		return props.src.length > 0 && !imgFailed.value
+	})
+
+	const isInteractive = computed((): boolean => {
+		return props.clickable || (props.preview && showImage.value && imgLoaded.value)
+	})
+
+	const rootClass = computed((): string => {
+		const parts = [
+			'ms-avatar',
+			'ms-avatar--' + props.shape,
+			'ms-avatar--' + effectiveSize.value,
+			'ms-avatar--tone-' + props.tone,
+			'custom-class',
+		]
+		if (props.bordered) {
+			parts.push('ms-avatar--bordered')
+		}
+		if (isInteractive.value) {
+			parts.push('ms-avatar--clickable')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const avatarHoverClass = computed((): string => {
+		return isInteractive.value ? 'ms-avatar--pressed' : 'none'
+	})
+
+	const displayText = computed((): string => {
+		const trimmed = props.text.trim()
+		if (trimmed.length == 0) {
+			return ''
+		}
+		return trimmed.substring(0, 1).toUpperCase()
+	})
+
+	const showText = computed((): boolean => {
+		return (!showImage.value || !imgLoaded.value) && displayText.value.length > 0
+	})
+
+	const iconName = computed((): string => {
+		if (props.icon.length > 0) {
+			return props.icon
+		}
+		return 'user-3-fill'
+	})
+
+	const showIcon = computed((): boolean => {
+		return (!showImage.value || !imgLoaded.value) && displayText.value.length == 0
+	})
+
+	const iconSize = computed((): string => {
+		if (effectiveSize.value == 'xs' || effectiveSize.value == 'sm') {
+			return 'sm'
+		}
+		if (effectiveSize.value == 'lg' || effectiveSize.value == 'xl') {
+			return 'lg'
+		}
+		return 'md'
+	})
+
+	const iconTone = computed((): string => {
+		if (props.tone == 'default') {
+			return 'secondary'
+		}
+		return props.tone
+	})
+
+	const textClass = computed((): string => {
+		return [
+			'ms-avatar__text',
+			'ms-avatar__text--' + effectiveSize.value,
+			'ms-avatar__text--tone-' + props.tone,
+		].join(' ')
+	})
+
+	function onImgError(): void {
+		imgFailed.value = true
+		imgLoaded.value = false
+		emit('error')
+	}
+
+	function onImgLoad(): void {
+		imgFailed.value = false
+		imgLoaded.value = true
+	}
+
+	function onClick(): void {
+		if (props.haptic && isInteractive.value) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.preview && showImage.value && imgLoaded.value) {
+			try {
+				uni.previewImage({
+					urls: [props.src],
+					current: props.src,
+					fail: () => {},
+				})
+			} catch (e) {
+				/* ignore */
+			}
+		}
+		emit('click')
+	}
+
+	const avatarAriaLabel = computed((): string => {
+		if (displayText.value.length > 0) {
+			return props.text.trim()
+		}
+		return msConfig.t('a11yAvatar', '头像')
+	})
+
+	function onKeydown(evt: any): void {
+		if (!isInteractive.value) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onClick()
+		}
+	}
+
+	watch(
+		(): string => props.src,
+		() => {
+			imgFailed.value = false
+			imgLoaded.value = false
+		},
+	)
+</script>
+
+<template>
+	<view
+		:class="rootClass"
+		:hover-class="avatarHoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		:ref="(el: any) => bindMsA11y(el, { tabindex: isInteractive ? 0 : -1, role: isInteractive ? 'button' : 'img', 'aria-label': avatarAriaLabel })"
+		@click="onClick"
+		@keydown="onKeydown"
+	>
+		<text v-if="showText" :class="textClass">{{ displayText }}</text>
+		<ms-icon
+			v-else-if="showIcon"
+			:name="iconName"
+			:size="iconSize"
+			:tone="iconTone"
+			:pressable="false"
+		/>
+		<image
+			v-if="showImage"
+			class="ms-avatar__img"
+			:src="src"
+			:mode="mode"
+			@error="onImgError"
+			@load="onImgLoad"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-avatar {
+		position: relative;
+		overflow: hidden;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		opacity: 1;
+		/* #ifdef WEB || MP-WEIXIN */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.ms-avatar--clickable {
+		transition-property: opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-avatar--clickable:hover {
+		opacity: 0.88;
+	}
+
+	.ms-avatar--clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-avatar--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-avatar--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-avatar--tone-default {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+	}
+
+	.ms-avatar--tone-primary {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-avatar--tone-success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-avatar--tone-warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-avatar--tone-danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-avatar--circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-avatar--round {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-avatar--square {
+		border-radius: 0;
+	}
+
+	.ms-avatar--xs {
+		width: 24px;
+		height: 24px;
+	}
+
+	.ms-avatar--sm {
+		width: 32px;
+		height: 32px;
+	}
+
+	.ms-avatar--md {
+		width: 48px;
+		height: 48px;
+	}
+
+	.ms-avatar--lg {
+		width: 64px;
+		height: 64px;
+	}
+
+	.ms-avatar--xl {
+		width: 80px;
+		height: 80px;
+	}
+
+	.ms-avatar__img {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	.ms-avatar__text {
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-avatar__text--tone-default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-avatar__text--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-avatar__text--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-avatar__text--tone-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-avatar__text--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-avatar__text--xs {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+	}
+
+	.ms-avatar__text--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-avatar__text--md {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-avatar__text--lg {
+		font-size: var(--ms-font-3xl, #{$ms-font-3xl});
+	}
+
+	.ms-avatar__text--xl {
+		font-size: var(--ms-font-4xl, #{$ms-font-4xl});
+	}
+</style>

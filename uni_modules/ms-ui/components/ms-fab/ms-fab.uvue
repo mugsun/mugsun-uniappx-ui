@@ -1,0 +1,1145 @@
+<script setup lang="ts">
+	/**
+	 * 悬浮操作按钮：接入 useSafeArea 自动避让状态栏、底部手势条与微信小程序右上角胶囊；
+	 * 模板 panelRef + $nextTick 根治小程序展开面板隐形；bottom-center 触摸穿透隔离不拦页面点击；
+	 * 支持结构化 actions 快捷菜单、可选遮罩与点外部收起、主图标展开旋转反馈、120Hz 可拖拽吸边与微信 open-type 透传。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { getMsSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsFab',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Position = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'bottom-center'
+	type Inset = 'sm' | 'md' | 'lg'
+
+	export type FabAction = {
+		key?: string
+		text: string
+		icon?: string
+		disabled?: boolean
+	}
+
+	type Props = {
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 展开态替换图标（留空且 icon='add-line' 时自动平滑旋转 45°） */
+		expandedIcon?: string
+		/** 主按钮旁文案；空则仅图标 */
+		text?: string
+		/** 位置 */
+		position?: Position
+		/** position 别名：位置 */
+		placement?: Position | ''
+		/** 边缘留白档位 */
+		inset?: Inset
+		/** 是否可展开子操作 */
+		expandable?: boolean
+		/** 展开态（受控，配 v-model:expanded） */
+		expanded?: boolean
+		/** 结构化快捷操作数组（自动渲染美观菜单并触发 @action） */
+		actions?: FabAction[]
+		/** 点击快捷操作项后是否自动收起 */
+		closeOnAction?: boolean
+		/** 展开时是否显示透明/半透明遮罩（点击遮罩自动收起） */
+		mask?: boolean
+		/** 相对父级定位；false 为 fixed 贴边并自动避让安全区/微信胶囊 */
+		local?: boolean
+		/** 是否允许拖拽并在松手后自动吸边（仅 fixed 定位且非展开时生效） */
+		draggable?: boolean
+		/** 额外水平偏移（px） */
+		offsetX?: number
+		/** 额外垂直偏移（px） */
+		offsetY?: number
+		/** 层级 z-index */
+		zIndex?: number
+		/** 微信小程序原生开放能力（如 contact / share / feedback） */
+		openType?: string
+		/** 是否启用悬浮液态玻璃材质（iOS 26 原生 <glass-effect-view>，其余端高透磨砂降级） */
+		glass?: boolean
+		/** 液态玻璃风格：regular 常规 / clear 更通透 */
+		glassStyle?: 'regular' | 'clear'
+		/** 液态玻璃着色（可选，如 rgba(0, 122, 255, 0.22)） */
+		tintColor?: string
+		/** 无障碍标签 */
+		ariaLabel?: string
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		icon: 'add-line',
+		expandedIcon: '',
+		text: '',
+		position: 'bottom-right',
+		placement: '',
+		inset: 'md',
+		expandable: false,
+		expanded: false,
+		actions: (): FabAction[] => [] as FabAction[],
+		closeOnAction: true,
+		mask: false,
+		local: false,
+		draggable: false,
+		offsetX: 0,
+		offsetY: 0,
+		zIndex: 100,
+		openType: '',
+		glass: false,
+		glassStyle: 'regular',
+		tintColor: '',
+		ariaLabel: '',
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'action', 'expand-change', 'update:expanded'])
+	const msConfig = useMsConfig()
+	const resolvedAriaLabel = computed((): string => {
+		if (props.ariaLabel.length > 0) return props.ariaLabel
+		if (props.text.length > 0) return props.text
+		return msConfig.t('a11yFab', '悬浮操作按钮')
+	})
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const bodyRef = ref<UniElement | null>(null)
+	const buttonRef = ref<UniElement | null>(null)
+	const panelRef = ref<UniElement | null>(null)
+
+	const safeMetrics = ref(getMsSafeArea())
+	const initialOpen = computed((): boolean => (props.expandable || props.actions.length > 0) && props.expanded)
+	const open = ref<boolean>(initialOpen.value)
+	const panelMounted = ref<boolean>(initialOpen.value)
+	const panelShown = ref<boolean>(initialOpen.value)
+	const dragX = ref<number>(0)
+	const dragY = ref<number>(0)
+
+	let hideTimer = -1
+	let retryTimer = -1
+	let animSeq = 0
+	let panelAnim: UniAnimation | null = null
+	let isDestroy = false
+	let dragActive = false
+	let dragMoved = false
+	let startClientX = 0
+	let startClientY = 0
+	let baseDragX = 0
+	let baseDragY = 0
+	let liveDragX = 0
+	let liveDragY = 0
+	let lastDragEndAt = 0
+	// #ifdef WEB
+	let escAttached = false
+	// #endif
+	// #ifdef MP-WEIXIN
+	const panelFadeJob = mpFadeJob()
+	// #endif
+
+	const FADE_MS = 200
+
+	const hasExpandable = computed((): boolean => props.expandable || props.actions.length > 0)
+	const isPill = computed((): boolean => props.text.length > 0)
+	const resolvedPos = computed((): Position => {
+		return props.placement.length > 0 ? (props.placement as Position) : props.position
+	})
+
+	const isTopPos = computed((): boolean => resolvedPos.value == 'top-left' || resolvedPos.value == 'top-right')
+	const isPlusIcon = computed((): boolean => props.icon == 'add-line' || props.icon == 'add')
+	const activeIconName = computed((): string => {
+		if (!hasExpandable.value || !open.value) return props.icon
+		if (props.expandedIcon.length > 0) return props.expandedIcon
+		return isPlusIcon.value ? props.icon : 'close-line'
+	})
+	const shouldRotateIcon = computed((): boolean => {
+		return hasExpandable.value && open.value && props.expandedIcon.length == 0 && isPlusIcon.value
+	})
+
+	const insetPx = computed((): number => {
+		if (props.inset == 'sm') return 12
+		if (props.inset == 'lg') return 24
+		return 16
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {
+			'z-index': props.zIndex.toString(),
+		}
+		const base = insetPx.value
+		const safe = safeMetrics.value
+		const extraX = props.offsetX
+		const extraY = props.offsetY
+		if (props.local) {
+			if (resolvedPos.value == 'bottom-right') {
+				st['right'] = (base + extraX).toString() + 'px'
+				st['bottom'] = (base + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'bottom-left') {
+				st['left'] = (base + extraX).toString() + 'px'
+				st['bottom'] = (base + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'top-right') {
+				st['right'] = (base + extraX).toString() + 'px'
+				st['top'] = (base + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'top-left') {
+				st['left'] = (base + extraX).toString() + 'px'
+				st['top'] = (base + extraY).toString() + 'px'
+			} else {
+				st['bottom'] = (base + extraY).toString() + 'px'
+			}
+		} else {
+			const topSafe = safe.top
+			const topRightSafe = safe.capsuleRightWidth > 0 ? safe.headerHeight : safe.top
+			const bottomSafe = safe.bottom
+			if (resolvedPos.value == 'bottom-right') {
+				st['right'] = (base + extraX).toString() + 'px'
+				st['bottom'] = (base + bottomSafe + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'bottom-left') {
+				st['left'] = (base + extraX).toString() + 'px'
+				st['bottom'] = (base + bottomSafe + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'top-right') {
+				st['right'] = (base + extraX).toString() + 'px'
+				st['top'] = (base + topRightSafe + extraY).toString() + 'px'
+			} else if (resolvedPos.value == 'top-left') {
+				st['left'] = (base + extraX).toString() + 'px'
+				st['top'] = (base + topSafe + extraY).toString() + 'px'
+			} else {
+				st['bottom'] = (base + bottomSafe + extraY).toString() + 'px'
+			}
+		}
+		return st
+	})
+
+	const bodyStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		if (props.draggable && !props.local && (dragX.value != 0 || dragY.value != 0)) {
+			st['transform'] = 'translate(' + Math.round(dragX.value).toString() + 'px, ' + Math.round(dragY.value).toString() + 'px)'
+		}
+		// #endif
+		return st
+	})
+
+	const panelClass = computed((): string => {
+		const parts: string[] = ['ms-fab__panel']
+		if (isTopPos.value) parts.push('ms-fab__panel--below')
+		if (resolvedPos.value == 'bottom-left' || resolvedPos.value == 'top-left') parts.push('ms-fab__panel--left')
+		else if (resolvedPos.value == 'bottom-center') parts.push('ms-fab__panel--center')
+		else parts.push('ms-fab__panel--right')
+		if (panelShown.value) parts.push('ms-fab__panel--shown')
+		if (!msConfig.allowHeavyShadow.value) parts.push('ms-fab__panel--flat-shadow')
+		return parts.join(' ')
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-fab', 'custom-class']
+		parts.push(props.local ? 'ms-fab--local' : 'ms-fab--fixed')
+		parts.push('ms-fab--pos-' + resolvedPos.value)
+		if (open.value || panelMounted.value) parts.push('ms-fab--open')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const bodyClass = computed((): string => {
+		const parts: string[] = ['ms-fab__body']
+		if (isTopPos.value) parts.push('ms-fab__body--top')
+		if (resolvedPos.value == 'bottom-left' || resolvedPos.value == 'top-left') parts.push('ms-fab__body--start')
+		else if (resolvedPos.value == 'bottom-center') parts.push('ms-fab__body--center')
+		else parts.push('ms-fab__body--end')
+		return parts.join(' ')
+	})
+
+	const safeGlassStyle = computed((): 'regular' | 'clear' => (props.glassStyle == 'clear' ? 'clear' : 'regular'))
+	const safeGlassTint = computed((): string => (props.tintColor.length > 0 ? props.tintColor : 'transparent'))
+	const effectiveGlass = computed((): boolean => props.glass && msConfig.allowGlass.value)
+	const glassDegraded = computed((): boolean => props.glass && !msConfig.allowGlass.value)
+	const iconTone = computed((): string => (props.glass ? 'primary' : 'on-primary'))
+	const labelClass = computed((): string => (props.glass ? 'ms-fab__label ms-fab__label--glass' : 'ms-fab__label'))
+
+	const buttonClass = computed((): string => {
+		const parts: string[] = ['ms-fab__button']
+		parts.push(isPill.value ? 'ms-fab__button--pill' : 'ms-fab__button--round')
+		if (effectiveGlass.value) {
+			parts.push('ms-fab__button--glass')
+			// #ifdef APP-IOS
+			parts.push('ms-fab__button--native-glass')
+			// #endif
+		} else if (glassDegraded.value) {
+			parts.push('ms-fab__button--glass-flat')
+		}
+		if (!msConfig.allowHeavyShadow.value) {
+			parts.push('ms-fab__button--flat-shadow')
+		}
+		if (props.disabled) parts.push('ms-fab__button--disabled')
+		return parts.join(' ')
+	})
+
+	const buttonStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {}
+		// #ifndef APP-IOS
+		if (effectiveGlass.value && props.tintColor.length > 0) {
+			st['background-color'] = props.tintColor
+		}
+		// #endif
+		return st
+	})
+
+	const iconWrapClass = computed((): string => {
+		const parts: string[] = ['ms-fab__icon-wrap']
+		if (shouldRotateIcon.value) parts.push('ms-fab__icon-wrap--open')
+		if (msConfig.reducedMotion.value) parts.push('ms-fab__icon-wrap--no-motion')
+		return parts.join(' ')
+	})
+
+	const hoverClass = computed((): string => (props.disabled ? 'none' : 'ms-fab__button--pressed'))
+
+	function cancelPanelAnim(): void {
+		if (panelAnim != null) {
+			try {
+				panelAnim.onfinish = null
+				panelAnim.cancel()
+			} catch (_) {}
+			panelAnim = null
+		}
+	}
+
+	function clearTimers(): void {
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+		if (retryTimer != -1) {
+			clearTimeout(retryTimer)
+			retryTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(panelFadeJob)
+		// #endif
+	}
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function animatePanelOpacity(from: number, to: number, then: (() => void) | null): void {
+		const seq = ++animSeq
+		clearTimers()
+		cancelPanelAnim()
+		// #ifdef MP-WEIXIN
+		const runMp = (attempt: number): void => {
+			if (isDestroy || seq != animSeq) return
+			const el = panelRef.value
+			if (el == null) {
+				if (to > 0 && attempt < 2) {
+					retryTimer = setTimeout(() => {
+						retryTimer = -1
+						runMp(attempt + 1)
+					}, 24)
+					return
+				}
+				panelShown.value = to > 0
+				if (then != null) then()
+				return
+			}
+			panelShown.value = true
+			const mpDur = msConfig.motionDuration(FADE_MS)
+			mpFadePlay(panelFadeJob, el, [from.toString(), to.toString()], mpDur, 'ease-out', true, () => {
+				if (!isDestroy && seq == animSeq) {
+					panelShown.value = to > 0
+					if (then != null) then()
+				}
+			})
+		}
+		afterRender(() => runMp(0))
+		return
+		// #endif
+
+		// #ifndef MP-WEIXIN
+		afterRender(() => {
+			if (isDestroy || seq != animSeq) return
+			const el = panelRef.value
+			panelShown.value = to > 0
+			if (el == null || typeof (el as any).animate != 'function') {
+				if (then != null) then()
+				return
+			}
+			const finish = (fromOnFinish: boolean = false): void => {
+				if (isDestroy || seq != animSeq) return
+				clearTimers()
+				if (fromOnFinish) {
+					if (panelAnim != null) {
+						try {
+							panelAnim.onfinish = null
+						} catch (_) {}
+						panelAnim = null
+					}
+				} else {
+					cancelPanelAnim()
+				}
+				if (el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+					el.style.setProperty('transform', '')
+				}
+				if (then != null) then()
+			}
+			const yOffset = isTopPos.value ? '-8px' : '8px'
+			const fromTf = to > 0 ? 'translateY(' + yOffset + ') scale(0.95)' : 'translateY(0px) scale(1)'
+			const toTf = to > 0 ? 'translateY(0px) scale(1)' : 'translateY(' + yOffset + ') scale(0.95)'
+			if (el.style != null) {
+				el.style.setProperty('opacity', to.toString())
+			}
+			const baseDur = msConfig.motionDuration(FADE_MS)
+			if (baseDur <= 0) {
+				finish()
+				return
+			}
+			const dur = to > 0 ? baseDur : Math.max(80, Math.round(baseDur * 0.78))
+			try {
+				panelAnim = el.animate(
+					[
+						{ opacity: from.toString(), transform: fromTf } as UniAnimationKeyframe,
+						{ opacity: to.toString(), transform: toTf } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{ duration: dur, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' } as UniAnimationOption,
+				)
+				if (panelAnim != null) {
+					panelAnim.onfinish = () => {
+						if (isDestroy || seq != animSeq) return
+						if (el.style != null) {
+							el.style.setProperty('opacity', to.toString())
+						}
+						if (hideTimer != -1) {
+							clearTimeout(hideTimer)
+							hideTimer = -1
+						}
+						hideTimer = setTimeout(() => {
+							hideTimer = -1
+							finish(true)
+						}, 0)
+					}
+				}
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					finish()
+				}, dur + 32)
+			} catch (_) {
+				finish()
+			}
+		})
+		// #endif
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(buttonRef.value, {
+			role: 'button',
+			'aria-label': resolvedAriaLabel.value,
+			'aria-disabled': props.disabled ? 'true' : 'false',
+			'aria-expanded': hasExpandable.value ? (open.value ? 'true' : 'false') : null,
+			tabindex: props.disabled ? '-1' : '0',
+		})
+	}
+
+	// #ifdef WEB
+	function onKeyDown(evt: KeyboardEvent): void {
+		if (evt.key == 'Escape' && open.value) {
+			evt.preventDefault()
+			setExpanded(false, true)
+		}
+	}
+
+	function syncEscListener(active: boolean): void {
+		if (active && !escAttached) {
+			window.addEventListener('keydown', onKeyDown)
+			escAttached = true
+		} else if (!active && escAttached) {
+			window.removeEventListener('keydown', onKeyDown)
+			escAttached = false
+		}
+	}
+	// #endif
+
+	function setExpanded(next: boolean, fromUser: boolean): void {
+		if (!hasExpandable.value) return
+		if (next == open.value && (next ? panelMounted.value : !panelMounted.value)) return
+		clearTimers()
+		cancelPanelAnim()
+		if (next) {
+			open.value = true
+			panelMounted.value = true
+			animatePanelOpacity(0, 1, null)
+			// #ifdef WEB
+			syncEscListener(true)
+			// #endif
+			syncA11y()
+			if (fromUser) {
+				emit('update:expanded', true)
+				emit('expand-change', true)
+			}
+		} else {
+			open.value = false
+			// #ifdef WEB
+			syncEscListener(false)
+			// #endif
+			syncA11y()
+			animatePanelOpacity(1, 0, () => {
+				if (!open.value) {
+					panelMounted.value = false
+				}
+			})
+			if (fromUser) {
+				emit('update:expanded', false)
+				emit('expand-change', false)
+			}
+		}
+	}
+
+	function paintDirectDrag(x: number, y: number, animate: boolean): void {
+		liveDragX = x
+		liveDragY = y
+		// #ifndef MP-WEIXIN
+		const el = bodyRef.value
+		if (el != null && el.style != null) {
+			const useAnim = animate && !msConfig.reducedMotion.value
+			el.style.setProperty('transition-property', useAnim ? 'transform' : 'none')
+			el.style.setProperty('transition-duration', useAnim ? '220ms' : '0ms')
+			const rx = Math.round(x)
+			const ry = Math.round(y)
+			el.style.setProperty('transform', rx == 0 && ry == 0 ? '' : 'translate(' + rx.toString() + 'px, ' + ry.toString() + 'px)')
+			return
+		}
+		// #endif
+		dragX.value = x
+		dragY.value = y
+	}
+
+	function computeDragBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
+		const vw = winSize.width.value
+		const vh = winSize.height.value
+		const safe = safeMetrics.value
+		const base = insetPx.value
+		const fabSize = 56
+		const topSafe = resolvedPos.value == 'top-right' && safe.capsuleRightWidth > 0 ? safe.headerHeight : safe.top
+		const bottomSafe = safe.bottom
+		const spanX = Math.max(0, vw - fabSize - base * 2)
+		const spanY = Math.max(0, vh - fabSize - base * 2 - topSafe - bottomSafe)
+		let minX = 0
+		let maxX = 0
+		if (resolvedPos.value == 'bottom-right' || resolvedPos.value == 'top-right') {
+			minX = -spanX
+			maxX = 0
+		} else if (resolvedPos.value == 'bottom-left' || resolvedPos.value == 'top-left') {
+			minX = 0
+			maxX = spanX
+		} else {
+			const half = Math.max(0, Math.floor(spanX / 2))
+			minX = -half
+			maxX = half
+		}
+		const minY = isTopPos.value ? 0 : -spanY
+		const maxY = isTopPos.value ? spanY : 0
+		return { minX, maxX, minY, maxY }
+	}
+
+	function onDragStart(e: UniTouchEvent): void {
+		if (!props.draggable || props.local || props.disabled || open.value || e.touches.length == 0) return
+		dragActive = true
+		dragMoved = false
+		startClientX = e.touches[0].clientX
+		startClientY = e.touches[0].clientY
+		baseDragX = liveDragX
+		baseDragY = liveDragY
+	}
+
+	function onDragMove(e: UniTouchEvent): void {
+		if (!dragActive || e.touches.length == 0) return
+		const dx = e.touches[0].clientX - startClientX
+		const dy = e.touches[0].clientY - startClientY
+		if (!dragMoved && Math.abs(dx) < 6 && Math.abs(dy) < 6) return
+		dragMoved = true
+		// #ifdef WEB
+		if (e.cancelable) e.preventDefault()
+		// #endif
+		const b = computeDragBounds()
+		const nx = Math.max(b.minX, Math.min(b.maxX, baseDragX + dx))
+		const ny = Math.max(b.minY, Math.min(b.maxY, baseDragY + dy))
+		paintDirectDrag(nx, ny, false)
+	}
+
+	function onDragEnd(): void {
+		if (!dragActive) return
+		dragActive = false
+		if (dragMoved) {
+			lastDragEndAt = Date.now()
+			const b = computeDragBounds()
+			let targetX = 0
+			if (resolvedPos.value == 'bottom-right' || resolvedPos.value == 'top-right') {
+				targetX = liveDragX < b.minX / 2 ? b.minX : 0
+			} else if (resolvedPos.value == 'bottom-left' || resolvedPos.value == 'top-left') {
+				targetX = liveDragX > b.maxX / 2 ? b.maxX : 0
+			}
+			const clampedY = Math.max(b.minY, Math.min(b.maxY, liveDragY))
+			paintDirectDrag(targetX, clampedY, true)
+			dragX.value = targetX
+			dragY.value = clampedY
+		}
+	}
+
+	function onMaskTap(): void {
+		if (open.value) {
+			setExpanded(false, true)
+		}
+	}
+
+	function onActionTap(action: FabAction, index: number): void {
+		if (action.disabled) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('action', action, index)
+		if (props.closeOnAction) {
+			setExpanded(false, true)
+		}
+	}
+
+	function onTap(): void {
+		if (props.disabled) return
+		if (Date.now() - lastDragEndAt < 260) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (hasExpandable.value) {
+			setExpanded(!open.value, true)
+		}
+		emit('click')
+	}
+
+	function onButtonKeydown(e: any): void {
+		if (props.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onTap()
+		}
+	}
+
+	function onActionKeydown(e: any, action: FabAction, index: number): void {
+		if (action.disabled) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onActionTap(action, index)
+		}
+	}
+
+	watch(
+		(): boolean => props.expanded,
+		(next: boolean) => {
+			if (!hasExpandable.value) return
+			setExpanded(next, false)
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			safeMetrics.value = getMsSafeArea()
+		},
+	)
+
+	watch(
+		(): string => (props.disabled ? '1' : '0') + ':' + resolvedAriaLabel.value,
+		() => syncA11y(),
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		safeMetrics.value = getMsSafeArea()
+		syncA11y()
+		if (hasExpandable.value && props.expanded) {
+			open.value = true
+			panelMounted.value = true
+			panelShown.value = true
+			// #ifdef WEB
+			syncEscListener(true)
+			// #endif
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearTimers()
+		cancelPanelAnim()
+		// #ifdef WEB
+		syncEscListener(false)
+		// #endif
+		// #ifdef MP-WEIXIN
+		mpFadeStop(panelFadeJob)
+		// #endif
+	})
+
+	defineExpose({
+		open(): void {
+			setExpanded(true, true)
+		},
+		close(): void {
+			setExpanded(false, true)
+		},
+		toggle(): void {
+			setExpanded(!open.value, true)
+		},
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view v-if="mask && hasExpandable && open && !local" class="ms-fab__mask" @click.stop="onMaskTap" />
+		<view
+			ref="bodyRef"
+			:class="bodyClass"
+			:style="bodyStyle"
+			@touchstart="onDragStart"
+			@touchmove="onDragMove"
+			@touchend="onDragEnd"
+			@touchcancel="onDragEnd"
+		>
+			<view v-if="hasExpandable" v-show="panelMounted" :ref="(el: any) => { panelRef = el; bindMsA11y(el, { role: 'menu' }) }" :class="panelClass">
+				<slot>
+					<view
+						v-for="(act, idx) in actions"
+						:key="act.key ?? idx"
+						:class="act.disabled ? 'ms-fab__action ms-fab__action--disabled' : 'ms-fab__action'"
+						:ref="(el: any) => bindMsA11y(el, { role: 'menuitem', tabindex: act.disabled ? -1 : 0, 'aria-disabled': act.disabled ? 'true' : 'false' })"
+						:hover-class="act.disabled ? 'none' : 'ms-fab__action--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="onActionTap(act, idx)"
+						@keydown.stop="onActionKeydown($event, act, idx)"
+					>
+						<ms-icon
+							v-if="act.icon != null && act.icon.length > 0"
+							:name="act.icon"
+							size="sm"
+							:tone="act.disabled ? 'tertiary' : 'primary'"
+							:pressable="false"
+						/>
+						<text
+							:class="act.icon != null && act.icon.length > 0 ? 'ms-fab__action-text ms-fab__action-text--gap' : 'ms-fab__action-text'"
+						>{{ act.text }}</text>
+					</view>
+				</slot>
+			</view>
+
+			<!-- #ifdef APP-IOS -->
+			<!-- HBuilderX 5.39 JS 桥接未注册 glass-effect-view 构造器：ref 与 @click 必须落在外层 view 上 -->
+			<view
+				v-if="effectiveGlass"
+				ref="buttonRef"
+				class="ms-fab__glass-host"
+				@click="onTap"
+			>
+				<glass-effect-view
+					v-if="safeGlassStyle == 'clear'"
+					:class="buttonClass"
+					glass-style="clear"
+					:interactive="!disabled"
+					:tint-color="safeGlassTint"
+				>
+					<view :class="iconWrapClass">
+						<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
+					</view>
+					<text v-if="isPill" :class="labelClass">{{ text }}</text>
+				</glass-effect-view>
+				<glass-effect-view
+					v-else
+					:class="buttonClass"
+					glass-style="regular"
+					:interactive="!disabled"
+					:tint-color="safeGlassTint"
+				>
+					<view :class="iconWrapClass">
+						<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
+					</view>
+					<text v-if="isPill" :class="labelClass">{{ text }}</text>
+				</glass-effect-view>
+			</view>
+			<view
+				v-else
+				ref="buttonRef"
+				:class="buttonClass"
+				:hover-class="hoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="onTap"
+			>
+				<view :class="iconWrapClass">
+					<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
+				</view>
+				<text v-if="isPill" :class="labelClass">{{ text }}</text>
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef APP-IOS -->
+			<view
+				:ref="(el: any) => { buttonRef = el; bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': resolvedAriaLabel, 'aria-disabled': disabled ? 'true' : 'false', 'aria-expanded': hasExpandable ? (open ? 'true' : 'false') : undefined }) }"
+				:class="buttonClass"
+				:style="buttonStyle"
+				:hover-class="hoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="onTap"
+				@keydown="onButtonKeydown"
+			>
+				<view v-if="effectiveGlass" class="ms-fab__glass-bg" />
+				<view :class="iconWrapClass">
+					<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
+				</view>
+				<text v-if="isPill" :class="labelClass">{{ text }}</text>
+				<!-- #ifdef MP-WEIXIN -->
+				<button
+					v-if="openType.length > 0 && !disabled"
+					class="ms-fab__mp-btn"
+					:open-type="openType"
+					@click.stop="onTap"
+				/>
+				<!-- #endif -->
+			</view>
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-fab__mask {
+		position: fixed;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 0;
+		pointer-events: auto;
+		background-color: var(--ms-overlay-bg-light, #{$ms-overlay-bg-light});
+	}
+
+	.ms-fab {
+		flex-direction: column;
+		align-items: flex-end;
+		overflow: visible;
+		z-index: 100;
+	}
+
+	.ms-fab--fixed {
+		position: fixed;
+	}
+
+	.ms-fab--local {
+		position: absolute;
+	}
+
+	.ms-fab__body {
+		position: relative;
+		z-index: 1;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.ms-fab__body--start {
+		align-items: flex-start;
+	}
+
+	.ms-fab__body--end {
+		align-items: flex-end;
+	}
+
+	.ms-fab__body--center {
+		align-items: center;
+	}
+
+	.ms-fab__body--top {
+		flex-direction: column-reverse;
+	}
+
+	.ms-fab--pos-bottom-right {
+		align-items: flex-end;
+	}
+
+	.ms-fab--pos-bottom-left {
+		align-items: flex-start;
+	}
+
+	.ms-fab--pos-top-right {
+		align-items: flex-end;
+	}
+
+	.ms-fab--pos-top-left {
+		align-items: flex-start;
+	}
+
+	/* 底部居中：外层透传触摸不拦截左右空白区页面点击，按钮与菜单面板恢复 pointer-events: auto */
+	.ms-fab--pos-bottom-center {
+		left: 0;
+		right: 0;
+		align-items: center;
+		pointer-events: none;
+	}
+
+	.ms-fab__panel {
+		position: absolute;
+		bottom: 68px;
+		z-index: 2;
+		pointer-events: auto;
+		flex-direction: column;
+		align-items: stretch;
+		min-width: 112px;
+		padding: $ms-space-2;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		box-shadow: $ms-fab-shadow;
+		opacity: 0;
+	}
+
+	.ms-fab__panel--right {
+		right: 0;
+	}
+
+	.ms-fab__panel--left {
+		left: 0;
+	}
+
+	.ms-fab__panel--center {
+		left: 0;
+	}
+
+	.ms-fab__panel--shown {
+		opacity: 1;
+	}
+
+	.ms-fab__panel--below {
+		bottom: auto;
+		top: 68px;
+	}
+
+	.ms-fab__panel--flat-shadow {
+		box-shadow: none;
+	}
+
+	.ms-fab__action {
+		flex-direction: row;
+		align-items: center;
+		height: 40px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-fab__action--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-fab__action--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-fab__action-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.ms-fab__action-text--gap {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-fab__button {
+		position: relative;
+		z-index: 1;
+		pointer-events: auto;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-width: 0;
+		box-shadow: $ms-fab-shadow;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-fab__icon-wrap {
+		position: relative;
+		z-index: 1;
+		align-items: center;
+		justify-content: center;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-fab__icon-wrap--open {
+		transform: rotate(45deg);
+	}
+
+	.ms-fab__icon-wrap--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-fab__button:hover {
+		opacity: 0.92;
+	}
+
+	.ms-fab__button--disabled:hover {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-fab__button:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+
+	.ms-fab__action:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-fab__action--disabled:hover {
+		background-color: transparent;
+	}
+
+	.ms-fab__action:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-fab__button--round {
+		width: $ms-fab-size;
+		height: $ms-fab-size;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-fab__button--pill {
+		height: $ms-fab-size;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-fab__button--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-fab__button--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-fab__button--glass {
+		background-color: transparent;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-fab__button--glass-flat {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-fab__button--flat-shadow {
+		box-shadow: none;
+	}
+
+	.ms-fab__glass-bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 0;
+		pointer-events: none;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		/* #ifdef WEB || MP */
+		backdrop-filter: blur(18px) saturate(160%);
+		-webkit-backdrop-filter: blur(18px) saturate(160%);
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		backdrop-filter: blur(18px);
+		/* #endif */
+	}
+
+	/* #ifdef APP-IOS */
+	.ms-fab__button--native-glass {
+		background-color: transparent;
+		border-width: 0;
+		overflow: hidden;
+	}
+	/* #endif */
+
+	.ms-fab__label {
+		position: relative;
+		z-index: 1;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		margin-left: $ms-space-2;
+	}
+
+	.ms-fab__label--glass {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-fab__mp-btn {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		opacity: 0;
+		padding: 0;
+		margin: 0;
+		border-width: 0;
+	}
+	/* #endif */
+</style>

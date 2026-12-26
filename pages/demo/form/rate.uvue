@@ -1,0 +1,271 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">评分</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-rate</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">星级评分，支持半星、自定义图标、文案提示与只读。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与半星</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rate-stack">
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">基础评分</text>
+						<ms-rate id="probe-rate-basic" v-model="vSolid" show-text />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">允许半星</text>
+						<ms-rate id="probe-rate-half" v-model="vHalf" allow-half show-score />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">再点清零</text>
+						<ms-rate v-model="vClear" clearable show-text />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义图标与提示</text>
+			</view>
+			<ms-sheet id="demo-section-custom" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rate-stack">
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">爱心图标</text>
+						<ms-rate v-model="vCustom" active-icon="heart-fill" void-icon="heart-line" color="#ff4d4f" />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">自定义文案</text>
+						<ms-rate v-model="vTexts" show-text :texts="customTexts" />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">点选气泡</text>
+						<ms-rate id="probe-rate-tip" v-model="vTipTop" placement="bottom" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">三种尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rate-stack">
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">小号</text>
+						<ms-rate v-model="vSize" size="sm" />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">中号</text>
+						<ms-rate v-model="vSize" size="md" />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">大号</text>
+						<ms-rate v-model="vSize" size="lg" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">只读与禁用</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rate-stack">
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">只读展示</text>
+						<ms-rate :model-value="4.5" allow-half readonly show-score />
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">禁用</text>
+						<ms-rate :model-value="3" disabled />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">滑动连续选分与半星直击</text>
+			</view>
+			<ms-sheet id="demo-section-drag" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rate-stack">
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">整星滑动（可滑出左缘清零）</text>
+						<ms-rate
+							v-model="vDragWhole"
+							clearable
+							show-score
+							placement="bottom"
+							@change="onDragChange"
+						/>
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">半星滑动 / 点左右半区直击</text>
+						<ms-rate
+							v-model="vDragHalf"
+							allow-half
+							show-score
+							@change="onDragChange"
+						/>
+					</view>
+					<view class="demo-rate-item">
+						<text class="demo-rate-caption">禁用滑动（仅点选）</text>
+						<ms-rate
+							v-model="vNoDrag"
+							:touchable="false"
+							show-score
+							@change="onDragChange"
+						/>
+					</view>
+				</view>
+				<text class="demo-result">
+					实时：整星 {{ vDragWhole }} / 半星 {{ vDragHalf }}；已确认评分次数：{{ dragChangeCount }}
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义评分标签</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-rate v-model="vSlot" allow-half>
+					<template #default="{ value, text }">
+						<view class="demo-rate-pill">
+							<text class="demo-rate-pill-score">{{ value }} 分</text>
+							<text v-if="text.length > 0" class="demo-rate-pill-label">{{ text }}</text>
+						</view>
+					</template>
+				</ms-rate>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-rate" class="demo-rate-item">
+				<ms-rate v-model="probeValue" @change="onProbeChange" />
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const vSolid = ref(4)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const vHalf = ref(3.5)
+	const vClear = ref(4)
+	const vCustom = ref(3)
+	const vTexts = ref(3)
+	const vTipTop = ref(3)
+	const vSize = ref(3)
+	const vDragWhole = ref(3)
+	const vDragHalf = ref(2.5)
+	const vNoDrag = ref(4)
+	const vSlot = ref(4.5)
+	const dragChangeCount = ref(0)
+	const customTexts = ['很差', '较差', '一般', '不错', '很棒'] as string[]
+	const probeValue = ref(0)
+	const lastClick = ref('')
+
+	function onProbeChange(score: number): void {
+		lastClick.value = 'ms-rate ' + score.toString()
+	}
+
+	function onDragChange(score: number): void {
+		dragChangeCount.value = dragChangeCount.value + 1
+		lastClick.value = 'ms-rate drag ' + score.toString()
+	}
+
+	function rateTap(): void {
+		probeValue.value = 3
+		lastClick.value = 'ms-rate 3'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			rateTap: (): void => rateTap(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-rate-locale-bar {
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-rate-stack {
+		flex-direction: column;
+		margin-bottom: -$ms-space-4;
+		overflow: visible;
+	}
+
+	.demo-rate-item {
+		margin-bottom: $ms-space-4;
+		width: 100%;
+		overflow: visible;
+	}
+
+	.demo-rate-caption {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: 2px;
+	}
+
+	.demo-rate-pill {
+		flex-direction: row;
+		align-items: center;
+		margin-left: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		min-height: 24px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.demo-rate-pill-score {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.demo-rate-pill-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-left: $ms-space-1;
+	}
+</style>

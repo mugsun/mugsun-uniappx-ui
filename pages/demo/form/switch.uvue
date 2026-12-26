@@ -1,0 +1,179 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">开关</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-switch</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于打开或关闭单个选项。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<view id="demo-section-basic" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="card">
+					<ms-cell title="消息通知" :description="checked ? '已开启推送提醒' : '已关闭推送提醒'">
+						<template #note>
+							<ms-switch id="probe-basic-switch" v-model="checked" aria-label="消息通知" @change="onChange" />
+						</template>
+					</ms-cell>
+					<ms-cell title="深色跟随系统">
+						<template #note>
+							<ms-switch v-model="autoDark" aria-label="深色跟随系统" />
+						</template>
+					</ms-cell>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-switch-size-row">
+					<view class="demo-switch-item">
+						<ms-switch v-model="sizeSm" size="sm" />
+						<text class="demo-control-caption">小号</text>
+					</view>
+					<view class="demo-switch-item">
+						<ms-switch v-model="sizeMd" size="md" />
+						<text class="demo-control-caption">中号</text>
+					</view>
+					<view class="demo-switch-item">
+						<ms-switch v-model="sizeLg" size="lg" />
+						<text class="demo-control-caption">大号</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">文字与图标</text>
+			</view>
+			<ms-sheet id="demo-section-content" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<view class="demo-switch-item">
+						<ms-switch v-model="labelOn" :label="['开', '关']" />
+						<text class="demo-control-caption">文字</text>
+					</view>
+					<view class="demo-switch-item">
+						<ms-switch v-model="iconOn" active-icon="checkmark" void-icon="close" />
+						<text class="demo-control-caption">图标</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用与加载</text>
+			</view>
+			<view id="demo-section-state" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="card">
+					<ms-cell title="禁用关闭">
+						<template #note>
+							<ms-switch :model-value="false" disabled />
+						</template>
+					</ms-cell>
+					<ms-cell title="禁用开启">
+						<template #note>
+							<ms-switch :model-value="true" disabled />
+						</template>
+					</ms-cell>
+					<ms-cell title="加载中">
+						<template #note>
+							<ms-switch :model-value="true" loading />
+						</template>
+					</ms-cell>
+					<ms-cell title="免打扰（异步校验）" :description="asyncVal ? '免打扰已开启' : '切换前自动展示加载态'">
+						<template #note>
+							<ms-switch id="probe-async-switch" v-model="asyncVal" aria-label="免打扰" :before-change="onBeforeAsync" @change="onAsyncChange" />
+						</template>
+					</ms-cell>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const checked = ref(true)
+	const autoDark = ref(false)
+	const sizeSm = ref(true)
+	const sizeMd = ref(true)
+	const sizeLg = ref(true)
+	const labelOn = ref(true)
+	const iconOn = ref(true)
+	const asyncVal = ref(false)
+	const lastClick = ref('none')
+
+	function onChange(val: boolean): void {
+		lastClick.value = val ? 'on' : 'off'
+	}
+
+	function onBeforeAsync(_next: boolean): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			setTimeout(() => {
+				resolve(true)
+			}, 320)
+		})
+	}
+
+	function onAsyncChange(val: boolean): void {
+		lastClick.value = val ? 'async-on' : 'async-off'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			toggle: (): void => {
+				checked.value = !checked.value
+				onChange(checked.value)
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-switch-size-row {
+		align-items: flex-end;
+	}
+
+	.demo-switch-item {
+		align-items: center;
+		margin-right: $ms-space-5;
+	}
+</style>

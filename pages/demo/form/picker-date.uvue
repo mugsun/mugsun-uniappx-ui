@@ -1,0 +1,214 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">日期选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-picker-date</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">滚轮选择年、月、日与时分秒。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹层选择</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-picker-date
+						id="probe-picker-date"
+						v-model:value="dateText"
+						title="选择日期"
+						@confirm="onDateConfirm"
+						@cancel="onDateCancel"
+					>
+						<ms-cell title="年月日" :note="dateText" arrow />
+					</ms-picker-date>
+					<ms-picker-date
+						id="probe-picker-date-month"
+						v-model:value="monthText"
+						mode="month"
+						title="选择月份"
+					>
+						<ms-cell title="年月" :note="monthText" arrow />
+					</ms-picker-date>
+					<ms-picker-date
+						id="probe-picker-date-minute"
+						v-model:value="minuteText"
+						mode="minute"
+						title="选择时分"
+					>
+						<ms-cell title="年月日时分" :note="minuteText" arrow />
+					</ms-picker-date>
+					<ms-picker-date
+						id="probe-picker-date-time"
+						v-model:value="timeOnlyText"
+						mode="time"
+						field-label="纯时间（时分）"
+						title="选择时间"
+					/>
+					<ms-picker-date
+						id="probe-picker-date-step"
+						v-model:value="stepText"
+						mode="minute"
+						show-today
+						:minute-step="5"
+						title="五分钟步长"
+					>
+						<ms-cell title="5 分钟步长" :note="stepText" arrow />
+					</ms-picker-date>
+					<ms-picker-date
+						id="probe-picker-date-bounds"
+						v-model:value="boundText"
+						min-date="2026-03-05"
+						max-date="2026-06-20"
+						field-label="预约范围"
+						:bordered="false"
+						title="预约日期"
+					/>
+				</ms-cell-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内嵌滚轮</text>
+			</view>
+			<view id="demo-section-inline" class="demo-section">
+				<ms-picker-date
+					id="probe-picker-date-inline"
+					v-model:value="inlineText"
+					mode="date"
+					:start-year="2024"
+					:end-year="2028"
+					title="选择日期"
+					:use-popup="false"
+					@confirm="onInlineConfirm"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">紧凑无头部</text>
+			</view>
+			<view id="demo-section-compact" class="demo-section">
+				<ms-picker-date
+					v-model:value="compactText"
+					mode="month"
+					:header="false"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">精确到秒</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-picker-date
+						v-model:value="secondText"
+						mode="second"
+						title="选择时间"
+						cancel-text="关闭"
+						confirm-text="选用"
+					>
+						<ms-cell title="精确到秒" :description="secondText" note="修改" arrow />
+					</ms-picker-date>
+					<ms-picker-date
+						id="probe-picker-date-disabled"
+						value="2026-03-15"
+						field-label="禁用日期选择"
+						:bordered="false"
+						disabled
+					/>
+				</ms-cell-group>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const dateText = ref('2026-03-15')
+	const monthText = ref('2026-03')
+	const minuteText = ref('2026-03-15 09:30')
+	const timeOnlyText = ref('09:30')
+	const stepText = ref('2026-03-15 09:30')
+	const boundText = ref('2026-04-10')
+	const inlineText = ref('2026-03-15')
+	const compactText = ref('2026-03')
+	const secondText = ref('2026-03-15 09:30:00')
+	const lastAction = ref('无')
+	const lastClick = ref('none')
+
+	function onDateConfirm(value: string): void {
+		dateText.value = value
+		lastAction.value = '确定 ' + value
+		lastClick.value = 'ms-picker-date confirm ' + value
+	}
+
+	function onDateCancel(): void {
+		lastAction.value = '取消，保留 ' + dateText.value
+		lastClick.value = 'ms-picker-date cancel'
+	}
+
+	function onInlineConfirm(value: string): void {
+		lastAction.value = '内嵌确定 ' + value
+		lastClick.value = 'ms-picker-date inline confirm ' + value
+		showMsToast(value)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			pickerDateConfirm(): void {
+				onDateConfirm('2026-03-16')
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

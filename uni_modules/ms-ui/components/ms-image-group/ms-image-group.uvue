@@ -1,0 +1,862 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	/**
+	 * 多图宫格展示组件：
+	 * - 同时支持 string[] 与对象数组（url / src / temp / label）；
+	 * - 按实测容器宽 + ratio 动态计算网格高度并响应窗口尺寸变化；
+	 * - 内部复用 ms-image 提供微光加载占位、淡入过渡与裂图点击重试，预览自动过滤坏图；
+	 * - 支持 #badge / #empty / 默认（+N 蒙层）插槽与 externalClasses。
+	 */
+	defineOptions({
+		name: 'MsImageGroup',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type GroupItem = {
+		url: string
+		label: string
+		displaySrc: string
+		index: number
+		showMore: boolean
+		raw: any
+	}
+
+	type GroupRow = {
+		rowIndex: number
+		cells: GroupItem[]
+		placeholders: number[]
+	}
+
+	type Props = {
+		/** 数据列表：支持 string[] 或 { url?, src?, temp?, label? }[] */
+		list?: (string | Record<string, any>)[]
+		/** 列数：1 / 2 / 3 / 4 */
+		columns?: number
+		/** 是否在平板/折叠屏宽屏自动扩展列数 */
+		adaptive?: boolean
+		/** 单元格宽高比（宽 / 高）；<= 0 时自动：单列 16:9，多列 1:1 */
+		ratio?: number
+		/** 网格间距（px） */
+		gap?: number
+		/** 图片裁剪模式 */
+		mode?: string
+		/** 圆角档位：sm / md / lg */
+		radius?: string
+		/** 标签位置：inset / outer */
+		labelMode?: string
+		/** 最大展示数量，-1 为不限 */
+		maxCount?: number
+		/** 点击是否自动调用大图预览 */
+		preview?: boolean
+		/** 是否启用懒加载 */
+		lazy?: boolean
+		/** 长按识别小程序码菜单（仅微信小程序有效） */
+		showMenuByLongpress?: boolean
+		/** 加载中是否显示微光呼吸占位 */
+		shimmer?: boolean
+		/** 加载失败时点击是否优先重试加载 */
+		retryable?: boolean
+		/** 列表为空时的默认提示文案（空串时不占高度，也可使用 #empty 插槽） */
+		emptyText?: string
+		/** 点击图片时是否触发轻触觉 */
+		haptic?: boolean
+		/** 是否禁用交互 */
+		disabled?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): (string | Record<string, any>)[] => [] as (string | Record<string, any>)[],
+		columns: 3,
+		adaptive: false,
+		ratio: 0,
+		gap: 8,
+		mode: 'aspectFill',
+		radius: 'md',
+		labelMode: 'inset',
+		maxCount: -1,
+		preview: true,
+		lazy: false,
+		showMenuByLongpress: false,
+		shimmer: true,
+		retryable: true,
+		emptyText: '',
+		haptic: true,
+		disabled: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'more', 'error', 'load'])
+	const msConfig = useMsConfig()
+
+	const { width: winWidth } = useWindowSize()
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const slots = useSlots()
+
+	const containerWidth = ref<number>(0)
+	const failedMap = ref<Record<string, boolean>>({})
+	let isDestroyed = false
+	let measureTimer = -1
+	let measureSeq = 0
+
+	const hasEmptySlot = computed((): boolean => slots['empty'] != null)
+	const hasBadgeSlot = computed((): boolean => slots['badge'] != null)
+
+	function readEntryFields(entry: any): { url: string; temp: string; label: string } {
+		if (entry == null) {
+			return { url: '', temp: '', label: '' }
+		}
+		if (typeof entry == 'string') {
+			const s = (entry as string).trim()
+			return { url: s, temp: '', label: '' }
+		}
+		if (typeof entry != 'object') {
+			return { url: '', temp: '', label: '' }
+		}
+		const row = entry as Record<string, any>
+		const rawUrl = row['url'] ?? row['src']
+		const rawTemp = row['temp']
+		const rawLabel = row['label']
+		return {
+			url: rawUrl == null ? '' : ('' + rawUrl).trim(),
+			temp: rawTemp == null ? '' : ('' + rawTemp).trim(),
+			label: rawLabel == null ? '' : ('' + rawLabel).trim(),
+		}
+	}
+
+	const normalizedGap = computed((): number => (props.gap >= 0 ? props.gap : 8))
+
+	const normalizedColumns = computed((): number => {
+		let base = 3
+		if (props.columns <= 1) {
+			base = 1
+		} else if (props.columns == 2) {
+			base = 2
+		} else if (props.columns >= 4) {
+			base = 4
+		}
+		if (props.adaptive) {
+			if (winWidth.value >= 900 && base < 4) {
+				return 4
+			}
+			if (winWidth.value >= 600 && base < 3) {
+				return 3
+			}
+			if (winWidth.value < 320 && base > 2) {
+				return 2
+			}
+		}
+		return base
+	})
+
+	const safeList = computed((): (string | Record<string, any>)[] => {
+		return Array.isArray(props.list) ? props.list : ([] as (string | Record<string, any>)[])
+	})
+
+	const visibleCount = computed((): number => {
+		const total = safeList.value.length
+		if (props.maxCount < 0 || props.maxCount >= total) {
+			return total
+		}
+		return props.maxCount
+	})
+
+	const truncated = computed((): boolean => {
+		return props.maxCount >= 0 && safeList.value.length > props.maxCount
+	})
+
+	const items = computed((): GroupItem[] => {
+		const out: GroupItem[] = []
+		const limit = visibleCount.value
+		const source = safeList.value
+		for (let i = 0; i < limit; i++) {
+			const raw = source[i]
+			const f = readEntryFields(raw)
+			const displaySrc = f.temp.length > 0 ? f.temp : f.url
+			const isLast = i == limit - 1
+			out.push({
+				url: f.url,
+				label: f.label,
+				displaySrc,
+				index: i,
+				showMore: truncated.value && isLast,
+				raw,
+			} as GroupItem)
+		}
+		return out
+	})
+
+	/** 监听内容签名，宿主原地 push/splice 也能准确重置过期失败标记 */
+	const itemsSignature = computed((): string => {
+		const list = items.value
+		const parts: string[] = [list.length.toString()]
+		for (let i = 0; i < list.length; i++) {
+			parts.push(list[i].displaySrc)
+		}
+		return parts.join('|')
+	})
+
+	watch(itemsSignature, () => {
+		failedMap.value = {} as Record<string, boolean>
+	})
+
+	const isSingleFeature = computed((): boolean => {
+		return items.value.length == 1 && normalizedColumns.value > 1 && props.maxCount != 1
+	})
+
+	const effectiveContainerWidth = computed((): number => {
+		if (containerWidth.value > 40) {
+			return containerWidth.value
+		}
+		const fallback = winWidth.value - 64
+		return fallback > 180 ? fallback : 300
+	})
+
+	const singleFeatureWidth = computed((): number => {
+		const w = Math.round(effectiveContainerWidth.value * 0.68)
+		if (w > 240) {
+			return 240
+		}
+		return w > 120 ? w : 160
+	})
+
+	const cellHeightNum = computed((): number => {
+		if (isSingleFeature.value) {
+			const r = props.ratio > 0 ? props.ratio : 1.25
+			const h = Math.round(singleFeatureWidth.value / r)
+			return h > 80 ? h : 120
+		}
+		const cols = normalizedColumns.value
+		const gap = normalizedGap.value
+		const avail = effectiveContainerWidth.value - gap * (cols - 1)
+		const colW = avail > 40 ? avail / cols : 96
+		const r = props.ratio > 0 ? props.ratio : (cols == 1 ? 16 / 9 : 1)
+		const h = Math.round(colW / r)
+		if (h < 56) {
+			return 56
+		}
+		if (h > 420) {
+			return 420
+		}
+		return h
+	})
+
+	const cellHeightPx = computed((): string => cellHeightNum.value.toString() + 'px')
+
+	const mediaStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = cellHeightPx.value
+		return style
+	})
+
+	const singleCellStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['width'] = singleFeatureWidth.value.toString() + 'px'
+		return style
+	})
+
+	const rows = computed((): GroupRow[] => {
+		const out: GroupRow[] = []
+		const cols = normalizedColumns.value
+		const list = items.value
+		const total = list.length
+		let rowIndex = 0
+		for (let i = 0; i < total; i += cols) {
+			const cells: GroupItem[] = []
+			for (let j = i; j < i + cols && j < total; j++) {
+				cells.push(list[j])
+			}
+			const placeholders: number[] = []
+			const missing = cols - cells.length
+			for (let p = 0; p < missing; p++) {
+				placeholders.push(p)
+			}
+			out.push({
+				rowIndex,
+				cells,
+				placeholders,
+			} as GroupRow)
+			rowIndex = rowIndex + 1
+		}
+		return out
+	})
+
+	const moreText = computed((): string => {
+		const extra = safeList.value.length - visibleCount.value
+		return '+' + (extra > 0 ? extra : safeList.value.length).toString()
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-image-group', 'custom-class']
+		if (props.disabled) {
+			parts.push('ms-image-group--disabled')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const normalizedRadius = computed((): string => {
+		if (props.radius == 'sm' || props.radius == 'lg') return props.radius
+		return 'md'
+	})
+
+	const mediaClass = computed((): string => {
+		return 'ms-image-group__media ms-image-group__media--r-' + normalizedRadius.value
+	})
+
+	const labelInset = computed((): boolean => props.labelMode != 'outer')
+
+	function rowStyle(ri: number): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['margin-bottom'] = ri == rows.value.length - 1 ? '0px' : normalizedGap.value.toString() + 'px'
+		return style
+	}
+
+	function cellStyle(colIndex: number): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['margin-right'] =
+			colIndex == normalizedColumns.value - 1 ? '0px' : normalizedGap.value.toString() + 'px'
+		return style
+	}
+
+	const gridCellClass = computed((): string => {
+		const parts: string[] = ['ms-image-group__cell', 'ms-image-group__cell--r-' + normalizedRadius.value]
+		if (props.disabled) parts.push('ms-image-group__cell--disabled')
+		else parts.push('ms-image-group__cell--interactive')
+		if (msConfig.reducedMotion.value) parts.push('ms-image-group__cell--static')
+		return parts.join(' ')
+	})
+
+	const singleCellClass = computed((): string => {
+		const parts: string[] = ['ms-image-group__cell-single', 'ms-image-group__cell--r-' + normalizedRadius.value]
+		if (props.disabled) parts.push('ms-image-group__cell--disabled')
+		else parts.push('ms-image-group__cell--interactive')
+		if (msConfig.reducedMotion.value) parts.push('ms-image-group__cell--static')
+		return parts.join(' ')
+	})
+
+	function itemAriaLabel(item: GroupItem): string {
+		if (item.showMore) return moreText.value + ' ' + msConfig.t('a11yPreviewImage', '预览图片')
+		if (item.label.length > 0) return item.label
+		return msConfig.t('a11yPreviewImage', '预览图片') + ' ' + (item.index + 1).toString()
+	}
+
+	function onItemKeydown(evt: any, item: GroupItem): void {
+		// #ifdef WEB
+		if (props.disabled) return
+		const k = evt != null ? evt.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			onItemTap(item)
+		}
+		// #endif
+	}
+
+	const effectiveRetryable = computed((): boolean => props.retryable && !props.disabled)
+
+	function isFailed(index: number): boolean {
+		return failedMap.value[index.toString()] == true
+	}
+
+	function onImgError(index: number): void {
+		failedMap.value[index.toString()] = true
+		emit('error', index)
+	}
+
+	function onImgLoad(index: number): void {
+		if (failedMap.value[index.toString()] == true) {
+			failedMap.value[index.toString()] = false
+		}
+		emit('load', index)
+	}
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	function measureContainer(): void {
+		if (isDestroyed) {
+			return
+		}
+		const seq = ++measureSeq
+		nextTick(() => {
+			if (isDestroyed || seq != measureSeq) {
+				return
+			}
+			// #ifndef MP-WEIXIN
+			const el = rootRef.value
+			if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+				el.getBoundingClientRectAsync()
+					?.then((rect) => {
+						if (!isDestroyed && seq == measureSeq && rect != null && rect.width > 40) {
+							containerWidth.value = rect.width
+						}
+					})
+					.catch(() => {
+						/* ignore */
+					})
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			const proxy = instance != null ? instance.proxy : null
+			if (proxy == null) {
+				return
+			}
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-image-group')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (isDestroyed || seq != measureSeq) {
+						return
+					}
+					if (ret != null && ret.length > 0 && ret[0] != null) {
+						const box = ret[0] as Record<string, any>
+						const w = typeof box['width'] == 'number' ? (box['width'] as number) : 0
+						if (w > 40) {
+							containerWidth.value = w
+						}
+					}
+				})
+			// #endif
+		})
+	}
+
+	function scheduleMeasure(): void {
+		clearMeasureTimer()
+		if (isDestroyed) {
+			return
+		}
+		measureTimer = setTimeout(() => {
+			measureTimer = -1
+			measureContainer()
+		}, 30)
+	}
+
+	function onItemTap(item: GroupItem): void {
+		if (props.disabled) {
+			return
+		}
+		// 非 +N 折叠格且裂图可重试时交由内部 ms-image 重试；+N 格始终响应展开/预览，防止被蒙层挡死
+		if (!item.showMore && isFailed(item.index) && props.retryable) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const payload: Record<string, any> = {}
+		payload['index'] = item.index
+		payload['item'] = item.raw
+		payload['isMore'] = item.showMore
+		if (item.showMore) {
+			const morePayload: Record<string, any> = {}
+			morePayload['index'] = item.index
+			morePayload['total'] = safeList.value.length
+			morePayload['hiddenCount'] = safeList.value.length - visibleCount.value
+			morePayload['item'] = item.raw
+			emit('more', morePayload)
+		}
+		emit('click', payload)
+		if (!props.preview) {
+			return
+		}
+		if (!item.showMore && (isFailed(item.index) || item.displaySrc.length == 0)) {
+			return
+		}
+		const urls: string[] = []
+		let currentIdx = -1
+		const source = safeList.value
+		for (let i = 0; i < source.length; i++) {
+			if (isFailed(i)) {
+				continue
+			}
+			const f = readEntryFields(source[i])
+			const src = f.url.length > 0 ? f.url : f.temp
+			if (src.length > 0) {
+				if (i == item.index) {
+					currentIdx = urls.length
+				}
+				urls.push(src)
+			}
+		}
+		if (urls.length == 0) {
+			return
+		}
+		uni.previewImage({
+			current: currentIdx >= 0 ? currentIdx : 0,
+			urls,
+		})
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'list',
+			'aria-label': msConfig.t('a11yImageGroup', '图片组'),
+			'aria-disabled': props.disabled ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => winWidth.value.toString() + '|' + normalizedColumns.value.toString() + '|' + safeList.value.length.toString(),
+		() => {
+			scheduleMeasure()
+		},
+	)
+
+	watch(
+		(): string => (props.disabled ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		measureContainer()
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearMeasureTimer()
+	})
+
+	defineExpose({
+		measure: measureContainer,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="items.length == 0 && (hasEmptySlot || emptyText.length > 0)" class="ms-image-group__empty">
+			<slot name="empty">
+				<text class="ms-image-group__empty-text" flatten>{{ emptyText }}</text>
+			</slot>
+		</view>
+
+		<view v-else-if="isSingleFeature" class="ms-image-group__single-row">
+			<view
+				:class="singleCellClass"
+				:style="singleCellStyle"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-disabled': disabled ? 'true' : 'false', 'aria-label': itemAriaLabel(items[0]) })"
+				:hover-class="disabled ? 'none' : 'ms-image-group__cell--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onItemTap(items[0])"
+				@keydown="onItemKeydown($event, items[0])"
+			>
+				<view :class="mediaClass" :style="mediaStyle">
+					<ms-image
+						class="ms-image-group__img"
+						width="100%"
+						:height="cellHeightPx"
+						:src="items[0].displaySrc"
+						:mode="mode"
+						:lazy="lazy"
+						:show-menu-by-longpress="showMenuByLongpress"
+						:shimmer="shimmer"
+						:retryable="effectiveRetryable"
+						:haptic="false"
+						@error="onImgError(items[0].index)"
+						@load="onImgLoad(items[0].index)"
+					/>
+					<view v-if="hasBadgeSlot" class="ms-image-group__badge">
+						<slot name="badge" :item="items[0].raw" :index="items[0].index" />
+					</view>
+					<view v-if="items[0].showMore" class="ms-image-group__more">
+						<slot>
+							<text class="ms-image-group__more-text" flatten>{{ moreText }}</text>
+						</slot>
+					</view>
+					<view v-if="items[0].label.length > 0 && labelInset" class="ms-image-group__label ms-image-group__label--inset">
+						<text class="ms-image-group__label-text ms-image-group__label-text--inset" :max-lines="1">{{ items[0].label }}</text>
+					</view>
+				</view>
+				<view v-if="items[0].label.length > 0 && !labelInset" class="ms-image-group__label ms-image-group__label--outer">
+					<text class="ms-image-group__label-text ms-image-group__label-text--outer" :max-lines="1" flatten>{{ items[0].label }}</text>
+				</view>
+			</view>
+		</view>
+
+		<template v-else>
+			<view
+				v-for="(row, ri) in rows"
+				:key="row.rowIndex"
+				class="ms-image-group__row"
+				:style="rowStyle(ri)"
+			>
+				<view
+					v-for="(item, ci) in row.cells"
+					:key="item.index"
+					:class="gridCellClass"
+					:style="cellStyle(ci)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-disabled': disabled ? 'true' : 'false', 'aria-label': itemAriaLabel(item) })"
+					:hover-class="disabled ? 'none' : 'ms-image-group__cell--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onItemTap(item)"
+					@keydown="onItemKeydown($event, item)"
+				>
+					<view :class="mediaClass" :style="mediaStyle">
+						<ms-image
+							class="ms-image-group__img"
+							width="100%"
+							:height="cellHeightPx"
+							:src="item.displaySrc"
+							:mode="mode"
+							:lazy="lazy"
+							:show-menu-by-longpress="showMenuByLongpress"
+							:shimmer="shimmer"
+							:retryable="effectiveRetryable"
+							:haptic="false"
+							@error="onImgError(item.index)"
+							@load="onImgLoad(item.index)"
+						/>
+						<view v-if="hasBadgeSlot" class="ms-image-group__badge">
+							<slot name="badge" :item="item.raw" :index="item.index" />
+						</view>
+						<view v-if="item.showMore" class="ms-image-group__more">
+							<slot>
+								<text class="ms-image-group__more-text" flatten>{{ moreText }}</text>
+							</slot>
+						</view>
+						<view v-if="item.label.length > 0 && labelInset" class="ms-image-group__label ms-image-group__label--inset">
+							<text class="ms-image-group__label-text ms-image-group__label-text--inset" :max-lines="1">{{ item.label }}</text>
+						</view>
+					</view>
+					<view v-if="item.label.length > 0 && !labelInset" class="ms-image-group__label ms-image-group__label--outer">
+						<text class="ms-image-group__label-text ms-image-group__label-text--outer" :max-lines="1" flatten>{{ item.label }}</text>
+					</view>
+				</view>
+				<view
+					v-for="p in row.placeholders"
+					:key="'p-' + p"
+					class="ms-image-group__placeholder"
+					:style="cellStyle(row.cells.length + p)"
+				/>
+			</view>
+		</template>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-image-group {
+		width: 100%;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.ms-image-group--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-image-group__empty {
+		width: 100%;
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-image-group__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-image-group__single-row {
+		width: 100%;
+		flex-direction: row;
+		overflow: visible;
+	}
+
+	.ms-image-group__row {
+		width: 100%;
+		flex-direction: row;
+		overflow: visible;
+	}
+
+	.ms-image-group__cell {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		border-radius: $ms-radius-md;
+		overflow: visible;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-image-group__cell-single {
+		flex-grow: 0;
+		flex-shrink: 0;
+		flex-direction: column;
+		border-radius: $ms-radius-md;
+		overflow: visible;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-image-group__cell--r-sm {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-image-group__cell--r-md {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-image-group__cell--r-lg {
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-image-group__cell--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-image-group__cell--interactive:hover {
+		opacity: 0.92;
+	}
+
+	.ms-image-group__cell--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-image-group__cell--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-image-group__cell--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-image-group__placeholder {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-image-group__media {
+		position: relative;
+		width: 100%;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-image-group__media--r-sm {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-image-group__media--r-md {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-image-group__media--r-lg {
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-image-group__img {
+		width: 100%;
+		height: 100%;
+	}
+
+	.ms-image-group__badge {
+		position: absolute;
+		z-index: 2;
+		top: 6px;
+		right: 6px;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-image-group__label {
+		width: 100%;
+	}
+
+	.ms-image-group__label--inset {
+		position: absolute;
+		z-index: 2;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+	}
+
+	.ms-image-group__label--outer {
+		padding-top: $ms-space-1;
+	}
+
+	.ms-image-group__label-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		/* #ifdef WEB */
+		line-height: 1.4;
+		/* #endif */
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-image-group__label-text--inset {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-group__label-text--outer {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-image-group__more {
+		position: absolute;
+		z-index: 2;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+	}
+
+	.ms-image-group__more-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+</style>

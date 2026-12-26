@@ -1,0 +1,955 @@
+<script setup lang="ts">
+	import { msT } from '../../common/i18n'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { cancelMsAnim } from '../../common/dom-util'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	/**
+	 * 轮播：原生 swiper duration；切页指示器 UniElement.animate；
+	 * 切换钮 hover-start=0；支持图片 URL 数组简写、边界禁用态、纵向导航与一键大图预览。
+	 * cite: swiper.md · unielement.md#animate · view.md
+	 */
+	defineOptions({
+		name: 'MsSwiper',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type SwiperSlide = {
+		label: string
+		image: string
+		tone: string
+		index: number
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 每项支持纯图片 URL 字符串，或对象 label / image / tone（brand / success / warning / muted） */
+		items?: any[]
+		/** 当前项下标（兼容默认 v-model） */
+		modelValue?: number | null
+		/** 当前项下标 */
+		current?: number
+		/** 轮播高度（px），蒸汽禁百分比高度 */
+		height?: number
+		/** 自动播放 */
+		autoplay?: boolean
+		/** 自动播放间隔 ms */
+		interval?: number
+		/** 切换动画时长 ms */
+		duration?: number
+		/** 衔接滑动 */
+		loop?: boolean
+		/** 纵向滑动 */
+		vertical?: boolean
+		/** 导航器：dots / dots-bar / fraction / controls / none */
+		navigation?: string
+		/** 切换动效：slide（默认）/ fade / scale / cards */
+		effect?: 'slide' | 'fade' | 'scale' | 'cards'
+		/** 前边距（如 "24px"，实现卡片前后露出效果） */
+		previousMargin?: string
+		/** 后边距（如 "24px"） */
+		nextMargin?: string
+		/** 点击含图项时是否自动调起 uni.previewImage 预览图集 */
+		preview?: boolean
+		/** 点击卡片、指示点或切换钮时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): any[] => [] as any[],
+		modelValue: null,
+		current: 0,
+		height: 160,
+		autoplay: false,
+		interval: 3000,
+		duration: 300,
+		loop: true,
+		vertical: false,
+		navigation: 'dots',
+		effect: 'slide',
+		previousMargin: '0px',
+		nextMargin: '0px',
+		preview: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'click', 'update:current', 'update:modelValue'])
+	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+	const prevBtnRef = ref<UniElement | null>(null)
+	const nextBtnRef = ref<UniElement | null>(null)
+	const idPrefix = ref('mssw' + Math.floor(Math.random() * 100000000).toString())
+	const PULSE_MS = 180
+	let pulseTimer = -1
+	let pulseSeq = 0
+	let isDestroy = false
+	// #ifdef MP-WEIXIN
+	const pulseFadeJob = mpFadeJob()
+	// #endif
+
+	let pulseAnim: UniAnimation | null = null
+
+	function clearPulse(): void {
+		pulseAnim = cancelMsAnim(pulseAnim)
+		if (pulseTimer >= 0) {
+			clearTimeout(pulseTimer)
+			pulseTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(pulseFadeJob)
+		// #endif
+	}
+
+	function navId(index: number): string {
+		return idPrefix.value + '-n-' + index.toString()
+	}
+
+	/** 切页时指示器 opacity 轻反馈（禁 scale） */
+	function pulseNav(index: number): void {
+		clearPulse()
+		if (msConfig.reducedMotion.value) {
+			return
+		}
+		if (props.navigation != 'dots' && props.navigation != 'dots-bar') {
+			return
+		}
+		pulseSeq = pulseSeq + 1
+		const seq = pulseSeq
+		nextTick(() => {
+			if (isDestroy || seq != pulseSeq) {
+				return
+			}
+			const el = uni.getElementById(navId(index))
+			if (el == null) {
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(pulseFadeJob, el, ['0.45', '1'], PULSE_MS, 'ease-out', false, null)
+			// #endif
+			// #ifndef MP-WEIXIN
+			pulseAnim = cancelMsAnim(pulseAnim)
+			const animOpt: UniAnimationOption = {
+				duration: PULSE_MS,
+				easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+				// #ifdef APP
+				fill: 'forwards',
+				// #endif
+			} as UniAnimationOption
+			pulseAnim = el.animate(
+				[
+					{ opacity: '0.45' } as UniAnimationKeyframe,
+					{ opacity: '1' } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[],
+				animOpt,
+			)
+			// #ifdef WEB
+			const styleWeb = el.style
+			if (styleWeb != null) {
+				styleWeb.setProperty('opacity', '1')
+			}
+			// #endif
+			pulseTimer = setTimeout(() => {
+				pulseTimer = -1
+				if (isDestroy || seq != pulseSeq) {
+					return
+				}
+				const style = el.style
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, PULSE_MS + 16) as number
+			// #endif
+		})
+	}
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		if (value == null) {
+			return ''
+		}
+		return typeof value == 'string' ? value : value.toString()
+	}
+
+	const normalized = computed((): SwiperSlide[] => {
+		const list: SwiperSlide[] = []
+		if (!Array.isArray(props.items)) {
+			return list
+		}
+		for (let i = 0; i < props.items.length; i++) {
+			const raw = props.items[i]
+			if (raw == null) {
+				continue
+			}
+			if (typeof raw == 'string') {
+				list.push({
+					label: '',
+					image: raw as string,
+					tone: '',
+					index: list.length,
+					raw: { image: raw } as Record<string, any>,
+				} as SwiperSlide)
+				continue
+			}
+			const row = raw as Record<string, any>
+			list.push({
+				label: readString(row, 'label'),
+				image: readString(row, 'image'),
+				tone: readString(row, 'tone'),
+				index: list.length,
+				raw: row,
+			} as SwiperSlide)
+		}
+		return list
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-swiper']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const propIndex = computed((): number => {
+		return props.modelValue != null ? props.modelValue! : props.current
+	})
+
+	function clampIndex(idx: number, total: number): number {
+		if (total <= 0) {
+			return 0
+		}
+		if (idx < 0) {
+			return 0
+		}
+		if (idx > total - 1) {
+			return total - 1
+		}
+		return idx
+	}
+
+	const active = ref(clampIndex(propIndex.value, normalized.value.length))
+
+	const prevDisabled = computed((): boolean => {
+		return normalized.value.length <= 1 || (!props.loop && active.value <= 0)
+	})
+
+	const nextDisabled = computed((): boolean => {
+		return normalized.value.length <= 1 || (!props.loop && active.value >= normalized.value.length - 1)
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	const imageHeight = computed((): string => props.height.toString() + 'px')
+
+	const fractionText = computed((): string => {
+		const total = normalized.value.length
+		const index = total == 0 ? 0 : active.value + 1
+		return index.toString() + '/' + total.toString()
+	})
+
+	const effectivePrevMargin = computed((): string => {
+		if (props.previousMargin != '0px' && props.previousMargin.length > 0) {
+			return props.previousMargin
+		}
+		if (props.effect == 'scale' || props.effect == 'cards') {
+			return '28px'
+		}
+		return '0px'
+	})
+
+	const effectiveNextMargin = computed((): string => {
+		if (props.nextMargin != '0px' && props.nextMargin.length > 0) {
+			return props.nextMargin
+		}
+		if (props.effect == 'scale' || props.effect == 'cards') {
+			return '28px'
+		}
+		return '0px'
+	})
+
+	function slideClass(item: SwiperSlide): string {
+		let tone = 'ms-swiper__slide--muted'
+		if (item.tone == 'brand') {
+			tone = 'ms-swiper__slide--brand'
+		} else if (item.tone == 'success') {
+			tone = 'ms-swiper__slide--success'
+		} else if (item.tone == 'warning') {
+			tone = 'ms-swiper__slide--warning'
+		}
+		let fx = ''
+		const isAct = item.index == active.value
+		if (props.effect == 'scale') {
+			fx = isAct ? ' ms-swiper__slide--fx ms-swiper__slide--fx-on' : ' ms-swiper__slide--fx ms-swiper__slide--fx-scale'
+		} else if (props.effect == 'cards') {
+			fx = isAct ? ' ms-swiper__slide--fx ms-swiper__slide--fx-card-on' : ' ms-swiper__slide--fx ms-swiper__slide--fx-card'
+		} else if (props.effect == 'fade') {
+			fx = isAct ? ' ms-swiper__slide--fx ms-swiper__slide--fx-on' : ' ms-swiper__slide--fx ms-swiper__slide--fx-fade'
+		}
+		return 'ms-swiper__slide ' + tone + fx
+	}
+
+	/** 色块上的文案颜色跟着色块走：品牌 / 成功 / 警示色块各有配对的文字色，默认浅底用正文色 */
+	function labelClass(item: SwiperSlide): string {
+		let tone = 'ms-swiper__label--muted'
+		if (item.tone == 'brand') {
+			tone = 'ms-swiper__label--brand'
+		} else if (item.tone == 'success') {
+			tone = 'ms-swiper__label--success'
+		} else if (item.tone == 'warning') {
+			tone = 'ms-swiper__label--warning'
+		}
+		return 'ms-swiper__label ' + tone
+	}
+
+	function dotClass(item: SwiperSlide): string {
+		const on = item.index == active.value
+		const staticCls = msConfig.reducedMotion.value ? ' ms-swiper__indicator--static' : ''
+		if (props.navigation == 'dots-bar') {
+			return (on ? 'ms-swiper__bar ms-swiper__bar--on' : 'ms-swiper__bar ms-swiper__bar--off') + staticCls
+		}
+		return (on ? 'ms-swiper__dot ms-swiper__dot--on' : 'ms-swiper__dot ms-swiper__dot--off') + staticCls
+	}
+
+	const ctrlHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-swiper__btn--pressed-static' : 'ms-swiper__btn--pressed'
+	})
+
+	function ctrlBtnClass(isDis: boolean): string {
+		const parts: string[] = ['ms-swiper__btn']
+		if (isDis) parts.push('ms-swiper__btn--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-swiper__btn--static')
+		return parts.join(' ')
+	}
+
+	function setActive(next: number): void {
+		const clamped = clampIndex(next, normalized.value.length)
+		if (clamped == active.value) {
+			return
+		}
+		active.value = clamped
+		emit('update:current', clamped)
+		emit('update:modelValue', clamped)
+		emit('change', clamped)
+		pulseNav(clamped)
+	}
+
+	function onChange(event: UniSwiperChangeEvent): void {
+		setActive(event.detail.current)
+	}
+
+	function onSlideTap(item: SwiperSlide): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click', item.index)
+		if (props.preview && item.image.length > 0) {
+			const urls: string[] = []
+			let currentUrlIdx = 0
+			for (let i = 0; i < normalized.value.length; i++) {
+				const img = normalized.value[i].image
+				if (img.length > 0) {
+					if (i == item.index) {
+						currentUrlIdx = urls.length
+					}
+					urls.push(img)
+				}
+			}
+			if (urls.length > 0) {
+				uni.previewImage({
+					urls,
+					current: currentUrlIdx,
+					fail: () => {},
+				})
+			}
+		}
+	}
+
+	function onDotTap(index: number): void {
+		const clamped = clampIndex(index, normalized.value.length)
+		if (clamped == active.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		goTo(clamped)
+	}
+
+	function onDotKeydown(evt: any, index: number): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onDotTap(index)
+		}
+	}
+
+	const captionClass = computed((): string => {
+		if (props.navigation == 'fraction') return 'ms-swiper__caption ms-swiper__caption--fraction'
+		if (props.navigation == 'none') return 'ms-swiper__caption ms-swiper__caption--compact'
+		return 'ms-swiper__caption'
+	})
+
+	function onControlPrev(): void {
+		const total = normalized.value.length
+		if (total <= 1 || (!props.loop && active.value <= 0)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		onPrev()
+	}
+
+	function onControlNext(): void {
+		const total = normalized.value.length
+		if (total <= 1 || (!props.loop && active.value >= total - 1)) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		onNext()
+	}
+
+	function goTo(index: number): void {
+		const total = normalized.value.length
+		if (total == 0) {
+			return
+		}
+		let next = index
+		if (next < 0) {
+			next = props.loop ? total - 1 : 0
+		}
+		if (next > total - 1) {
+			next = props.loop ? 0 : total - 1
+		}
+		setActive(next)
+	}
+
+	function onPrev(): void {
+		goTo(active.value - 1)
+	}
+
+	function onNext(): void {
+		goTo(active.value + 1)
+	}
+
+	function onRootKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (props.vertical) {
+			if (key == 'ArrowUp') {
+				if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+				onControlPrev()
+			} else if (key == 'ArrowDown') {
+				if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+				onControlNext()
+			}
+		} else {
+			if (key == 'ArrowLeft') {
+				if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+				onControlPrev()
+			} else if (key == 'ArrowRight') {
+				if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+				onControlNext()
+			}
+		}
+	}
+
+	function onControlKeydown(evt: any, dir: string): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			if (dir == 'prev') onControlPrev()
+			else onControlNext()
+		}
+	}
+
+	function syncNavA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msT('a11ySwiper', '轮播图') })
+		if (prevBtnRef.value != null) {
+			syncMsA11y(prevBtnRef.value, {
+				role: 'button',
+				'aria-label': msT('prevSlide', '上一张'),
+				'aria-disabled': prevDisabled.value ? 'true' : 'false',
+			})
+		}
+		if (nextBtnRef.value != null) {
+			syncMsA11y(nextBtnRef.value, {
+				role: 'button',
+				'aria-label': msT('nextSlide', '下一张'),
+				'aria-disabled': nextDisabled.value ? 'true' : 'false',
+			})
+		}
+	}
+
+	onMounted(() => {
+		active.value = clampIndex(propIndex.value, normalized.value.length)
+		syncNavA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearPulse()
+	})
+
+	watch(
+		(): number => propIndex.value,
+		(next: number) => {
+			const clamped = clampIndex(next, normalized.value.length)
+			if (clamped == active.value) {
+				return
+			}
+			active.value = clamped
+			pulseNav(clamped)
+		},
+	)
+
+	watch(
+		(): number => normalized.value.length,
+		(len: number) => {
+			const clamped = clampIndex(active.value, len)
+			if (clamped != active.value) {
+				active.value = clamped
+				emit('update:current', clamped)
+				emit('update:modelValue', clamped)
+			}
+		},
+	)
+
+	watch(
+		(): string => (prevDisabled.value ? '1' : '0') + '|' + (nextDisabled.value ? '1' : '0') + '|' + props.navigation,
+		() => {
+			nextTick(() => syncNavA11y())
+		},
+	)
+
+	defineExpose({
+		getCurrent(): number {
+			return active.value
+		},
+		goTo,
+		next: onNext,
+		prev: onPrev,
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: '0' }) }" :class="rootClass" :style="rootStyle" @keydown="onRootKeydown">
+		<swiper
+			class="ms-swiper__view"
+			:current="active"
+			:autoplay="autoplay && normalized.length > 1"
+			:interval="interval"
+			:duration="duration"
+			:circular="loop && normalized.length > 1"
+			:vertical="vertical"
+			:previous-margin="effectivePrevMargin"
+			:next-margin="effectiveNextMargin"
+			:indicator-dots="false"
+			@change="onChange"
+		>
+			<swiper-item v-for="item in normalized" :key="item.index">
+				<view :class="slideClass(item)" @click="onSlideTap(item)">
+					<slot name="item" :item="item.raw" :index="item.index" :active="item.index == active">
+						<ms-image
+							v-if="item.image.length > 0"
+							:src="item.image"
+							width="100%"
+							:height="imageHeight"
+						/>
+						<!-- 有图时文案叠在图底部暗条上，不占位挤压图片（绝对定位叠层不加 flatten，防 iOS 蒸汽沉底） -->
+						<view v-if="item.image.length > 0 && item.label.length > 0" :class="captionClass">
+							<!-- #ifdef APP -->
+							<text class="ms-swiper__caption-text" :max-lines="1">{{ item.label }}</text>
+							<!-- #endif -->
+							<!-- #ifndef APP -->
+							<text class="ms-swiper__caption-text">{{ item.label }}</text>
+							<!-- #endif -->
+						</view>
+						<text v-else-if="item.label.length > 0" :class="labelClass(item)">
+							{{ item.label }}
+						</text>
+					</slot>
+				</view>
+			</swiper-item>
+		</swiper>
+		<view
+			v-if="(navigation == 'dots' || navigation == 'dots-bar') && normalized.length > 1"
+			:class="vertical ? 'ms-swiper__dots ms-swiper__dots--vertical' : 'ms-swiper__dots'"
+		>
+			<view :class="vertical ? 'ms-swiper__dots-pill ms-swiper__dots-pill--vertical' : 'ms-swiper__dots-pill'">
+				<view
+					v-for="item in normalized"
+					:key="item.index"
+					class="ms-swiper__dot-hit"
+					hover-class="ms-swiper__dot-hit--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': (item.index + 1).toString() + '/' + normalized.length.toString() })"
+					@click.stop="onDotTap(item.index)"
+					@keydown.stop="(e: any) => onDotKeydown(e, item.index)"
+				>
+					<view :id="navId(item.index)" :class="dotClass(item)" />
+				</view>
+			</view>
+		</view>
+		<view v-else-if="navigation == 'fraction' && normalized.length > 1" class="ms-swiper__fraction">
+			<text class="ms-swiper__fraction-text">{{ fractionText }}</text>
+		</view>
+		<view v-else-if="navigation == 'controls' && normalized.length > 1" class="ms-swiper__controls">
+			<view
+				:ref="(el: any) => { prevBtnRef = el; bindMsA11y(el, { tabindex: prevDisabled ? -1 : 0 }) }"
+				:class="ctrlBtnClass(prevDisabled)"
+				:hover-class="prevDisabled ? 'none' : ctrlHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="120"
+				@click.stop="onControlPrev"
+				@keydown.stop="(e: any) => onControlKeydown(e, 'prev')"
+			>
+				<ms-icon :name="vertical ? 'arrow-up-s-line' : 'arrow-left-s-line'" size="md" tone="inverse" :pressable="false" />
+			</view>
+			<view class="ms-swiper__controls-pill">
+				<text class="ms-swiper__fraction-text">{{ fractionText }}</text>
+			</view>
+			<view
+				:ref="(el: any) => { nextBtnRef = el; bindMsA11y(el, { tabindex: nextDisabled ? -1 : 0 }) }"
+				:class="ctrlBtnClass(nextDisabled)"
+				:hover-class="nextDisabled ? 'none' : ctrlHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="120"
+				@click.stop="onControlNext"
+				@keydown.stop="(e: any) => onControlKeydown(e, 'next')"
+			>
+				<ms-icon :name="vertical ? 'arrow-down-s-line' : 'arrow-right-s-line'" size="md" tone="inverse" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-swiper {
+		width: 100%;
+		position: relative;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.ms-swiper__view {
+		width: 100%;
+		height: 100%;
+	}
+
+	.ms-swiper__slide {
+		position: relative;
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-swiper__slide--muted {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-swiper__slide--brand {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-swiper__slide--success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-swiper__slide--warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-swiper__slide--fx {
+		transition-property: transform, opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.ms-swiper__slide--fx-on {
+		transform: scale(1);
+		opacity: 1;
+	}
+
+	.ms-swiper__slide--fx-scale {
+		transform: scale(0.92);
+		opacity: 0.78;
+	}
+
+	.ms-swiper__slide--fx-card-on {
+		border-radius: $ms-radius-lg;
+		transform: scale(0.98);
+		opacity: 1;
+	}
+
+	.ms-swiper__slide--fx-card {
+		border-radius: $ms-radius-lg;
+		transform: scale(0.88);
+		opacity: 0.68;
+	}
+
+	.ms-swiper__slide--fx-fade {
+		opacity: 0.35;
+	}
+
+	.ms-swiper__caption {
+		position: absolute;
+		z-index: 2;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		/* 底部留出指示点位与呼吸间距 */
+		padding-top: $ms-space-2;
+		padding-bottom: 26px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+	}
+
+	.ms-swiper__caption--compact {
+		padding-top: 10px;
+		padding-bottom: 10px;
+	}
+
+	.ms-swiper__caption--fraction {
+		padding-top: 10px;
+		padding-bottom: 10px;
+		padding-right: 64px;
+	}
+
+	.ms-swiper__caption-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		white-space: nowrap;
+		/* #endif */
+	}
+
+	.ms-swiper__label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	/* 色块在暗色主题里会变浅，文案要用和色块配对的文字色，不能固定成白色 */
+	.ms-swiper__label--muted {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-swiper__label--brand {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-swiper__label--success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-swiper__label--warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-swiper__dots {
+		position: absolute;
+		z-index: 3;
+		left: 0;
+		right: 0;
+		bottom: 8px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+	}
+
+	.ms-swiper__dots--vertical {
+		left: auto;
+		top: 0;
+		bottom: 0;
+		right: 8px;
+		flex-direction: column;
+	}
+
+	.ms-swiper__dots-pill {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding: 0 6px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		pointer-events: auto;
+	}
+
+	.ms-swiper__dots-pill--vertical {
+		flex-direction: column;
+		padding: 6px 0;
+	}
+
+	.ms-swiper__dot-hit {
+		padding: 6px 4px;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-swiper__dot-hit--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-swiper__dot {
+		width: $ms-swiper-dot;
+		height: $ms-swiper-dot;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
+		opacity: 1;
+		transform: scale(1);
+		transition-property: background-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-swiper__dot--on {
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		transform: scale(1.1);
+	}
+
+	.ms-swiper__dot--off {
+		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
+		transform: scale(1);
+	}
+
+	.ms-swiper__bar {
+		height: $ms-swiper-dot;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
+		opacity: 1;
+		transform: scale(1);
+		transition-property: background-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-swiper__bar--on {
+		width: $ms-swiper-dot-bar;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		transform: scale(1);
+	}
+
+	.ms-swiper__bar--off {
+		width: $ms-swiper-dot;
+		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
+		transform: scale(0.9);
+	}
+
+	.ms-swiper__indicator--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-swiper__fraction {
+		position: absolute;
+		z-index: 3;
+		right: $ms-swiper-nav-inset;
+		bottom: 8px;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		border-radius: $ms-radius-pill;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+	}
+
+	.ms-swiper__controls-pill {
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		border-radius: $ms-radius-pill;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+	}
+
+	.ms-swiper__fraction-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-swiper__controls {
+		position: absolute;
+		z-index: 3;
+		left: $ms-swiper-nav-inset;
+		right: $ms-swiper-nav-inset;
+		bottom: $ms-swiper-nav-inset;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-swiper__btn {
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-swiper-nav-bg});
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-swiper__btn--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-swiper__btn--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-swiper__btn--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.92);
+	}
+
+	.ms-swiper__btn--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

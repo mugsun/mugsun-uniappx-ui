@@ -1,0 +1,292 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">关系图</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-graph</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">树、力导向和层次关系图。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">树布局</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-graph
+						id="probe-graph-main"
+						ref="orgGraph"
+						:nodes="orgNodes"
+						:edges="orgEdges"
+						@node-click="onNode"
+						@ready="onGraphReady"
+					/>
+				</ms-config-provider>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-graph" size="sm" variant="outline" theme="primary" @click="shuffle">切换组织版本</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-graph-fit" size="sm" variant="outline" @click="resetFit">重置视口</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-graph-export" size="sm" variant="outline" @click="exportOrg">导出图片</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-graph-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<text id="demo-graph-status" class="demo-result">{{ statusText }}</text>
+				<view v-if="exportSrc.length > 0" class="demo-subsection">
+					<text class="demo-hint">导出预览（PNG）</text>
+					<image class="demo-graph-preview" :src="exportSrc" mode="aspectFit" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">力导向与层次 DAG</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">力导向 · 服务依赖</text>
+				<ms-graph layout="force" :nodes="serviceNodes" :edges="serviceEdges" :height="300" @node-click="onNode" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">层次 DAG · 审批流</text>
+					<ms-graph layout="dagre" :nodes="flowNodes" :edges="flowEdges" :height="320" :fit-view="true" @node-click="onNode" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">空态</text>
+					<ms-config-provider :locale="demoLocale">
+						<ms-graph id="probe-graph-empty" layout="tree" :nodes="emptyNodes" :edges="emptyEdges" :height="96" />
+					</ms-config-provider>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const statusText = ref('拖拽可平移画布，右下角控条可缩放或复位')
+	const exportSrc = ref('')
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const orgGraph = ref<MsGraphComponentPublicInstance | null>(null)
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + demoLocale.value
+		statusText.value = demoLocale.value == 'en-US' ? '已切换至英文控条与空态' : '已切回中文控条与空态'
+	}
+
+	function n(id: string, label: string): Record<string, any> {
+		const item: Record<string, any> = {}
+		item['id'] = id
+		item['label'] = label
+		return item
+	}
+
+	function e(source: string, target: string): Record<string, any> {
+		const item: Record<string, any> = {}
+		item['source'] = source
+		item['target'] = target
+		return item
+	}
+
+	function buildOrgV1(): Record<string, any>[] {
+		return [
+			n('ceo', 'CEO'),
+			n('product', '产品'),
+			n('tech', '研发'),
+			n('ops', '运营'),
+			n('design', '设计'),
+			n('research', '用研'),
+			n('client', '客户端'),
+			n('server', '服务端'),
+			n('growth', '增长'),
+		] as Record<string, any>[]
+	}
+
+	function buildOrgEdgesV1(): Record<string, any>[] {
+		return [
+			e('ceo', 'product'),
+			e('ceo', 'tech'),
+			e('ceo', 'ops'),
+			e('product', 'design'),
+			e('product', 'research'),
+			e('tech', 'client'),
+			e('tech', 'server'),
+			e('ops', 'growth'),
+		] as Record<string, any>[]
+	}
+
+	function buildOrgV2(): Record<string, any>[] {
+		return [
+			n('ceo', 'CEO'),
+			n('coo', 'COO'),
+			n('cto', 'CTO'),
+			n('cfo', 'CFO'),
+			n('biz', '商业化'),
+			n('mobile', '移动端'),
+			n('cloud', '云平台'),
+			n('finance', '财务'),
+		] as Record<string, any>[]
+	}
+
+	function buildOrgEdgesV2(): Record<string, any>[] {
+		return [
+			e('ceo', 'coo'),
+			e('ceo', 'cto'),
+			e('ceo', 'cfo'),
+			e('coo', 'biz'),
+			e('cto', 'mobile'),
+			e('cto', 'cloud'),
+			e('cfo', 'finance'),
+		] as Record<string, any>[]
+	}
+
+	const orgNodes = ref(buildOrgV1())
+	const orgEdges = ref(buildOrgEdgesV1())
+	let orgVersion = 1
+
+	const serviceNodes = ref([
+		n('gateway', '网关'),
+		n('auth', '认证'),
+		n('user', '用户'),
+		n('order', '订单'),
+		n('pay', '支付'),
+		n('inventory', '库存'),
+		n('notify', '消息'),
+		n('log', '日志'),
+	] as Record<string, any>[])
+
+	const serviceEdges = ref([
+		e('gateway', 'auth'),
+		e('gateway', 'user'),
+		e('gateway', 'order'),
+		e('auth', 'user'),
+		e('order', 'inventory'),
+		e('order', 'pay'),
+		e('pay', 'notify'),
+		e('user', 'notify'),
+		e('pay', 'log'),
+	] as Record<string, any>[])
+
+	const flowNodes = ref([
+		n('draft', '提交申请'),
+		n('leader', '直属主管'),
+		n('budget', '预算校验'),
+		n('finance', '财务初审'),
+		n('legal', '法务会签'),
+		n('cfo', 'CFO 审批'),
+		n('pay', '出纳付款'),
+		n('archive', '凭证归档'),
+	] as Record<string, any>[])
+
+	const flowEdges = ref([
+		e('draft', 'leader'),
+		e('leader', 'budget'),
+		e('budget', 'finance'),
+		e('finance', 'legal'),
+		e('finance', 'cfo'),
+		e('legal', 'cfo'),
+		e('cfo', 'pay'),
+		e('pay', 'archive'),
+	] as Record<string, any>[])
+
+	const emptyNodes = ref([] as Record<string, any>[])
+	const emptyEdges = ref([] as Record<string, any>[])
+
+	function shuffle(): void {
+		orgVersion = orgVersion == 1 ? 2 : 1
+		if (orgVersion == 2) {
+			orgNodes.value = buildOrgV2()
+			orgEdges.value = buildOrgEdgesV2()
+		} else {
+			orgNodes.value = buildOrgV1()
+			orgEdges.value = buildOrgEdgesV1()
+		}
+		lastClick.value = 'ms-graph shuffle'
+		statusText.value = orgVersion == 2 ? '已切换至组织架构 V2（8 节点）' : '已切换至组织架构 V1（9 节点）'
+	}
+
+	function resetFit(): void {
+		orgGraph.value?.fit()
+		lastClick.value = 'ms-graph fit'
+		statusText.value = '已复位关系图视口'
+	}
+
+	function exportOrg(): void {
+		const inst = orgGraph.value
+		if (inst == null) {
+			return
+		}
+		inst.exportFile().then((fp: string) => {
+			exportSrc.value = fp
+			lastClick.value = fp.length > 0 ? 'export:ok' : 'export:empty'
+			statusText.value = fp.length > 0 ? '已导出关系图 PNG 预览' : '导出失败'
+		})
+	}
+
+	function onNode(payload: Record<string, any>): void {
+		const id = payload['id']
+		const label = payload['label']
+		const idText = id == null ? '' : (id as string)
+		const labelText = label == null ? '' : (label as string)
+		lastClick.value = 'node ' + idText + '/' + labelText
+		statusText.value = '已选中节点：' + labelText + '（' + idText + '）'
+	}
+
+	function onGraphReady(_payload: Record<string, any>): void {}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			graphTap(): void {
+				shuffle()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-graph-preview {
+		width: 100%;
+		height: 140px;
+		margin-top: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+</style>

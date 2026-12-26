@@ -1,0 +1,411 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">对话框</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-modal</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">用于向用户告知重要信息或请求操作确认。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础用法</text>
+				</view>
+				<ms-sheet id="demo-section-basic" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell title="默认提示弹窗" arrow @click="openDefaultAlert" />
+						<ms-cell title="确认弹窗" arrow @click="openConfirm" />
+						<ms-cell title="无标题弹窗" arrow :bordered="false" @click="openNoTitle" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">样式与排布</text>
+				</view>
+				<ms-sheet id="demo-section-style" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell title="危险操作确认" note="不可撤销" arrow @click="openDanger" />
+						<ms-cell title="按钮竖向排列" note="版本更新" arrow @click="openVertical" />
+						<ms-cell title="显示关闭按钮" note="可点关闭" arrow :bordered="false" @click="openClosable" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">自定义、异步与长正文</text>
+				</view>
+				<ms-sheet id="demo-section-advanced" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="cell-modal-prompt" title="快捷输入弹窗" :note="promptValue.length > 0 ? promptValue : '重命名'" arrow @click="openPromptModal" />
+						<ms-cell id="cell-modal-slot" title="输入校验弹窗" note="必填校验" arrow @click="openSlotModal" />
+						<ms-cell id="cell-modal-async" title="异步提交确认" note="异步加载" arrow @click="openAsync" />
+						<ms-cell id="cell-modal-long" title="超长隐私条款" note="长文阅读" arrow :bordered="false" @click="openLongTerms" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">全局顶层弹窗</text>
+				</view>
+				<ms-sheet id="demo-section-imperative" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="cell-imp-modal" title="全局确认对话框" :note="impResult" arrow @click="openImperativeModal" />
+						<ms-cell id="cell-imp-sheet" title="全局操作菜单" arrow @click="openImperativeSheet" />
+						<ms-cell id="cell-imp-loading" title="全局加载遮罩（1.5 秒）" arrow :bordered="false" @click="openImperativeLoading" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-modal
+			:visible="defaultVisible"
+			title="保存成功"
+			content="当前配置已同步生效，可在设置页随时修改。"
+			@update:visible="onDefaultVisibleChange"
+			@confirm="onConfirm"
+		/>
+
+		<ms-modal
+			id="probe-modal"
+			:visible="visible"
+			:title="modalTitle"
+			:content="modalContent"
+			:theme="modalTheme"
+			:confirm-text="confirmText"
+			:cancel-text="cancelText"
+			:show-cancel="showCancel"
+			:button-layout="buttonLayout"
+			:close-btn="closeBtn"
+			:close-on-confirm="closeOnConfirm"
+			:confirm-loading="confirmLoading"
+			:before-confirm="activeBeforeConfirm"
+			@update:visible="onVisibleChange"
+			@confirm="onConfirm"
+			@cancel="onCancel"
+		/>
+
+		<ms-modal
+			id="probe-modal-prompt"
+			v-model:visible="promptVisible"
+			v-model:input-value="promptValue"
+			title="重命名文档"
+			content="请输入新的文档名称，最多 20 个字。"
+			editable
+			input-placeholder="例如：Q3 产品路线图"
+			:input-maxlength="20"
+			show-cancel
+			@confirm="onPromptConfirm"
+		/>
+
+		<ms-modal
+			:visible="slotVisible"
+			title="备注说明"
+			show-cancel
+			:confirm-disabled="inputValue.trim().length == 0"
+			@update:visible="onSlotVisibleChange"
+			@confirm="onSlotConfirm"
+		>
+			<ms-input id="probe-modal-input" v-model="inputValue" placeholder="请输入至少 1 个字后启用确定" clearable />
+		</ms-modal>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { hideMsLoading, showMsActionSheet, showMsLoading, showMsModal, showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+
+	type ModalTheme = 'default' | 'danger'
+	type ButtonLayout = 'horizontal' | 'vertical'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const visible = ref(false)
+	const defaultVisible = ref(false)
+	const modalTitle = ref('')
+	const modalContent = ref('')
+	const modalTheme = ref('default' as ModalTheme)
+	const confirmText = ref('确定')
+	const cancelText = ref('取消')
+	const showCancel = ref(false)
+	const buttonLayout = ref('horizontal' as ButtonLayout)
+	const closeBtn = ref(false)
+	const closeOnConfirm = ref(true)
+	const confirmLoading = ref(false)
+	const asyncMode = ref(false)
+
+	const promptVisible = ref(false)
+	const promptValue = ref('产品规划 V5')
+	const slotVisible = ref(false)
+	const inputValue = ref('')
+	const impResult = ref('未触发')
+	const lastClick = ref('none')
+	let asyncTimer = -1
+	let loadingTimer = -1
+
+	const LONG_TERMS =
+		'1. 本服务严格遵循最小必要原则采集数据，所有敏感凭证均仅保存在本机加密存储。\n' +
+		'2. 当您使用相机、相册或剪贴板等系统能力时，我们将在首次触发前向您发起显式授权提示。\n' +
+		'3. 您可以随时在设置页撤回授权、导出本地记录或永久注销账号。\n' +
+		'4. 本协议在移动端与网页端服务环境下具有同等效力。\n' +
+		'5. 为保障长正文阅读体验，当内容超过安全视口高度时，正文区将自动切换为内部垂直滚动，确保底部主次操作按钮始终完整可见、不被遮挡。\n' +
+		'6. 如对条款内容存在任何疑问，可通过应用内反馈通道与我们取得联系。'
+
+	const activeBeforeConfirm = computed((): (() => Promise<boolean>) | null => {
+		if (!asyncMode.value) {
+			return null
+		}
+		return (): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (asyncTimer != -1) {
+					clearTimeout(asyncTimer)
+				}
+				asyncTimer = setTimeout(() => {
+					asyncTimer = -1
+					resolve(true)
+				}, 700)
+			})
+		}
+	})
+
+	function resetModal(): void {
+		modalTheme.value = 'default'
+		confirmText.value = '确定'
+		cancelText.value = '取消'
+		showCancel.value = false
+		buttonLayout.value = 'horizontal'
+		closeBtn.value = false
+		closeOnConfirm.value = true
+		confirmLoading.value = false
+		asyncMode.value = false
+	}
+
+	function openDefaultAlert(): void {
+		defaultVisible.value = true
+		lastClick.value = 'alert'
+	}
+
+	function onDefaultVisibleChange(val: boolean): void {
+		defaultVisible.value = val
+	}
+
+	function openAlert(): void {
+		resetModal()
+		modalTitle.value = '保存成功'
+		modalContent.value = '当前配置已同步生效，可在设置页随时修改。'
+		visible.value = true
+		lastClick.value = 'alert'
+	}
+
+	function openConfirm(): void {
+		resetModal()
+		modalTitle.value = '确认提交'
+		modalContent.value = '提交后将进入审核流程，是否继续？'
+		showCancel.value = true
+		visible.value = true
+		lastClick.value = 'confirm'
+	}
+
+	function openNoTitle(): void {
+		resetModal()
+		modalTitle.value = ''
+		modalContent.value = '您的网络已恢复连接，可以继续当前操作。'
+		visible.value = true
+		lastClick.value = 'no-title'
+	}
+
+	function openDanger(): void {
+		resetModal()
+		modalTitle.value = '删除这条记录？'
+		modalContent.value = '删除后无法恢复，请确认操作。'
+		modalTheme.value = 'danger'
+		confirmText.value = '删除'
+		showCancel.value = true
+		visible.value = true
+		lastClick.value = 'danger'
+	}
+
+	function openVertical(): void {
+		resetModal()
+		modalTitle.value = '发现新版本'
+		modalContent.value = '已准备好 v2.0.0 更新包，建议立即更新以获得最佳体验。'
+		confirmText.value = '立即更新'
+		showCancel.value = true
+		buttonLayout.value = 'vertical'
+		visible.value = true
+		lastClick.value = 'vertical'
+	}
+
+	function openClosable(): void {
+		resetModal()
+		modalTitle.value = '带关闭按钮'
+		modalContent.value = '点击右上角图标可关闭对话框。'
+		closeBtn.value = true
+		visible.value = true
+		lastClick.value = 'closable'
+	}
+
+	function openAsync(): void {
+		resetModal()
+		modalTitle.value = '异步提交'
+		modalContent.value = '点击确定后自动进入加载状态，提交完成后关闭弹窗。'
+		showCancel.value = true
+		asyncMode.value = true
+		visible.value = true
+		lastClick.value = 'async'
+	}
+
+	function openLongTerms(): void {
+		resetModal()
+		modalTitle.value = '用户服务与隐私协议'
+		modalContent.value = LONG_TERMS
+		confirmText.value = '同意并继续'
+		cancelText.value = '暂不同意'
+		showCancel.value = true
+		closeBtn.value = true
+		visible.value = true
+		lastClick.value = 'long-terms'
+	}
+
+	function openImperativeModal(): void {
+		lastClick.value = 'imp-modal'
+		showMsModal({
+			title: '顶层全局确认',
+			content: '可直接覆盖原生导航栏与底部标签栏，并优先响应系统返回键关闭。',
+			confirmText: '确认执行',
+			cancelText: '取消',
+			confirmDanger: true,
+		}).then((ok: boolean) => {
+			impResult.value = ok ? '已确认' : '已取消'
+			lastClick.value = ok ? 'imp-modal:ok' : 'imp-modal:cancel'
+		})
+	}
+
+	function openImperativeSheet(): void {
+		lastClick.value = 'imp-sheet'
+		showMsActionSheet({
+			title: '顶层快捷操作',
+			description: '覆盖原生导航栏与底部标签栏',
+			actions: [
+				{ label: '导出为 PDF', description: '生成高分辨率矢量文档' },
+				{ label: '分享给团队' },
+				{ label: '删除当前项目', danger: true },
+			],
+		}).then((idx: number) => {
+			impResult.value = idx >= 0 ? '选中第 ' + (idx + 1).toString() + ' 项' : '已取消'
+			lastClick.value = 'imp-sheet:' + idx.toString()
+		})
+	}
+
+	function openImperativeLoading(): void {
+		lastClick.value = 'imp-loading'
+		showMsLoading('同步云端数据…')
+		if (loadingTimer != -1) {
+			clearTimeout(loadingTimer)
+		}
+		loadingTimer = setTimeout(() => {
+			loadingTimer = -1
+			hideMsLoading()
+			impResult.value = '加载完成'
+			lastClick.value = 'imp-loading:done'
+		}, 1500)
+	}
+
+	function openPromptModal(): void {
+		promptVisible.value = true
+		lastClick.value = 'prompt'
+	}
+
+	function onPromptConfirm(val: string): void {
+		const text = val.trim().length > 0 ? val.trim() : '未命名'
+		promptValue.value = text
+		lastClick.value = 'prompt:' + text
+		showMsToast('已重命名：' + text)
+	}
+
+	function openSlotModal(): void {
+		inputValue.value = ''
+		slotVisible.value = true
+		lastClick.value = 'slot'
+	}
+
+	function onVisibleChange(val: boolean): void {
+		visible.value = val
+	}
+
+	function onSlotVisibleChange(val: boolean): void {
+		slotVisible.value = val
+	}
+
+	function onConfirm(): void {
+		lastClick.value = 'confirm-ok'
+		showMsToast(asyncMode.value ? '提交成功' : '已确定')
+	}
+
+	function onCancel(): void {
+		lastClick.value = 'cancel'
+		showMsToast('已取消')
+	}
+
+	function onSlotConfirm(): void {
+		const text = inputValue.value.length > 0 ? inputValue.value : '空内容'
+		lastClick.value = 'slot:' + text
+		showMsToast('已输入：' + text)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			openAlert,
+			openConfirm,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (asyncTimer != -1) {
+			clearTimeout(asyncTimer)
+			asyncTimer = -1
+		}
+		if (loadingTimer != -1) {
+			clearTimeout(loadingTimer)
+			loadingTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

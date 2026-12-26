@@ -1,0 +1,262 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">矢量图</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-svg</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">显示 SVG 矢量图，可着色。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">源码与静态路径</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-svg-row demo-svg-row--grid">
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg
+								id="probe-svg-press"
+								:source="check"
+								:size="32"
+								:color="tint"
+								alt="确认矢量图标"
+								pressable
+								haptic
+								@load="onLoad"
+								@error="onError"
+								@click="onSvgPress"
+							/>
+						</view>
+						<text class="demo-svg-caption">源码可点</text>
+					</view>
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg :source="star" :size="32" color="#f59e0b" />
+						</view>
+						<text class="demo-svg-caption">着色</text>
+					</view>
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg src="/static/demo-vector.svg" :size="32" />
+						</view>
+						<text class="demo-svg-caption">静态文件</text>
+					</view>
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg id="probe-svg-broken" src="https://invalid.ms-ui.example/missing.svg" :size="32" />
+						</view>
+						<text class="demo-svg-caption">失效兜底</text>
+					</view>
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg :size="32" />
+						</view>
+						<text class="demo-svg-caption">默认空态</text>
+					</view>
+					<view class="demo-svg-item">
+						<view class="demo-svg-stage">
+							<ms-svg :source="star" :size="32" :rotate="36" color="#14b8a6" />
+						</view>
+						<text class="demo-svg-caption">静态旋转</text>
+					</view>
+				</view>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-svg" size="sm" variant="outline" theme="primary" @click="cycle">切换着色</ms-button>
+					</view>
+				</view>
+				<text id="demo-svg-status" class="demo-result">当前着色：{{ tint }} · 图标点击 {{ pressCount }} 次</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸、着色与缩放模式</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">尺寸阶梯</text>
+				<view class="demo-row demo-svg-row">
+					<view class="demo-svg-cell"><ms-svg :source="check" :size="16" :color="tint" /></view>
+					<view class="demo-svg-cell"><ms-svg :source="check" :size="24" :color="tint" /></view>
+					<view class="demo-svg-cell"><ms-svg :source="check" :size="32" :color="tint" /></view>
+					<view class="demo-svg-cell"><ms-svg :source="check" :size="40" :color="tint" /></view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">多色着色</text>
+					<view class="demo-row demo-svg-row">
+						<view class="demo-svg-cell"><ms-svg :source="star" :size="28" color="#2563eb" /></view>
+						<view class="demo-svg-cell"><ms-svg :source="star" :size="28" color="#0f766e" /></view>
+						<view class="demo-svg-cell"><ms-svg :source="star" :size="28" color="#dc2626" /></view>
+						<view class="demo-svg-cell"><ms-svg :source="star" :size="28" color="#f59e0b" /></view>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">缩放模式</text>
+					<view class="demo-svg-modes">
+						<view class="demo-svg-mode-item">
+							<view class="demo-svg-mode-box">
+								<ms-svg :source="star" :width="56" :height="32" mode="aspectFit" color="#2563eb" />
+							</view>
+							<text class="demo-svg-caption">完整显示</text>
+						</view>
+						<view class="demo-svg-mode-item">
+							<view class="demo-svg-mode-box">
+								<ms-svg :source="star" :width="56" :height="32" mode="aspectFill" color="#14b8a6" />
+							</view>
+							<text class="demo-svg-caption">等比裁切</text>
+						</view>
+						<view class="demo-svg-mode-item">
+							<view class="demo-svg-mode-box">
+								<ms-svg :source="star" :width="56" :height="32" mode="scaleToFill" color="#f59e0b" />
+							</view>
+							<text class="demo-svg-caption">拉伸铺满</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const tint = ref('#2563eb')
+	const pressCount = ref(0)
+
+	const check =
+		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="4"/><path d="M14 25l7 7 13-14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+
+	const star =
+		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><path d="M24 5l6 13 14 2-10 10 2 14-12-7-12 7 2-14L4 20l14-2z" fill="currentColor"/></svg>'
+
+	function cycle(): void {
+		tint.value = tint.value == '#2563eb' ? '#14b8a6' : '#2563eb'
+		lastClick.value = 'ms-svg tint'
+	}
+
+	function onSvgPress(): void {
+		pressCount.value = pressCount.value + 1
+		lastClick.value = 'ms-svg press'
+	}
+
+	// 加载尺寸不进渲染文案：解码时机会让视觉基线抖动，只留给探针读取。
+	const loadedSize = ref('')
+
+	function onLoad(payload: Record<string, any>): void {
+		const w = payload['width']
+		loadedSize.value = w == null ? '' : '' + w!
+	}
+
+	function onError(_payload: Record<string, any>): void {
+		loadedSize.value = 'error'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getLoadedSize(): string {
+				return loadedSize.value
+			},
+			svgTap(): void {
+				cycle()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-svg-row {
+		align-items: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-svg-row--grid {
+		flex-wrap: wrap;
+		align-items: flex-start;
+		overflow: visible;
+	}
+
+	.demo-svg-cell {
+		margin-right: $ms-space-3;
+	}
+
+	.demo-svg-item {
+		width: 33.33%;
+		align-items: center;
+		margin-bottom: $ms-space-3;
+		overflow: visible;
+	}
+
+	.demo-svg-modes {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+	}
+
+	.demo-svg-mode-item {
+		flex: 1;
+		min-width: 0;
+		align-items: center;
+	}
+
+	.demo-svg-mode-box {
+		width: 64px;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	.demo-svg-stage {
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.demo-svg-caption {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		/* #ifdef WEB */
+		line-height: 1.4;
+		/* #endif */
+		text-align: center;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

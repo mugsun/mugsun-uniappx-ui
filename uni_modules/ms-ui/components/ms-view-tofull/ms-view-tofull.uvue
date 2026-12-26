@@ -1,0 +1,638 @@
+<script setup lang="ts">
+	/**
+	 * 卡片展开全屏容器：
+	 * - 废弃非等比 scaleX/scaleY 拉伸畸变，采用等比微缩 + 空间平滑位移 + 淡入淡出过渡，保证正文/排版零变形；
+	 * - 可打断状态机（动画中途改 opened 立即平滑转向，不卡死）、可配 zIndex、微信小程序胶囊避让、useWindowSize 旋转/折叠屏同步、Web Esc 关闭。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { useMsBackStack } from '../../common/back-stack'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsViewTofull',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 动画时长（ms） */
+		duration?: number
+		/** 全屏时是否显示关闭按钮 */
+		showClose?: boolean
+		/** 关闭按钮文案 */
+		closeText?: string
+		/** 是否全屏打开（兼容 v-model:opened） */
+		opened?: boolean | null
+		/** 是否全屏打开（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 点击非全屏态卡片是否自动展开全屏 */
+		clickable?: boolean
+		/** 是否禁用交互 */
+		disabled?: boolean
+		/** 全屏固定层层级 z-index */
+		zIndex?: number
+		/** 自定义导航栏页面侵入状态栏时，是否为关闭按钮叠加状态栏顶部安全间距与微信胶囊避让 */
+		safeTop?: boolean
+		/** 打开与关闭全屏是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		duration: 280,
+		showClose: true,
+		closeText: '关闭',
+		opened: null,
+		modelValue: null,
+		clickable: true,
+		disabled: false,
+		zIndex: 0,
+		safeTop: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['open', 'close', 'opened', 'closed', 'update:opened', 'update:modelValue'])
+	const msConfig = useMsConfig()
+	const _i18nCloseText = computed((): string => msConfig.tDefault(props.closeText, '关闭', 'close'))
+	const effectiveDuration = computed((): number => msConfig.motionDuration(props.duration))
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+
+	const rootRef = ref<UniElement | null>(null)
+	const closeBtnRef = ref<UniElement | null>(null)
+	const innerOpened = ref<boolean>(
+		props.modelValue != null ? props.modelValue! : props.opened != null ? props.opened! : false,
+	)
+
+	const targetOpened = computed((): boolean => {
+		if (props.modelValue != null) {
+			return props.modelValue!
+		}
+		if (props.opened != null) {
+			return props.opened!
+		}
+		return innerOpened.value
+	})
+
+	const fixed = ref(false)
+	const full = ref(false)
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => fixed.value,
+	)
+
+	useMsBackStack(full, () => {
+		close()
+	})
+	const animating = ref(false)
+	const showPlace = ref(false)
+	const placeW = ref(0)
+	const placeH = ref(0)
+	const fullTop = ref(0)
+	const fullW = ref(0)
+	const fullH = ref(0)
+	const panelTransform = ref('translateY(0px) scale(1)')
+	const panelOpacity = ref(1)
+	let animTimer = -1
+	let frameTimer = -1
+	let animSeq = 0
+	let isDestroy = false
+
+	const wrapClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-view-tofull-wrap custom-class ' + props.customClass
+			: 'ms-view-tofull-wrap custom-class'
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-view-tofull']
+		if (fixed.value) {
+			parts.push('ms-view-tofull--fixed')
+		}
+		if (full.value) {
+			parts.push('ms-view-tofull--full')
+		}
+		if (props.disabled) {
+			parts.push('ms-view-tofull--disabled')
+		}
+		if (!fixed.value && (!props.clickable || props.disabled)) {
+			parts.push('ms-view-tofull--static')
+		} else if (!fixed.value && props.clickable && !props.disabled) {
+			parts.push('ms-view-tofull--clickable')
+		}
+		return parts.join(' ')
+	})
+
+	const panelStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['transition-property'] = animating.value ? 'transform, opacity' : 'none'
+		style['transition-duration'] = animating.value ? effectiveDuration.value.toString() + 'ms' : '0ms'
+		if (fixed.value) {
+			style['z-index'] = effectiveZIndex.value.toString()
+			style['left'] = '0px'
+			style['top'] = fullTop.value.toString() + 'px'
+			style['width'] = fullW.value.toString() + 'px'
+			style['height'] = fullH.value.toString() + 'px'
+			style['transform-origin'] = 'center center'
+			style['transform'] = panelTransform.value
+			style['opacity'] = panelOpacity.value.toString()
+		} else {
+			style['left'] = 'auto'
+			style['top'] = 'auto'
+			style['width'] = '100%'
+			style['height'] = 'auto'
+			style['transform'] = 'none'
+			style['opacity'] = '1'
+		}
+		return style
+	})
+
+	const closeStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		let topInset = 16
+		let rightInset = 16
+		// #ifdef MP-WEIXIN
+		try {
+			const cap = uni.getMenuButtonBoundingClientRect()
+			const winW = winSize.width.value > 0 ? winSize.width.value : uni.getWindowInfo().windowWidth
+			if (cap != null && cap.bottom > 0) {
+				if (props.safeTop) {
+					topInset = Math.round(cap.top)
+					if (cap.left > 0 && winW > cap.left) {
+						rightInset = Math.ceil(winW - cap.left) + 12
+					}
+				} else {
+					topInset = 16
+				}
+			}
+		} catch (_e) {
+			topInset = 16
+		}
+		// #endif
+		// #ifdef APP
+		if (props.safeTop) {
+			const st = uni.getWindowInfo().statusBarHeight
+			topInset = st > 0 ? st + 12 : 16
+		}
+		// #endif
+		style['top'] = topInset.toString() + 'px'
+		style['right'] = rightInset.toString() + 'px'
+		return style
+	})
+
+	const placeStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['width'] = placeW.value.toString() + 'px'
+		style['height'] = placeH.value.toString() + 'px'
+		return style
+	})
+
+	function syncViewportMetrics(): void {
+		const win = uni.getWindowInfo()
+		// #ifdef WEB
+		fullTop.value = Math.floor(win.windowTop)
+		// #endif
+		// #ifndef WEB
+		// App 蒸汽与微信小程序下 position: fixed; top: 0 已位于原生导航栏下方，不可再叠加 windowTop
+		fullTop.value = 0
+		// #endif
+		fullW.value = Math.floor(win.windowWidth)
+		fullH.value = Math.floor(win.windowHeight)
+	}
+
+	function clearAnim(): void {
+		if (frameTimer != -1) {
+			clearTimeout(frameTimer)
+			frameTimer = -1
+		}
+		if (animTimer != -1) {
+			clearTimeout(animTimer)
+			animTimer = -1
+		}
+	}
+
+	function syncOpenEmit(next: boolean): void {
+		innerOpened.value = next
+		emit('update:opened', next)
+		emit('update:modelValue', next)
+	}
+
+	let opening = false
+	let closing = false
+
+	async function openSafe(): Promise<void> {
+		if (props.disabled || full.value || opening || isDestroy) {
+			return
+		}
+		// 若正在关闭动画中途被重开：直接打断关闭定时器并平滑反向折返至全屏
+		if (fixed.value && closing) {
+			closing = false
+			clearAnim()
+			animSeq = animSeq + 1
+			const seq = animSeq
+			emit('open')
+			animating.value = true
+			panelTransform.value = 'translateY(0px) scale(1)'
+			panelOpacity.value = 1
+			full.value = true
+			syncOpenEmit(true)
+			syncMsA11y(rootRef.value, { role: 'dialog', 'aria-modal': 'true', 'aria-label': msConfig.t('a11yFullscreenView', '全屏视图') })
+			nextTick(() => {
+				syncMsA11y(closeBtnRef.value, { role: 'button', 'aria-label': _i18nCloseText.value })
+			})
+			const dur = effectiveDuration.value
+			animTimer = setTimeout(() => {
+				animTimer = -1
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				emit('opened')
+			}, dur > 0 ? dur + 36 : 0)
+			return
+		}
+		if (fixed.value) {
+			return
+		}
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el == null) {
+			return
+		}
+		// #endif
+		opening = true
+		closing = false
+		clearAnim()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('open')
+		let rect: DOMRect | null = null
+		// #ifdef MP-WEIXIN
+		if (instance != null && instance.proxy != null) {
+			await new Promise<void>((resolve) => {
+				const q = uni.createSelectorQuery().in(instance.proxy!)
+				q.select('.ms-view-tofull').boundingClientRect()
+				q.exec((res: any) => {
+					if (Array.isArray(res) && res[0] != null) {
+						const r = res[0] as any
+						placeW.value = Math.floor((r.width as number) ?? 0)
+						placeH.value = Math.floor((r.height as number) ?? 0)
+					}
+					resolve()
+				})
+			})
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		try {
+			rect = await el.getBoundingClientRectAsync()
+		} catch (_err) {
+			rect = null
+		}
+		// #endif
+		if (isDestroy || seq != animSeq) {
+			opening = false
+			return
+		}
+		syncViewportMetrics()
+		if (rect != null) {
+			placeW.value = Math.floor(rect.width)
+			placeH.value = Math.floor(rect.height)
+		}
+		const dur = effectiveDuration.value
+		if (dur <= 0) {
+			animating.value = false
+			panelTransform.value = 'translateY(0px) scale(1)'
+			panelOpacity.value = 1
+			showPlace.value = true
+			fixed.value = true
+			full.value = true
+			opening = false
+			syncOpenEmit(true)
+			syncMsA11y(rootRef.value, { role: 'dialog', 'aria-modal': 'true', 'aria-label': msConfig.t('a11yFullscreenView', '全屏视图') })
+			nextTick(() => {
+				syncMsA11y(closeBtnRef.value, { role: 'button', 'aria-label': _i18nCloseText.value })
+				if (!isDestroy && seq == animSeq) {
+					emit('opened')
+				}
+			})
+			return
+		}
+		// 等比微缩 + 轻微空间位移（杜绝非等比 scaleX/scaleY 压扁内容）
+		animating.value = false
+		panelTransform.value = 'translateY(24px) scale(0.94)'
+		panelOpacity.value = 0.65
+		showPlace.value = true
+		fixed.value = true
+		opening = false
+		syncOpenEmit(true)
+		frameTimer = setTimeout(() => {
+			frameTimer = -1
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			animating.value = true
+			panelTransform.value = 'translateY(0px) scale(1)'
+			panelOpacity.value = 1
+			full.value = true
+			syncMsA11y(rootRef.value, { role: 'dialog', 'aria-modal': 'true', 'aria-label': msConfig.t('a11yFullscreenView', '全屏视图') })
+			nextTick(() => {
+				syncMsA11y(closeBtnRef.value, { role: 'button', 'aria-label': _i18nCloseText.value })
+			})
+		}, 32)
+		animTimer = setTimeout(() => {
+			animTimer = -1
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			emit('opened')
+		}, dur + 60)
+	}
+
+	function close(): void {
+		if (isDestroy) {
+			return
+		}
+		// 若仍在 await getBoundingClientRectAsync() 测量中，直接递增 animSeq 取消本次展开
+		if (!fixed.value) {
+			if (opening) {
+				opening = false
+				closing = false
+				animSeq = animSeq + 1
+				clearAnim()
+				syncOpenEmit(false)
+			}
+			return
+		}
+		opening = false
+		closing = true
+		clearAnim()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('close')
+		const dur = effectiveDuration.value
+		const finishClose = (): void => {
+			animTimer = -1
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			closing = false
+			animating.value = false
+			fixed.value = false
+			showPlace.value = false
+			panelOpacity.value = 1
+			panelTransform.value = 'translateY(0px) scale(1)'
+			syncIdleA11y()
+			emit('closed')
+		}
+		if (dur <= 0) {
+			full.value = false
+			syncOpenEmit(false)
+			finishClose()
+			return
+		}
+		animating.value = true
+		full.value = false
+		panelTransform.value = 'translateY(24px) scale(0.94)'
+		panelOpacity.value = 0
+		syncOpenEmit(false)
+		animTimer = setTimeout(finishClose, dur + 36)
+	}
+
+	function onPanelTap(): void {
+		if (!fixed.value && props.clickable && !props.disabled) {
+			openSafe()
+		}
+	}
+
+	function onCloseTap(): void {
+		close()
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(e: KeyboardEvent): void {
+		if (e.key == 'Escape' && fixed.value) {
+			close()
+		}
+	}
+	// #endif
+
+	watch(
+		(): boolean => targetOpened.value,
+		(n: boolean) => {
+			if (n && ((!fixed.value && !opening) || closing)) {
+				openSafe()
+			} else if (!n && (fixed.value || opening) && !closing) {
+				close()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (fixed.value) {
+				syncViewportMetrics()
+			}
+		},
+	)
+
+	function syncIdleA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: props.clickable && !props.disabled ? 'button' : null,
+			'aria-modal': null,
+			'aria-label': null,
+			'aria-disabled': props.disabled ? 'true' : null,
+		})
+	}
+
+	watch(
+		() => [props.clickable, props.disabled],
+		() => {
+			if (!fixed.value) {
+				syncIdleA11y()
+			}
+		},
+	)
+
+	onMounted(() => {
+		syncIdleA11y()
+		if (targetOpened.value) {
+			openSafe()
+		}
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	function toggle(): void {
+		if (full.value || (fixed.value && !closing)) {
+			close()
+		} else {
+			openSafe()
+		}
+	}
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearAnim()
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	defineExpose({
+		open: openSafe,
+		close,
+		toggle,
+	})
+</script>
+
+<template>
+	<view :class="wrapClass">
+		<view v-if="showPlace" class="ms-view-tofull__place" :style="placeStyle" />
+		<view
+			:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: !fixed && clickable && !disabled ? 'button' : undefined, 'aria-disabled': disabled ? 'true' : undefined, tabindex: !fixed && clickable && !disabled ? 0 : undefined }) }"
+			:class="rootClass"
+			:style="panelStyle"
+			:hover-class="!fixed && clickable && !disabled ? 'ms-view-tofull--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onPanelTap"
+			@keydown.enter.prevent="onPanelTap"
+			@keydown.space.prevent="onPanelTap"
+		>
+			<slot :opened="full" :close="close" />
+			<view
+				v-if="showClose && full"
+				:ref="(el: any) => { closeBtnRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nCloseText }) }"
+				class="ms-view-tofull__close"
+				:style="closeStyle"
+				hover-class="ms-view-tofull__close--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onCloseTap"
+				@keydown.enter.stop.prevent="onCloseTap"
+				@keydown.space.stop.prevent="onCloseTap"
+			>
+				<slot name="close">
+					<text class="ms-view-tofull__dismiss-label">{{ _i18nCloseText }}</text>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-view-tofull-wrap {
+		width: 100%;
+		position: relative;
+	}
+
+	.ms-view-tofull {
+		display: flex;
+		flex-direction: column;
+		width: 100%;
+		overflow: hidden;
+		background-color: transparent;
+		transition-property: none;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-view-tofull--static {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-view-tofull--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-view-tofull--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-view-tofull--fixed {
+		position: fixed;
+		z-index: 950;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-view-tofull--full {
+		overflow: hidden;
+	}
+
+	.ms-view-tofull__place {
+		background-color: transparent;
+	}
+
+	.ms-view-tofull__close {
+		position: absolute;
+		right: 16px;
+		top: 16px;
+		min-height: 40px;
+		padding-left: 16px;
+		padding-right: 16px;
+		justify-content: center;
+		align-items: center;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-view-tofull--clickable:hover,
+	.ms-view-tofull__close:hover {
+		opacity: 0.86;
+	}
+
+	.ms-view-tofull:focus-visible,
+	.ms-view-tofull__close:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-view-tofull__dismiss-label {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		font-size: var(--ms-font-sm, #{$ms-view-tofull-close});
+		line-height: 1.4;
+		text-align: center;
+	}
+
+	.ms-view-tofull__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

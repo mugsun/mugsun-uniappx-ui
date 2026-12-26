@@ -1,0 +1,168 @@
+<script setup lang="ts">
+	/**
+	 * 安全区占位 / 包装组件：支持 top/bottom/header/left/right 五方位、
+	 * 全端共享响应式安全区监听（App/鸿蒙/Web/小程序旋转与折叠屏实时同步）、
+	 * Web CSS env(safe-area-inset-*) 兜底、默认插槽安全区包裹模式、纯占位态 flatten 与 aria-hidden。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	// #ifdef WEB
+	import { Comment } from 'vue'
+	// #endif
+	import { useSafeArea } from '../../common/safe-area'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsSafeArea',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Position = 'top' | 'bottom' | 'header' | 'left' | 'right'
+
+	type Props = {
+		/** 安全区位置：top / bottom / header / left / right */
+		position?: Position
+		/** position 别名：安全区位置 */
+		placement?: Position | ''
+		/** 最小保底尺寸（px，避免安卓/Web 安全区为 0 时紧贴屏幕边缘，同时不在全面屏上叠加虚高） */
+		minHeight?: number
+		/** 额外追加尺寸（px） */
+		extra?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		position: 'bottom',
+		placement: '',
+		minHeight: 0,
+		extra: 0,
+		customClass: '',
+	})
+
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const { metrics, refresh } = useSafeArea()
+
+	const hasSlot = computed((): boolean => {
+		const fn = slots['default']
+		if (fn == null) return false
+		// #ifdef WEB
+		try {
+			const nodes = fn()
+			if (!Array.isArray(nodes) || nodes.length == 0) return false
+			return nodes.some((n: any) => n != null && n.type != Comment)
+		} catch (_e) {
+			return true
+		}
+		// #endif
+		// #ifndef WEB
+		return true
+		// #endif
+	})
+
+	const resolvedPosition = computed((): Position => {
+		return props.placement.length > 0 ? (props.placement as Position) : props.position
+	})
+
+	const isHorizontal = computed((): boolean => {
+		return resolvedPosition.value == 'left' || resolvedPosition.value == 'right'
+	})
+
+	const safeSizePx = computed((): number => {
+		let base = metrics.value.bottom
+		if (resolvedPosition.value == 'top') base = metrics.value.top
+		else if (resolvedPosition.value == 'header') base = metrics.value.headerHeight
+		else if (resolvedPosition.value == 'left') base = metrics.value.left
+		else if (resolvedPosition.value == 'right') base = metrics.value.right
+
+		const floor = Number.isFinite(props.minHeight) && props.minHeight > 0 ? props.minHeight : 0
+		const extra = Number.isFinite(props.extra) && props.extra > 0 ? props.extra : 0
+		const resolvedBase = base > floor ? base : floor
+		return resolvedBase + extra
+	})
+
+	function resolveCssDimension(): string {
+		const px = safeSizePx.value.toString() + 'px'
+		// #ifdef WEB
+		if (resolvedPosition.value != 'header') {
+			const envKey = 'safe-area-inset-' + resolvedPosition.value
+			const extra = Number.isFinite(props.extra) && props.extra > 0 ? props.extra : 0
+			if (extra > 0) {
+				return 'max(' + px + ', calc(env(' + envKey + ', 0px) + ' + extra.toString() + 'px))'
+			}
+			return 'max(' + px + ', env(' + envKey + ', 0px))'
+		}
+		// #endif
+		return px
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-safe-area', 'custom-class']
+		if (isHorizontal.value && !hasSlot.value) parts.push('ms-safe-area--horizontal')
+		if (hasSlot.value) parts.push('ms-safe-area--wrap')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const boxStyle = computed((): Record<string, string | number> => {
+		const dim = resolveCssDimension()
+		if (isHorizontal.value) {
+			return { width: dim } as Record<string, any>
+		}
+		return { height: dim } as Record<string, any>
+	})
+
+	const wrapStyle = computed((): Record<string, string | number> => {
+		const dim = resolveCssDimension()
+		if (resolvedPosition.value == 'top' || resolvedPosition.value == 'header') {
+			return { 'padding-top': dim } as Record<string, any>
+		}
+		if (resolvedPosition.value == 'left') {
+			return { 'padding-left': dim } as Record<string, any>
+		}
+		if (resolvedPosition.value == 'right') {
+			return { 'padding-right': dim } as Record<string, any>
+		}
+		return { 'padding-bottom': dim } as Record<string, any>
+	})
+
+	onMounted(() => {
+		// #ifdef WEB
+		if (!hasSlot.value) {
+			const el = instance != null && instance.proxy != null ? (instance.proxy as any).$el : null
+			syncMsA11y(el, { 'aria-hidden': 'true' })
+		}
+		// #endif
+	})
+
+	defineExpose({
+		refresh,
+		metrics,
+		size: safeSizePx,
+	})
+</script>
+
+<template>
+	<view v-if="hasSlot" :class="rootClass" :style="wrapStyle">
+		<slot />
+	</view>
+	<view v-else :class="rootClass" :style="boxStyle" :ref="(el: any) => bindMsA11y(el, { 'aria-hidden': 'true' })" />
+</template>
+
+<style lang="scss">
+	.ms-safe-area {
+		width: 100%;
+		flex-shrink: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-safe-area--horizontal {
+		width: auto;
+		height: 100%;
+	}
+
+	.ms-safe-area--wrap {
+		flex-direction: column;
+	}
+</style>

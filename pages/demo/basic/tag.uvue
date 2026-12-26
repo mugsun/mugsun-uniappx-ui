@@ -1,0 +1,216 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">标签</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tag</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于标记状态、分类或筛选条件。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标签类型</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-tag id="probe-click-tag" class="demo-row-gap" @click="onTagClick('默认')">默认</ms-tag>
+					<ms-tag class="demo-row-gap" theme="primary">主要</ms-tag>
+					<ms-tag class="demo-row-gap" theme="success">成功</ms-tag>
+					<ms-tag class="demo-row-gap" theme="warning">警告</ms-tag>
+					<ms-tag class="demo-row-gap" theme="danger">危险</ms-tag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标签样式</text>
+			</view>
+			<ms-sheet id="demo-section-variant" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-tag class="demo-row-gap" variant="light" theme="primary">浅色</ms-tag>
+					<ms-tag class="demo-row-gap" variant="solid" theme="primary">填充</ms-tag>
+					<ms-tag class="demo-row-gap" variant="outline" theme="primary">描边</ms-tag>
+					<ms-tag class="demo-row-gap" variant="light-outline" theme="primary">浅色描边</ms-tag>
+					<ms-tag class="demo-row-gap" variant="dashed" theme="primary" icon="add" @click="onTagClick('添加标签')">添加标签</ms-tag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与形状</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-tag class="demo-row-gap" size="sm" theme="primary">小号</ms-tag>
+					<ms-tag class="demo-row-gap" size="md" theme="primary">中号</ms-tag>
+					<ms-tag class="demo-row-gap" size="lg" theme="primary">大号</ms-tag>
+				</view>
+				<view class="demo-row demo-gap-t">
+					<ms-tag class="demo-row-gap" shape="square" theme="primary">方形</ms-tag>
+					<ms-tag class="demo-row-gap" shape="round" theme="primary">圆角</ms-tag>
+					<ms-tag class="demo-row-gap" shape="mark" variant="outline" theme="primary">标记</ms-tag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标、截断与禁用</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-tag class="demo-row-gap" icon="star" theme="warning">精选</ms-tag>
+					<ms-tag class="demo-row-gap" icon="shield" variant="solid" theme="success">已认证</ms-tag>
+					<ms-tag class="demo-row-gap" theme="primary" :max-width="96">超长文案省略展示</ms-tag>
+					<ms-tag class="demo-row-gap" disabled theme="primary">禁用</ms-tag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-tag-head-row">
+				<text class="demo-part-title">可选、可关闭与跳转标签</text>
+				<ms-button id="probe-tag-locale" size="xs" variant="outline" @click="toggleTagLocale">{{ tagLocale == 'zh-CN' ? '中文' : 'EN' }}</ms-button>
+			</view>
+			<ms-config-provider :locale="tagLocale">
+				<ms-sheet id="demo-section-interactive" radius="lg" padding="md" class="demo-section">
+					<view class="demo-row">
+						<ms-tag id="probe-check-tag" class="demo-row-gap" checkable theme="primary" @change="onCheckChange">
+							{{ tagLocale == 'zh-CN' ? '可选标签' : 'Selectable' }}
+						</ms-tag>
+						<ms-tag class="demo-row-gap" checkable :checked="true" theme="primary" @change="onDefaultCheckChange">
+							{{ tagLocale == 'zh-CN' ? '默认选中' : 'Selected' }}
+						</ms-tag>
+						<ms-tag
+							v-if="showClosable"
+							id="probe-close-tag"
+							class="demo-row-gap"
+							variant="solid"
+							theme="primary"
+							closable
+							@close="onClose"
+						>{{ tagLocale == 'zh-CN' ? '可关闭' : 'Closable' }}</ms-tag>
+						<ms-button v-else id="probe-restore-tag" class="demo-row-gap" size="xs" variant="text" @click="restoreClose">
+							{{ tagLocale == 'zh-CN' ? '还原' : 'Restore' }}
+						</ms-button>
+						<ms-tag
+							id="probe-url-tag"
+							class="demo-row-gap"
+							variant="light-outline"
+							theme="primary"
+							icon="link"
+							url="/pages/demo/basic/icon"
+							@click="onTagClick('图标库跳转')"
+						>{{ tagLocale == 'zh-CN' ? '查看图标库' : 'Icon Library' }}</ms-tag>
+					</view>
+					<text id="demo-tag-result" class="demo-result">{{ tagResultLine }}</text>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const showClosable = ref(true)
+	const tagLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const lastClick = ref('none')
+	const lastActionKey = ref('idle')
+
+	const tagResultLine = computed((): string => {
+		const en = tagLocale.value == 'en-US'
+		const k = lastActionKey.value
+		if (k == 'idle') return en ? 'Status: Tap a tag to test selection, close & link' : '状态反馈：点击标签体验选中、关闭与跳转'
+		if (k == 'locale') return en ? 'Status: Switched to English' : '状态反馈：已切换中文'
+		if (k == 'check-on') return en ? 'Status: Selected "Selectable"' : '状态反馈：已选中「可选标签」'
+		if (k == 'check-off') return en ? 'Status: Unselected "Selectable"' : '状态反馈：已取消选中「可选标签」'
+		if (k == 'def-on') return en ? 'Status: Selected "Selected"' : '状态反馈：已选中「默认选中」'
+		if (k == 'def-off') return en ? 'Status: Unselected "Selected"' : '状态反馈：已取消选中「默认选中」'
+		if (k == 'closed') return en ? 'Status: Closed closable tag' : '状态反馈：已关闭可关闭标签'
+		if (k == 'restored') return en ? 'Status: Restored closable tag' : '状态反馈：已还原可关闭标签'
+		if (k == 'link') return en ? 'Status: Opening Icon Library' : '状态反馈：点击了「图标库跳转」'
+		return en ? 'Status: ' + lastClick.value : '状态反馈：' + lastClick.value
+	})
+
+	function toggleTagLocale(): void {
+		tagLocale.value = tagLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastActionKey.value = 'locale'
+		lastClick.value = tagLocale.value == 'zh-CN' ? '已切换中文' : 'Switched to English'
+	}
+
+	function onTagClick(label: string): void {
+		lastActionKey.value = label == '图标库跳转' ? 'link' : 'custom'
+		lastClick.value = '点击了「' + label + '」'
+	}
+
+	function onCheckChange(checked: boolean): void {
+		lastActionKey.value = checked ? 'check-on' : 'check-off'
+		lastClick.value = checked ? '已选中「可选标签」' : '已取消选中「可选标签」'
+	}
+
+	function onDefaultCheckChange(checked: boolean): void {
+		lastActionKey.value = checked ? 'def-on' : 'def-off'
+		lastClick.value = checked ? '已选中「默认选中」' : '已取消选中「默认选中」'
+	}
+
+	function onClose(): void {
+		showClosable.value = false
+		lastActionKey.value = 'closed'
+		lastClick.value = '已关闭可关闭标签'
+	}
+
+	function restoreClose(): void {
+		showClosable.value = true
+		lastActionKey.value = 'restored'
+		lastClick.value = '已还原可关闭标签'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tag-head-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+</style>

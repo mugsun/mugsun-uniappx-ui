@@ -1,0 +1,797 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * 弹幕层：支持多轨错峰防撞调度、增量追加不中断在飞弹幕、暂停/继续精确时间轴冻结、点击穿透保护与可选单条点击反馈。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+
+	defineOptions({
+		name: 'MsBarrage',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type BarrageInput = string | Record<string, any>
+
+	type BarrageItem = {
+		id: string
+		label: string
+		color: string
+		bgColor: string
+		highlight: boolean
+		raw: any
+		row: number
+		top: number
+		width: number
+		/** 计划起跑时间轴坐标（ms） */
+		startAt: number
+		/** 实际开始滑行时的时间轴坐标（ms，计入起跑/恢复武装帧延迟，杜绝时间轴漂移） */
+		actualStartAt: number
+		duration: number
+		run: boolean
+		frozenLeft: number
+		remain: number
+		hold: boolean
+	}
+
+	type Props = {
+		/** 数据列表（支持 string[] 或 { text/label, color, bgColor, highlight }[]，末尾追加时增量发射不清空屏幕） */
+		list?: BarrageInput[]
+		/** 高度（px） */
+		height?: number
+		/** 速度（px/s） */
+		speed?: number
+		/** 行数（轨道数） */
+		rows?: number
+		/** 同轨最小水平安全间距（px） */
+		trackGap?: number
+		/** 是否循环播放 */
+		loop?: boolean
+		/** 是否暂停弹幕 */
+		paused?: boolean
+		/** 是否允许点击单条弹幕（默认 false，不抢下方视频/内容点击） */
+		clickable?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): BarrageInput[] => [] as BarrageInput[],
+		height: 120,
+		speed: 80,
+		rows: 3,
+		trackGap: 28,
+		loop: false,
+		paused: false,
+		clickable: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['complete', 'update:paused', 'click', 'itemclick'])
+	const msConfig = useMsConfig()
+	const _i18nAriaLabel = computed((): string => msConfig.t('a11yBarrage', '弹幕层'))
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const bodyRef = ref<UniElement | null>(null)
+	const layerW = ref(375)
+	const layerH = ref(props.height)
+	const isPaused = ref(props.paused)
+	const items = ref<BarrageItem[]>([] as BarrageItem[])
+
+	let completeTimer = -1
+	let resumeArmTimer = -1
+	const startTimers = new Map<string, number>()
+	const recycleTimers = new Map<string, number>()
+	let trackFreeAt: number[] = []
+	let lastListSnapshot: string[] = []
+	let isDestroy = false
+	let gen = 0
+	let itemSeq = 0
+	let clockStart = 0
+	let pausedAcc = 0
+	let pauseBegan = -1
+	const START_ARM_MS = 34
+	const RESUME_ARM_MS = 48
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-barrage', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['min-height'] = layerH.value.toString() + 'px'
+		return style
+	})
+
+	function readStr(obj: Record<string, any>, key: string): string {
+		const v = obj[key]
+		return typeof v == 'string' ? (v as string) : v != null ? String(v) : ''
+	}
+
+	function itemKeyOf(raw: BarrageInput): string {
+		if (typeof raw == 'string') {
+			return raw as string
+		}
+		if (raw == null) {
+			return ''
+		}
+		const obj = raw as Record<string, any>
+		const label = readStr(obj, 'text').length > 0 ? readStr(obj, 'text') : readStr(obj, 'label')
+		const id = readStr(obj, 'id')
+		return id.length > 0 ? id + ':' + label : label
+	}
+
+	function parseInput(raw: BarrageInput): { label: string; color: string; bgColor: string; highlight: boolean } {
+		if (typeof raw == 'string') {
+			return { label: raw as string, color: '', bgColor: '', highlight: false }
+		}
+		const obj = (raw ?? {}) as Record<string, any>
+		const label = readStr(obj, 'text').length > 0 ? readStr(obj, 'text') : readStr(obj, 'label')
+		return {
+			label: label,
+			color: readStr(obj, 'color'),
+			bgColor: readStr(obj, 'bgColor'),
+			highlight: obj['highlight'] == true,
+		}
+	}
+
+	function clearAllTimers(): void {
+		startTimers.forEach((t: number) => clearTimeout(t))
+		startTimers.clear()
+		recycleTimers.forEach((t: number) => clearTimeout(t))
+		recycleTimers.clear()
+		if (completeTimer != -1) {
+			clearTimeout(completeTimer)
+			completeTimer = -1
+		}
+		if (resumeArmTimer != -1) {
+			clearTimeout(resumeArmTimer)
+			resumeArmTimer = -1
+		}
+	}
+
+	/** 较精确估算弹幕宽度（区分 CJK / ASCII / Emoji 代理对 + 内边距冗余，避免长文截断或提前停屏） */
+	function estimateWidth(label: string): number {
+		if (label.length == 0) {
+			return 44
+		}
+		let w = 24
+		for (let i = 0; i < label.length; i++) {
+			const code = label.charCodeAt(i)
+			if (code >= 0xd800 && code <= 0xdbff) {
+				// Emoji 代理对高代理按宽字符计，跳过低代理
+				w = w + 18
+				i = i + 1
+			} else if (code > 127) {
+				w = w + 14.5
+			} else if (code >= 65 && code <= 90) {
+				w = w + 9.5
+			} else {
+				w = w + 8
+			}
+		}
+		return Math.ceil(w) + 8
+	}
+
+	function tlNow(): number {
+		const now = Date.now()
+		const cur = pauseBegan >= 0 ? now - pauseBegan : 0
+		return now - clockStart - pausedAcc - cur
+	}
+
+	function leftAt(it: BarrageItem, t: number): number {
+		const endLeft = -it.width
+		const elapsed = t - it.actualStartAt
+		let k = it.remain > 0 ? elapsed / it.remain : 1
+		if (k < 0) {
+			k = 0
+		}
+		if (k > 1) {
+			k = 1
+		}
+		return it.frozenLeft + (endLeft - it.frozenLeft) * k
+	}
+
+	function ensureTracks(): number {
+		const rowCount = props.rows > 0 ? props.rows : 1
+		while (trackFreeAt.length < rowCount) {
+			trackFreeAt.push(0)
+		}
+		if (trackFreeAt.length > rowCount) {
+			trackFreeAt = trackFreeAt.slice(0, rowCount)
+		}
+		return rowCount
+	}
+
+	function pickTrackAndStart(nowMs: number, width: number, speed: number): { row: number; startAt: number } {
+		const rowCount = ensureTracks()
+		let bestRow = 0
+		let bestFree = trackFreeAt[0]
+		for (let r = 1; r < rowCount; r++) {
+			if (trackFreeAt[r] < bestFree) {
+				bestFree = trackFreeAt[r]
+				bestRow = r
+			}
+		}
+		const rowStagger = bestFree <= nowMs ? bestRow * 480 : 0
+		const startAt = bestFree > nowMs ? bestFree : nowMs + rowStagger
+		const gap = props.trackGap > 0 ? props.trackGap : 24
+		const safeDelay = Math.ceil(((width + gap) / speed) * 1000)
+		trackFreeAt[bestRow] = startAt + safeDelay
+		return { row: bestRow, startAt: startAt }
+	}
+
+	function scheduleCompleteCheck(token: number): void {
+		if (completeTimer != -1) {
+			clearTimeout(completeTimer)
+			completeTimer = -1
+		}
+		if (isPaused.value || items.value.length == 0) {
+			return
+		}
+		const t0 = tlNow()
+		let maxEnd = 0
+		for (let i = 0; i < items.value.length; i++) {
+			const it = items.value[i]
+			const endAt = it.run
+				? (it.hold ? t0 + RESUME_ARM_MS + it.remain : it.actualStartAt + it.remain)
+				: it.startAt + it.duration
+			if (endAt > maxEnd) {
+				maxEnd = endAt
+			}
+		}
+		const left = maxEnd - t0
+		if (left > 0) {
+			completeTimer = setTimeout(() => {
+				completeTimer = -1
+				if (isDestroy || token != gen || isPaused.value) {
+					return
+				}
+				emit('complete')
+				if (props.loop && props.list.length > 0) {
+					enqueueBatch(props.list)
+				}
+			}, left + 80)
+		}
+	}
+
+	function removeItemById(id: string): void {
+		const idx = items.value.findIndex((x: BarrageItem): boolean => x.id == id)
+		if (idx >= 0) {
+			items.value.splice(idx, 1)
+		}
+		const st = startTimers.get(id)
+		if (st != null) {
+			clearTimeout(st)
+			startTimers.delete(id)
+		}
+		const rt = recycleTimers.get(id)
+		if (rt != null) {
+			clearTimeout(rt)
+			recycleTimers.delete(id)
+		}
+	}
+
+	function scheduleItemLifecycle(it: BarrageItem, token: number): void {
+		if (isPaused.value) {
+			return
+		}
+		const t0 = tlNow()
+		if (!it.run) {
+			let wait = it.startAt - t0
+			if (wait < START_ARM_MS) {
+				wait = START_ARM_MS
+			}
+			const existing = startTimers.get(it.id)
+			if (existing != null) {
+				clearTimeout(existing)
+			}
+			const id = it.id
+			startTimers.set(
+				id,
+				setTimeout(() => {
+					startTimers.delete(id)
+					if (isDestroy || token != gen || isPaused.value) {
+						return
+					}
+					const target = items.value.find((x: BarrageItem): boolean => x.id == id)
+					if (target == null) {
+						return
+					}
+					target.run = true
+					target.hold = false
+					target.frozenLeft = layerW.value
+					target.actualStartAt = tlNow()
+					target.remain = target.duration
+					// 出屏后自动回收节点，防止长时运行 DOM 无限膨胀
+					recycleTimers.set(
+						id,
+						setTimeout(() => {
+							recycleTimers.delete(id)
+							if (!isDestroy && token == gen && !isPaused.value) {
+								removeItemById(id)
+							}
+						}, target.duration + 120),
+					)
+				}, wait),
+			)
+		} else {
+			// 已在运行中的条目（resume 场景）排定出屏回收
+			const id = it.id
+			const existing = recycleTimers.get(id)
+			if (existing != null) {
+				clearTimeout(existing)
+			}
+			recycleTimers.set(
+				id,
+				setTimeout(() => {
+					recycleTimers.delete(id)
+					if (!isDestroy && token == gen && !isPaused.value) {
+						removeItemById(id)
+					}
+				}, it.remain + RESUME_ARM_MS + 120),
+			)
+		}
+	}
+
+	function createItem(raw: BarrageInput, nowBase: number): BarrageItem {
+		const parsed = parseInput(raw)
+		const rowCount = ensureTracks()
+		const effH = layerH.value > 0 ? layerH.value : props.height
+		const rowH = Math.max(28, Math.floor(effH / rowCount))
+		const spd = props.speed > 0 ? props.speed : 80
+		const textW = estimateWidth(parsed.label)
+		const travel = layerW.value + textW
+		const duration = Math.ceil((travel / spd) * 1000)
+		const slot = pickTrackAndStart(nowBase, textW, spd)
+		const maxTop = Math.max(2, effH - 28)
+		const rawTop = slot.row * rowH + 4
+		itemSeq = itemSeq + 1
+		return {
+			id: 'b-' + gen.toString() + '-' + itemSeq.toString(),
+			label: parsed.label,
+			color: parsed.color,
+			bgColor: parsed.bgColor,
+			highlight: parsed.highlight,
+			raw: raw,
+			row: slot.row,
+			top: rawTop > maxTop ? maxTop : rawTop,
+			width: textW,
+			startAt: slot.startAt,
+			actualStartAt: slot.startAt,
+			duration: duration,
+			run: false,
+			frozenLeft: layerW.value,
+			remain: duration,
+			hold: false,
+		} as BarrageItem
+	}
+
+	/** 增量追加一批弹幕，绝不打断/清空正在屏幕上滑行的弹幕 */
+	function enqueueBatch(rawList: BarrageInput[]): void {
+		if (rawList.length == 0 || isDestroy) {
+			return
+		}
+		if (clockStart == 0) {
+			clockStart = Date.now()
+			pausedAcc = 0
+			pauseBegan = isPaused.value ? clockStart : -1
+		}
+		const token = gen
+		const nowBase = tlNow()
+		for (let i = 0; i < rawList.length; i++) {
+			const it = createItem(rawList[i], nowBase)
+			items.value.push(it)
+			if (!isPaused.value) {
+				scheduleItemLifecycle(it, token)
+			}
+		}
+		scheduleCompleteCheck(token)
+	}
+
+	function push(item: BarrageInput): void {
+		enqueueBatch([item] as BarrageInput[])
+	}
+
+	function clear(): void {
+		clearAllTimers()
+		gen = gen + 1
+		items.value = [] as BarrageItem[]
+		trackFreeAt = []
+	}
+
+	function rebuild(): void {
+		clearAllTimers()
+		gen = gen + 1
+		trackFreeAt = []
+		items.value = [] as BarrageItem[]
+		clockStart = Date.now()
+		pausedAcc = 0
+		pauseBegan = isPaused.value ? clockStart : -1
+		lastListSnapshot = props.list.map((x: BarrageInput): string => itemKeyOf(x))
+		enqueueBatch(props.list)
+	}
+
+	function freeze(): void {
+		if (isPaused.value && pauseBegan >= 0) {
+			return
+		}
+		isPaused.value = true
+		emit('update:paused', true)
+		clearAllTimers()
+		gen = gen + 1
+		const t = tlNow()
+		pauseBegan = Date.now()
+		for (let i = 0; i < items.value.length; i++) {
+			const it = items.value[i]
+			if (it.run) {
+				// 若尚在 RESUME_ARM_MS 武装窗口内，保持已冻结坐标与剩余时长，避免瞬移出屏
+				if (!it.hold) {
+					it.frozenLeft = leftAt(it, t)
+					const r = it.remain - (t - it.actualStartAt)
+					it.remain = r > 0 ? r : 0
+				}
+				it.actualStartAt = t
+				it.hold = false
+			}
+		}
+	}
+
+	function resume(): void {
+		if (!isPaused.value && pauseBegan < 0) {
+			return
+		}
+		isPaused.value = false
+		emit('update:paused', false)
+		if (pauseBegan >= 0) {
+			pausedAcc = pausedAcc + (Date.now() - pauseBegan)
+			pauseBegan = -1
+		}
+		const token = gen
+		let hasRun = false
+		for (let i = 0; i < items.value.length; i++) {
+			const it = items.value[i]
+			if (it.run) {
+				it.hold = true
+				hasRun = true
+			}
+			scheduleItemLifecycle(it, token)
+		}
+		scheduleCompleteCheck(token)
+		if (!hasRun) {
+			return
+		}
+		resumeArmTimer = setTimeout(() => {
+			resumeArmTimer = -1
+			if (isDestroy || token != gen || isPaused.value) {
+				return
+			}
+			const resumedAt = tlNow()
+			for (let i = 0; i < items.value.length; i++) {
+				const it = items.value[i]
+				if (it.run && it.hold) {
+					// 将 actualStartAt 对齐到真正释放滑行的这一刻，彻底消除多次暂停/恢复的时间轴漂移
+					it.actualStartAt = resumedAt
+					it.hold = false
+				}
+			}
+			scheduleCompleteCheck(token)
+		}, RESUME_ARM_MS)
+	}
+
+	function replay(): void {
+		isPaused.value = false
+		emit('update:paused', false)
+		rebuild()
+	}
+
+	function onItemTap(it: BarrageItem): void {
+		if (!props.clickable) {
+			return
+		}
+		msConfig.triggerHaptic('light')
+		emit('click', it.raw)
+		emit('itemclick', it.raw)
+	}
+
+	function onItemKeydown(e: any, it: BarrageItem): void {
+		if (!props.clickable) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onItemTap(it)
+		}
+	}
+
+	function itemClass(it: BarrageItem): string {
+		const parts: string[] = ['ms-barrage__item']
+		if (it.run && !isPaused.value && !it.hold) {
+			parts.push('ms-barrage__item--run')
+		}
+		if (it.highlight) {
+			parts.push('ms-barrage__item--highlight')
+		}
+		if (props.clickable) {
+			parts.push('ms-barrage__item--clickable')
+		}
+		return parts.join(' ')
+	}
+
+	function itemStyle(it: BarrageItem): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['top'] = it.top.toString() + 'px'
+		if (it.bgColor.length > 0) {
+			style['background-color'] = it.bgColor
+		}
+		let tx = layerW.value
+		if (!it.run) {
+			style['transition-property'] = 'none'
+			style['transition-duration'] = '0ms'
+			tx = layerW.value
+		} else if (isPaused.value || it.hold) {
+			style['transition-property'] = 'none'
+			style['transition-duration'] = '0ms'
+			tx = it.frozenLeft
+		} else {
+			style['transition-property'] = 'transform'
+			style['transition-duration'] = it.remain.toString() + 'ms'
+			tx = -it.width
+		}
+		style['transform'] = 'translateX(' + Math.round(tx).toString() + 'px)'
+		return style
+	}
+
+	function textStyle(it: BarrageItem): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		if (it.color.length > 0) {
+			style['color'] = it.color
+		}
+		return style
+	}
+
+	async function measure(doRebuild: boolean): Promise<void> {
+		// #ifdef MP-WEIXIN
+		await new Promise<void>((resolve) => {
+			if (isDestroy || instance == null || instance.proxy == null) {
+				resolve()
+				return
+			}
+			const q = uni.createSelectorQuery().in(instance.proxy)
+			q.select('.ms-barrage').boundingClientRect()
+			q.select('.ms-barrage__body').boundingClientRect()
+			q.exec((ret: any) => {
+				if (!isDestroy && Array.isArray(ret)) {
+					const r0 = ret[0] as any
+					const r1 = ret[1] as any
+					if (r0 != null && typeof r0.width == 'number' && (r0.width as number) > 0) {
+						layerW.value = Math.floor(r0.width as number)
+					}
+					if (r1 != null && typeof r1.height == 'number') {
+						const bh = Math.floor(r1.height as number)
+						layerH.value = bh > 0 && bh < props.height ? bh : props.height
+					} else {
+						layerH.value = props.height
+					}
+				}
+				resolve()
+			})
+		})
+		if (!isDestroy && doRebuild) {
+			rebuild()
+		}
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el == null) {
+			if (!isDestroy && doRebuild) {
+				rebuild()
+			}
+			return
+		}
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (isDestroy) {
+				return
+			}
+			if (rect.width > 0) {
+				layerW.value = Math.floor(rect.width)
+			}
+			const bEl = bodyRef.value
+			if (bEl != null) {
+				const bRect = await bEl.getBoundingClientRectAsync()
+				if (isDestroy) {
+					return
+				}
+				const bh = Math.floor(bRect.height)
+				layerH.value = bh > 0 && bh < props.height ? bh : props.height
+			} else {
+				layerH.value = props.height
+			}
+		} catch (_err) {
+			if (isDestroy) {
+				return
+			}
+			layerH.value = props.height
+		}
+		if (doRebuild) {
+			rebuild()
+		}
+		// #endif
+	}
+
+	/** 识别纯末尾追加（不重置在飞弹幕），只有真正修改/替换旧项或改配置时才 rebuild */
+	watch(
+		(): string => props.list.map((x: BarrageInput): string => itemKeyOf(x)).join('\u0001'),
+		() => {
+			const curKeys = props.list.map((x: BarrageInput): string => itemKeyOf(x))
+			let isPureAppend = curKeys.length > lastListSnapshot.length && lastListSnapshot.length > 0
+			if (isPureAppend) {
+				for (let i = 0; i < lastListSnapshot.length; i++) {
+					if (curKeys[i] != lastListSnapshot[i]) {
+						isPureAppend = false
+						break
+					}
+				}
+			}
+			if (isPureAppend) {
+				const added = props.list.slice(lastListSnapshot.length)
+				lastListSnapshot = curKeys
+				enqueueBatch(added)
+			} else {
+				rebuild()
+			}
+		},
+	)
+
+	watch(
+		(): string => props.rows.toString() + '|' + props.speed.toString() + '|' + props.height.toString(),
+		() => {
+			layerH.value = props.height
+			rebuild()
+		},
+	)
+
+	watch(
+		(): boolean => props.paused,
+		(p: boolean) => {
+			if (p) {
+				freeze()
+			} else {
+				resume()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure(false)
+		},
+	)
+
+	onMounted(() => {
+		measure(true)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearAllTimers()
+		gen = gen + 1
+	})
+
+	defineExpose({
+		push,
+		add: push,
+		clear,
+		replay,
+		pause: freeze,
+		resume,
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': _i18nAriaLabel, 'aria-live': 'off' }) }" :class="rootClass" :style="rootStyle">
+		<view ref="bodyRef" class="ms-barrage__body">
+			<slot />
+		</view>
+		<!-- 直接挂在 ms-barrage 根下（无全屏覆盖层），确保 App 蒸汽端下方 slot（如视频播放器控件）100% 可点击 -->
+		<view
+			v-for="it in items"
+			:key="it.id"
+			:class="itemClass(it)"
+			:style="itemStyle(it)"
+			:ref="(el: any) => bindMsA11y(el, { role: clickable ? 'button' : undefined, tabindex: clickable ? 0 : undefined })"
+			:hover-class="clickable ? 'ms-barrage__item--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onItemTap(it)"
+			@keydown.stop="onItemKeydown($event, it)"
+		>
+			<slot name="item" :item="it.raw" :label="it.label">
+				<text class="ms-barrage__text" :style="textStyle(it)">{{ it.label }}</text>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-barrage {
+		width: 100%;
+		position: relative;
+		overflow: hidden;
+	}
+
+	.ms-barrage__body {
+		width: 100%;
+	}
+
+	.ms-barrage__item {
+		position: absolute;
+		left: 0;
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		height: $ms-barrage-row-h;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		transition-property: none;
+		/* #ifndef APP */
+		pointer-events: none;
+		/* #endif */
+	}
+
+	.ms-barrage__item--clickable {
+		/* #ifndef APP */
+		pointer-events: auto;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-barrage__item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-barrage__item--clickable:hover {
+		opacity: 0.9;
+	}
+
+	.ms-barrage__item--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-barrage__item--highlight {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-barrage__item--run {
+		transition-property: transform;
+		transition-timing-function: linear;
+	}
+
+	.ms-barrage__text {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		font-size: var(--ms-font-sm, #{$ms-barrage-fs});
+		white-space: nowrap;
+	}
+</style>

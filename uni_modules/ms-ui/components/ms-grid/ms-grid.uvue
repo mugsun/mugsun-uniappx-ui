@@ -1,0 +1,213 @@
+<script setup lang="ts">
+	/**
+	 * 宫格：支持 1–8 动态列数与 responsive 折叠屏/平板自适应、gutter 间距、square 正方格、
+	 * direction 横纵排布、items 数据驱动简写、子项注册闭合边框（消除非整行残缺 L 线与 1px 溢出）、
+	 * role="grid" 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsGrid',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'card'
+	type Direction = 'vertical' | 'horizontal'
+
+	export type MsGridItemOption = {
+		icon?: string
+		image?: string
+		text?: string
+		description?: string
+		desc?: string
+		count?: number
+		badge?: string
+		dot?: boolean
+		disabled?: boolean
+		url?: string
+		navigateMode?: 'navigateTo' | 'redirectTo' | 'switchTab' | 'reLaunch'
+		iconTone?: string
+	}
+
+	type Props = {
+		/** 列数（1–8；默认 4） */
+		column?: number
+		/** 是否根据窗口宽度自动适配折叠屏/平板列数 */
+		responsive?: boolean
+		/** 是否显示格线边框 */
+		border?: boolean
+		/** border 别名：是否显示格线边框 */
+		bordered?: boolean | null
+		/** 单元格间距（px，默认 0） */
+		gutter?: number
+		/** 是否启用近似正方形高宽比 */
+		square?: boolean
+		/** 宫格内容排列方向：vertical 上图下文 / horizontal 左图右文 */
+		direction?: Direction
+		/** 主题样式 */
+		theme?: Theme
+		/** 快捷数据驱动条目列表（传后无需手写重复 ms-grid-item） */
+		items?: MsGridItemOption[]
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		column: 4,
+		responsive: false,
+		border: false,
+		bordered: null,
+		gutter: 0,
+		square: false,
+		direction: 'vertical',
+		theme: 'default',
+		items: (): MsGridItemOption[] => [],
+		customClass: '',
+	})
+
+	const emit = defineEmits(['item-click'])
+
+	const rootRef = ref<UniElement | null>(null)
+	const winSize = useWindowSize()
+
+	const resolvedColumn = computed((): number => {
+		let col = Math.round(props.column)
+		if (props.responsive) {
+			const w = winSize.width.value
+			if (w >= 900) col = Math.max(col, 6)
+			else if (w >= 600) col = Math.max(col, 5)
+		}
+		if (!Number.isFinite(col) || col < 1) col = 1
+		if (col > 8) col = 8
+		return col
+	})
+
+	const safeGutter = computed((): number => {
+		return Number.isFinite(props.gutter) && props.gutter > 0 ? Math.round(props.gutter) : 0
+	})
+
+	/** 维护子项注册序，使边框按项精确闭合，彻底消除非整行残缺 L 断线与 card 双边叠线 */
+	let nextItemId = 1
+	const itemOrder = ref<number[]>([])
+
+	function registerGridItem(): { id: number; unregister: () => void } {
+		const id = nextItemId++
+		itemOrder.value = itemOrder.value.concat([id])
+		return {
+			id,
+			unregister: () => {
+				itemOrder.value = itemOrder.value.filter((x: number) => x != id)
+			},
+		}
+	}
+
+	function getItemIndex(id: number): number {
+		return itemOrder.value.indexOf(id)
+	}
+
+	const itemCount = computed((): number => itemOrder.value.length)
+
+	provide('msGridColumn', resolvedColumn)
+	const effectiveBorder = computed((): boolean => (props.bordered != null ? props.bordered! : props.border))
+	provide('msGridBorder', effectiveBorder)
+	provide('msGridTheme', computed((): Theme => props.theme))
+	provide('msGridGutter', safeGutter)
+	provide('msGridSquare', computed((): boolean => props.square))
+	provide('msGridDirection', computed((): Direction => props.direction))
+	provide('msGridRegister', registerGridItem)
+	provide('msGridItemIndex', getItemIndex)
+	provide('msGridItemCount', itemCount)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-grid',
+			'custom-class',
+			'ms-grid--col-' + resolvedColumn.value.toString(),
+		]
+		// gutter > 0 时每个宫格项自带卡片容器，外层不再套卡片底色与内边距，避免负外边距外溢与卡套卡
+		if (props.theme == 'card' && safeGutter.value == 0) {
+			parts.push('ms-grid--theme-card')
+		} else {
+			parts.push('ms-grid--theme-default')
+		}
+		if (effectiveBorder.value && props.theme == 'card' && safeGutter.value == 0) {
+			parts.push('ms-grid--card-border')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const g = safeGutter.value
+		if (g <= 0) return {}
+		const half = -(g / 2)
+		return {
+			'margin-left': half.toString() + 'px',
+			'margin-right': half.toString() + 'px',
+			'margin-bottom': (-g).toString() + 'px',
+			width: 'auto',
+		} as Record<string, any>
+	})
+
+	function onDataItemClick(item: MsGridItemOption, index: number): void {
+		emit('item-click', item, index)
+	}
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'grid' })
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'grid' }) }" :class="rootClass" :style="rootStyle">
+		<slot>
+			<ms-grid-item
+				v-for="(item, idx) in items"
+				:key="idx.toString() + '-' + (item.text ?? '')"
+				:icon="item.icon ?? (item.image ? '' : 'apps-line')"
+				:image="item.image ?? ''"
+				:text="item.text ?? ''"
+				:description="item.description ?? item.desc ?? ''"
+				:count="item.count ?? 0"
+				:badge="item.badge ?? ''"
+				:dot="item.dot == true"
+				:disabled="item.disabled == true"
+				:url="item.url ?? ''"
+				:navigate-mode="item.navigateMode ?? 'navigateTo'"
+				:icon-tone="item.iconTone ?? 'primary'"
+				@click="onDataItemClick(item, idx)"
+			/>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-grid {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.ms-grid--theme-card {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-lg;
+		padding: $ms-space-2;
+	}
+
+	/* 卡片 + 格线：外框用圆角 1px 描边闭合并裁切圆角悬停底色，内格线仅画右/下避免双倍边框 */
+	.ms-grid--card-border {
+		padding: 0;
+		overflow: hidden;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+</style>

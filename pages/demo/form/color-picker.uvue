@@ -1,0 +1,186 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">颜色选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-color-picker</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">从预设色板或色相/饱和度/明度/透明度滑块选取色值。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">{{ cpLocale == 'en-US' ? 'Default (Swatches + Sliders)' : '默认选择（色板 + 滑块）' }}</text>
+				<view class="demo-cp-lang">
+					<view class="demo-cp-lang-gap">
+						<ms-button size="xs" :variant="cpLocale == 'zh-CN' ? 'solid' : 'outline'" theme="primary" @click="setCpLocale('zh-CN')">中文</ms-button>
+					</view>
+					<ms-button size="xs" :variant="cpLocale == 'en-US' ? 'solid' : 'outline'" theme="primary" @click="setCpLocale('en-US')">EN</ms-button>
+				</view>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="cpLocale">
+					<ms-color-picker id="probe-color-picker" v-model="baseColor" @change="onBaseChange" @copy="onCopyColor" />
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">完整模式与透明度</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-color-picker
+					ref="pickerRef"
+					v-model="alphaColor"
+					type="multiple"
+					:enable-alpha="true"
+					format="rgb"
+					@change="onAlphaChange"
+				/>
+				<view class="demo-wrap demo-cp-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="readExpose">读取 hex / rgba</ms-button>
+					</view>
+					<text class="demo-cp-note">{{ exposeText }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义色板、只读预览与禁用</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">自定义 5 列色板（HSL 输出）</text>
+				<ms-color-picker
+					v-model="swatchColor"
+					type="base"
+					format="hsl"
+					:swatch-colors="customSwatches"
+					:columns="5"
+					@pick="onPick"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">精简预览（点击色值直复）</text>
+					<ms-color-picker
+						id="probe-color-readonly"
+						v-model="previewOnlyColor"
+						type="base"
+						:show-input="false"
+						@copy="onCopyColor"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">禁用态</text>
+					<ms-color-picker v-model="disabledColor" type="base" :show-preview="false" :disabled="true" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const cpLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const baseColor = ref('#007aff')
+	const alphaColor = ref('rgba(0,155,58,0.6)')
+	const swatchColor = ref('#e11d48')
+	const previewOnlyColor = ref('#129f40')
+	const disabledColor = ref('#8c9099')
+	const exposeText = ref('待读取')
+	const pickerRef = ref<MsColorPickerComponentPublicInstance | null>(null)
+	const customSwatches = ['#e11d48', '#ea580c', '#ca8a04', '#16a34a', '#2563eb']
+
+	function setCpLocale(next: 'zh-CN' | 'en-US'): void {
+		cpLocale.value = next
+	}
+
+	function onBaseChange(value: string): void {
+		lastClick.value = 'ms-color-picker base ' + value
+	}
+
+	function onCopyColor(value: string): void {
+		lastClick.value = 'ms-color-picker copy ' + value
+		showMsToast(cpLocale.value == 'en-US' ? 'Copied ' + value : '已复制 ' + value)
+	}
+
+	function onAlphaChange(value: string): void {
+		lastClick.value = 'ms-color-picker alpha ' + value
+	}
+
+	function onPick(value: string): void {
+		lastClick.value = 'ms-color-picker pick ' + value
+	}
+
+	function readExpose(): void {
+		const hex = pickerRef.value?.getHex() ?? ''
+		const rgba = pickerRef.value?.getRgba() ?? ''
+		exposeText.value = hex + ' · ' + rgba
+		lastClick.value = 'ms-color-picker read ' + hex
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			colorPickerTap(): void {
+				baseColor.value = '#ff0000'
+				lastClick.value = 'ms-color-picker base #ff0000'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-cp-lang {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-cp-lang-gap {
+		margin-right: $ms-space-2;
+	}
+
+	.demo-cp-bar {
+		margin-top: $ms-space-2;
+		align-items: center;
+	}
+
+	.demo-cp-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		word-break: break-all;
+	}
+</style>

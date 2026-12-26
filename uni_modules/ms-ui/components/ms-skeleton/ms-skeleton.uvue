@@ -1,0 +1,620 @@
+<script setup lang="ts">
+	import { syncMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	/**
+	 * 骨架屏：
+	 * - 全端统一使用纯 CSS @keyframes 驱动微光扫光与柔和呼吸（零 JS UniAnimation 句柄、零 Vue diff、全小写 kebab-case animation-name）；
+	 * - 支持 avatarSize / imageHeight / rowHeight / rowCol 自定义编排与 #template 插槽，首屏 loading=false 直出无闪烁。
+	 * @uniPlatform { "app": { "android": "5.31+", "ios": "5.31+", "harmony": "5.31+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsSkeleton',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'avatar' | 'image' | 'text' | 'paragraph' | 'card' | 'list'
+	type Animation = 'none' | 'flashed' | 'gradient'
+	type AvatarShape = 'circle' | 'round'
+
+	export type SkeletonColItem = {
+		type?: 'rect' | 'circle'
+		width?: string | number
+		height?: string | number
+		marginRight?: number
+	}
+
+	type Props = {
+		/** 是否加载中 */
+		loading?: boolean
+		/** 延迟显示骨架（ms），短于该时长的快响应不闪骨架 */
+		delay?: number
+		/** 形态预设：avatar / image / text / paragraph / card / list */
+		theme?: Theme
+		/** 动画：none / flashed / gradient（微光扫光波） */
+		animation?: Animation
+		/** paragraph/text/card 行数，list 模式下为列表条数（不传按主题默认） */
+		row?: number
+		/** 头像占位形状：circle / round */
+		avatarShape?: AvatarShape
+		/** 头像占位尺寸（px） */
+		avatarSize?: number
+		/** 图片占位高度（px） */
+		imageHeight?: number
+		/** 正文行条高度（px） */
+		rowHeight?: number
+		/** 自定义编排：每项可为行宽字符串/数字（如 '60%' / 120）或单行多列配置数组 */
+		rowCol?: (string | number | SkeletonColItem[])[]
+		/** delay 期间占位最小高度（px），避免延迟期塌陷为 0 造成 CLS 跳动 */
+		placeholderHeight?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		loading: true,
+		delay: 0,
+		theme: 'text',
+		animation: 'gradient',
+		row: 0,
+		avatarShape: 'circle',
+		avatarSize: 48,
+		imageHeight: 120,
+		rowHeight: 12,
+		rowCol: (): (string | number | SkeletonColItem[])[] => [] as (string | number | SkeletonColItem[])[],
+		placeholderHeight: 0,
+		customClass: '',
+	})
+
+	const slots = useSlots()
+	const msConfig = useMsConfig()
+	const hasTemplateSlot = computed((): boolean => slots['template'] != null)
+
+	const rootRef = ref<UniElement | null>(null)
+	const shown = ref(props.loading && props.delay <= 0)
+	const slotVisible = ref(!props.loading)
+	let delayTimer: number = 0
+	let revealTimer: number = 0
+	let isDestroy = false
+
+	const hasCustomRowCol = computed((): boolean => props.rowCol.length > 0)
+
+	const effectiveAnimation = computed((): Animation => {
+		if (props.animation == 'none' || !msConfig.allowAmbientMotion.value) {
+			return 'none'
+		}
+		// balanced 档位将主线程重绘型 background-position 扫光降级为纯 GPU 合成的 opacity 柔和呼吸
+		if (props.animation == 'gradient' && msConfig.perfTier.value == 'balanced') {
+			return 'flashed'
+		}
+		return props.animation
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-skeleton', 'ms-skeleton--' + props.theme, 'custom-class']
+		if (effectiveAnimation.value == 'flashed') {
+			parts.push('ms-skeleton--flashed')
+		} else if (effectiveAnimation.value == 'gradient') {
+			parts.push('ms-skeleton--gradient')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const slotClass = computed((): string => {
+		const parts: string[] = ['ms-skeleton-slot', 'custom-class']
+		if (slotVisible.value) {
+			parts.push('ms-skeleton-slot--visible')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-skeleton-slot--no-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const isShimmer = computed((): boolean => effectiveAnimation.value == 'gradient')
+
+	const avatarClass = computed((): string => {
+		const parts: string[] = ['ms-skeleton__avatar']
+		if (props.avatarShape == 'round') {
+			parts.push('ms-skeleton__avatar--round')
+		}
+		if (isShimmer.value) {
+			parts.push('ms-skeleton__shape--shimmer')
+		}
+		return parts.join(' ')
+	})
+
+	const imageClass = computed((): string => {
+		return isShimmer.value ? 'ms-skeleton__image ms-skeleton__shape--shimmer' : 'ms-skeleton__image'
+	})
+
+	const customCellClass = computed((): string => {
+		return isShimmer.value ? 'ms-skeleton__custom-cell ms-skeleton__shape--shimmer' : 'ms-skeleton__custom-cell'
+	})
+
+	const listTitleLineClass = computed((): string => {
+		return isShimmer.value ? 'ms-skeleton__line ms-skeleton__line--title ms-skeleton__shape--shimmer' : 'ms-skeleton__line ms-skeleton__line--title'
+	})
+
+	const listMidLineClass = computed((): string => {
+		return isShimmer.value ? 'ms-skeleton__line ms-skeleton__line--mid ms-skeleton__line--last ms-skeleton__shape--shimmer' : 'ms-skeleton__line ms-skeleton__line--mid ms-skeleton__line--last'
+	})
+
+	const avatarStyle = computed((): Record<string, string | number> => {
+		const sz = props.avatarSize > 0 ? props.avatarSize : 48
+		return {
+			width: sz.toString() + 'px',
+			height: sz.toString() + 'px',
+		}
+	})
+
+	const imageStyle = computed((): Record<string, string | number> => {
+		const h = props.imageHeight > 0 ? props.imageHeight : 120
+		return {
+			height: h.toString() + 'px',
+		}
+	})
+
+	const delayHoldStyle = computed((): Record<string, string | number> => {
+		if (props.placeholderHeight > 0) {
+			return { minHeight: props.placeholderHeight.toString() + 'px' }
+		}
+		return {}
+	})
+
+	const lineRows = computed((): number[] => {
+		if (props.theme == 'avatar' || props.theme == 'image') {
+			return [] as number[]
+		}
+		let n = props.row
+		if (n <= 0) {
+			if (props.theme == 'text') n = 2
+			else if (props.theme == 'paragraph' || props.theme == 'card') n = 3
+			else n = 2
+		}
+		if (n < 1) n = 1
+		if (n > 30) n = 30
+		const arr: number[] = [] as number[]
+		for (let i = 0; i < n; i++) {
+			arr.push(i)
+		}
+		return arr
+	})
+
+	const listRows = computed((): number[] => {
+		let n = props.row > 0 ? props.row : 3
+		if (n < 1) n = 1
+		if (n > 30) n = 30
+		const arr: number[] = [] as number[]
+		for (let i = 0; i < n; i++) {
+			arr.push(i)
+		}
+		return arr
+	})
+
+	const safeRowHeight = computed((): number => {
+		return props.rowHeight > 0 ? props.rowHeight : 12
+	})
+
+	const parsedRowCols = computed((): SkeletonColItem[][] => {
+		const out: SkeletonColItem[][] = []
+		for (let i = 0; i < props.rowCol.length; i++) {
+			const entry = props.rowCol[i]
+			if (Array.isArray(entry)) {
+				out.push(entry as SkeletonColItem[])
+			} else if (typeof entry == 'number') {
+				out.push([{ type: 'rect', width: entry.toString() + 'px', height: safeRowHeight.value }])
+			} else {
+				out.push([{ type: 'rect', width: String(entry), height: safeRowHeight.value }])
+			}
+		}
+		return out
+	})
+
+	function colCellStyle(cell: SkeletonColItem, isLastCell: boolean): Record<string, string | number> {
+		const st: Record<string, string | number> = {}
+		const h = cell.height != null ? (typeof cell.height == 'number' ? cell.height.toString() + 'px' : cell.height) : safeRowHeight.value.toString() + 'px'
+		st['height'] = h
+		if (cell.width != null) {
+			st['width'] = typeof cell.width == 'number' ? cell.width.toString() + 'px' : cell.width
+			st['flexShrink'] = '0'
+		} else {
+			st['flex'] = '1'
+		}
+		if (cell.type == 'circle') {
+			st['borderRadius'] = '999px'
+			if (cell.width == null) {
+				st['width'] = h
+				st['flex'] = '0'
+				st['flexShrink'] = '0'
+			}
+		}
+		if (!isLastCell) {
+			st['marginRight'] = (cell.marginRight != null ? cell.marginRight : 8).toString() + 'px'
+		}
+		return st
+	}
+
+	function lineClass(i: number): string {
+		const len = lineRows.value.length
+		const last = len - 1
+		const parts: string[] = ['ms-skeleton__line']
+		if (i == 0 && (props.theme == 'card' || props.theme == 'paragraph') && len > 1) {
+			parts.push('ms-skeleton__line--title')
+		} else if (i == last) {
+			parts.push('ms-skeleton__line--short')
+		} else if (i == last - 1 && len > 2) {
+			parts.push('ms-skeleton__line--mid')
+		} else {
+			parts.push('ms-skeleton__line--full')
+		}
+		if (i == last) {
+			parts.push('ms-skeleton__line--last')
+		}
+		if (isShimmer.value) {
+			parts.push('ms-skeleton__shape--shimmer')
+		}
+		return parts.join(' ')
+	}
+
+	function lineStyle(i: number): Record<string, string | number> {
+		const len = lineRows.value.length
+		const isTitle = i == 0 && (props.theme == 'card' || props.theme == 'paragraph') && len > 1
+		if (isTitle) {
+			const th = props.rowHeight > 0 ? Math.max(14, props.rowHeight + 4) : 16
+			return { height: th.toString() + 'px' }
+		}
+		const h = props.rowHeight > 0 ? props.rowHeight : 12
+		return { height: h.toString() + 'px' }
+	}
+
+	function listItemClass(i: number): string {
+		const last = listRows.value.length - 1
+		return i == last ? 'ms-skeleton__list-item ms-skeleton__list-item--last' : 'ms-skeleton__list-item'
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-busy': props.loading ? 'true' : 'false',
+			'aria-label': msConfig.t('a11ySkeleton', '正在加载内容'),
+		})
+	}
+
+	function clearTimers(): void {
+		if (delayTimer != 0) {
+			clearTimeout(delayTimer)
+			delayTimer = 0
+		}
+		if (revealTimer != 0) {
+			clearTimeout(revealTimer)
+			revealTimer = 0
+		}
+		// #ifdef APP-HARMONY
+		if (hmSlotTimer != -1) {
+			clearTimeout(hmSlotTimer)
+			hmSlotTimer = -1
+		}
+		// #endif
+	}
+
+	// #ifdef APP-HARMONY
+	const hmSlotNudge = ref(false)
+	let hmSlotTimer = -1
+	const hmSlotStyle = computed((): Record<string, string> => {
+		return hmSlotNudge.value ? { paddingBottom: '1px' } : {}
+	})
+	// #endif
+
+	function applyLoading(animateReveal: boolean): void {
+		clearTimers()
+		if (!props.loading) {
+			shown.value = false
+			// #ifdef APP-HARMONY
+			slotVisible.value = true
+			hmSlotNudge.value = true
+			hmSlotTimer = setTimeout(() => {
+				hmSlotTimer = -1
+				if (!isDestroy) hmSlotNudge.value = false
+			}, 32)
+			return
+			// #endif
+			if (!animateReveal || msConfig.reducedMotion.value) {
+				slotVisible.value = true
+				return
+			}
+			slotVisible.value = false
+			nextTick(() => {
+				if (isDestroy || props.loading) return
+				revealTimer = setTimeout(() => {
+					revealTimer = 0
+					if (!isDestroy && !props.loading) {
+						slotVisible.value = true
+					}
+				}, 16) as number
+			})
+			return
+		}
+		slotVisible.value = false
+		if (props.delay > 0) {
+			shown.value = false
+			delayTimer = setTimeout(() => {
+				delayTimer = 0
+				if (isDestroy || !props.loading) {
+					return
+				}
+				shown.value = true
+				nextTick(() => syncA11y())
+			}, props.delay) as number
+		} else {
+			shown.value = true
+			nextTick(() => syncA11y())
+		}
+	}
+
+	watch(
+		(): boolean => props.loading,
+		(next: boolean, prev: boolean) => {
+			applyLoading(!next && prev)
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (shown.value) {
+				syncA11y()
+			}
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		applyLoading(false)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearTimers()
+	})
+</script>
+
+<template>
+	<!-- #ifdef APP-HARMONY -->
+	<view v-show="!loading" class="ms-skeleton-slot ms-skeleton-slot--visible ms-skeleton-slot--no-motion" :style="hmSlotStyle">
+		<slot />
+	</view>
+	<view v-if="loading && shown" ref="rootRef" :class="rootClass">
+	<!-- #endif -->
+	<!-- #ifndef APP-HARMONY -->
+	<view v-if="!loading" :class="slotClass">
+		<slot />
+	</view>
+	<view v-else-if="shown" ref="rootRef" :class="rootClass">
+	<!-- #endif -->
+		<slot v-if="hasTemplateSlot" name="template" />
+		<view v-else-if="hasCustomRowCol" class="ms-skeleton__col">
+			<view
+				v-for="(cols, rIdx) in parsedRowCols"
+				:key="rIdx"
+				:class="rIdx == parsedRowCols.length - 1 ? 'ms-skeleton__custom-row ms-skeleton__line--last' : 'ms-skeleton__custom-row'"
+			>
+				<view
+					v-for="(cell, cIdx) in cols"
+					:key="cIdx"
+					:class="customCellClass"
+					:style="colCellStyle(cell, cIdx == cols.length - 1)"
+				/>
+			</view>
+		</view>
+		<view v-else-if="theme == 'avatar'" :class="avatarClass" :style="avatarStyle" />
+		<view v-else-if="theme == 'image'" :class="imageClass" :style="imageStyle" />
+		<view v-else-if="theme == 'card'" class="ms-skeleton__card">
+			<view :class="avatarClass" :style="avatarStyle" />
+			<view class="ms-skeleton__col ms-skeleton__col--grow">
+				<view
+					v-for="i in lineRows"
+					:key="i"
+					:class="lineClass(i)"
+					:style="lineStyle(i)"
+				/>
+			</view>
+		</view>
+		<view v-else-if="theme == 'list'" class="ms-skeleton__col">
+			<view v-for="i in listRows" :key="i" :class="listItemClass(i)">
+				<view :class="avatarClass" :style="avatarStyle" />
+				<view class="ms-skeleton__col ms-skeleton__col--grow">
+					<view :class="listTitleLineClass" :style="{ height: Math.max(14, safeRowHeight + 4).toString() + 'px' }" />
+					<view :class="listMidLineClass" :style="{ height: safeRowHeight.toString() + 'px' }" />
+				</view>
+			</view>
+		</view>
+		<view v-else class="ms-skeleton__col">
+			<view
+				v-for="i in lineRows"
+				:key="i"
+				:class="lineClass(i)"
+				:style="lineStyle(i)"
+			/>
+		</view>
+	</view>
+	<view v-else-if="placeholderHeight > 0" class="ms-skeleton__delay-hold" :style="delayHoldStyle" />
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-skeleton {
+		position: relative;
+		overflow: hidden;
+		width: 100%;
+		flex-direction: column;
+		opacity: 1;
+	}
+
+	/* #ifndef APP */
+	.ms-skeleton__shape--shimmer {
+		background-image: linear-gradient(
+			90deg,
+			rgba(255, 255, 255, 0) 0%,
+			rgba(255, 255, 255, 0.22) 50%,
+			rgba(255, 255, 255, 0) 100%
+		);
+		background-size: 200% 100%;
+		background-repeat: no-repeat;
+		animation: ms-skeleton-shimmer-kf 1450ms ease-in-out infinite;
+	}
+
+	@keyframes ms-skeleton-shimmer-kf {
+		0% {
+			background-position: 150% 0;
+		}
+		100% {
+			background-position: -150% 0;
+		}
+	}
+	/* #endif */
+
+	/* #ifdef APP */
+	.ms-skeleton--gradient {
+		animation: ms-skeleton-flash-kf 1600ms ease-in-out infinite;
+	}
+	/* #endif */
+
+	.ms-skeleton--flashed {
+		animation: ms-skeleton-flash-kf 1600ms ease-in-out infinite;
+	}
+
+	@keyframes ms-skeleton-flash-kf {
+		0% {
+			opacity: 1;
+		}
+		50% {
+			opacity: 0.42;
+		}
+		100% {
+			opacity: 1;
+		}
+	}
+
+	/* 头像骨架只占自身宽：与文字骨架横排时不把兄弟挤成 0 宽 */
+	.ms-skeleton--avatar {
+		width: auto;
+		flex-shrink: 0;
+	}
+
+	.ms-skeleton__delay-hold {
+		width: 100%;
+	}
+
+	.ms-skeleton__avatar {
+		width: 48px;
+		height: 48px;
+		flex-shrink: 0;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-skeleton__avatar--round {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-skeleton__image {
+		width: 100%;
+		height: 120px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-skeleton__col {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-skeleton__col--grow {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-3;
+	}
+
+	.ms-skeleton__card {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+	}
+
+	.ms-skeleton__list-item {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		margin-bottom: $ms-space-4;
+	}
+
+	.ms-skeleton__list-item--last {
+		margin-bottom: 0;
+	}
+
+	.ms-skeleton__custom-row {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-skeleton__custom-cell {
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-skeleton__line {
+		height: 12px;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-skeleton__line--title {
+		height: 16px;
+		width: 52%;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-skeleton__line--full {
+		width: 100%;
+	}
+
+	.ms-skeleton__line--mid {
+		width: 78%;
+	}
+
+	.ms-skeleton__line--short {
+		width: 44%;
+	}
+
+	.ms-skeleton__line--last {
+		margin-bottom: 0;
+	}
+
+	.ms-skeleton-slot {
+		width: 100%;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-skeleton-slot--visible {
+		opacity: 1;
+	}
+
+	.ms-skeleton-slot--no-motion {
+		transition-duration: 0ms;
+	}
+</style>

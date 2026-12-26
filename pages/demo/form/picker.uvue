@@ -1,0 +1,357 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">选择器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-picker</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">滚轮选择器，支持单列、多列弹层、内嵌模式、列单位、快捷联动与禁用态。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹层选择</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-picker
+						id="probe-picker"
+						ref="probePicker"
+						:options="cityOptions"
+						v-model:value="cityValue"
+						title="选择城市"
+						@change="onCityChange"
+						@confirm="onCityConfirm"
+						@cancel="onCityCancel"
+					>
+						<ms-cell title="单列城市" :note="cityLabel" arrow />
+					</ms-picker>
+					<ms-picker
+						id="probe-picker-multi"
+						:options="seasonOptions"
+						v-model:value="seasonValue"
+						title="选择时间"
+						@confirm="onSeasonConfirm"
+						@cancel="onSeasonCancel"
+					>
+						<ms-cell title="多列时间" :note="seasonLabel" arrow />
+					</ms-picker>
+					<ms-picker
+						id="probe-picker-plain"
+						:options="cityOptions"
+						v-model:value="customValue"
+						cancel-text="返回"
+						confirm-text="完成"
+						@confirm="onCustomConfirm"
+					>
+						<ms-cell title="无标题 · 自定义文案" :note="customLabel" arrow />
+					</ms-picker>
+					<ms-picker
+						id="probe-picker-empty"
+						:options="emptyOptions"
+						title="选择地区"
+						empty-text="暂无可选地区"
+					>
+						<ms-cell title="空选项弹层" note="无数据" arrow :bordered="false" />
+					</ms-picker>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内嵌滚轮</text>
+			</view>
+			<view id="demo-section-inline" class="demo-stage demo-section">
+				<ms-picker
+					id="probe-picker-inline"
+					:options="cityOptions"
+					v-model:value="inlineValue"
+					title="选择城市"
+					:use-popup="false"
+					@change="onInlineChange"
+					@confirm="onInlineConfirm"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">紧凑三项</text>
+			</view>
+			<view id="demo-section-compact" class="demo-stage demo-section">
+				<ms-picker
+					:options="cityOptions"
+					v-model:value="compactValue"
+					:header="false"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+					@change="onCompactChange"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外部确认与复位</text>
+			</view>
+			<ms-sheet id="demo-section-methods" radius="lg" padding="sm" class="demo-section">
+				<ms-picker
+					ref="methodPicker"
+					:options="cityOptions"
+					v-model:value="methodValue"
+					:header="false"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+					@confirm="onMethodConfirm"
+					@cancel="onMethodCancel"
+				/>
+				<view class="demo-row demo-subsection">
+					<ms-button class="demo-row-gap" size="sm" @click="doConfirm">确认</ms-button>
+					<ms-button class="demo-row-gap" size="sm" theme="default" @click="doCancel">取消复位</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷触发、列单位与禁用</text>
+			</view>
+			<view id="demo-section-trigger" class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-picker
+						id="probe-picker-field"
+						v-model:value="fieldVal"
+						:options="cityOptions"
+						field-label="所在城市"
+						placeholder="请选择城市"
+						title="选择城市"
+						@confirm="onFieldConfirm"
+					/>
+					<ms-picker
+						v-model:value="metricValue"
+						:options="metricOptions"
+						:column-units="metricUnits"
+						separator=" · "
+						title="身高与体重"
+						@confirm="onMetricConfirm"
+					>
+						<template #default="{ label }">
+							<ms-cell title="身高与体重（列单位）" :note="label" arrow />
+						</template>
+					</ms-picker>
+					<ms-picker
+						v-model:value="disabledPopupVal"
+						:options="cityOptions"
+						disabled
+						title="禁用弹层"
+					>
+						<template #default="{ label, disabled }">
+							<ms-cell title="禁用选择" :note="label + (disabled ? '（已禁用）' : '')" :disabled="disabled" :bordered="false" />
+						</template>
+					</ms-picker>
+				</ms-cell-group>
+			</view>
+			<ms-sheet radius="lg" padding="sm" class="demo-section demo-group-gap">
+				<text class="picker-demo-sub">只读内嵌滚轮</text>
+				<ms-picker
+					:options="metricOptions"
+					:column-units="metricUnits"
+					v-model:value="metricValue"
+					:header="false"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+					disabled
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const cityOptions = [
+		{ column: 0, label: '北京', value: 'bj' } as Record<string, any>,
+		{ column: 0, label: '上海', value: 'sh' } as Record<string, any>,
+		{ column: 0, label: '广州（暂停）', value: 'gz', disabled: true } as Record<string, any>,
+		{ column: 0, label: '深圳', value: 'sz' } as Record<string, any>,
+		{ column: 0, label: '杭州', value: 'hz' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const seasonOptions = [
+		{ column: 0, label: '2024 年', value: '2024' } as Record<string, any>,
+		{ column: 0, label: '2025 年', value: '2025' } as Record<string, any>,
+		{ column: 0, label: '2026 年', value: '2026' } as Record<string, any>,
+		{ column: 1, label: '第一季度', value: 'q1' } as Record<string, any>,
+		{ column: 1, label: '第二季度', value: 'q2' } as Record<string, any>,
+		{ column: 1, label: '第三季度', value: 'q3' } as Record<string, any>,
+		{ column: 1, label: '第四季度', value: 'q4' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const metricOptions = [
+		{ column: 0, label: '165', value: '165' } as Record<string, any>,
+		{ column: 0, label: '170', value: '170' } as Record<string, any>,
+		{ column: 0, label: '175', value: '175' } as Record<string, any>,
+		{ column: 0, label: '180', value: '180' } as Record<string, any>,
+		{ column: 1, label: '55', value: '55' } as Record<string, any>,
+		{ column: 1, label: '62', value: '62' } as Record<string, any>,
+		{ column: 1, label: '70', value: '70' } as Record<string, any>,
+		{ column: 1, label: '78', value: '78' } as Record<string, any>,
+	] as Record<string, any>[]
+	const metricUnits: string[] = ['cm', 'kg']
+	const emptyOptions: Record<string, any>[] = [] as Record<string, any>[]
+
+	const cityValue = ref<number[]>([1])
+	const seasonValue = ref<number[]>([1, 2])
+	const customValue = ref<number[]>([0])
+	const inlineValue = ref<number[]>([3])
+	const compactValue = ref<number[]>([3])
+	const methodValue = ref<number[]>([1])
+	const metricValue = ref<number[]>([2, 1])
+	const fieldVal = ref<number[]>([] as number[])
+	const disabledPopupVal = ref<number[]>([4])
+
+	const probePicker = ref<MsPickerComponentPublicInstance | null>(null)
+	const methodPicker = ref<MsPickerComponentPublicInstance | null>(null)
+
+	const cityLabel = ref<string>('上海')
+	const seasonLabel = ref<string>('2025 年 第三季度')
+	const customLabel = ref<string>('北京')
+	const lastAction = ref<string>('无')
+	const lastClick = ref<string>('none')
+
+	function onCityChange(_indexes: number[], label: string): void {
+		lastClick.value = 'ms-picker change ' + label
+	}
+
+	function onCityConfirm(_indexes: number[], label: string): void {
+		cityLabel.value = label
+		lastAction.value = '确定 ' + label
+		lastClick.value = 'ms-picker confirm ' + label
+	}
+
+	function onCityCancel(): void {
+		lastAction.value = '取消，保留 ' + cityLabel.value
+		lastClick.value = 'ms-picker cancel'
+	}
+
+	function onSeasonConfirm(_indexes: number[], label: string): void {
+		seasonLabel.value = label
+		lastAction.value = '确定 ' + label
+		lastClick.value = 'ms-picker multi ' + label
+	}
+
+	function onSeasonCancel(): void {
+		lastAction.value = '取消，保留 ' + seasonLabel.value
+	}
+
+	function onCustomConfirm(_indexes: number[], label: string): void {
+		customLabel.value = label
+		lastClick.value = 'ms-picker custom ' + label
+	}
+
+	function onMetricConfirm(_indexes: number[], label: string): void {
+		lastAction.value = '确定 ' + label
+		lastClick.value = 'ms-picker metric ' + label
+	}
+
+	function onFieldConfirm(_indexes: number[], label: string): void {
+		lastAction.value = '确定 ' + label
+		lastClick.value = 'ms-picker field ' + label
+	}
+
+	function onInlineChange(_indexes: number[], label: string): void {
+		lastClick.value = 'ms-picker inline ' + label
+	}
+
+	function onInlineConfirm(_indexes: number[], label: string): void {
+		lastAction.value = '内嵌确定 ' + label
+		lastClick.value = 'ms-picker inline confirm ' + label
+		showMsToast('已选：' + label)
+	}
+
+	function onCompactChange(_indexes: number[], label: string): void {
+		lastClick.value = 'ms-picker compact ' + label
+	}
+
+	function onMethodConfirm(_indexes: number[], label: string): void {
+		lastClick.value = 'ms-picker program-confirm ' + label
+		showMsToast('确认：' + label)
+	}
+
+	function onMethodCancel(): void {
+		lastClick.value = 'ms-picker program-cancel'
+		showMsToast('已复位')
+	}
+
+	function doConfirm(): void {
+		methodPicker.value?.confirm()
+	}
+
+	function doCancel(): void {
+		methodPicker.value?.cancel()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			pickerOpen(): void {
+				probePicker.value?.open()
+			},
+			pickerConfirm(): void {
+				onCityConfirm([1] as number[], '上海')
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+	@import '../../../uni_modules/ms-ui/styles/tokens.scss';
+
+	.picker-demo-sub {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+</style>

@@ -1,0 +1,1486 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsButton',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+	import { useMsConfig } from '../../common/config-context'
+	import { normalizeMsTone } from '../../common/semantic'
+
+	type Theme = 'default' | 'primary' | 'brand' | 'danger' | 'error' | 'success' | 'warning' | 'light'
+	type Variant = 'solid' | 'soft' | 'outline' | 'dashed' | 'text'
+	type Size = 'xs' | 'sm' | 'md' | 'lg'
+	type Shape = 'rectangle' | 'square' | 'round' | 'circle'
+	type IconPosition = 'left' | 'right'
+	type NavigateMode = 'navigateTo' | 'redirectTo' | 'switchTab' | 'reLaunch' | 'navigateBack'
+	type FormType = '' | 'submit' | 'reset'
+	type ButtonLang = 'en' | 'zh_CN' | 'zh_TW'
+	type OpenType =
+		| ''
+		| 'share'
+		| 'contact'
+		| 'getPhoneNumber'
+		| 'getRealtimePhoneNumber'
+		| 'chooseAvatar'
+		| 'openSetting'
+		| 'feedback'
+		| 'launchApp'
+		| 'agreePrivacyAuthorization'
+
+	type Props = {
+		/** 主题色：default / primary / danger / success / warning / light */
+		theme?: Theme
+		/** 样式：solid / soft（浅底轻按钮）/ outline / dashed / text */
+		variant?: Variant
+		/** 尺寸：xs / sm / md / lg */
+		size?: Size
+		/** 外形：round 胶囊（默认）/ rectangle 圆角矩形 / square 小圆角 / circle 圆形（配 iconOnly） */
+		shape?: Shape
+		/** 是否通栏宽度 */
+		block?: boolean
+		/** 幽灵按钮（透明底描边） */
+		ghost?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否加载中 */
+		loading?: boolean
+		/** 加载态文案；默认空串居中显示转圈并锁定原按钮宽度防抖，传入文案时并排展示 */
+		loadingText?: string
+		/** 图标名；与文案并存 */
+		icon?: string
+		/** 图标位置：left（默认） / right */
+		iconPosition?: IconPosition
+		/** 仅图标（正方形触控区） */
+		iconOnly?: boolean
+		/** 点击后自动跳转路径（如 '/pages/detail/index'） */
+		url?: string
+		/** 跳转方式：navigateTo / redirectTo / switchTab / reLaunch / navigateBack */
+		navigateMode?: NavigateMode
+		/** 防连点节流间隔（ms），0 为关闭；如 600 可防订单/提交重复触发 */
+		throttle?: number
+		/** 原生表单类型：submit / reset；空为普通按钮 */
+		formType?: FormType
+		/** 微信开放能力：share / contact / getPhoneNumber / getRealtimePhoneNumber / chooseAvatar / openSetting / feedback / launchApp / agreePrivacyAuthorization（小程序有效） */
+		openType?: OpenType
+		/** 透传原生 lang，指定返回用户信息的语言（仅小程序开放能力有效） */
+		lang?: ButtonLang
+		/** 透传原生 session-from（openType="contact" 会话来源） */
+		sessionFrom?: string
+		/** 透传原生 send-message-title（openType="contact" 会话内消息卡片标题） */
+		sendMessageTitle?: string
+		/** 透传原生 send-message-path（openType="contact" 会话内消息卡片点击跳转路径） */
+		sendMessagePath?: string
+		/** 透传原生 send-message-img（openType="contact" 会话内消息卡片图片） */
+		sendMessageImg?: string
+		/** 透传原生 show-message-card（是否显示会话内消息卡片） */
+		showMessageCard?: boolean
+		/** 透传原生 app-parameter（openType="launchApp" 向 APP 传递参数） */
+		appParameter?: string
+		/** 透传原生 phone-number-no-quota-toast（手机号验证额度用尽时是否弹默认提示） */
+		phoneNumberNoQuotaToast?: boolean
+		/** App/小程序点击短震动；Web 无能力自动跳过。cite: api/vibrate.md */
+		haptic?: boolean
+		/** 点击后自动进入倒计时秒数（如 60 用于验证码按钮）；0 为关闭 */
+		countdown?: number
+		/** 倒计时文案模板，{s} 替换为剩余秒数 */
+		countdownText?: string
+		/** 无障碍读屏标签 */
+		ariaLabel?: string
+		/** 宿主追加样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'primary',
+		variant: 'solid',
+		shape: 'round',
+		block: false,
+		ghost: false,
+		disabled: false,
+		loading: false,
+		loadingText: '',
+		icon: '',
+		iconPosition: 'left',
+		iconOnly: false,
+		url: '',
+		navigateMode: 'navigateTo',
+		throttle: 0,
+		formType: '',
+		openType: '',
+		lang: 'en',
+		sessionFrom: '',
+		sendMessageTitle: '',
+		sendMessagePath: '',
+		sendMessageImg: '',
+		showMessageCard: false,
+		appParameter: '',
+		phoneNumberNoQuotaToast: true,
+		haptic: true,
+		countdown: 0,
+		countdownText: '{s}s 后重发',
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => {
+		return msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg'])
+	})
+
+	const _i18nLoadingText = computed((): string => {
+		if (props.loadingText.length == 0) return ''
+		return msConfig.tDefault(props.loadingText, '加载中…', 'loading')
+	})
+
+	const emit = defineEmits([
+		'click',
+		'countdown-end',
+		'getphonenumber',
+		'getrealtimephonenumber',
+		'chooseavatar',
+		'contact',
+		'opensetting',
+		'launchapp',
+		'agreeprivacyauthorization',
+		'error',
+	])
+
+	const slots = useSlots()
+	const countdownLeft = ref(0)
+	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
+	const hasRestingContent = computed((): boolean => !props.iconOnly && (hasDefaultSlot.value || countdownLeft.value > 0 || props.icon.length > 0))
+	const isPressed = ref(false)
+	let countdownTimer = -1
+	let lastClickAt = 0
+
+	function clearCountdownTimer(): void {
+		if (countdownTimer != -1) {
+			clearInterval(countdownTimer)
+			countdownTimer = -1
+		}
+	}
+
+	function startCountdown(seconds?: number): void {
+		const sec = seconds != null ? seconds! : props.countdown
+		if (sec <= 0) {
+			return
+		}
+		clearCountdownTimer()
+		countdownLeft.value = sec
+		countdownTimer = setInterval(() => {
+			if (countdownLeft.value <= 1) {
+				clearCountdownTimer()
+				countdownLeft.value = 0
+				emit('countdown-end')
+				return
+			}
+			countdownLeft.value = countdownLeft.value - 1
+		}, 1000)
+	}
+
+	function resetCountdown(): void {
+		clearCountdownTimer()
+		countdownLeft.value = 0
+	}
+
+	const countdownDisplay = computed((): string => {
+		if (countdownLeft.value <= 0) {
+			return ''
+		}
+		return msConfig.tDefault(props.countdownText, '{s}s 后重发', 'resendCountdown').replace('{s}', countdownLeft.value.toString())
+	})
+
+	const resolvedTheme = computed((): string => {
+		if (props.theme == 'light') {
+			return 'light'
+		}
+		return normalizeMsTone(props.theme, 'primary')
+	})
+
+	const isDisabled = computed((): boolean => {
+		return props.disabled || props.loading || countdownLeft.value > 0
+	})
+
+	const useNativeFormButton = computed((): boolean => {
+		return props.formType == 'submit' || props.formType == 'reset'
+	})
+
+	const useNativeCover = computed((): boolean => {
+		if (useNativeFormButton.value) {
+			return true
+		}
+		// #ifdef MP-WEIXIN
+		if (props.openType.length > 0) {
+			return true
+		}
+		// #endif
+		return false
+	})
+
+	const rootClass = computed((): string => {
+		const sz = effectiveSize.value
+		const parts: string[] = [
+			'ms-btn',
+			'ms-btn--' + sz,
+		]
+		if (props.block) {
+			parts.push('ms-btn--block')
+		}
+		if (isDisabled.value) {
+			parts.push('ms-btn--disabled')
+		}
+		if (props.loading) {
+			parts.push('ms-btn--loading')
+		}
+		if (props.ghost) {
+			parts.push('ms-btn--ghost')
+		}
+		if (props.shape != 'rectangle') {
+			parts.push('ms-btn--shape-' + props.shape)
+		}
+		if (props.iconOnly) {
+			parts.push('ms-btn--icon-only')
+			parts.push('ms-btn--icon-' + sz)
+		}
+		if (isPressed.value && !isDisabled.value) {
+			parts.push(msConfig.reducedMotion.value ? 'ms-btn--pressed-static' : 'ms-btn--pressed')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-btn--static')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	/**
+	 * App：view 自身 background 常不吃 border-radius，会露出方色块；
+	 * 色面放子节点，由根 overflow:hidden + radius 裁切。cite overflow.md
+	 */
+	const faceClass = computed((): string => {
+		const t = resolvedTheme.value
+		const parts: string[] = ['ms-btn__face']
+		if (props.shape == 'round' || props.shape == 'circle') {
+			parts.push('ms-btn__face--pill')
+		} else if (props.shape == 'square') {
+			parts.push('ms-btn__face--square')
+		} else {
+			parts.push('ms-btn__face--rect')
+		}
+		if (props.ghost) {
+			parts.push('ms-btn__face--ghost-' + t)
+			if (props.disabled) {
+				parts.push('ms-btn__face--disabled')
+			} else if (props.loading) {
+				parts.push('ms-btn__face--loading')
+			}
+			return parts.join(' ')
+		}
+		if (countdownLeft.value > 0 && !props.disabled && !props.loading) {
+			parts.push('ms-btn__face--countdown')
+			return parts.join(' ')
+		}
+		parts.push('ms-btn__face--' + props.variant + '-' + t)
+		if (props.disabled) {
+			if (props.variant == 'solid' && t != 'light') {
+				parts.push('ms-btn__face--disabled-' + props.variant + '-' + t)
+			} else if (props.variant == 'soft') {
+				parts.push('ms-btn__face--disabled-soft')
+			} else {
+				parts.push('ms-btn__face--disabled')
+			}
+		} else if (props.loading) {
+			parts.push('ms-btn__face--loading')
+		}
+		return parts.join(' ')
+	})
+
+	const rootHoverClass = computed((): string => {
+		if (isDisabled.value || useNativeCover.value) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-btn--pressed-static' : 'ms-btn--pressed'
+	})
+
+	function fgToneKey(forSpinner: boolean): string {
+		const t = resolvedTheme.value
+		if (props.ghost) {
+			if (t == 'primary' || t == 'danger' || t == 'success' || t == 'warning') {
+				return 'ghost-' + t
+			}
+			return 'ghost-default'
+		}
+		if (props.variant == 'solid') {
+			if (t == 'primary' || t == 'danger' || t == 'success' || t == 'warning') {
+				return 'on-' + t
+			}
+			return t == 'light' ? 'primary' : 'text'
+		}
+		if (t == 'primary' || t == 'danger' || t == 'success' || t == 'warning') {
+			return t
+		}
+		if (t == 'light') {
+			return 'primary'
+		}
+		return forSpinner && props.variant == 'soft' ? 'secondary' : 'text'
+	}
+
+	const labelClass = computed((): string => {
+		const parts: string[] = [
+			'ms-btn__label',
+			'ms-btn__label--' + effectiveSize.value,
+		]
+		if (countdownLeft.value > 0 && !props.disabled && !props.loading) {
+			parts.push('ms-btn__label--countdown')
+			return parts.join(' ')
+		}
+		parts.push('ms-btn__fg--' + fgToneKey(false))
+		return parts.join(' ')
+	})
+
+	const loadingClass = computed((): string => {
+		return 'ms-btn__loading ms-btn__loading--' + effectiveSize.value + ' ms-btn__fg--' + fgToneKey(false)
+	})
+
+	const showLoadingText = computed((): boolean => {
+		return !props.iconOnly && _i18nLoadingText.value.length > 0
+	})
+
+	/** 未传 loadingText 的普通按钮加载时采用透明常态占位 + 居中转圈叠层（零宽度抖动）；
+	 * 鸿蒙端因 ArkUI 卸载/重挂载带 slot 文本会丢内容，有常态内容时均保留常态占位并在显式传 loadingText 时按需精确扩缩宽 */
+	const useStableLoadingOverlay = computed((): boolean => {
+		// #ifdef APP-HARMONY
+		return props.loading && hasRestingContent.value
+		// #endif
+		// #ifndef APP-HARMONY
+		return props.loading && !showLoadingText.value && hasRestingContent.value
+		// #endif
+	})
+
+	// #ifdef APP-HARMONY
+	function estimateLoadingMinWidthPx(): number {
+		const txt = _i18nLoadingText.value
+		let textW = 0
+		const sz = effectiveSize.value
+		const fs = sz == 'lg' ? 16 : sz == 'md' ? 14 : 12
+		for (let i = 0; i < txt.length; i++) {
+			textW = textW + (txt.charCodeAt(i) > 255 ? fs : fs * 0.62)
+		}
+		const spinW = sz == 'lg' ? 16 : sz == 'md' ? 14 : sz == 'sm' ? 12 : 10
+		const padH = sz == 'lg' ? 40 : sz == 'md' ? 32 : sz == 'sm' ? 24 : 16
+		return Math.ceil(spinW + 8 + textW + padH)
+	}
+	// #endif
+
+	const spinnerClass = computed((): string => {
+		const parts: string[] = [
+			'ms-btn__spinner',
+			'ms-btn__spinner--' + effectiveSize.value,
+		]
+		if (!showLoadingText.value) {
+			parts.push('ms-btn__spinner--solo')
+		}
+		parts.push('ms-btn__bd--' + fgToneKey(true))
+		return parts.join(' ')
+	})
+
+	const iconTone = computed((): string => {
+		const t = resolvedTheme.value
+		if (props.ghost) {
+			if (t == 'default') {
+				return 'inverse'
+			}
+			return t
+		}
+		// 虚线按钮和描边、文字按钮一样是透明底，图标跟文字同色；只有实心按钮用“色面上的前景色”
+		if (props.variant == 'solid') {
+			if (t == 'light') {
+				return 'primary'
+			}
+			if (t == 'default') {
+				return 'on-surface'
+			}
+			return 'on-' + t
+		}
+		if (t == 'default') {
+			return 'secondary'
+		}
+		if (t == 'light') {
+			return 'primary'
+		}
+		return t
+	})
+
+	/**
+	 * 按钮内图标阶梯（≠ 按钮 size 1:1）：
+	 * - 图标+文案：图标比字号小一档，图标字形占满字框，同字号下看起来比文字大
+	 * - 纯图标：约按钮边长 42–50%，填满触控盒但不过挤
+	 */
+	const resolvedIconSize = computed((): string => {
+		const sz = effectiveSize.value
+		if (props.iconOnly) {
+			if (sz == 'xs' || sz == 'sm') {
+				return 'md'
+			}
+			if (sz == 'lg') {
+				return 'lg'
+			}
+			return 'lg'
+		}
+		if (sz == 'lg') {
+			return 'md'
+		}
+		if (sz == 'md') {
+			return 'sm'
+		}
+		return 'xs'
+	})
+
+	const iconSlotClass = computed((): string => {
+		const parts: string[] = [
+			'ms-btn__icon-slot',
+			'ms-btn__icon-slot--box-' + resolvedIconSize.value,
+		]
+		if (props.iconOnly) {
+			parts.push('ms-btn__icon-slot--only')
+		} else if (props.iconPosition == 'right') {
+			parts.push('ms-btn__icon-slot--right')
+		}
+		return parts.join(' ')
+	})
+
+	/** 实心彩色禁用用不透明禁用底色 + 实色白字；其余变体与灰/浅色底禁用时同步淡化文字图标（加载与倒计时态保持高对比可读） */
+	const dimDisabledContent = computed((): boolean => {
+		if (!props.disabled) {
+			return false
+		}
+		if (props.ghost) {
+			return true
+		}
+		if (props.variant == 'solid' && resolvedTheme.value != 'default' && resolvedTheme.value != 'light') {
+			return false
+		}
+		return true
+	})
+
+	const contentRowClass = computed((): string => {
+		const parts: string[] = ['ms-btn__content-row']
+		if (props.iconOnly) {
+			parts.push('ms-btn__content-row--only')
+		}
+		if (useStableLoadingOverlay.value) {
+			parts.push('ms-btn__content-row--loading-hold')
+		} else if (dimDisabledContent.value) {
+			parts.push('ms-btn__content-row--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	const loadingRowClass = computed((): string => {
+		if (useStableLoadingOverlay.value) {
+			return 'ms-btn__loading-row ms-btn__loading-row--overlay'
+		}
+		if (props.iconOnly) {
+			return 'ms-btn__loading-row ms-btn__loading-row--only'
+		}
+		return 'ms-btn__loading-row'
+	})
+
+	function fireHaptic(): void {
+		msConfig.triggerHaptic('light', props.haptic)
+	}
+
+	function onPressStart(): void {
+		if (isDisabled.value) {
+			return
+		}
+		isPressed.value = true
+	}
+
+	function onPressEnd(): void {
+		isPressed.value = false
+	}
+
+	function runNavigate(): void {
+		if (props.navigateMode == 'navigateBack') {
+			uni.navigateBack({ fail: (_err: any) => {} })
+			return
+		}
+		if (props.url.length == 0) {
+			return
+		}
+		if (props.navigateMode == 'redirectTo') {
+			uni.redirectTo({ url: props.url, fail: (_err: any) => {} })
+		} else if (props.navigateMode == 'switchTab') {
+			uni.switchTab({ url: props.url, fail: (_err: any) => {} })
+		} else if (props.navigateMode == 'reLaunch') {
+			uni.reLaunch({ url: props.url, fail: (_err: any) => {} })
+		} else {
+			uni.navigateTo({ url: props.url, fail: (_err: any) => {} })
+		}
+	}
+
+	function onClick(e: UniPointerEvent): void {
+		if (isDisabled.value) {
+			return
+		}
+		if (props.throttle > 0) {
+			const now = Date.now()
+			if (now - lastClickAt < props.throttle) {
+				return
+			}
+			lastClickAt = now
+		}
+		fireHaptic()
+		if (props.countdown > 0) {
+			startCountdown(props.countdown)
+		}
+		emit('click', e)
+		if (props.url.length > 0 || props.navigateMode == 'navigateBack') {
+			runNavigate()
+		}
+	}
+
+	/** 有原生覆盖层时点击由原生 button 吃掉，避免双发 */
+	function onVisualClick(e: UniPointerEvent): void {
+		if (useNativeCover.value) {
+			return
+		}
+		onClick(e)
+	}
+
+	function onKeydown(evt: any): void {
+		// #ifdef WEB
+		if (isDisabled.value || useNativeCover.value) {
+			return
+		}
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			onClick(evt as UniPointerEvent)
+		}
+		// #endif
+	}
+
+	// #ifdef MP-WEIXIN
+	function forwardOpenType(evName: string, e: any): void {
+		if (!isDisabled.value) {
+			emit(evName as any, e)
+		}
+	}
+	// #endif
+
+	const btnRef = ref<UniElement | null>(null)
+	const contentRowRef = ref<UniElement | null>(null)
+	const loadingRowRef = ref<UniElement | null>(null)
+	// #ifdef APP-HARMONY
+	let harmonyLoadTimer = -1
+	let harmonyRestingWidth = 0
+	let harmonyExpanded = false
+
+	function captureHarmonyRestingWidth(): void {
+		if (props.loading || props.block || props.iconOnly) return
+		const rootEl = btnRef.value
+		if (rootEl == null) return
+		rootEl
+			.getBoundingClientRectAsync()
+			.then((r: DOMRect) => {
+				if (!props.loading && r != null && r.width > 0) {
+					harmonyRestingWidth = Math.round(r.width)
+				}
+			})
+			.catch(() => {})
+	}
+
+	onMounted(() => {
+		nextTick(() => {
+			captureHarmonyRestingWidth()
+		})
+	})
+
+	function flushHarmonyLoadingLayout(isLoadingNow: boolean): void {
+		if (harmonyLoadTimer != -1) {
+			clearTimeout(harmonyLoadTimer)
+			harmonyLoadTimer = -1
+		}
+		nextTick(() => {
+			harmonyLoadTimer = setTimeout(() => {
+				harmonyLoadTimer = -1
+				if (props.loading != isLoadingNow) return
+				const rootEl = btnRef.value
+				if (isLoadingNow) {
+					if (rootEl != null && rootEl.style != null && !props.block && !props.iconOnly && showLoadingText.value && hasRestingContent.value) {
+						const needW = estimateLoadingMinWidthPx()
+						if (harmonyRestingWidth <= 0 || needW > harmonyRestingWidth) {
+							rootEl.style.setProperty('width', needW.toString() + 'px')
+							harmonyExpanded = true
+						}
+					}
+					const rowEl = loadingRowRef.value
+					if (rowEl != null && rowEl.style != null) {
+						rowEl.style.setProperty('display', 'flex')
+						rowEl.style.setProperty('opacity', '1')
+						if (useStableLoadingOverlay.value) {
+							rowEl.style.setProperty('width', '100%')
+							rowEl.style.setProperty('height', '100%')
+						}
+					}
+				} else {
+					if (rootEl != null && rootEl.style != null && harmonyExpanded && !props.block && !props.iconOnly) {
+						if (harmonyRestingWidth > 0) {
+							rootEl.style.setProperty('width', harmonyRestingWidth.toString() + 'px')
+						} else {
+							rootEl.style.setProperty('width', 'auto')
+						}
+						harmonyExpanded = false
+					}
+					const cEl = contentRowRef.value
+					if (cEl != null && cEl.style != null) {
+						cEl.style.setProperty('opacity', dimDisabledContent.value ? '0.48' : '1')
+					}
+				}
+				if (rootEl != null && rootEl.style != null) {
+					rootEl.style.setProperty('opacity', '1')
+				}
+			}, 16) as number
+		})
+	}
+	watch(
+		(): boolean => props.loading,
+		(next: boolean) => {
+			flushHarmonyLoadingLayout(next)
+		},
+	)
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (props.block || props.iconOnly) return
+			harmonyRestingWidth = 0
+			if (props.loading) {
+				harmonyExpanded = true
+				return
+			}
+			const rootEl = btnRef.value
+			if (rootEl != null && rootEl.style != null) {
+				rootEl.style.setProperty('width', 'auto')
+				nextTick(() => {
+					const el2 = btnRef.value
+					if (el2 != null && el2.style != null && !props.loading) {
+						el2.style.setProperty('width', '')
+						captureHarmonyRestingWidth()
+					}
+				})
+			}
+		},
+	)
+	// #endif
+
+	// #ifdef WEB
+	function syncWebA11y(): void {
+		const el = btnRef.value as any
+		if (el == null || typeof el.setAttribute != 'function') {
+			return
+		}
+		el.setAttribute('role', 'button')
+		el.setAttribute('aria-disabled', isDisabled.value ? 'true' : 'false')
+		if (props.ariaLabel.length > 0) {
+			el.setAttribute('aria-label', props.ariaLabel)
+		} else {
+			el.removeAttribute('aria-label')
+		}
+	}
+
+	onMounted(() => {
+		syncWebA11y()
+	})
+
+	watch(
+		(): string => (isDisabled.value ? '1' : '0') + '|' + props.ariaLabel,
+		() => {
+			syncWebA11y()
+		},
+	)
+	// #endif
+
+	onBeforeUnmount(() => {
+		clearCountdownTimer()
+		// #ifdef APP-HARMONY
+		if (harmonyLoadTimer != -1) {
+			clearTimeout(harmonyLoadTimer)
+			harmonyLoadTimer = -1
+		}
+		// #endif
+	})
+
+	defineExpose({
+		startCountdown,
+		resetCountdown,
+	})
+</script>
+
+<template>
+	<!--
+		视觉永远用 view（原生 button 在 App/微信会吞样式或吞子节点文案）。
+		formType=submit|reset 时叠一层透明原生 button 触发 form（open-type 覆盖层做法）。
+		cite: LESSONS-LEARNED「button 白底白字」；form.md form-type
+	-->
+	<view
+		:ref="(el: any) => { btnRef = el; bindMsA11y(el, { role: 'button', tabindex: isDisabled || useNativeCover ? -1 : 0, 'aria-disabled': isDisabled ? 'true' : 'false', 'aria-busy': loading ? 'true' : undefined, 'aria-label': ariaLabel.length > 0 ? ariaLabel : undefined }) }"
+		:class="rootClass"
+		:hover-class="rootHoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="120"
+		@mousedown="onPressStart"
+		@mouseup="onPressEnd"
+		@mouseleave="onPressEnd"
+		@click="onVisualClick"
+		@keydown="onKeydown"
+	>
+		<!-- 色面子层：根只做 radius+overflow 裁切，避免 App 自身 bg 方块穿出 -->
+		<view :class="faceClass"></view>
+		<view v-if="!loading || useStableLoadingOverlay" ref="contentRowRef" :class="contentRowClass">
+			<view v-if="icon != '' && iconPosition == 'left' && countdownLeft <= 0" :class="iconSlotClass">
+				<ms-icon
+					:name="icon"
+					:size="resolvedIconSize"
+					:tone="iconTone"
+					:pressable="false"
+				/>
+			</view>
+			<text v-if="countdownLeft > 0" :class="labelClass">{{ countdownDisplay }}</text>
+			<!-- #ifdef MP-WEIXIN -->
+			<view v-else-if="!iconOnly" :class="labelClass">
+				<slot></slot>
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef MP-WEIXIN -->
+			<text v-else-if="!iconOnly" :class="labelClass">
+				<slot></slot>
+			</text>
+			<!-- #endif -->
+			<view v-if="icon != '' && !iconOnly && iconPosition == 'right' && countdownLeft <= 0" :class="iconSlotClass">
+				<ms-icon
+					:name="icon"
+					:size="resolvedIconSize"
+					:tone="iconTone"
+					:pressable="false"
+				/>
+			</view>
+		</view>
+		<view v-if="loading" ref="loadingRowRef" :class="loadingRowClass">
+			<view v-if="icon != ''" :class="iconSlotClass">
+				<ms-icon
+					:name="icon"
+					:size="resolvedIconSize"
+					:tone="iconTone"
+					:spin="true"
+					:pressable="false"
+				/>
+			</view>
+			<!-- #ifndef MP -->
+			<loading v-else :class="spinnerClass" bold />
+			<!-- #endif -->
+			<!-- #ifdef MP -->
+			<view v-else :class="spinnerClass + ' ms-btn__mp-ring'" />
+			<!-- #endif -->
+			<text v-if="showLoadingText" :class="loadingClass">{{ _i18nLoadingText }}</text>
+		</view>
+		<!-- #ifdef MP-WEIXIN -->
+		<button
+			v-if="useNativeCover"
+			class="ms-btn__form-cover"
+			:form-type="formType"
+			:open-type="openType"
+			:lang="lang"
+			:session-from="sessionFrom"
+			:send-message-title="sendMessageTitle"
+			:send-message-path="sendMessagePath"
+			:send-message-img="sendMessageImg"
+			:show-message-card="showMessageCard"
+			:app-parameter="appParameter"
+			:phone-number-no-quota-toast="phoneNumberNoQuotaToast"
+			:disabled="isDisabled"
+			hover-class="none"
+			@touchstart="onPressStart"
+			@touchend="onPressEnd"
+			@touchcancel="onPressEnd"
+			@click="onClick"
+			@getphonenumber="(e: any) => forwardOpenType('getphonenumber', e)"
+			@getrealtimephonenumber="(e: any) => forwardOpenType('getrealtimephonenumber', e)"
+			@chooseavatar="(e: any) => forwardOpenType('chooseavatar', e)"
+			@contact="(e: any) => forwardOpenType('contact', e)"
+			@opensetting="(e: any) => forwardOpenType('opensetting', e)"
+			@launchapp="(e: any) => forwardOpenType('launchapp', e)"
+			@agreeprivacyauthorization="(e: any) => forwardOpenType('agreeprivacyauthorization', e)"
+			@error="(e: any) => forwardOpenType('error', e)"
+		></button>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<button
+			v-if="useNativeFormButton"
+			class="ms-btn__form-cover"
+			:form-type="formType"
+			:disabled="isDisabled"
+			hover-class="none"
+			@touchstart="onPressStart"
+			@touchend="onPressEnd"
+			@touchcancel="onPressEnd"
+			@mousedown="onPressStart"
+			@mouseup="onPressEnd"
+			@mouseleave="onPressEnd"
+			@click="onClick"
+		></button>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-btn {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-width: 0;
+		border-radius: $ms-btn-radius;
+		background-color: transparent;
+		/* App：自身 background 不吃圆角 → 色面在 __face，根只裁切；cite overflow.md */
+		overflow: hidden;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB || MP-WEIXIN */
+		width: fit-content;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-btn__face {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 0;
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* 色面自己带圆角：App 上仅靠父 overflow 裁切子 bg 仍可能露方块 */
+		border-radius: $ms-btn-radius;
+	}
+
+	.ms-btn__face--rect {
+		border-radius: $ms-btn-radius;
+	}
+
+	.ms-btn__face--square {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-btn__face--pill {
+		border-radius: $ms-radius-pill;
+	}
+
+	/* 透明原生 button：只负责 form-type，文案在下层 view */
+	.ms-btn__form-cover {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		width: 100%;
+		height: 100%;
+		padding: 0;
+		margin: 0;
+		border-width: 0;
+		opacity: 0.02;
+		background-color: transparent;
+		z-index: 2;
+	}
+
+	/* 按压即时反馈：微幅缩放 + 统一按压透明度，0ms 起手；reducedMotion 跳过缩放 */
+	.ms-btn--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.97);
+	}
+
+	.ms-btn--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-btn--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-btn:hover {
+		opacity: 0.92;
+	}
+
+	.ms-btn--disabled:hover {
+		opacity: 1;
+	}
+
+	.ms-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-btn--xs {
+		min-height: $ms-btn-height-xs;
+		min-width: 46px;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		box-sizing: border-box;
+	}
+
+	.ms-btn--sm {
+		height: $ms-btn-height-sm;
+		min-width: $ms-btn-min-width-sm;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-btn--md {
+		height: $ms-btn-height-md;
+		min-width: $ms-btn-min-width-md;
+	}
+
+	.ms-btn--lg {
+		height: $ms-btn-height-lg;
+		min-width: $ms-btn-min-width-lg;
+		padding-left: 20px;
+		padding-right: 20px;
+	}
+
+	.ms-btn--block {
+		align-self: stretch;
+		width: 100%;
+	}
+
+	.ms-btn__label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		white-space: nowrap;
+	}
+
+	.ms-btn__label--countdown {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-btn__label--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-btn__label--sm {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-btn__label--md {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-btn__label--lg {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-btn__loading-row {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		z-index: 2;
+	}
+
+	.ms-btn__loading-row--overlay {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 2;
+	}
+
+	/* 加载圈的颜色和旁边的加载文字取同一个主题变量；没有专门规则的组合（虚线、默认描边等）用文字色，不写就是平台默认的黑色 */
+	.ms-btn__spinner {
+		width: 14px;
+		height: 14px;
+		margin-right: $ms-space-2;
+		border-color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-btn__spinner--solo {
+		margin-right: 0;
+	}
+
+	.ms-btn__spinner--xs {
+		width: 10px;
+		height: 10px;
+	}
+
+	.ms-btn__spinner--sm {
+		width: 12px;
+		height: 12px;
+	}
+
+	.ms-btn__spinner--lg {
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-btn__bd--on-primary {
+		border-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-btn__bd--on-danger {
+		border-color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-btn__bd--on-success {
+		border-color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-btn__bd--on-warning {
+		border-color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-btn__bd--text {
+		border-color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-btn__bd--secondary {
+		border-color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-btn__bd--primary {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-btn__bd--danger {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-btn__bd--success {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-btn__bd--warning {
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-btn__bd--ghost-primary {
+		border-color: var(--ms-color-ghost-primary, #{$ms-color-ghost-primary});
+	}
+
+	.ms-btn__bd--ghost-danger {
+		border-color: var(--ms-color-ghost-danger, #{$ms-color-ghost-danger});
+	}
+
+	.ms-btn__bd--ghost-success {
+		border-color: var(--ms-color-ghost-success, #{$ms-color-ghost-success});
+	}
+
+	.ms-btn__bd--ghost-warning {
+		border-color: var(--ms-color-ghost-warning, #{$ms-color-ghost-warning});
+	}
+
+	.ms-btn__bd--ghost-default {
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-btn__loading {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.ms-btn__loading--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-btn__loading--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-btn__loading--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-btn__face--solid-default,
+	.ms-btn__face--countdown,
+	.ms-btn__face--disabled-solid-default {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-btn__face--solid-primary,
+	.ms-btn__face--solid-danger,
+	.ms-btn__face--solid-success,
+	.ms-btn__face--solid-warning,
+	.ms-btn__face--disabled-solid-primary,
+	.ms-btn__face--disabled-solid-danger,
+	.ms-btn__face--disabled-solid-success,
+	.ms-btn__face--disabled-solid-warning {
+		border-width: 0;
+	}
+
+	.ms-btn__face--solid-primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-btn__face--solid-danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-btn__face--solid-success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-btn__face--solid-warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-btn__face--solid-light,
+	.ms-btn__face--soft-primary,
+	.ms-btn__face--soft-light,
+	.ms-btn__face--soft-default,
+	.ms-btn__face--soft-danger,
+	.ms-btn__face--soft-success,
+	.ms-btn__face--soft-warning {
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-btn__face--solid-light,
+	.ms-btn__face--soft-primary,
+	.ms-btn__face--soft-light {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-btn__face--soft-default {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-btn__face--soft-danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-btn__face--soft-success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-btn__face--soft-warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-btn__face--outline-default,
+	.ms-btn__face--outline-primary,
+	.ms-btn__face--outline-danger,
+	.ms-btn__face--outline-success,
+	.ms-btn__face--outline-warning,
+	.ms-btn__face--dashed-default,
+	.ms-btn__face--dashed-primary,
+	.ms-btn__face--dashed-danger,
+	.ms-btn__face--dashed-success,
+	.ms-btn__face--dashed-warning,
+	.ms-btn__face--ghost-primary,
+	.ms-btn__face--ghost-danger,
+	.ms-btn__face--ghost-success,
+	.ms-btn__face--ghost-warning,
+	.ms-btn__face--ghost-default {
+		background-color: transparent;
+	}
+
+	.ms-btn__face--dashed-default,
+	.ms-btn__face--dashed-primary,
+	.ms-btn__face--dashed-danger,
+	.ms-btn__face--dashed-success,
+	.ms-btn__face--dashed-warning {
+		border-style: dashed;
+	}
+
+	.ms-btn__face--outline-default,
+	.ms-btn__face--dashed-default {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-btn__face--outline-primary,
+	.ms-btn__face--dashed-primary {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-btn__face--outline-danger,
+	.ms-btn__face--dashed-danger {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-btn__face--outline-success,
+	.ms-btn__face--dashed-success {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-btn__face--outline-warning,
+	.ms-btn__face--dashed-warning {
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-btn__face--text-default,
+	.ms-btn__face--text-primary,
+	.ms-btn__face--text-danger,
+	.ms-btn__face--text-success,
+	.ms-btn__face--text-warning {
+		background-color: transparent;
+		border-width: 0;
+	}
+
+	.ms-btn__face--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-btn__face--disabled-soft {
+		opacity: 0.85;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-btn__face--loading {
+		opacity: 0.86;
+	}
+
+	.ms-btn__face--ghost-primary {
+		border-color: var(--ms-color-ghost-primary, #{$ms-color-ghost-primary});
+	}
+
+	.ms-btn__face--ghost-danger {
+		border-color: var(--ms-color-ghost-danger, #{$ms-color-ghost-danger});
+	}
+
+	.ms-btn__face--ghost-success {
+		border-color: var(--ms-color-ghost-success, #{$ms-color-ghost-success});
+	}
+
+	.ms-btn__face--ghost-warning {
+		border-color: var(--ms-color-ghost-warning, #{$ms-color-ghost-warning});
+	}
+
+	.ms-btn__face--ghost-default {
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	/* 实心按钮禁用时换一个不透明色面，避免底色透出 */
+	.ms-btn__face--disabled-solid-primary {
+		background-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-btn__face--disabled-solid-danger {
+		background-color: var(--ms-color-danger-disabled, #{$ms-color-danger-disabled});
+	}
+
+	.ms-btn__face--disabled-solid-success {
+		background-color: var(--ms-color-success-disabled, #{$ms-color-success-disabled});
+	}
+
+	.ms-btn__face--disabled-solid-warning {
+		background-color: var(--ms-color-warning-disabled, #{$ms-color-warning-disabled});
+	}
+
+	.ms-btn__fg--on-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-btn__fg--on-danger {
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-btn__fg--on-success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-btn__fg--on-warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-btn__fg--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-btn__fg--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-btn__fg--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-btn__fg--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-btn__fg--text {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-btn__fg--ghost-primary {
+		color: var(--ms-color-ghost-primary, #{$ms-color-ghost-primary});
+	}
+
+	.ms-btn__fg--ghost-danger {
+		color: var(--ms-color-ghost-danger, #{$ms-color-ghost-danger});
+	}
+
+	.ms-btn__fg--ghost-success {
+		color: var(--ms-color-ghost-success, #{$ms-color-ghost-success});
+	}
+
+	.ms-btn__fg--ghost-warning {
+		color: var(--ms-color-ghost-warning, #{$ms-color-ghost-warning});
+	}
+
+	.ms-btn__fg--ghost-default {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-btn--disabled {
+		opacity: 1;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-btn__content-row {
+		position: relative;
+		width: auto;
+		height: auto;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		z-index: 1;
+	}
+
+	.ms-btn__content-row--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-btn__content-row--loading-hold {
+		opacity: 0;
+	}
+
+	.ms-btn__content-row--only,
+	.ms-btn__loading-row--only {
+		width: 100%;
+		height: 100%;
+	}
+
+	/* 槽位与 ms-icon 同像素盒，避免 class 叠在 icon 上抢宽高；flex 中线对齐文字 */
+	.ms-btn__icon-slot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		margin-right: 6px;
+		overflow: hidden;
+	}
+
+	.ms-btn__icon-slot--box-xs,
+	.ms-btn__icon-slot--box-sm {
+		width: 14px;
+		height: 14px;
+	}
+
+	.ms-btn__icon-slot--box-md {
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-btn__icon-slot--box-lg {
+		width: 18px;
+		height: 18px;
+	}
+
+	.ms-btn__icon-slot--only {
+		margin-right: 0;
+	}
+
+	.ms-btn__icon-slot--right {
+		margin-right: 0;
+		margin-left: 6px;
+	}
+
+	.ms-btn--icon-only {
+		min-width: 0;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-btn--icon-xs {
+		width: $ms-btn-height-xs;
+		height: $ms-btn-height-xs;
+		padding-top: 0;
+		padding-bottom: 0;
+	}
+
+	.ms-btn--icon-sm {
+		width: $ms-btn-height-sm;
+	}
+
+	.ms-btn--icon-md {
+		width: $ms-btn-height-md;
+	}
+
+	.ms-btn--icon-lg {
+		width: $ms-btn-height-lg;
+	}
+
+	.ms-btn--shape-round,
+	.ms-btn--shape-circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-btn--shape-square {
+		border-radius: $ms-radius-sm;
+	}
+
+	/* #ifdef MP */
+	.ms-btn__mp-ring {
+		border-width: 2px;
+		border-style: solid;
+		border-top-color: transparent;
+		border-radius: 999px;
+		box-sizing: border-box;
+		animation: ms-btn-mp-spin 0.8s linear infinite;
+	}
+
+	@keyframes ms-btn-mp-spin {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	/* #endif */
+</style>

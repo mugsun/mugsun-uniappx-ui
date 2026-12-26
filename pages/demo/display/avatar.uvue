@@ -1,0 +1,218 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">头像</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-avatar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用图片、首字或图标代表用户与实体。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内容类型与语义色调</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-av-grid3">
+					<view class="demo-av-cell3">
+						<ms-avatar :src="demoSrc" />
+						<text class="demo-control-caption">图片</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar text="mug" tone="primary" />
+						<text class="demo-control-caption">品牌字符</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar text="林" tone="success" />
+						<text class="demo-control-caption">成功色调</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar />
+						<text class="demo-control-caption">默认图标</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar icon="customer-service-line" tone="warning" />
+						<text class="demo-control-caption">客服图标</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar text="VIP" tone="danger" bordered />
+						<text class="demo-control-caption">描边危险</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">形状与尺寸</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-av-grid3">
+					<view class="demo-av-cell3">
+						<ms-avatar :src="coverSrc" shape="circle" />
+						<text class="demo-control-caption">圆形</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar :src="coverSrc" shape="round" />
+						<text class="demo-control-caption">圆角</text>
+					</view>
+					<view class="demo-av-cell3">
+						<ms-avatar :src="coverSrc" shape="square" />
+						<text class="demo-control-caption">方形</text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-av-sizes">
+						<view class="demo-av-size-item">
+							<ms-avatar text="X" size="xs" tone="primary" />
+							<text class="demo-control-caption">极小</text>
+						</view>
+						<view class="demo-av-size-item">
+							<ms-avatar text="S" size="sm" tone="primary" />
+							<text class="demo-control-caption">小号</text>
+						</view>
+						<view class="demo-av-size-item">
+							<ms-avatar text="M" size="md" tone="primary" />
+							<text class="demo-control-caption">中号</text>
+						</view>
+						<view class="demo-av-size-item">
+							<ms-avatar text="L" size="lg" tone="primary" />
+							<text class="demo-control-caption">大号</text>
+						</view>
+						<view class="demo-av-size-item">
+							<ms-avatar text="XL" size="xl" tone="primary" />
+							<text class="demo-control-caption">超大</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">点击与坏图回退</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-av-grid2">
+					<view id="probe-click-avatar" class="demo-av-cell2">
+						<ms-avatar text="点" tone="primary" clickable @click="onAvatarClick" />
+						<text id="demo-avatar-tap-label" class="demo-control-caption">{{ tapCount > 0 ? '已点 ' + tapCount + ' 次' : '点我触发' }}</text>
+					</view>
+					<view id="demo-avatar-preview" class="demo-av-cell2">
+						<ms-avatar :src="coverSrc" preview @click="onPreviewClick" />
+						<text id="demo-avatar-preview-label" class="demo-control-caption">{{ previewCount > 0 ? '已预览 ' + previewCount + ' 次' : '点击预览大图' }}</text>
+					</view>
+					<view class="demo-av-cell2">
+						<ms-avatar src="/static/not-exist.png" text="退" tone="danger" @error="onAvatarError" />
+						<text class="demo-control-caption">坏图回退文字</text>
+					</view>
+					<view class="demo-av-cell2">
+						<ms-avatar src="/static/not-exist.png" @error="onAvatarError" />
+						<text class="demo-control-caption">坏图回退图标</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const demoSrc = '/static/demo-avatar-1.jpg'
+	const coverSrc = '/static/demo-avatar-2.jpg'
+	const lastClick = ref('')
+	const tapCount = ref(0)
+	const previewCount = ref(0)
+
+	function onAvatarClick(): void {
+		tapCount.value = tapCount.value + 1
+		lastClick.value = 'ms-avatar click'
+	}
+
+	function onPreviewClick(): void {
+		previewCount.value = previewCount.value + 1
+		lastClick.value = 'ms-avatar preview'
+	}
+
+	function onAvatarError(): void {
+		lastClick.value = 'ms-avatar error'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			avatarClick: (): void => onAvatarClick(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-av-sizes {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		justify-content: space-between;
+		width: 100%;
+		/* #ifdef WEB || MP-WEIXIN */
+		row-gap: $ms-space-3;
+		/* #endif */
+	}
+
+	.demo-av-size-item {
+		align-items: center;
+	}
+
+	.demo-av-grid3 {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: 100%;
+		margin-bottom: -$ms-space-3;
+	}
+
+	.demo-av-cell3 {
+		width: 33.33%;
+		align-items: center;
+		padding-bottom: $ms-space-3;
+	}
+
+	.demo-av-grid2 {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: 100%;
+		margin-bottom: -$ms-space-3;
+	}
+
+	.demo-av-cell2 {
+		width: 50%;
+		align-items: center;
+		padding-bottom: $ms-space-3;
+	}
+</style>

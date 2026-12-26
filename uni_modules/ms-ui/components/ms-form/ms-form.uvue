@@ -1,0 +1,468 @@
+<script setup lang="ts">
+	/**
+	 * 表单容器：原生 <form> 提交/重置联动、唯一实例 ID 注册表（杜绝同 label/无 name 项覆盖）、
+	 * 可选 model 数据对象下发（子项按 name 自动取值）、并发 Promise.all + 防重入序号异步校验、
+	 * 局部校验不覆写其他字段错误且不误发 submit、clearValidate 不误发 reset、折叠屏限宽与 ARIA。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+	import type { MsFormRule } from '../ms-form-item/form-rule'
+
+	defineOptions({
+		name: 'MsForm',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type LabelAlign = 'left' | 'right' | 'top'
+	type FieldBox = 'auto' | 'show' | 'hide'
+
+	export type MsFormFieldError = {
+		name: string
+		label?: string
+		message: string
+	}
+
+	type MsFormValidateOptions = {
+		silent?: boolean
+	}
+
+	type MsFormValidateResult = {
+		valid: boolean
+		errors: MsFormFieldError[]
+	}
+
+	export type MsFormRegisteredEntry = {
+		uid: number
+		name: string
+		label: string
+		run: (silent?: boolean) => string
+		runAsync: (silent?: boolean) => Promise<string>
+		reset: () => void
+		setError: (message: string) => void
+		getTop: () => Promise<number | null>
+	}
+
+	type Props = {
+		/** 表单数据对象（传后子 ms-form-item 按 name 自动读取值，无需每项手写 :value） */
+		model?: Record<string, any> | null
+		/** 标签对齐 */
+		labelAlign?: LabelAlign
+		/** 标签宽度（px，默认 88 对齐 $ms-input-label-width，4 汉字 + 星号/冒号不折行） */
+		labelWidth?: number
+		/** 标签后是否显示冒号 */
+		colon?: boolean
+		/** 是否显示校验错误 */
+		showErrorMessage?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 表单项里输入框的外框：auto / show / hide */
+		fieldBox?: FieldBox
+		/** +1 触发一次全量校验（走异步引擎，避免跳过异步规则） */
+		validateTick?: number
+		/** +1 清空全部错误并触发 reset 事件 */
+		resetTick?: number
+		/** 非静默校验失败时自动滚到首个报错项 */
+		scrollToFirstError?: boolean
+		/** 自动滚动到首错项时向上预留的偏移留白（px） */
+		scrollOffset?: number
+		/** 表单级集中校验规则表，按字段 name（或回退 label）下发给对应 ms-form-item 并与项级 rules 合并 */
+		rules?: Record<string, MsFormRule[]>
+		/** 宽屏/平板/折叠屏下是否启用舒适阅读限宽居中 */
+		constrainWidth?: boolean
+		/** 校验失败时是否触发中度触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		model: null,
+		labelAlign: 'left',
+		labelWidth: 88,
+		colon: false,
+		showErrorMessage: true,
+		disabled: false,
+		readonly: false,
+		fieldBox: 'auto',
+		validateTick: 0,
+		resetTick: 0,
+		scrollToFirstError: false,
+		scrollOffset: 16,
+		rules: (): Record<string, MsFormRule[]> => ({}),
+		constrainWidth: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['validate', 'submit', 'error', 'reset', 'scroll-error'])
+	const msConfig = useMsConfig()
+
+	const winSize = useWindowSize()
+	const formRef = ref<UniElement | null>(null)
+
+	/** 用唯一实例 uid 作键保序存储，允许无 name / 同 label 的动态表单项共存不互相覆盖 */
+	const registry = new Map<number, MsFormRegisteredEntry>()
+	let legacyUidSeed = -1
+	const legacyNameToUid = new Map<string, number>()
+	let lastErrors: MsFormFieldError[] = []
+	let validateSeq = 0
+	let destroyed = false
+
+	function registerEntry(entry: MsFormRegisteredEntry): void {
+		registry.set(entry.uid, entry)
+	}
+
+	function unregisterEntry(uid: number): void {
+		registry.delete(uid)
+	}
+
+	/** 兼容旧版按 name 注册的自定义子项 */
+	function legacyRegister(
+		name: string,
+		run: (silent?: boolean) => string,
+		reset: () => void,
+		setError?: (message: string) => void,
+		runAsync?: (silent?: boolean) => Promise<string>,
+		getTop?: () => Promise<number | null>,
+	): void {
+		let uid = legacyNameToUid.get(name)
+		if (uid == null) {
+			uid = legacyUidSeed--
+			legacyNameToUid.set(name, uid)
+		}
+		registry.set(uid, {
+			uid,
+			name,
+			label: name,
+			run,
+			runAsync: runAsync != null ? runAsync : (silent?: boolean) => Promise.resolve(run(silent)),
+			reset,
+			setError: setError != null ? setError : (_m: string) => {},
+			getTop: getTop != null ? getTop : () => Promise.resolve(null),
+		})
+	}
+
+	function legacyUnregister(name: string): void {
+		const uid = legacyNameToUid.get(name)
+		if (uid != null) {
+			registry.delete(uid)
+			legacyNameToUid.delete(name)
+		}
+	}
+
+	/** 合并为单一响应式上下文对象派发给子项，降低长表单 provide/inject 依赖开销 */
+	const formContext = computed(() => ({
+		model: props.model,
+		labelAlign: props.labelAlign,
+		labelWidth: props.labelWidth,
+		colon: props.colon,
+		showErrorMessage: props.showErrorMessage,
+		disabled: props.disabled,
+		readonly: props.readonly,
+		fieldBox: props.fieldBox,
+		rules: props.rules,
+	}))
+
+	provide('msFormContext', formContext)
+	provide('msFormRegisterEntry', registerEntry)
+	provide('msFormUnregisterEntry', unregisterEntry)
+	// 保持旧 inject 键向后兼容（供外部或已存在的自定义表单控件使用）
+	provide('msFormRegister', legacyRegister)
+	provide('msFormUnregister', legacyUnregister)
+	provide('msFormDisabled', computed((): boolean => props.disabled))
+	provide('msFormReadonly', computed((): boolean => props.readonly))
+
+	function resolveTargetEntries(names?: string | string[]): MsFormRegisteredEntry[] {
+		const ordered: MsFormRegisteredEntry[] = []
+		registry.forEach((entry: MsFormRegisteredEntry) => {
+			ordered.push(entry)
+		})
+		if (names == null) return ordered
+		if (typeof names == 'string') {
+			return ordered.filter((e: MsFormRegisteredEntry) => e.name == names)
+		}
+		const wanted = new Set<string>(names)
+		return ordered.filter((e: MsFormRegisteredEntry) => wanted.has(e.name))
+	}
+
+	function cloneErrors(list: MsFormFieldError[]): MsFormFieldError[] {
+		const out: MsFormFieldError[] = []
+		for (let i = 0; i < list.length; i++) {
+			out.push({ name: list[i].name, label: list[i].label, message: list[i].message })
+		}
+		return out
+	}
+
+	function getErrors(): MsFormFieldError[] {
+		return cloneErrors(lastErrors)
+	}
+
+	function queryViewportScrollTop(): Promise<number> {
+		return new Promise<number>((resolve) => {
+			try {
+				uni
+					.createSelectorQuery()
+					.selectViewport()
+					.scrollOffset((res: any) => {
+						if (res != null && typeof res.scrollTop == 'number') {
+							resolve(res.scrollTop)
+						} else {
+							resolve(0)
+						}
+					})
+					.exec()
+			} catch (_e) {
+				resolve(0)
+			}
+		})
+	}
+
+	async function scrollToEntry(entry: MsFormRegisteredEntry): Promise<void> {
+		try {
+			const itemTop = await entry.getTop()
+			if (itemTop == null) return
+			const currentScrollTop = await queryViewportScrollTop()
+			const targetTop = Math.max(0, currentScrollTop + itemTop - props.scrollOffset)
+			emit('scroll-error', { name: entry.name, top: targetTop, itemTop })
+			uni.pageScrollTo({
+				scrollTop: targetTop,
+				duration: msConfig.reducedMotion.value ? 0 : 240,
+			})
+		} catch (_e) {
+			// 嵌套在 scroll-view / 弹层内时已通过 scroll-error 事件交由宿主滚动
+		}
+	}
+
+	function formatFirstErrorText(err: MsFormFieldError): string {
+		const title = err.label != null && err.label.length > 0 ? err.label : err.name
+		if (title.length == 0 || err.message.indexOf(title) >= 0) return err.message
+		const sep = msConfig.t('formErrorSep', '：')
+		return title + sep + err.message
+	}
+
+	function finalizeValidate(
+		targets: MsFormRegisteredEntry[],
+		fieldErrors: MsFormFieldError[],
+		firstErrorEntry: MsFormRegisteredEntry | null,
+		isPartial: boolean,
+		silent: boolean,
+	): boolean {
+		if (isPartial) {
+			const checkedNames = new Set<string>(targets.map((t: MsFormRegisteredEntry) => t.name))
+			const kept = lastErrors.filter((e: MsFormFieldError) => !checkedNames.has(e.name))
+			lastErrors = kept.concat(cloneErrors(fieldErrors))
+		} else {
+			lastErrors = cloneErrors(fieldErrors)
+		}
+		const valid = fieldErrors.length == 0
+		if (!silent) {
+			const snapshot = cloneErrors(fieldErrors)
+			emit('validate', valid, snapshot)
+			if (valid) {
+				// 局部单字段校验通过不触发整表 submit
+				if (!isPartial) {
+					emit('submit', valid)
+				}
+			} else {
+				if (props.haptic) msConfig.triggerHaptic('medium')
+				emit('error', formatFirstErrorText(fieldErrors[0]), snapshot)
+				if (props.scrollToFirstError && firstErrorEntry != null) {
+					scrollToEntry(firstErrorEntry)
+				}
+			}
+		}
+		return valid
+	}
+
+	function runValidate(names?: string | string[], options?: MsFormValidateOptions): boolean {
+		const silent = options != null && options.silent == true
+		if (!silent) validateSeq = validateSeq + 1
+		const isPartial = names != null
+		const targets = resolveTargetEntries(names)
+		const errors: MsFormFieldError[] = []
+		let firstEntry: MsFormRegisteredEntry | null = null
+		for (let i = 0; i < targets.length; i++) {
+			const entry = targets[i]
+			const message = entry.run(silent)
+			if (message.length > 0) {
+				if (firstEntry == null) firstEntry = entry
+				errors.push({ name: entry.name, label: entry.label, message })
+			}
+		}
+		return finalizeValidate(targets, errors, firstEntry, isPartial, silent)
+	}
+
+	/** 并发执行异步字段校验 + 单调序号防连点竞态 */
+	async function validateAsync(
+		names?: string | string[],
+		options?: MsFormValidateOptions,
+	): Promise<MsFormValidateResult> {
+		const silent = options != null && options.silent == true
+		const isPartial = names != null
+		const seq = silent ? -1 : ++validateSeq
+		const targets = resolveTargetEntries(names)
+		const messages = await Promise.all(targets.map((entry: MsFormRegisteredEntry) => entry.runAsync(silent)))
+		if (destroyed || (!silent && seq != validateSeq)) {
+			return { valid: false, errors: getErrors() }
+		}
+		const errors: MsFormFieldError[] = []
+		let firstEntry: MsFormRegisteredEntry | null = null
+		for (let i = 0; i < targets.length; i++) {
+			const message = messages[i]
+			if (message.length > 0) {
+				if (firstEntry == null) firstEntry = targets[i]
+				errors.push({ name: targets[i].name, label: targets[i].label, message })
+			}
+		}
+		const valid = finalizeValidate(targets, errors, firstEntry, isPartial, silent)
+		return {
+			valid,
+			errors: cloneErrors(errors),
+		}
+	}
+
+	function clearValidate(names?: string | string[]): void {
+		validateSeq = validateSeq + 1
+		if (names == null) {
+			lastErrors = []
+			registry.forEach((entry: MsFormRegisteredEntry) => {
+				entry.reset()
+			})
+			return
+		}
+		const targets = resolveTargetEntries(names)
+		const cleared = new Set<string>()
+		for (let i = 0; i < targets.length; i++) {
+			targets[i].reset()
+			cleared.add(targets[i].name)
+		}
+		lastErrors = lastErrors.filter((item: MsFormFieldError): boolean => !cleared.has(item.name))
+	}
+
+	function runReset(): void {
+		clearValidate()
+		emit('reset', true)
+	}
+
+	function validate(names?: string | string[], options?: MsFormValidateOptions): boolean {
+		return runValidate(names, options)
+	}
+
+	function setFieldError(name: string, message: string): boolean {
+		let matched = false
+		let label = name
+		registry.forEach((entry: MsFormRegisteredEntry) => {
+			if (entry.name == name) {
+				entry.setError(message)
+				label = entry.label
+				matched = true
+			}
+		})
+		if (!matched) return false
+		const filtered = lastErrors.filter((item: MsFormFieldError): boolean => item.name != name)
+		if (message.length > 0) {
+			filtered.push({ name, label, message })
+		}
+		lastErrors = filtered
+		return true
+	}
+
+	function onNativeSubmit(): void {
+		if (props.disabled) return
+		validateAsync()
+	}
+
+	function onNativeReset(): void {
+		if (props.disabled) return
+		runReset()
+	}
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-form custom-class ' + props.customClass : 'ms-form custom-class'
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		if (props.constrainWidth && winSize.isWide.value) {
+			return {
+				width: winSize.contentMaxWidth.value,
+				alignSelf: 'center',
+			}
+		}
+		return {}
+	})
+
+	defineExpose({
+		validate,
+		validateAsync,
+		getErrors,
+		clearValidate,
+		reset: runReset,
+		resetFields: runReset,
+		setFieldError,
+	})
+
+	watch(
+		(): number => props.validateTick,
+		(next: number) => {
+			if (next > 0) validateAsync()
+		},
+	)
+
+	watch(
+		(): number => props.resetTick,
+		(next: number) => {
+			if (next > 0) runReset()
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(formRef.value, {
+			role: 'form',
+			'aria-label': msConfig.t('a11yForm', '表单'),
+			'aria-disabled': props.disabled ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => (props.disabled ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		validateSeq = validateSeq + 1
+	})
+</script>
+
+<template>
+	<form
+		ref="formRef"
+		:class="rootClass"
+		:style="rootStyle"
+		@submit="onNativeSubmit"
+		@reset="onNativeReset"
+	>
+		<slot />
+	</form>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-form {
+		flex-direction: column;
+		width: 100%;
+	}
+</style>

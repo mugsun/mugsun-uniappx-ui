@@ -1,0 +1,393 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">抽屉</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-drawer</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">从屏幕左、右、上、下四个方向滑出的通用抽屉面板。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础与菜单</text>
+				</view>
+				<ms-sheet id="demo-section-basic" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="probe-drawer-base-btn" title="右侧基础抽屉" :note="lastPick" arrow @click="openBase" />
+						<ms-cell id="probe-drawer-left-btn" title="左侧滑出 · 带图标" arrow @click="openLeft" />
+						<ms-cell title="带底部操作栏" arrow @click="openFooter" />
+						<ms-cell title="自定义筛选内容" arrow :bordered="false" @click="openCustom" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">四向弹出与自定义结构</text>
+				</view>
+				<ms-sheet id="demo-section-placement" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell title="顶部滑出抽屉" arrow @click="openTop" />
+						<ms-cell id="probe-drawer-bottom-btn" title="底部滑出抽屉" arrow @click="openBottom" />
+						<ms-cell id="probe-drawer-three-btn" title="多条件组合筛选" arrow :bordered="false" @click="openThreeSlots" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">状态与控制</text>
+				</view>
+				<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell id="probe-drawer-disabled-btn" title="含禁用项" arrow @click="openDisabled" />
+						<ms-cell title="选中不关闭" arrow @click="openKeepOpen" />
+						<ms-cell title="遮罩不可关" arrow @click="openLocked" />
+						<ms-cell title="快捷唤起与关闭" arrow :bordered="false" @click="onProgramOpen" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-drawer
+			id="probe-drawer"
+			v-model:visible="showBase"
+			title="菜单"
+			:items="baseItems"
+			@item-click="onPick"
+		/>
+
+		<ms-drawer
+			v-model:visible="showLeft"
+			placement="left"
+			title="快捷入口"
+			:items="iconItems"
+			:active-index="activeNavIdx"
+			@item-click="onNavPick"
+		/>
+
+		<ms-drawer
+			v-model:visible="showFooter"
+			title="带底部操作栏"
+			:items="baseItems"
+			@item-click="onPick"
+		>
+			<template #footer>
+				<ms-button size="md" theme="primary" block @click="showFooter = false">确定</ms-button>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer v-model:visible="showCustom" title="筛选条件">
+			<view class="demo-drawer-custom">
+				<text class="demo-drawer-desc">支持自定义内容区，适合放置业务筛选条件、表单项或详情信息。</text>
+			</view>
+			<template #footer>
+				<ms-button size="md" theme="primary" block @click="showCustom = false">应用筛选</ms-button>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer
+			v-model:visible="showTop"
+			placement="top"
+			title="顶部通知抽屉"
+			show-close
+			:items="iconItems"
+			@item-click="onPick"
+		/>
+
+		<ms-drawer
+			v-model:visible="showBottom"
+			placement="bottom"
+			title="底部操作抽屉"
+			show-close
+			:items="baseItems"
+			@item-click="onPick"
+		>
+			<template #footer>
+				<ms-button size="md" variant="outline" block @click="showBottom = false">收起</ms-button>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer
+			v-model:visible="showThreeSlots"
+			placement="right"
+			show-close
+		>
+			<template #title>
+				<view class="demo-drawer-title-row">
+					<ms-tag theme="primary" size="sm">筛选</ms-tag>
+					<text class="demo-drawer-title-text">多条件筛选</text>
+				</view>
+			</template>
+			<view class="demo-drawer-custom">
+				<text class="demo-drawer-desc">支持自由组合自定义标题栏、主体内容与底部操作按钮，适配多条件筛选等业务场景。</text>
+			</view>
+			<template #footer>
+				<view class="demo-drawer-footer-row">
+					<view class="demo-drawer-footer-btn">
+						<ms-button size="md" theme="default" variant="outline" block @click="showThreeSlots = false">重置</ms-button>
+					</view>
+					<view class="demo-drawer-footer-btn demo-drawer-footer-btn--last">
+						<ms-button size="md" theme="primary" block @click="showThreeSlots = false">确认</ms-button>
+					</view>
+				</view>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer
+			v-model:visible="showDisabled"
+			title="含禁用项"
+			:items="disabledItems"
+			@item-click="onPick"
+		/>
+
+		<ms-drawer
+			v-model:visible="showKeepOpen"
+			title="选中不关闭"
+			:items="baseItems"
+			:active-index="activeKeepIdx"
+			:close-on-select="false"
+			@item-click="onKeepPick"
+		>
+			<template #footer>
+				<ms-button size="md" theme="primary" block @click="showKeepOpen = false">完成</ms-button>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer
+			v-model:visible="showLocked"
+			title="遮罩不可关"
+			show-close
+			:items="baseItems"
+			:close-on-overlay-click="false"
+			@item-click="onPick"
+			@overlay-click="onOverlayClick"
+		>
+			<template #footer>
+				<ms-button size="md" variant="outline" block @click="showLocked = false">关闭</ms-button>
+			</template>
+		</ms-drawer>
+
+		<ms-drawer
+			ref="ctrlDrawer"
+			v-model:visible="showProgram"
+			title="常用菜单"
+			:items="baseItems"
+			@item-click="onPick"
+		>
+			<template #footer>
+				<ms-button size="md" theme="primary" block @click="onProgramClose">完成关闭</ms-button>
+			</template>
+		</ms-drawer>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const showBase = ref<boolean>(false)
+	const showLeft = ref<boolean>(false)
+	const showFooter = ref<boolean>(false)
+	const showCustom = ref<boolean>(false)
+	const showTop = ref<boolean>(false)
+	const showBottom = ref<boolean>(false)
+	const showThreeSlots = ref<boolean>(false)
+	const showDisabled = ref<boolean>(false)
+	const showKeepOpen = ref<boolean>(false)
+	const showLocked = ref<boolean>(false)
+	const showProgram = ref<boolean>(false)
+	const lastPick = ref<string>('未选择')
+	const activeNavIdx = ref<number>(0)
+	const activeKeepIdx = ref<number>(0)
+	const lastClick = ref<string>('none')
+	const ctrlDrawer = ref<MsDrawerComponentPublicInstance | null>(null)
+
+	const baseItems = [
+		{ title: '工作台概览' } as Record<string, any>,
+		{ title: '订单与售后' } as Record<string, any>,
+		{ title: '经营数据看板' } as Record<string, any>,
+		{ title: '团队权限管理' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const iconItems = [
+		{ title: '首页', icon: 'home-3-line' } as Record<string, any>,
+		{ label: '消息中心', icon: 'notification-line', badge: '3' } as Record<string, any>,
+		{ title: '系统设置', icon: 'settings-3-line' } as Record<string, any>,
+		{ label: '退出空间', icon: 'log-out', tone: 'danger' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const disabledItems = [
+		{ title: '导出报表' } as Record<string, any>,
+		{ title: '批量删除（暂无权限）', disabled: true } as Record<string, any>,
+		{ title: '成员管理' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	function onNavPick(idx: number): void {
+		activeNavIdx.value = idx
+		onPick(idx)
+	}
+
+	function onKeepPick(idx: number): void {
+		activeKeepIdx.value = idx
+		onPick(idx)
+	}
+
+	function openBase(): void {
+		showBase.value = true
+		lastClick.value = 'ms-drawer base'
+	}
+
+	function openLeft(): void {
+		showLeft.value = true
+		lastClick.value = 'ms-drawer left'
+	}
+
+	function openFooter(): void {
+		showFooter.value = true
+		lastClick.value = 'ms-drawer footer'
+	}
+
+	function openCustom(): void {
+		showCustom.value = true
+		lastClick.value = 'ms-drawer custom'
+	}
+
+	function openTop(): void {
+		showTop.value = true
+		lastClick.value = 'ms-drawer top'
+	}
+
+	function openBottom(): void {
+		showBottom.value = true
+		lastClick.value = 'ms-drawer bottom'
+	}
+
+	function openThreeSlots(): void {
+		showThreeSlots.value = true
+		lastClick.value = 'ms-drawer three-slots'
+	}
+
+	function openDisabled(): void {
+		showDisabled.value = true
+		lastClick.value = 'ms-drawer disabled'
+	}
+
+	function openKeepOpen(): void {
+		showKeepOpen.value = true
+		lastClick.value = 'ms-drawer keep-open'
+	}
+
+	function openLocked(): void {
+		showLocked.value = true
+		lastClick.value = 'ms-drawer locked'
+	}
+
+	function onProgramOpen(): void {
+		ctrlDrawer.value?.open()
+		lastClick.value = 'ms-drawer program-open'
+	}
+
+	function onProgramClose(): void {
+		ctrlDrawer.value?.close()
+		lastClick.value = 'ms-drawer program-close'
+	}
+
+	function onOverlayClick(): void {
+		lastClick.value = 'ms-drawer overlay-click'
+	}
+
+	function onPick(index: number): void {
+		lastPick.value = '第 ' + (index + 1).toString() + ' 项'
+		lastClick.value = 'ms-drawer pick ' + index.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			openPopup(): void {
+				openBase()
+			},
+			closePopup(): void {
+				showBase.value = false
+			},
+			getPopupOpen(): boolean {
+				return showBase.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-drawer-custom {
+		flex-direction: column;
+	}
+
+	.demo-drawer-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-drawer-title-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-drawer-title-text {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-drawer-footer-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-drawer-footer-btn {
+		flex: 1;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-drawer-footer-btn--last {
+		margin-right: 0;
+	}
+</style>

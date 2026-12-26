@@ -1,0 +1,767 @@
+<template>
+	<view :class="pageClass">
+		<ms-page
+			surface="card"
+			:show-navbar="true"
+			title=""
+			:left-arrow="true"
+			:auto-back="true"
+			:navbar-transparent="true"
+			:navbar-fixed="false"
+			:navbar-border="false"
+			:scrollable="true"
+			:safe-area-inset-bottom="true"
+		>
+			<template #backdrop>
+				<view class="lg-backdrop">
+					<view class="lg-glow"></view>
+				</view>
+			</template>
+			<template #navbar-right>
+				<!-- #ifndef MP-WEIXIN -->
+				<text id="lg-help" class="lg-bar-link" @click="onHelp">遇到问题</text>
+				<!-- #endif -->
+			</template>
+
+			<view class="lg-hero">
+				<ms-animation name="up-in" :auto-play="true" :duration="240">
+					<view class="lg-brand">
+						<view class="lg-logo-box">
+							<image class="lg-logo" src="/static/logo.png" mode="aspectFit" />
+						</view>
+						<text class="lg-title">欢迎回来</text>
+						<text class="lg-subtitle">{{ subtitle }}</text>
+					</view>
+				</ms-animation>
+			</view>
+
+			<ms-animation name="up-in" :auto-play="true" :duration="240" :delay="50">
+				<view class="lg-body">
+					<ms-segmented
+						id="lg-mode"
+						:options="modeOptions"
+						:value="modeIndex"
+						size="lg"
+						block
+						@change="onModeChange"
+					/>
+
+					<ms-animation v-if="modeIndex == 0" name="left-in" :auto-play="switched" :duration="200">
+						<view class="lg-form">
+							<view :class="fieldClass('phone', phoneError.length > 0)">
+								<text class="lg-area">+86</text>
+								<view class="lg-split"></view>
+								<view class="lg-input">
+									<ms-input
+										id="lg-phone"
+										v-model="phone"
+										type="number"
+										placeholder="请输入手机号"
+										:maxlength="11"
+										:bordered="false"
+										clearable
+										@focus="onFocus('phone')"
+										@blur="onBlur('phone')"
+									/>
+								</view>
+							</view>
+							<text v-if="phoneError.length > 0" class="lg-error">{{ phoneError }}</text>
+
+							<view :class="fieldClass('code', false)">
+								<view class="lg-input">
+									<ms-input
+										id="lg-code"
+										v-model="code"
+										type="number"
+										prefix-icon="shield-line"
+										placeholder="6 位验证码"
+										:maxlength="6"
+										:bordered="false"
+										@focus="onFocus('code')"
+										@blur="onBlur('code')"
+									/>
+								</view>
+								<view class="lg-split"></view>
+								<view class="lg-send">
+									<ms-verify-code
+										id="lg-send"
+										ref="verifyCodeRef"
+										variant="text"
+										size="md"
+										:seconds="RESEND_SECONDS"
+										:auto-start="false"
+										start-text="获取验证码"
+										countdown-text="{s} 秒后重发"
+										retry-text="重新发送"
+										@send="onSendCode"
+									/>
+								</view>
+							</view>
+						</view>
+					</ms-animation>
+
+					<ms-animation v-else name="right-in" :auto-play="switched" :duration="200">
+						<view class="lg-form">
+							<view :class="fieldClass('account', false)">
+								<view class="lg-input">
+									<ms-input
+										id="lg-account"
+										v-model="account"
+										prefix-icon="user-line"
+										placeholder="手机号 / 邮箱"
+										:bordered="false"
+										clearable
+										@focus="onFocus('account')"
+										@blur="onBlur('account')"
+									/>
+								</view>
+							</view>
+
+							<view :class="fieldClass('password', passwordError.length > 0)">
+								<view class="lg-input">
+									<ms-input
+										id="lg-password"
+										v-model="password"
+										type="password"
+										prefix-icon="lock-line"
+										placeholder="请输入密码"
+										:bordered="false"
+										@focus="onFocus('password')"
+										@blur="onBlur('password')"
+									/>
+								</view>
+							</view>
+							<text v-if="passwordError.length > 0" class="lg-error">{{ passwordError }}</text>
+
+							<view class="lg-forgot">
+								<text id="lg-forgot" class="lg-link" @click="onForgot">忘记密码？</text>
+							</view>
+						</view>
+					</ms-animation>
+
+					<view :class="submitClass">
+						<ms-button
+							id="lg-submit"
+							theme="primary"
+							size="lg"
+							block
+							:disabled="!canSubmit"
+							:loading="submitting"
+							loading-text="登录中"
+							@click="onSubmit"
+						>
+							登录
+						</ms-button>
+					</view>
+
+					<view class="lg-agree">
+						<ms-checkbox id="lg-agree" v-model="agreed" icon="circle" />
+						<view class="lg-agree-body">
+							<text class="lg-agree-text" @click="onToggleAgree">已阅读并同意</text>
+							<text class="lg-agree-link" @click="onOpenDoc('用户协议')">《用户协议》</text>
+							<text class="lg-agree-text" @click="onToggleAgree">和</text>
+							<text class="lg-agree-link" @click="onOpenDoc('隐私政策')">《隐私政策》</text>
+						</view>
+					</view>
+
+					<view class="lg-other">
+						<view class="lg-other-head">
+							<view class="lg-other-line"></view>
+							<text class="lg-other-title">其他登录方式</text>
+							<view class="lg-other-line"></view>
+						</view>
+						<view class="lg-ways">
+							<view
+								v-for="way in ways"
+								:key="way.key"
+								class="lg-way"
+								hover-class="lg-way--press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onOtherWay(way)"
+							>
+								<view :class="'lg-way-icon lg-way-icon--' + way.key">
+									<ms-icon :name="way.icon" size="lg" tone="inverse" :pressable="false" />
+								</view>
+								<text class="lg-way-text">{{ way.label }}</text>
+							</view>
+						</view>
+					</view>
+
+					<view class="lg-footer">
+						<text class="lg-footer-text">还没有账号？</text>
+						<text id="lg-register" class="lg-link" @click="onRegister">立即注册</text>
+					</view>
+				</view>
+			</ms-animation>
+		</ms-page>
+
+		<ms-modal
+			:visible="askAgree"
+			title="服务协议及隐私保护"
+			content="登录前请阅读并同意《用户协议》和《隐私政策》。我们只在提供服务所必需的范围内使用你的信息。"
+			confirm-text="同意并登录"
+			cancel-text="暂不同意"
+			show-cancel
+			@update:visible="onAskAgreeVisible"
+			@confirm="onAgreeAndLogin"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	type LoginWay = {
+		key: string
+		label: string
+		icon: string
+	}
+
+	/** 两次获取验证码之间要等的秒数 */
+	const RESEND_SECONDS = 60
+
+	const modeOptions: Record<string, any>[] = [
+		{ label: '验证码登录' } as Record<string, any>,
+		{ label: '密码登录' } as Record<string, any>,
+	]
+
+	const ways: LoginWay[] = [
+		{ key: 'wechat', label: '微信', icon: 'wechat-line' } as LoginWay,
+		{ key: 'alipay', label: '支付宝', icon: 'alipay-line' } as LoginWay,
+		{ key: 'mail', label: '邮箱', icon: 'mail-line' } as LoginWay,
+	]
+
+	/** 顶部状态栏与小程序胶囊对齐交由 ms-ui 的 getMsSafeArea() 统一处理 */
+
+	function isDigits(text: string): boolean {
+		if (text.length == 0) {
+			return false
+		}
+		for (let index = 0; index < text.length; index++) {
+			const charCode = text.charCodeAt(index)
+			if (charCode < 48 || charCode > 57) {
+				return false
+			}
+		}
+		return true
+	}
+
+	const modeIndex = ref(0)
+	/** 切换过登录方式之后，表单才带着左右滑入的动效出现；刚进页面时整块已经在上浮，不再叠一层 */
+	const switched = ref(false)
+	const phone = ref('')
+	const code = ref('')
+	const account = ref('')
+	const password = ref('')
+	const agreed = ref(false)
+	const askAgree = ref(false)
+	const submitting = ref(false)
+	const focusKey = ref('')
+	/** 输入框失焦过才提示格式不对，免得刚输第一位就报错 */
+	const phoneLeft = ref(false)
+	const passwordLeft = ref(false)
+	const verifyCodeRef = ref<MsVerifyCodeComponentPublicInstance | null>(null)
+
+	let loginTimer = 0
+
+	const pageClass = computed((): string => {
+		return msThemeClass('lg-page')
+	})
+
+	const subtitle = computed((): string => {
+		return modeIndex.value == 0 ? '未注册的手机号验证后自动创建账号' : '使用手机号或邮箱和密码登录'
+	})
+
+	const phoneOk = computed((): boolean => {
+		return phone.value.length == 11 && phone.value.startsWith('1') && isDigits(phone.value)
+	})
+
+	const codeOk = computed((): boolean => {
+		return code.value.length == 6 && isDigits(code.value)
+	})
+
+	const accountOk = computed((): boolean => {
+		return account.value.trim().length >= 3
+	})
+
+	const passwordOk = computed((): boolean => {
+		return password.value.length >= 6
+	})
+
+	const canSubmit = computed((): boolean => {
+		if (modeIndex.value == 0) {
+			return phoneOk.value && codeOk.value
+		}
+		return accountOk.value && passwordOk.value
+	})
+
+	/** 能提交时按钮下面多一层同色的投影，提示「可以点了」 */
+	const submitClass = computed((): string => {
+		return canSubmit.value ? 'lg-submit lg-submit--ready' : 'lg-submit'
+	})
+
+	const phoneError = computed((): string => {
+		if (phoneLeft.value && phone.value.length > 0 && !phoneOk.value) {
+			return '请输入 11 位手机号'
+		}
+		return ''
+	})
+
+	const passwordError = computed((): string => {
+		if (passwordLeft.value && password.value.length > 0 && !passwordOk.value) {
+			return '密码至少 6 位'
+		}
+		return ''
+	})
+
+	function fieldClass(key: string, invalid: boolean): string {
+		if (invalid) {
+			return 'lg-field lg-field--error'
+		}
+		return focusKey.value == key ? 'lg-field lg-field--focus' : 'lg-field'
+	}
+
+	function toast(title: string): void {
+		showMsToast(title)
+	}
+
+	function stopLoginTimer(): void {
+		if (loginTimer != 0) {
+			clearTimeout(loginTimer)
+			loginTimer = 0
+		}
+	}
+
+	function onModeChange(index: number): void {
+		if (index == modeIndex.value) {
+			return
+		}
+		switched.value = true
+		modeIndex.value = index
+		focusKey.value = ''
+	}
+
+	function onFocus(key: string): void {
+		focusKey.value = key
+	}
+
+	function onBlur(key: string): void {
+		if (focusKey.value == key) {
+			focusKey.value = ''
+		}
+		if (key == 'phone') {
+			phoneLeft.value = true
+		}
+		if (key == 'password') {
+			passwordLeft.value = true
+		}
+	}
+
+	function onSendCode(): void {
+		if (!phoneOk.value) {
+			phoneLeft.value = true
+			toast('请先输入正确的手机号')
+			return
+		}
+		verifyCodeRef.value?.start()
+		toast('验证码已发送，示例可填任意 6 位数字')
+	}
+
+	/** 示例里没有接口：停一小会儿当作请求，换成自己的登录请求即可 */
+	function startLogin(): void {
+		submitting.value = true
+		stopLoginTimer()
+		loginTimer = setTimeout(() => {
+			loginTimer = 0
+			submitting.value = false
+			toast('登录成功（示例）')
+		}, 900)
+	}
+
+	function onSubmit(): void {
+		if (submitting.value || !canSubmit.value) {
+			return
+		}
+		if (!agreed.value) {
+			askAgree.value = true
+			return
+		}
+		startLogin()
+	}
+
+	function onAskAgreeVisible(visible: boolean): void {
+		askAgree.value = visible
+	}
+
+	function onAgreeAndLogin(): void {
+		agreed.value = true
+		askAgree.value = false
+		startLogin()
+	}
+
+	function onToggleAgree(): void {
+		agreed.value = !agreed.value
+	}
+
+	function onOpenDoc(name: string): void {
+		toast('示例：打开《' + name + '》')
+	}
+
+	function onForgot(): void {
+		toast('示例：找回密码')
+	}
+
+	function onRegister(): void {
+		toast('示例：注册账号')
+	}
+
+	function onHelp(): void {
+		toast('示例：联系客服')
+	}
+
+	function onOtherWay(way: LoginWay): void {
+		toast('示例：' + way.label + '登录')
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onPageHide(() => {
+		stopLoginTimer()
+		submitting.value = false
+	})
+
+	onUnload(() => {
+		stopLoginTimer()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	/* 第三方登录入口用各家自己的品牌色，亮色暗色下都不变 */
+	$lg-wechat-from: #3ddc84;
+	$lg-wechat-to: #07c160;
+	$lg-alipay-from: #5aa7ff;
+	$lg-alipay-to: #1677ff;
+	$lg-mail-from: #fbbf24;
+	$lg-mail-to: #f97316;
+
+	/* 投影写成固定值：暗色底上本来就看不出投影，不用跟着主题换 */
+	$lg-logo-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
+	$lg-submit-shadow: 0 10px 20px rgba(37, 99, 235, 0.26);
+
+	/* 页面左右留白：登录页内容少，留白比列表页宽一档 */
+	$lg-gutter: 24px;
+
+	.lg-page {
+		flex: 1;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.lg-press {
+		opacity: 0.6;
+	}
+
+	/* —— 品牌区：上方一片主色的光，往下淡到页面底色；两个圆只是装饰，都收在品牌区里面，不会被底边截出一条直线 —— */
+	.lg-hero {
+		position: relative;
+	}
+
+	.lg-backdrop {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 280px;
+		overflow: hidden;
+	}
+
+	.lg-glow {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-image: linear-gradient(
+			to bottom,
+			var(--ms-color-primary-light, #{$ms-color-primary-light}),
+			var(--ms-color-bg, #{$ms-color-bg})
+		);
+	}
+
+	.lg-bar-link {
+		font-size: $ms-font-md;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* 标志的投影画在盒子外面：左右留白放在品牌块自己身上，投影才不会被父节点裁掉 */
+	.lg-brand {
+		position: relative;
+		padding-top: 14px;
+		padding-left: $lg-gutter;
+		padding-right: $lg-gutter;
+		padding-bottom: 18px;
+	}
+
+	.lg-logo-box {
+		width: 60px;
+		height: 60px;
+		border-radius: 16px;
+		box-shadow: $lg-logo-shadow;
+	}
+
+	.lg-logo {
+		width: 60px;
+		height: 60px;
+		border-radius: 16px;
+	}
+
+	.lg-title {
+		margin-top: 16px;
+		font-size: 28px;
+		line-height: 38px;
+		font-weight: 700;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.lg-subtitle {
+		margin-top: 6px;
+		font-size: $ms-font-md;
+		line-height: 22px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* —— 表单 —— */
+	.lg-body {
+		padding-left: $lg-gutter;
+		padding-right: $lg-gutter;
+		padding-bottom: 32px;
+	}
+
+	.lg-form {
+		margin-top: $ms-space-2;
+	}
+
+	/* 输入框外壳：平时是一块浅灰底，聚焦时描主色边、底色回到页面色；里面的 ms-input 不带边框，只管输入 */
+	.lg-field {
+		flex-direction: row;
+		align-items: center;
+		height: 54px;
+		margin-top: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		transition-property: border-color, background-color;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.lg-field--focus {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.lg-field--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.lg-area {
+		font-size: $ms-font-lg;
+		line-height: 22px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.lg-split {
+		width: 1px;
+		height: 16px;
+		margin-left: $ms-space-3;
+		margin-right: $ms-space-3;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.lg-input {
+		flex: 1;
+	}
+
+	/* 倒计时的字数会变：给个最小宽度并靠右，竖线就不会跟着左右跳 */
+	.lg-send {
+		min-width: 88px;
+		height: 40px;
+		align-items: flex-end;
+		justify-content: center;
+	}
+
+	.lg-error {
+		margin-top: 6px;
+		margin-left: $ms-space-1;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.lg-forgot {
+		flex-direction: row;
+		justify-content: flex-end;
+		margin-top: $ms-space-3;
+	}
+
+	.lg-link {
+		font-size: $ms-font-md;
+		line-height: 20px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* 按钮外面套一层同样圆角的盒子，投影画在这层上；能提交时才有 */
+	.lg-submit {
+		margin-top: 22px;
+		border-radius: $ms-btn-radius;
+	}
+
+	.lg-submit--ready {
+		box-shadow: $lg-submit-shadow;
+	}
+
+	.lg-agree {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-5;
+	}
+
+	.lg-agree-body {
+		flex: 1;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-left: $ms-space-1;
+	}
+
+	.lg-agree-text {
+		font-size: 13px;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.lg-agree-link {
+		font-size: 13px;
+		line-height: 20px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* —— 其他登录方式 —— */
+	.lg-other {
+		margin-top: 24px;
+	}
+
+	.lg-other-head {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.lg-other-line {
+		flex: 1;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.lg-other-title {
+		margin-left: $ms-space-3;
+		margin-right: $ms-space-3;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.lg-ways {
+		flex-direction: row;
+		justify-content: center;
+		margin-top: $ms-space-3;
+	}
+
+	/* 图标的投影要往四周画一点：上边和左右都给它留出位置 */
+	.lg-way {
+		width: 80px;
+		padding-top: $ms-space-2;
+		align-items: center;
+		transition-property: transform, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.lg-way--press {
+		transform: scale(0.95);
+		opacity: $ms-opacity-pressed;
+	}
+
+	.lg-way-icon {
+		width: 48px;
+		height: 48px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.lg-way-icon--wechat {
+		background-image: linear-gradient(to bottom right, $lg-wechat-from, $lg-wechat-to);
+		box-shadow: $ms-shadow-md;
+	}
+
+	.lg-way-icon--alipay {
+		background-image: linear-gradient(to bottom right, $lg-alipay-from, $lg-alipay-to);
+		box-shadow: $ms-shadow-md;
+	}
+
+	.lg-way-icon--mail {
+		background-image: linear-gradient(to bottom right, $lg-mail-from, $lg-mail-to);
+		box-shadow: $ms-shadow-md;
+	}
+
+	.lg-way-text {
+		margin-top: 10px;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.lg-footer {
+		flex-direction: row;
+		justify-content: center;
+		margin-top: 20px;
+	}
+
+	.lg-footer-text {
+		font-size: $ms-font-md;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

@@ -1,0 +1,860 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsBackStack } from '../../common/back-stack'
+
+	/**
+	 * 底部常驻多档停靠浮动面板：GPU translateY 跟手拖拽与吸档，
+	 * 非小程序端拖动全程直写 UniElement.style 绕过 Vue Diff，内置 6px 方向锁与原生轻触觉反馈。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-window-info.html
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/scroll-view.html
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/css/position.html
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsFloatingPanel',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 停靠高度锚点数组（px）；为空时自动按视口高度生成三档 */
+		anchors?: number[]
+		/** 受控当前高度（px，支持 v-model:height）；<= 0 时落首档 */
+		height?: number
+		/** 受控当前停靠档位下标（支持 v-model:anchorIndex） */
+		anchorIndex?: number
+		/** 松手吸档过渡时长（ms） */
+		duration?: number
+		/** 内容区是否可拖拽拉动面板；false 时仅顶部手柄/标题栏可拖 */
+		contentDraggable?: boolean
+		/** 是否禁用手动拖拽（仍可程序化控制） */
+		disabled?: boolean
+		/** 是否自动计入底部安全区留白 */
+		safeAreaInsetBottom?: boolean
+		/** 吸档切档时是否触发原生轻触觉反馈 */
+		haptic?: boolean
+		/** 固定定位层级 */
+		zIndex?: number
+		/** 可选顶部标题（无 #header 插槽时在手柄下方展示） */
+		title?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		anchors: (): number[] => [] as number[],
+		height: 0,
+		anchorIndex: 0,
+		duration: 260,
+		contentDraggable: true,
+		disabled: false,
+		safeAreaInsetBottom: true,
+		haptic: true,
+		zIndex: 100,
+		title: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:height', 'update:anchorIndex', 'height-change', 'drag-start', 'drag-end'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const hasHeaderSlot = computed((): boolean => slots['header'] != null)
+
+	const { width: winWidth, height: winHeight, isWide, sheetMaxWidth } = useWindowSize()
+
+	type DragMode = 'none' | 'panel' | 'scroll' | 'ignore'
+
+	const LOCK_THRESHOLD = 6
+	const VELOCITY_THRESHOLD = 0.35
+	const DAMPING_FACTOR = 0.2
+	const MAX_OVERSHOOT = 48
+	const MIN_ANCHOR_FLOOR = 64
+
+	const windowHeight = ref<number>(667)
+	const windowTop = ref<number>(0)
+	const safeBottom = ref<number>(0)
+
+	function readWindowMetrics(): void {
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null) {
+				if (info.windowHeight > 0) {
+					windowHeight.value = info.windowHeight
+				}
+				if (info.windowTop >= 0) {
+					windowTop.value = info.windowTop
+				}
+				if (info.safeAreaInsets != null && info.safeAreaInsets.bottom > 0) {
+					safeBottom.value = Math.round(info.safeAreaInsets.bottom)
+				} else {
+					safeBottom.value = 0
+				}
+			}
+		} catch (_err) {
+			// 保底维持默认值
+		}
+	}
+
+	readWindowMetrics()
+
+	const maxViewportHeight = computed((): number => {
+		const avail = Math.round(windowHeight.value - windowTop.value)
+		return avail > 180 ? avail : 600
+	})
+
+	const normalizedAnchors = computed((): number[] => {
+		const maxH = maxViewportHeight.value
+		const rawList: number[] =
+			props.anchors.length > 0
+				? props.anchors.slice()
+				: [100, Math.round(windowHeight.value * 0.48), Math.round(windowHeight.value * 0.8)]
+
+		const clamped: number[] = []
+		for (let i = 0; i < rawList.length; i++) {
+			const v = Math.round(rawList[i])
+			const bounded = v < MIN_ANCHOR_FLOOR ? MIN_ANCHOR_FLOOR : v > maxH ? maxH : v
+			clamped.push(bounded)
+		}
+		clamped.sort((a: number, b: number): number => a - b)
+
+		const unique: number[] = []
+		for (let i = 0; i < clamped.length; i++) {
+			if (unique.length == 0 || unique[unique.length - 1] != clamped[i]) {
+				unique.push(clamped[i])
+			}
+		}
+		if (unique.length == 0) {
+			unique.push(100)
+		}
+		return unique
+	})
+
+	const minAnchor = computed((): number => {
+		return normalizedAnchors.value[0]
+	})
+
+	const maxAnchor = computed((): number => {
+		const list = normalizedAnchors.value
+		return list[list.length - 1]
+	})
+
+	function clampIndex(idx: number): number {
+		const len = normalizedAnchors.value.length
+		if (idx < 0) {
+			return 0
+		}
+		if (idx >= len) {
+			return len - 1
+		}
+		return idx
+	}
+
+	function nearestAnchorIndex(targetPx: number): number {
+		const list = normalizedAnchors.value
+		let bestIdx = 0
+		let bestDist = Math.abs(list[0] - targetPx)
+		for (let i = 1; i < list.length; i++) {
+			const dist = Math.abs(list[i] - targetPx)
+			if (dist < bestDist) {
+				bestDist = dist
+				bestIdx = i
+			}
+		}
+		return bestIdx
+	}
+
+	function initialHeight(): number {
+		if (props.height > 0) {
+			const h = props.height
+			return h < minAnchor.value ? minAnchor.value : h > maxAnchor.value ? maxAnchor.value : h
+		}
+		const idx = clampIndex(props.anchorIndex)
+		return normalizedAnchors.value[idx]
+	}
+
+	const currentHeight = ref<number>(initialHeight())
+	const currentAnchorIndex = ref<number>(nearestAnchorIndex(currentHeight.value))
+	const dragging = ref<boolean>(false)
+	const transitionEnabled = ref<boolean>(true)
+	let innerScrollTop = 0
+
+	let dragMode: DragMode = 'none'
+	let pointerActive = false
+	let fromHeader = false
+	let startX = 0
+	let startY = 0
+	let startHeight = 0
+	let startAnchorIndex = 0
+	let lastSampleY = 0
+	let lastSampleTime = 0
+	let lastMoveTime = 0
+	let velocityY = 0
+
+	const progress = computed((): number => {
+		const span = maxAnchor.value - minAnchor.value
+		if (span <= 0) {
+			return 1
+		}
+		const raw = (currentHeight.value - minAnchor.value) / span
+		if (raw < 0) {
+			return 0
+		}
+		if (raw > 1) {
+			return 1
+		}
+		return Math.round(raw * 1000) / 1000
+	})
+
+	const isExpanded = computed((): boolean => {
+		return currentAnchorIndex.value >= normalizedAnchors.value.length - 1
+	})
+
+	const canInnerScroll = computed((): boolean => {
+		if (dragging.value) {
+			return false
+		}
+		if (!props.contentDraggable) {
+			return true
+		}
+		// 中间停靠档位和最高档均允许内容滚动，最低收起档禁用内部滚动以便上拉展开
+		return currentHeight.value > minAnchor.value + 1 || normalizedAnchors.value.length <= 1
+	})
+
+	const panelRef = ref<UniElement | null>(null)
+	let liveHeight = 0
+
+	function computePanelTranslateY(hPx: number): number {
+		const ty = maxAnchor.value - hPx
+		return ty < -MAX_OVERSHOOT ? -MAX_OVERSHOOT : Math.round(ty * 10) / 10
+	}
+
+	function applyDirectPanelHeight(hPx: number): void {
+		liveHeight = hPx
+		// #ifndef MP-WEIXIN
+		const el = panelRef.value
+		if (el != null && el.style != null) {
+			const ty = computePanelTranslateY(hPx)
+			el.style.setProperty('transition-duration', '0ms')
+			el.style.setProperty('transform', 'translateY(' + ty.toString() + 'px)')
+			return
+		}
+		// #endif
+		currentHeight.value = Math.round(hPx * 10) / 10
+	}
+
+	const panelStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const maxH = maxAnchor.value
+		const extraSafe = props.safeAreaInsetBottom && safeBottom.value > 0 ? safeBottom.value : 0
+		const ty = computePanelTranslateY(currentHeight.value)
+		style['height'] = Math.round(maxH).toString() + 'px'
+		style['transform'] = 'translateY(' + ty.toString() + 'px)'
+		style['z-index'] = props.zIndex.toString()
+		const dur = dragging.value || !transitionEnabled.value ? 0 : msConfig.motionDuration(props.duration)
+		style['transition-duration'] = dur.toString() + 'ms'
+		if (extraSafe > 0) {
+			style['padding-bottom'] = extraSafe.toString() + 'px'
+		}
+		if (isWide.value) {
+			const w = parseInt(sheetMaxWidth.value, 10)
+			const panelW = !isNaN(w) && w > 0 ? w : 520
+			const side = Math.max(0, Math.floor((winWidth.value - panelW) / 2))
+			style['left'] = side.toString() + 'px'
+			style['right'] = side.toString() + 'px'
+		}
+		return style
+	})
+
+	/** 非最高档静止态下按可见内容区裁剪高度（扣除手柄与底部安全区），确保最低停靠档内容绝不侵入 Home 安全区或露出半截裁切字符 */
+	const bodyStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const extraSafe = props.safeAreaInsetBottom && safeBottom.value > 0 ? safeBottom.value : 0
+		if (!dragging.value && currentHeight.value < maxAnchor.value - 1) {
+			const headerReserve = hasHeaderSlot.value ? 76 : props.title.length > 0 ? 58 : 28
+			const rawAvail = Math.round(currentHeight.value - headerReserve - extraSafe)
+			const avail = rawAvail < 18 ? 0 : rawAvail
+			if (extraSafe > 0 || avail == 0) {
+				style['max-height'] = avail.toString() + 'px'
+			}
+		}
+		return style
+	})
+
+	/** 底部占位垫高：覆盖中间档位的 translateY 偏移（safeBottom 已计入容器 padding-bottom，避免双倍留白） */
+	const scrollSpacerStyle = computed((): Record<string, string | number> => {
+		const offset = computePanelTranslateY(currentHeight.value)
+		const total = (offset > 0 ? Math.round(offset) : 0) + 16
+		const style: Record<string, string | number> = {}
+		style['height'] = total.toString() + 'px'
+		return style
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-floating-panel']
+		if (props.disabled) {
+			parts.push('ms-floating-panel--disabled')
+		}
+		if (!msConfig.allowHeavyShadow.value) {
+			parts.push('ms-floating-panel--flat-shadow')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	function emitHeightChange(): void {
+		emit('height-change', {
+			height: Math.round(currentHeight.value),
+			anchorIndex: currentAnchorIndex.value,
+			progress: progress.value,
+		})
+	}
+
+	function applyHeightWithSync(targetPx: number, targetIdx: number, animated: boolean): void {
+		const rounded = Math.round(targetPx)
+		transitionEnabled.value = animated
+		currentHeight.value = rounded
+		liveHeight = rounded
+		currentAnchorIndex.value = targetIdx
+		// #ifndef MP-WEIXIN
+		const el = panelRef.value
+		if (el != null && el.style != null) {
+			const dur = animated ? msConfig.motionDuration(props.duration) : 0
+			el.style.setProperty('transition-duration', dur.toString() + 'ms')
+			el.style.setProperty('transform', 'translateY(' + computePanelTranslateY(rounded).toString() + 'px)')
+		}
+		// #endif
+		emit('update:height', currentHeight.value)
+		emit('update:anchorIndex', targetIdx)
+		emitHeightChange()
+	}
+
+	function snapTo(index: number): void {
+		const idx = clampIndex(index)
+		const changed = idx != currentAnchorIndex.value
+		const target = normalizedAnchors.value[idx]
+		applyHeightWithSync(target, idx, true)
+		if (changed && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function setHeight(px: number, animated?: boolean): void {
+		const bounded = px < minAnchor.value ? minAnchor.value : px > maxAnchor.value ? maxAnchor.value : Math.round(px)
+		const idx = nearestAnchorIndex(bounded)
+		applyHeightWithSync(bounded, idx, animated != false)
+	}
+
+	function expand(): void {
+		snapTo(normalizedAnchors.value.length - 1)
+	}
+
+	function collapse(): void {
+		snapTo(0)
+	}
+
+	function applyDampedHeight(rawPx: number): number {
+		const minH = minAnchor.value
+		const maxH = maxAnchor.value
+		if (rawPx < minH) {
+			const over = minH - rawPx
+			const damped = over * DAMPING_FACTOR
+			const limited = damped > MAX_OVERSHOOT ? MAX_OVERSHOOT : damped
+			const floor = minH - limited
+			return floor < 40 ? 40 : floor
+		}
+		if (rawPx > maxH) {
+			const over = rawPx - maxH
+			const damped = over * DAMPING_FACTOR
+			const limited = damped > MAX_OVERSHOOT ? MAX_OVERSHOOT : damped
+			return maxH + limited
+		}
+		return rawPx
+	}
+
+	function beginDrag(clientX: number, clientY: number, isHeader: boolean): void {
+		if (props.disabled) {
+			return
+		}
+		if (!isHeader && !props.contentDraggable) {
+			return
+		}
+		pointerActive = true
+		fromHeader = isHeader
+		dragMode = 'none'
+		startX = clientX
+		startY = clientY
+		startHeight = currentHeight.value
+		liveHeight = currentHeight.value
+		startAnchorIndex = currentAnchorIndex.value
+		lastSampleY = clientY
+		lastSampleTime = Date.now()
+		lastMoveTime = lastSampleTime
+		velocityY = 0
+	}
+
+	function moveDrag(clientX: number, clientY: number, prevent: () => void): void {
+		if (!pointerActive || props.disabled) {
+			return
+		}
+		if (dragMode == 'ignore' || dragMode == 'scroll') {
+			return
+		}
+		const dx = clientX - startX
+		const dy = clientY - startY
+		const absX = dx < 0 ? -dx : dx
+		const absY = dy < 0 ? -dy : dy
+
+		if (dragMode == 'none') {
+			if (absX < LOCK_THRESHOLD && absY < LOCK_THRESHOLD) {
+				return
+			}
+			if (absX > absY) {
+				dragMode = 'ignore'
+				return
+			}
+			if (fromHeader) {
+				dragMode = 'panel'
+			} else {
+				const atTop = innerScrollTop <= 1
+				const atMin = currentHeight.value <= minAnchor.value + 1
+				if (atMin) {
+					dragMode = 'panel'
+				} else if (dy > 0 && atTop) {
+					dragMode = 'panel'
+				} else {
+					dragMode = 'scroll'
+					return
+				}
+			}
+			if (dragMode == 'panel') {
+				dragging.value = true
+				transitionEnabled.value = false
+				emit('drag-start', { height: Math.round(currentHeight.value) })
+			}
+		}
+
+		if (dragMode == 'panel') {
+			prevent()
+			const now = Date.now()
+			lastMoveTime = now
+			const dt = now - lastSampleTime
+			if (dt >= 16) {
+				velocityY = (clientY - lastSampleY) / dt
+				lastSampleY = clientY
+				lastSampleTime = now
+			}
+			const nextH = applyDampedHeight(startHeight - dy)
+			applyDirectPanelHeight(nextH)
+		}
+	}
+
+	function resolveTargetAnchorOnRelease(): number {
+		const list = normalizedAnchors.value
+		const stale = Date.now() - lastMoveTime > 120
+		const absV = stale ? 0 : (velocityY < 0 ? -velocityY : velocityY)
+		if (absV > VELOCITY_THRESHOLD) {
+			if (velocityY < 0) {
+				// 向上轻扫：切至更高一档
+				for (let i = 0; i < list.length; i++) {
+					if (list[i] > startHeight + 2) {
+						return i
+					}
+				}
+				return list.length - 1
+			}
+			// 向下轻扫：切至更低一档
+			for (let i = list.length - 1; i >= 0; i--) {
+				if (list[i] < startHeight - 2) {
+					return i
+				}
+			}
+			return 0
+		}
+		return nearestAnchorIndex(liveHeight > 0 ? liveHeight : currentHeight.value)
+	}
+
+	function endDrag(): void {
+		if (!pointerActive) {
+			return
+		}
+		pointerActive = false
+		const wasPanel = dragMode == 'panel'
+		dragMode = 'none'
+		if (!wasPanel) {
+			dragging.value = false
+			return
+		}
+		if (liveHeight > 0) {
+			currentHeight.value = Math.round(liveHeight * 10) / 10
+		}
+		dragging.value = false
+		const targetIdx = resolveTargetAnchorOnRelease()
+		const targetH = normalizedAnchors.value[targetIdx]
+		applyHeightWithSync(targetH, targetIdx, true)
+		if (targetIdx != startAnchorIndex && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('drag-end', {
+			height: targetH,
+			anchorIndex: targetIdx,
+		})
+	}
+
+	function onHeaderTouchStart(event: UniTouchEvent): void {
+		if (event.touches.length == 0) {
+			return
+		}
+		const t = event.touches[0]
+		beginDrag(t.clientX, t.clientY, true)
+	}
+
+	function onContentTouchStart(event: UniTouchEvent): void {
+		if (event.touches.length == 0) {
+			return
+		}
+		const t = event.touches[0]
+		beginDrag(t.clientX, t.clientY, false)
+	}
+
+	function onTouchMove(event: UniTouchEvent): void {
+		if (event.touches.length == 0) {
+			return
+		}
+		const t = event.touches[0]
+		moveDrag(t.clientX, t.clientY, () => {
+			if (typeof (event as any).preventDefault == 'function') {
+				try {
+					if ((event as any).cancelable != false) event.preventDefault()
+				} catch (_e) {}
+			}
+			if (typeof (event as any).stopPropagation == 'function') {
+				try {
+					event.stopPropagation()
+				} catch (_e) {}
+			}
+		})
+	}
+
+	function onTouchEnd(): void {
+		endDrag()
+	}
+
+	function onInnerScroll(event: UniScrollEvent): void {
+		innerScrollTop = event.detail.scrollTop
+	}
+
+	// #ifdef WEB
+	let mouseDragging = false
+
+	function onWebMouseMove(e: MouseEvent): void {
+		if (!mouseDragging) {
+			return
+		}
+		moveDrag(e.clientX, e.clientY, () => {
+			e.preventDefault()
+		})
+	}
+
+	function onWebMouseUp(): void {
+		if (!mouseDragging) {
+			return
+		}
+		mouseDragging = false
+		endDrag()
+	}
+
+	function onWebKeyDown(e: KeyboardEvent): void {
+		if (e.key == 'Escape' && currentAnchorIndex.value > 0) {
+			collapse()
+		}
+	}
+	// #endif
+
+	function onHeaderMouseDown(e: any): void {
+		// #ifdef WEB
+		if (props.disabled) {
+			return
+		}
+		const me = e as MouseEvent
+		if (me.button != 0) {
+			return
+		}
+		mouseDragging = true
+		beginDrag(me.clientX, me.clientY, true)
+		// #endif
+	}
+
+	function onContentMouseDown(e: any): void {
+		// #ifdef WEB
+		if (props.disabled || !props.contentDraggable) {
+			return
+		}
+		const me = e as MouseEvent
+		if (me.button != 0) {
+			return
+		}
+		mouseDragging = true
+		beginDrag(me.clientX, me.clientY, false)
+		// #endif
+	}
+
+	watch(
+		(): number => props.anchorIndex,
+		(nextIdx: number) => {
+			const clamped = clampIndex(nextIdx)
+			if (clamped != currentAnchorIndex.value && !dragging.value) {
+				const target = normalizedAnchors.value[clamped]
+				applyHeightWithSync(target, clamped, true)
+			}
+		},
+	)
+
+	watch(
+		(): number => props.height,
+		(nextH: number) => {
+			if (nextH <= 0 || dragging.value) {
+				return
+			}
+			const bounded = nextH < minAnchor.value ? minAnchor.value : nextH > maxAnchor.value ? maxAnchor.value : Math.round(nextH)
+			if (Math.abs(bounded - currentHeight.value) >= 1) {
+				const idx = nearestAnchorIndex(bounded)
+				applyHeightWithSync(bounded, idx, true)
+			}
+		},
+	)
+
+	watch(
+		(): string => props.anchors.join(','),
+		() => {
+			const idx = clampIndex(currentAnchorIndex.value)
+			const target = normalizedAnchors.value[idx]
+			applyHeightWithSync(target, idx, true)
+		},
+	)
+
+	watch([winWidth, winHeight], () => {
+		readWindowMetrics()
+		if (!dragging.value) {
+			const idx = clampIndex(currentAnchorIndex.value)
+			applyHeightWithSync(normalizedAnchors.value[idx], idx, false)
+		}
+	})
+
+	function onHeaderKeyDown(e: any): void {
+		if (props.disabled) {
+			return
+		}
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'ArrowUp') {
+			snapTo(currentAnchorIndex.value + 1)
+		} else if (key == 'ArrowDown') {
+			snapTo(currentAnchorIndex.value - 1)
+		} else if (key == 'Enter' || key == ' ') {
+			if (isExpanded.value) {
+				collapse()
+			} else {
+				expand()
+			}
+		}
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(panelRef.value, {
+			role: 'region',
+			'aria-expanded': isExpanded.value ? 'true' : 'false',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yFloatingPanel', '浮动面板'),
+		})
+	}
+
+	watch([panelRef, isExpanded, (): string => props.title, (): string => msConfig.locale.value], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		readWindowMetrics()
+		const initH = initialHeight()
+		currentHeight.value = initH
+		liveHeight = initH
+		currentAnchorIndex.value = nearestAnchorIndex(initH)
+		applyA11y()
+		// #ifdef WEB
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+		window.addEventListener('keydown', onWebKeyDown)
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+		window.removeEventListener('keydown', onWebKeyDown)
+		// #endif
+	})
+
+	defineExpose({
+		snapTo,
+		setHeight,
+		expand,
+		collapse,
+	})
+
+	useMsBackStack(
+		computed((): boolean => currentAnchorIndex.value > 0),
+		() => {
+			collapse()
+		},
+	)
+</script>
+
+<template>
+	<view ref="panelRef" :class="rootClass" :style="panelStyle">
+		<view
+			:class="disabled ? 'ms-floating-panel__header ms-floating-panel__header--disabled' : 'ms-floating-panel__header'"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-expanded': isExpanded ? 'true' : 'false', 'aria-label': title.length > 0 ? title : msConfig.t('a11yFloatingPanel', '浮动面板') })"
+			@touchstart="onHeaderTouchStart"
+			@touchmove="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchEnd"
+			@mousedown="onHeaderMouseDown"
+			@keydown.up.prevent="onHeaderKeyDown"
+			@keydown.down.prevent="onHeaderKeyDown"
+			@keydown.enter.prevent="onHeaderKeyDown"
+			@keydown.space.prevent="onHeaderKeyDown"
+		>
+			<slot name="header" :height="Math.round(currentHeight)" :anchor-index="currentAnchorIndex" :expanded="isExpanded">
+				<view class="ms-floating-panel__handle-wrap" flatten>
+					<view :class="disabled ? 'ms-floating-panel__handle-bar ms-floating-panel__handle-bar--disabled' : 'ms-floating-panel__handle-bar'" />
+				</view>
+				<text v-if="title.length > 0" class="ms-floating-panel__title">{{ title }}</text>
+			</slot>
+		</view>
+
+		<view
+			class="ms-floating-panel__body"
+			:style="bodyStyle"
+			@touchstart="onContentTouchStart"
+			@touchmove="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchEnd"
+			@mousedown="onContentMouseDown"
+		>
+			<scroll-view
+				class="ms-floating-panel__scroll"
+				:direction="canInnerScroll ? 'vertical' : 'none'"
+				:show-scrollbar="false"
+				:bounces="false"
+				@scroll="onInnerScroll"
+			>
+				<slot :height="Math.round(currentHeight)" :anchor-index="currentAnchorIndex" :scrollable="canInnerScroll" />
+				<view class="ms-floating-panel__spacer" :style="scrollSpacerStyle" />
+			</scroll-view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-floating-panel {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		flex-direction: column;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-top-left-radius: $ms-radius-sheet;
+		border-top-right-radius: $ms-radius-sheet;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-lg;
+		overflow: hidden;
+		transition-property: transform;
+		transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.ms-floating-panel--flat-shadow {
+		box-shadow: none;
+	}
+
+	.ms-floating-panel__header {
+		width: 100%;
+		flex-direction: column;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: grab;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-floating-panel__header:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-floating-panel__header--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-floating-panel__handle-wrap {
+		width: 100%;
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-floating-panel__handle-bar {
+		width: 36px;
+		height: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-floating-panel__handle-bar--disabled {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-floating-panel__title {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.ms-floating-panel__body {
+		flex: 1;
+		min-height: 0;
+		width: 100%;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-floating-panel__scroll {
+		flex: 1;
+		height: 100%;
+		width: 100%;
+	}
+
+	.ms-floating-panel__spacer {
+		width: 100%;
+		flex-shrink: 0;
+	}
+</style>

@@ -1,0 +1,174 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">结果</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-result</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">反馈操作执行结果并引导下一步动作。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态主题</text>
+			</view>
+			<view class="demo-stage">
+				<ms-segmented v-model:value="themeIndex" :options="themeOptions" block />
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-result
+					id="probe-result"
+					:theme="currentTheme"
+					:title="currentTitle"
+					:description="currentDesc"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">插图与操作按钮</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-result
+					:image="customIllustrationSrc"
+					title="已提交审核"
+					description="资料已进入审核队列，通常 24 小时内反馈结果"
+					show-actions
+				>
+					<template #extra>
+						<view class="demo-result-meta">
+							<text class="demo-result-meta-text">申请单号：MS-20261222-0842</text>
+						</view>
+					</template>
+					<ms-button id="probe-result-action" size="sm" variant="outline" @click="onAction">返回列表</ms-button>
+					<view class="demo-result-gap" />
+					<ms-button size="sm" theme="primary" @click="onPrimary">查看进度</ms-button>
+				</ms-result>
+				<text v-if="actionHint.length > 0" class="demo-result-feedback">{{ actionHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义图标与纯文案</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-result title="已受理申请" description="默认结果态，自动匹配主题图标与文字层级" />
+				<view class="demo-subsection">
+					<ms-result icon="star-line" title="收藏成功" description="可在个人中心随时查看已收藏项目" />
+				</view>
+				<view class="demo-subsection">
+					<ms-result id="probe-result-plain" icon="none" title="纯文案结果" description="省略图标，适合轻量内嵌提示" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, msThemeDark, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const customIllustrationSrc = computed((): string => {
+		return msThemeDark.value ? '/static/empty-illustration-dark.png' : '/static/empty-illustration.png'
+	})
+
+	const themeOptions = ['成功', '警告', '失败', '默认']
+	const themeKeys = ['success', 'warning', 'error', 'default']
+	const themeTitles = ['提交成功', '请核对信息', '提交失败', '已受理申请']
+	const themeDescs = [
+		'预计 1–3 个工作日处理完成',
+		'部分字段可能影响后续流程，建议先确认',
+		'请检查网络连接后重新提交',
+		'系统正在后台排队处理，请稍候',
+	]
+
+	const themeIndex = ref(0)
+	const lastClick = ref('none')
+	const actionHint = ref('')
+
+	const currentTheme = computed((): 'default' | 'success' | 'warning' | 'error' => {
+		return themeKeys[themeIndex.value] as 'default' | 'success' | 'warning' | 'error'
+	})
+
+	const currentTitle = computed((): string => themeTitles[themeIndex.value])
+	const currentDesc = computed((): string => themeDescs[themeIndex.value])
+
+	function onAction(): void {
+		lastClick.value = 'ms-result action'
+		actionHint.value = '已点击：返回列表'
+	}
+
+	function onPrimary(): void {
+		lastClick.value = 'ms-result primary'
+		actionHint.value = '已点击：查看进度'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			resultAction(): void {
+				onAction()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-result-gap {
+		width: $ms-space-3;
+		height: 1px;
+	}
+
+	.demo-result-meta {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-result-meta-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-result-feedback {
+		margin-top: $ms-space-3;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		text-align: center;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

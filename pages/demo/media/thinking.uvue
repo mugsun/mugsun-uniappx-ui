@@ -1,0 +1,177 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">AI 深度思考</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-thinking</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">展示大模型推理过程，支持思考中呼吸点与折叠展开。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-thinking id="probe-thinking-default" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">实时思考与状态切换</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-thinking-run"
+							size="sm"
+							:variant="status == 'thinking' ? 'solid' : 'outline'"
+							@click="setStatus('thinking')"
+						>思考中</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-thinking-done"
+							size="sm"
+							:variant="status == 'done' ? 'solid' : 'outline'"
+							@click="setStatus('done')"
+						>已完成</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-thinking-err"
+							size="sm"
+							:variant="status == 'error' ? 'solid' : 'outline'"
+							@click="setStatus('error')"
+						>已中断</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-thinking-locale"
+							size="sm"
+							variant="outline"
+							@click="toggleLocale"
+						>{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<view class="demo-gap-t">
+					<ms-config-provider :locale="demoLocale">
+						<ms-thinking
+							id="probe-thinking-live"
+							v-model:expanded="expanded"
+							:status="status"
+							:duration="3.8"
+							:content="activeReasoning"
+							copyable
+							@toggle="onToggle"
+							@copy="onCopy"
+						/>
+					</ms-config-provider>
+				</view>
+				<text id="demo-thinking-state" class="demo-result">展开态：{{ expanded ? '已展开' : '已折叠' }} · {{ actionTip }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">长推理链与自定义标题</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-thinking
+					id="probe-thinking-custom"
+					status="done"
+					title="出行方案拆解（4 步）"
+					:max-height="180"
+					:expanded="true"
+					copyable
+					:content="longReasoning"
+					@copy="onCopy"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type Status = 'thinking' | 'done' | 'error'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const status = ref<Status>('thinking')
+	const expanded = ref(true)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+	const actionTip = ref('点击标题可折叠或点复制按钮复制推理过程')
+	const reasoning =
+		'1. 先结合出行日期、往返车次与酒店位置筛选核心街区。\n2. 对比直达高铁与晚班航班的总耗时及交通接驳成本。\n3. 汇总预算区间并生成可直接预订的三日行程建议。'
+	const reasoningEn =
+		'1. Narrow central neighborhoods based on arrival time and transit.\n2. Compare high-speed rail and evening flights by door-to-door time.\n3. Combine hotel rates into a ready-to-book three-day itinerary.'
+	const longReasoning =
+		'1. 第一天上午抵达后寄存行李，沿西湖孤山线步行游览避开午后高峰。\n2. 第二天安排灵隐飞来峰与龙井茶园半日漫步，傍晚顺路体验河坊街夜市。\n3. 依据天气预报在室内场馆与户外步道间预留备选时段，降低降雨影响。\n4. 汇总门票预约窗口与返程高铁检票时间，确保整段行程节奏从容不赶场。'
+
+	const activeReasoning = computed((): string => {
+		return demoLocale.value == 'en-US' ? reasoningEn : reasoning
+	})
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + demoLocale.value
+		actionTip.value = demoLocale.value == 'en-US' ? '已切换至英文模式' : '已切回中文模式'
+	}
+
+	function setStatus(next: Status): void {
+		status.value = next
+		expanded.value = next == 'thinking'
+		lastClick.value = 'status:' + next
+		actionTip.value = next == 'thinking' ? '已切换至实时思考态' : (next == 'done' ? '已切换至完成态' : '已切换至中断态')
+	}
+
+	function onToggle(open: boolean): void {
+		lastClick.value = 'toggle:' + (open ? 'open' : 'close')
+		actionTip.value = open ? '已展开推理过程' : '已收起推理过程'
+	}
+
+	function onCopy(): void {
+		lastClick.value = 'copied'
+		actionTip.value = '已复制推理正文'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getExpanded: (): boolean => expanded.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

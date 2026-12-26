@@ -1,0 +1,758 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { msNextTick } from '../../common/next-tick'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { cancelMsAnim } from '../../common/dom-util'
+	/**
+	 * 金额展示：拒样式色/字号 props；默认精度截断，可选四舍五入与高精度字符串输入。
+	 * 数值变化时可选 UniElement.animate 淡入。
+	 * cite: unielement.md#animate · text.md
+	 */
+	defineOptions({
+		name: 'MsMoney',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type SymbolPos = 'left' | 'right'
+	type Size = 'sm' | 'md' | 'lg'
+	type Tone = 'default' | 'primary' | 'success' | 'danger'
+
+	type MoneyParts = {
+		sign: string
+		intPart: string
+		fracPart: string
+	}
+
+	type Props = {
+		/** 当前值（支持 number 或高精度 numeric string） */
+		value?: number | string
+		/** 是否数字 / 小数位相关 */
+		digit?: number
+		/** 是否千分位分隔 */
+		thousand?: boolean
+		/** 千分位分组长度 */
+		thousandLen?: number
+		/** 千分位分隔符 */
+		thousandUnit?: string
+		/** 货币符号 */
+		symbol?: string
+		/** 符号位置：left / right */
+		symbolPosition?: SymbolPos
+		/** 是否显示中文大写金额 */
+		showCn?: boolean
+		/** 尺寸 */
+		size?: Size
+		/** 语义色：收入/支出等 */
+		tone?: Tone
+		/** 数值变化时是否触发轻淡入动效（默认 true） */
+		animated?: boolean
+		/** 正数是否强制显示 + 号 */
+		showSign?: boolean
+		/** 是否隐私脱敏为 **** */
+		mask?: boolean
+		/** 脱敏展示文本 */
+		maskText?: string
+		/** 是否显示原价删除线 */
+		lineThrough?: boolean
+		/** 是否对截断位进行四舍五入（默认 false，保持向后兼容） */
+		round?: boolean
+		/** 非法数值（NaN/Infinity/不可解析串）占位文本 */
+		placeholder?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: 0,
+		digit: 2,
+		thousand: false,
+		thousandLen: 3,
+		thousandUnit: ',',
+		symbol: '¥',
+		symbolPosition: 'left',
+		showCn: false,
+		tone: 'default',
+		animated: true,
+		showSign: false,
+		mask: false,
+		maskText: '****',
+		lineThrough: false,
+		round: false,
+		placeholder: '--',
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+
+	const FADE_MS = 160
+	const idPrefix = ref('msmn' + Math.floor(Math.random() * 100000000).toString())
+	let fadeTimer = -1
+	let fadeAnim: UniAnimation | null = null
+	let fadeSeq = 0
+	let isDestroy = false
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	function rootElId(): string {
+		return idPrefix.value + '-root'
+	}
+
+	function clearFadeTimer(): void {
+		fadeAnim = cancelMsAnim(fadeAnim)
+		if (fadeTimer != -1) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+
+	/** cite: unielement.md#animate —— 金额变更淡入 */
+	function fadeIn(): void {
+		clearFadeTimer()
+		if (msConfig.reducedMotion.value) {
+			return
+		}
+		fadeSeq = fadeSeq + 1
+		const seq = fadeSeq
+		// #ifdef MP-WEIXIN
+		msNextTick(() => {
+			if (isDestroy || seq != fadeSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				return
+			}
+			mpFadePlay(fadeJob, el, ['0.35', '1'], FADE_MS, 'ease-out', false, null)
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			if (isDestroy || seq != fadeSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				return
+			}
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', '0.35')
+			}
+			const animOpt: UniAnimationOption = {
+				duration: FADE_MS,
+				easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+				// #ifdef APP
+				fill: 'forwards',
+				// #endif
+			} as UniAnimationOption
+			try {
+				fadeAnim = cancelMsAnim(fadeAnim)
+				fadeAnim = el.animate(
+					[
+						{ opacity: '0.35' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					animOpt,
+				)
+			} catch (_e) {
+				/* ignore */
+			}
+			// #ifdef WEB
+			if (style != null) {
+				style.setProperty('opacity', '1')
+			}
+			// #endif
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy || seq != fadeSeq) {
+					return
+				}
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, FADE_MS + 24)
+		})
+		// #endif
+	}
+
+	function hasNonZeroDigit(s: string): boolean {
+		for (let i = 0; i < s.length; i++) {
+			const ch = s.charAt(i)
+			if (ch != '0' && ch != '.') {
+				return true
+			}
+		}
+		return false
+	}
+
+	function expandScientific(raw: string): string {
+		const idx = raw.indexOf('e') >= 0 ? raw.indexOf('e') : raw.indexOf('E')
+		if (idx < 0) {
+			return raw
+		}
+		const coeff = raw.substring(0, idx)
+		const exp = parseInt(raw.substring(idx + 1), 10)
+		if (isNaN(exp)) {
+			return '0'
+		}
+		const dot = coeff.indexOf('.')
+		const intD = dot >= 0 ? coeff.substring(0, dot) : coeff
+		const fracD = dot >= 0 ? coeff.substring(dot + 1) : ''
+		const digits = intD + fracD
+		const pointPos = intD.length + exp
+		if (pointPos <= 0) {
+			let zeros = ''
+			for (let i = 0; i < -pointPos; i++) {
+				zeros = zeros + '0'
+			}
+			return '0.' + zeros + digits
+		}
+		if (pointPos >= digits.length) {
+			let zeros = ''
+			for (let i = 0; i < pointPos - digits.length; i++) {
+				zeros = zeros + '0'
+			}
+			return digits + zeros
+		}
+		return digits.substring(0, pointPos) + '.' + digits.substring(pointPos)
+	}
+
+	function parseMoneyInput(raw: number | string): { valid: boolean; negative: boolean; absDecimal: string } {
+		if (typeof raw == 'string') {
+			const trimmed = (raw as string).trim().replace(/,/g, '')
+			if (trimmed.length == 0) {
+				return { valid: false, negative: false, absDecimal: '0' }
+			}
+			const m = /^([+-]?)(\d+(?:\.\d*)?|\.\d+)(?:[eE]([+-]?\d+))?$/.exec(trimmed)
+			if (m == null) {
+				return { valid: false, negative: false, absDecimal: '0' }
+			}
+			const neg = m[1] == '-'
+			let body = m[2]
+			if (body.charAt(0) == '.') {
+				body = '0' + body
+			}
+			if (m[3] != null && m[3].length > 0) {
+				body = expandScientific(body + 'e' + m[3])
+			}
+			return { valid: true, negative: neg, absDecimal: body }
+		}
+		const num = raw as number
+		if (!isFinite(num)) {
+			return { valid: false, negative: false, absDecimal: '0' }
+		}
+		if (num == 0) {
+			return { valid: true, negative: false, absDecimal: '0' }
+		}
+		const clean = Number(Math.abs(num).toPrecision(15))
+		return { valid: true, negative: num < 0, absDecimal: expandScientific(clean.toString()) }
+	}
+
+	function roundDecimalString(intStr: string, fracStr: string, digits: number): { intPart: string; fracPart: string } {
+		if (fracStr.length <= digits) {
+			let f = fracStr
+			while (f.length < digits) {
+				f = f + '0'
+			}
+			return { intPart: intStr, fracPart: f }
+		}
+		const nextDigit = parseInt(fracStr.charAt(digits), 10)
+		if (isNaN(nextDigit) || nextDigit < 5) {
+			return { intPart: intStr, fracPart: fracStr.substring(0, digits) }
+		}
+		const combined = (intStr + fracStr.substring(0, digits)).split('')
+		let carry = 1
+		for (let i = combined.length - 1; i >= 0 && carry > 0; i--) {
+			const sum = parseInt(combined[i], 10) + carry
+			if (sum >= 10) {
+				combined[i] = '0'
+				carry = 1
+			} else {
+				combined[i] = sum.toString()
+				carry = 0
+			}
+		}
+		if (carry > 0) {
+			combined.unshift('1')
+		}
+		const joined = combined.join('')
+		if (digits <= 0) {
+			return { intPart: joined, fracPart: '' }
+		}
+		return {
+			intPart: joined.substring(0, joined.length - digits),
+			fracPart: joined.substring(joined.length - digits),
+		}
+	}
+
+	const parsedInput = computed(() => parseMoneyInput(props.value))
+
+	function splitMoney(digits: number): MoneyParts {
+		const info = parsedInput.value
+		if (!info.valid) {
+			return { sign: '', intPart: props.placeholder, fracPart: '' } as MoneyParts
+		}
+		const safeDigits = digits > 0 ? Math.floor(digits) : 0
+		const valueStr = info.absDecimal
+		const dot = valueStr.lastIndexOf('.')
+		let intRaw = dot > -1 ? valueStr.substring(0, dot) : valueStr
+		intRaw = intRaw.replace(/^0+(?=\d)/, '')
+		if (intRaw.length == 0) {
+			intRaw = '0'
+		}
+		let frac = dot > -1 ? valueStr.substring(dot + 1) : ''
+		if (props.round) {
+			const rounded = roundDecimalString(intRaw, frac, safeDigits)
+			intRaw = rounded.intPart
+			frac = rounded.fracPart
+		} else if (safeDigits > 0) {
+			if (frac.length > safeDigits) {
+				frac = frac.substring(0, safeDigits)
+			} else {
+				while (frac.length < safeDigits) {
+					frac = frac + '0'
+				}
+			}
+		} else {
+			frac = ''
+		}
+		const hasValue = intRaw != '0' || hasNonZeroDigit(frac)
+		let prefix = ''
+		if (info.negative && hasValue) {
+			prefix = '-'
+		} else if (props.showSign && !info.negative && hasValue) {
+			prefix = '+'
+		}
+		if (props.thousand) {
+			const len = props.thousandLen > 0 ? props.thousandLen : 3
+			let result = ''
+			let count = 0
+			for (let i = intRaw.length - 1; i >= 0; i--) {
+				result = intRaw.charAt(i) + result
+				count++
+				if (count == len && i > 0) {
+					result = props.thousandUnit + result
+					count = 0
+				}
+			}
+			intRaw = result
+		}
+		return {
+			sign: prefix,
+			intPart: intRaw,
+			fracPart: frac,
+		} as MoneyParts
+	}
+
+	function toChinese(digitLimit: number): string {
+		const info = parsedInput.value
+		if (!info.valid) {
+			return props.placeholder
+		}
+		const cnNums = ['零', '壹', '贰', '叁', '肆', '伍', '陆', '柒', '捌', '玖'] as string[]
+		const cnIntRadice = ['', '拾', '佰', '仟'] as string[]
+		const cnIntUnits = ['', '万', '亿', '兆'] as string[]
+		const cnDecUnits = ['角', '分', '毫', '厘'] as string[]
+		const cnDigits = digitLimit < 0 ? 0 : (digitLimit > 4 ? 4 : Math.floor(digitLimit))
+		const valueStr = info.absDecimal
+		const dot = valueStr.lastIndexOf('.')
+		let intStr = dot > -1 ? valueStr.substring(0, dot) : valueStr
+		intStr = intStr.replace(/^0+(?=\d)/, '')
+		if (intStr.length == 0) {
+			intStr = '0'
+		}
+		if (intStr.length > 15) {
+			return msConfig.t('amountTooLarge', '金额过大')
+		}
+		let frac = dot > -1 ? valueStr.substring(dot + 1) : ''
+		if (props.round && cnDigits < frac.length) {
+			const rounded = roundDecimalString(intStr, frac, cnDigits)
+			intStr = rounded.intPart
+			frac = rounded.fracPart
+			if (intStr.length > 15) {
+				return msConfig.t('amountTooLarge', '金额过大')
+			}
+		} else if (cnDigits > 0) {
+			if (frac.length > cnDigits) {
+				frac = frac.substring(0, cnDigits)
+			}
+		} else {
+			frac = ''
+		}
+		const isZeroInt = !hasNonZeroDigit(intStr)
+		let chineseStr = ''
+		if (isZeroInt) {
+			chineseStr = '零元'
+		} else {
+			let zeroCount = 0
+			const IntLen = intStr.length
+			for (let i = 0; i < IntLen; i++) {
+				const n = parseInt(intStr.substring(i, i + 1), 10)
+				const p = IntLen - i - 1
+				const q = Math.floor(p / 4)
+				const m = p % 4
+				if (n == 0) {
+					zeroCount++
+				} else {
+					if (zeroCount > 0) {
+						chineseStr = chineseStr + '零'
+					}
+					zeroCount = 0
+					chineseStr = chineseStr + cnNums[n] + cnIntRadice[m]
+				}
+				if (m == 0 && zeroCount < 4) {
+					chineseStr = chineseStr + cnIntUnits[q]
+				}
+			}
+			chineseStr = chineseStr + '元'
+		}
+		let hasDec = false
+		let pendingDecZero = false
+		for (let i = 0; i < frac.length && i < 4; i++) {
+			const n = parseInt(frac.substring(i, i + 1), 10)
+			if (n == 0) {
+				pendingDecZero = true
+			} else {
+				if (pendingDecZero) {
+					chineseStr = chineseStr + '零'
+					pendingDecZero = false
+				}
+				hasDec = true
+				chineseStr = chineseStr + cnNums[n] + cnDecUnits[i]
+			}
+		}
+		if (!hasDec) {
+			chineseStr = chineseStr + '整'
+		}
+		const hasNonZero = !isZeroInt || hasDec
+		return (info.negative && hasNonZero ? '负' : '') + chineseStr
+	}
+
+	const slots = useSlots()
+	const hasDefaultSlot = computed((): boolean => {
+		return slots['default'] != null
+	})
+
+	const parts = computed((): MoneyParts => splitMoney(props.digit))
+
+	const cnText = computed((): string => {
+		if (!props.showCn && !hasDefaultSlot.value) {
+			return ''
+		}
+		return toChinese(props.digit)
+	})
+
+	const rootClass = computed((): string => {
+		const cls: string[] = [
+			'ms-money',
+			'ms-money--' + effectiveSize.value,
+			'ms-money--tone-' + props.tone,
+		]
+		if (props.customClass.length > 0) {
+			cls.push(props.customClass)
+		}
+		cls.push('custom-class')
+		return cls.join(' ')
+	})
+
+	const intClass = computed((): string => {
+		const cls: string[] = ['ms-money__int', 'ms-money__int--' + effectiveSize.value]
+		if (props.tone != 'default') {
+			cls.push('ms-money__int--tone-' + props.tone)
+		}
+		return cls.join(' ')
+	})
+
+	const affixClass = computed((): string => {
+		const cls: string[] = ['ms-money__affix', 'ms-money__affix--' + effectiveSize.value]
+		if (props.tone != 'default') {
+			cls.push('ms-money__affix--tone-' + props.tone)
+		}
+		return cls.join(' ')
+	})
+
+	const lineThroughClass = computed((): string => {
+		const cls: string[] = [
+			'ms-money__strike',
+			'ms-money__affix--' + effectiveSize.value,
+			'ms-money--line-through',
+		]
+		if (props.tone != 'default') {
+			cls.push('ms-money__int--tone-' + props.tone)
+		}
+		return cls.join(' ')
+	})
+
+	const lineThroughText = computed((): string => {
+		const frac = parts.value.fracPart.length > 0 ? '.' + parts.value.fracPart : ''
+		const left = showLeftSymbol.value ? props.symbol : ''
+		const right = showRightSymbol.value ? props.symbol : ''
+		return parts.value.sign + left + parts.value.intPart + frac + right
+	})
+
+	const cnClass = computed((): string => {
+		const cls: string[] = ['ms-money__cn']
+		if (props.tone != 'default') {
+			cls.push('ms-money__cn--tone-' + props.tone)
+		}
+		if (props.lineThrough) {
+			cls.push('ms-money--line-through')
+		}
+		return cls.join(' ')
+	})
+
+	const leftSymbolClass = computed((): string => {
+		return affixClass.value + ' ms-money__symbol--left'
+	})
+
+	const rightSymbolClass = computed((): string => {
+		return affixClass.value + ' ms-money__symbol--right'
+	})
+
+	const showLeftSymbol = computed((): boolean => {
+		return !props.showCn && !props.mask && parsedInput.value.valid && props.symbolPosition == 'left' && props.symbol.length > 0
+	})
+
+	const showRightSymbol = computed((): boolean => {
+		return !props.showCn && !props.mask && parsedInput.value.valid && props.symbolPosition == 'right' && props.symbol.length > 0
+	})
+
+	const a11yLabel = computed((): string => {
+		if (props.mask) {
+			return msConfig.t('a11yAmountHidden', '金额已隐藏')
+		}
+		if (props.showCn) {
+			return cnText.value
+		}
+		if (!parsedInput.value.valid) {
+			return props.placeholder
+		}
+		const frac = parts.value.fracPart.length > 0 ? '.' + parts.value.fracPart : ''
+		if (props.symbolPosition == 'right') {
+			return parts.value.sign + parts.value.intPart + frac + props.symbol
+		}
+		return parts.value.sign + props.symbol + parts.value.intPart + frac
+	})
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			'aria-label': a11yLabel.value,
+		})
+	}
+
+	watch(
+		(): number | string => props.value,
+		() => {
+			if (props.animated) {
+				fadeIn()
+			}
+		},
+	)
+
+	watch([rootRef, a11yLabel], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearFadeTimer()
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'text', 'aria-label': a11yLabel }) }" :id="rootElId()" :class="rootClass">
+		<slot
+			v-if="hasDefaultSlot"
+			:sign="parts.sign"
+			:intPart="parts.intPart"
+			:fracPart="parts.fracPart"
+			:cn="cnText"
+			:symbol="symbol"
+		/>
+		<template v-else>
+			<text v-if="mask" :class="intClass">{{ maskText }}</text>
+			<text v-else-if="showCn" :class="cnClass">{{ cnText }}</text>
+			<text v-else-if="lineThrough" :class="lineThroughClass">{{ lineThroughText }}</text>
+			<template v-else>
+				<!-- 负号在货币符号之前：-¥86.20 -->
+				<text v-if="parts.sign.length > 0" :class="intClass">{{ parts.sign }}</text>
+				<text v-if="showLeftSymbol" :class="leftSymbolClass">{{ symbol }}</text>
+				<text :class="intClass">{{ parts.intPart }}</text>
+				<text v-if="parts.fracPart.length > 0" :class="affixClass">.{{ parts.fracPart }}</text>
+				<text v-if="showRightSymbol" :class="rightSymbolClass">{{ symbol }}</text>
+			</template>
+		</template>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-money {
+		flex-direction: row;
+		/* App 不支持 align-items: baseline（css/align-items.md），写了等于没写：小字顶着上沿排，比整数高出一截。
+		   App 上改按底边对齐，小字再用下外边距抬回基线（见下面 __affix 的说明） */
+		/* #ifdef APP */
+		align-items: flex-end;
+		/* #endif */
+		/* #ifndef APP */
+		align-items: baseline;
+		/* #endif */
+		flex-wrap: nowrap;
+		/* #ifndef APP */
+		white-space: nowrap;
+		/* #endif */
+		opacity: 1;
+	}
+
+	.ms-money--line-through {
+		text-decoration-line: line-through;
+	}
+
+	.ms-money__strike {
+		font-weight: normal;
+		line-height: 1.25;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-money__int {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+		line-height: 1.25;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-money__int--sm {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-money__int--md {
+		font-size: var(--ms-font-lg, #{$ms-money-int-md});
+	}
+
+	.ms-money__int--lg {
+		font-size: var(--ms-font-3xl, #{$ms-money-int-lg});
+	}
+
+	.ms-money__int--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-money__int--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-money__int--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-money__affix {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-medium;
+		line-height: 1.25;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-money__symbol--left {
+		margin-right: 1px;
+	}
+
+	.ms-money__symbol--right {
+		margin-left: 2px;
+	}
+
+	.ms-money__affix--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-money__affix--md {
+		font-size: var(--ms-font-sm, #{$ms-money-affix-md});
+	}
+
+	.ms-money__affix--lg {
+		font-size: var(--ms-font-md, #{$ms-money-affix-lg});
+	}
+
+	/* 按底边对齐以后，小字的基线比整数低，低多少取决于两个字号和系统字体，只能按实测抬回去。
+	   中号 / 大号实际抬的量：iOS 模拟器（3 倍屏）2 / 5 个设备像素，Android 10 真机（2.625 倍屏）3 / 8 个设备像素，
+	   HarmonyOS 7.0（Mate 90 Pro 3.5 倍屏）1px / 2.5px；抬完以后小字和整数的字形底边相差不到 0.5px。 */
+	/* #ifdef APP-IOS */
+	.ms-money__affix--md {
+		margin-bottom: 0.7px;
+	}
+
+	.ms-money__affix--lg {
+		margin-bottom: 1.7px;
+	}
+	/* #endif */
+	/* #ifdef APP-ANDROID */
+	.ms-money__affix--md {
+		margin-bottom: 1px;
+	}
+
+	.ms-money__affix--lg {
+		margin-bottom: 3px;
+	}
+	/* #endif */
+	/* #ifdef APP-HARMONY */
+	.ms-money__affix--md {
+		margin-bottom: 1px;
+	}
+
+	.ms-money__affix--lg {
+		margin-bottom: 2.5px;
+	}
+	/* #endif */
+
+	.ms-money__affix--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-money__affix--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-money__affix--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-money__cn {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.35;
+	}
+
+	.ms-money__cn--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-money__cn--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-money__cn--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

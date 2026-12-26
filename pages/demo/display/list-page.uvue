@@ -1,0 +1,290 @@
+<template>
+	<view :class="pageClass">
+		<ms-config-provider :locale="listLocale" class="demo-list-provider">
+			<ms-list-page
+				ref="listRef"
+				id="probe-list-page"
+				:data="rows"
+				@load="onLoadPage"
+			>
+				<template #top>
+					<view class="demo-head">
+						<view class="demo-head-row">
+							<text class="demo-head-title">{{ listLocale == 'en-US' ? 'Paginated List' : '分页列表容器' }}</text>
+							<view class="demo-head-tag">
+								<text class="demo-head-tag-text">ms-list-page</text>
+							</view>
+							<view class="demo-list-locale-slot">
+								<ms-button id="probe-list-locale" size="xs" variant="outline" @click="toggleListLocale">
+									{{ listLocale == 'en-US' ? '中文' : 'EN' }}
+								</ms-button>
+							</view>
+						</view>
+						<text class="demo-head-desc">
+							{{ listLocale == 'en-US' ? 'Pull to refresh, infinite scroll, skeleton, empty & retry states.' : '下拉刷新、触底加载、骨架空态与错误重试一站集成。' }}
+						</text>
+					</view>
+					<view class="demo-list-bar-wrap">
+						<view class="demo-wrap">
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-list-reload" size="sm" theme="primary" @click="onReload">
+									{{ listLocale == 'en-US' ? 'Refresh' : '刷新' }}
+								</ms-button>
+							</view>
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-list-empty" size="sm" variant="outline" @click="onSimulateEmpty">
+									{{ listLocale == 'en-US' ? 'Empty' : '空态' }}
+								</ms-button>
+							</view>
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-list-error" size="sm" variant="outline" @click="onSimulateError">
+									{{ listLocale == 'en-US' ? 'Error' : '失败' }}
+								</ms-button>
+							</view>
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-list-top" size="sm" variant="outline" @click="onScrollTop">
+									{{ listLocale == 'en-US' ? 'Top' : '回顶' }}
+								</ms-button>
+							</view>
+						</view>
+					</view>
+				</template>
+
+				<template #empty>
+					<ms-empty
+						status="empty"
+						:title="listLocale == 'en-US' ? 'No matching records' : '没有匹配记录'"
+						:description="listLocale == 'en-US' ? 'Tap below to restore sample rows' : '点击下方按钮可恢复示例数据'"
+					>
+						<template #action>
+							<ms-button id="probe-list-restore" size="sm" theme="primary" @click="onReload">
+								{{ listLocale == 'en-US' ? 'Restore' : '恢复数据' }}
+							</ms-button>
+						</template>
+					</ms-empty>
+				</template>
+
+				<template #item="{ item }">
+					<view class="demo-list-row-wrap">
+						<view class="demo-list-card">
+							<text class="demo-list-title">{{ item.title }}</text>
+							<text class="demo-list-meta">{{ item.meta }}</text>
+						</view>
+					</view>
+				</template>
+			</ms-list-page>
+		</ms-config-provider>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type DemoRow = {
+		id: string
+		title: string
+		meta: string
+	}
+
+	const pageClass = computed((): string => msThemeClass('demo-page demo-list-page-root'))
+	const listRef = ref<ComponentPublicInstance | null>(null)
+	const rows = ref<DemoRow[]>([] as DemoRow[])
+	const mockMode = ref('normal')
+	const listLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+	let loadTimer = -1
+
+	function finishLoad(hasMore: boolean): void {
+		const inst = listRef.value as any
+		if (inst != null && inst.complete != null) {
+			inst.complete(hasMore)
+		}
+	}
+
+	function failLoad(): void {
+		const inst = listRef.value as any
+		if (inst != null && inst.fail != null) {
+			inst.fail()
+		}
+	}
+
+	function callReload(): void {
+		const inst = listRef.value as any
+		if (inst != null && inst.reload != null) {
+			inst.reload()
+		}
+	}
+
+	function onLoadPage(page: number, pageSize: number): void {
+		if (loadTimer != -1) {
+			clearTimeout(loadTimer)
+			loadTimer = -1
+		}
+		loadTimer = setTimeout(() => {
+			loadTimer = -1
+			if (mockMode.value == 'empty') {
+				rows.value = [] as DemoRow[]
+				finishLoad(false)
+				lastClick.value = 'empty'
+				return
+			}
+			if (mockMode.value == 'error') {
+				mockMode.value = 'normal'
+				rows.value = [] as DemoRow[]
+				failLoad()
+				lastClick.value = 'error'
+				return
+			}
+			const batch: DemoRow[] = []
+			const start = (page - 1) * pageSize
+			const isEn = listLocale.value == 'en-US'
+			for (let i = 0; i < pageSize; i++) {
+				const num = start + i + 1
+				batch.push({
+					id: 'r-' + num.toString(),
+					title: (isEn ? 'Ticket #' : '工单记录 #') + num.toString(),
+					meta: isEn ? 'Page ' + page.toString() + ' · Synced' : '第 ' + page.toString() + ' 页 · 已同步',
+				} as DemoRow)
+			}
+			rows.value = page == 1 ? batch : rows.value.concat(batch)
+			finishLoad(page < 3)
+			lastClick.value = 'page:' + page.toString() + ':' + rows.value.length.toString()
+		}, 180)
+	}
+
+	function onReload(): void {
+		mockMode.value = 'normal'
+		callReload()
+	}
+
+	function onSimulateEmpty(): void {
+		mockMode.value = 'empty'
+		callReload()
+	}
+
+	function onSimulateError(): void {
+		mockMode.value = 'error'
+		callReload()
+	}
+
+	function onScrollTop(): void {
+		const inst = listRef.value as any
+		if (inst != null && inst.scrollToTop != null) {
+			inst.scrollToTop()
+		}
+		lastClick.value = 'list-page-top'
+	}
+
+	function toggleListLocale(): void {
+		listLocale.value = listLocale.value == 'en-US' ? 'zh-CN' : 'en-US'
+		lastClick.value = 'locale:' + listLocale.value
+		if (mockMode.value == 'normal') {
+			callReload()
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getCount: (): number => rows.value.length,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (loadTimer != -1) {
+			clearTimeout(loadTimer)
+			loadTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-list-page-root {
+		flex: 1;
+		flex-direction: column;
+		/* #ifdef WEB */
+		height: calc(100vh - 44px);
+		/* #endif */
+	}
+
+	.demo-list-provider {
+		flex: 1;
+		flex-direction: column;
+		min-height: 0;
+	}
+
+	.demo-list-locale-slot {
+		margin-left: auto;
+	}
+
+	.demo-list-bar-wrap {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-3;
+	}
+
+	.demo-list-row-wrap {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-2;
+		box-sizing: border-box;
+		width: 100%;
+	}
+
+	.demo-list-card {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: 14px;
+		padding-right: $ms-space-4;
+		padding-bottom: 14px;
+		padding-left: $ms-space-4;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-list-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 24px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-list-meta {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 0;
+	}
+</style>

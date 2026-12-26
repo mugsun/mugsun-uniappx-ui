@@ -1,0 +1,411 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	defineOptions({
+		name: 'MsDivider',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Layout = 'horizontal' | 'vertical'
+	type Align = 'left' | 'center' | 'right'
+	type LineStyle = 'solid' | 'dashed' | 'dotted'
+	type Spacing = 'none' | 'sm' | 'md' | 'lg'
+
+	type Props = {
+		/** 布局 */
+		layout?: Layout
+		/** 方向别名（与 layout 等价，便于统一记忆） */
+		direction?: Layout | ''
+		/** 对齐方式 */
+		align?: Align
+		/** 是否虚线（向后兼容，优先于 lineStyle） */
+		dashed?: boolean
+		/** 线条样式：实线 / 虚线 / 点线 */
+		lineStyle?: LineStyle
+		/** 0.5px 极细分割线 */
+		hairline?: boolean
+		/** 内置对称外边距（水平为上下，垂直为左右） */
+		spacing?: Spacing
+		/** 展示文案 */
+		text?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		layout: 'horizontal',
+		direction: '',
+		align: 'center',
+		dashed: false,
+		lineStyle: 'solid',
+		hairline: false,
+		spacing: 'none',
+		text: '',
+		customClass: '',
+	})
+
+	const effectiveLayout = computed((): Layout => {
+		return props.direction == 'vertical' || props.direction == 'horizontal' ? props.direction : props.layout
+	})
+
+	const slots = useSlots()
+
+	const hasText = computed((): boolean => {
+		if (props.text.length > 0) {
+			return true
+		}
+		return slots['default'] != null
+	})
+
+	const effectiveStyle = computed((): LineStyle => {
+		if (props.dashed) {
+			return 'dashed'
+		}
+		return props.lineStyle
+	})
+
+	const rootClass = computed((): string => {
+		const dir = effectiveLayout.value
+		const parts: string[] = [
+			'ms-divider',
+			'ms-divider--' + dir,
+			'custom-class',
+		]
+		if (props.spacing != 'none') {
+			parts.push('ms-divider--' + dir + '-space-' + props.spacing)
+		}
+		if (dir == 'horizontal') {
+			if (hasText.value) {
+				parts.push('ms-divider--with-text')
+				parts.push('ms-divider--align-' + props.align)
+			} else {
+				parts.push('ms-divider--plain')
+			}
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const lineStyleClass = computed((): string => {
+		const st = effectiveStyle.value
+		if (st == 'dashed') {
+			return props.hairline ? 'ms-divider__line--dashed-hairline' : 'ms-divider__line--dashed'
+		}
+		if (st == 'dotted') {
+			return props.hairline ? 'ms-divider__line--dotted-hairline' : 'ms-divider__line--dotted'
+		}
+		return props.hairline ? 'ms-divider__line--solid-hairline' : 'ms-divider__line--solid'
+	})
+
+	const beforeLineClass = computed((): string => {
+		const parts: string[] = ['ms-divider__line', 'ms-divider__line--before', lineStyleClass.value]
+		if (props.align == 'left') {
+			parts.push('ms-divider__line--flex-short')
+		} else if (props.align == 'right') {
+			parts.push('ms-divider__line--flex-long')
+		} else {
+			parts.push('ms-divider__line--flex-grow')
+		}
+		return parts.join(' ')
+	})
+
+	const afterLineClass = computed((): string => {
+		const parts: string[] = ['ms-divider__line', 'ms-divider__line--after', lineStyleClass.value]
+		if (props.align == 'left') {
+			parts.push('ms-divider__line--flex-long')
+		} else if (props.align == 'right') {
+			parts.push('ms-divider__line--flex-short')
+		} else {
+			parts.push('ms-divider__line--flex-grow')
+		}
+		return parts.join(' ')
+	})
+
+	const plainLineClass = computed((): string => {
+		return ['ms-divider__line', 'ms-divider__line--full', lineStyleClass.value].join(' ')
+	})
+
+	const verticalLineClass = computed((): string => {
+		const parts: string[] = ['ms-divider__line', 'ms-divider__line--vertical']
+		const st = effectiveStyle.value
+		if (st == 'dashed') {
+			parts.push(props.hairline ? 'ms-divider__line--vertical-dashed-hairline' : 'ms-divider__line--vertical-dashed')
+		} else if (st == 'dotted') {
+			parts.push(props.hairline ? 'ms-divider__line--vertical-dotted-hairline' : 'ms-divider__line--vertical-dotted')
+		} else {
+			parts.push(props.hairline ? 'ms-divider__line--vertical-hairline' : 'ms-divider__line--solid')
+		}
+		return parts.join(' ')
+	})
+</script>
+
+<template>
+	<view :class="rootClass" :ref="(el: any) => bindMsA11y(el, { role: 'separator', 'aria-orientation': effectiveLayout })">
+		<template v-if="effectiveLayout == 'vertical'">
+			<!-- #ifdef APP-HARMONY -->
+			<view v-if="effectiveStyle == 'dotted'" class="ms-divider__vdots">
+				<view class="ms-divider__vdot" />
+				<view class="ms-divider__vdot" />
+				<view class="ms-divider__vdot" />
+				<view class="ms-divider__vdot" />
+				<view class="ms-divider__vdot" />
+			</view>
+			<view v-else :class="verticalLineClass"></view>
+			<!-- #endif -->
+			<!-- #ifndef APP-HARMONY -->
+			<view :class="verticalLineClass"></view>
+			<!-- #endif -->
+		</template>
+		<template v-else-if="hasText">
+			<view :class="beforeLineClass"></view>
+			<view class="ms-divider__content">
+				<slot>
+					<text class="ms-divider__text" :max-lines="1">{{ text }}</text>
+				</slot>
+			</view>
+			<view :class="afterLineClass"></view>
+		</template>
+		<template v-else>
+			<view :class="plainLineClass"></view>
+		</template>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-divider {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.ms-divider--horizontal-space-sm {
+		margin-top: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-divider--horizontal-space-md {
+		margin-top: $ms-space-3;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-divider--horizontal-space-lg {
+		margin-top: $ms-space-4;
+		margin-bottom: $ms-space-4;
+	}
+
+	.ms-divider--vertical {
+		width: auto;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-divider--vertical-space-sm {
+		margin-left: $ms-space-1;
+		margin-right: $ms-space-1;
+	}
+
+	.ms-divider--vertical-space-md {
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+	}
+
+	.ms-divider--vertical-space-lg {
+		margin-left: $ms-space-3;
+		margin-right: $ms-space-3;
+	}
+
+	.ms-divider--with-text {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-divider__line {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--full {
+		flex: 1;
+		height: $ms-divider-width;
+	}
+
+	.ms-divider__line--before,
+	.ms-divider__line--after {
+		height: $ms-divider-width;
+	}
+
+	/* 线型类须位于 --full/--before/--after 之后，保证 height:0 或 0.5px 正确覆写 */
+	.ms-divider__line--solid {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--solid-hairline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		height: 0.5px;
+	}
+
+	.ms-divider__line--dashed {
+		background-color: transparent;
+		border-top-width: $ms-divider-width;
+		border-top-style: dashed;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		height: 1px;
+		/* #ifdef APP-HARMONY */
+		border-top-width: 1.5px;
+		height: 2px;
+		/* #endif */
+	}
+
+	.ms-divider__line--dashed-hairline {
+		background-color: transparent;
+		border-top-width: 0.5px;
+		border-top-style: dashed;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		height: 1px;
+	}
+
+	.ms-divider__line--dotted {
+		background-color: transparent;
+		border-top-width: $ms-divider-width;
+		border-top-style: dotted;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		height: 1px;
+		/* #ifdef APP-HARMONY */
+		border-top-width: 1.5px;
+		height: 2px;
+		/* #endif */
+	}
+
+	.ms-divider__line--dotted-hairline {
+		background-color: transparent;
+		border-top-width: 0.5px;
+		border-top-style: dotted;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		height: 1px;
+	}
+
+	.ms-divider__line--flex-short {
+		width: 24px;
+		flex-shrink: 0;
+	}
+
+	.ms-divider__line--flex-long {
+		flex: 6;
+	}
+
+	.ms-divider__line--flex-grow {
+		flex: 6;
+	}
+
+	.ms-divider__line--vertical {
+		width: $ms-divider-width;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+	}
+
+	.ms-divider__line--vertical-hairline {
+		width: 0.5px;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--vertical-dashed {
+		width: $ms-divider-width;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		background-color: transparent;
+		border-left-width: $ms-divider-width;
+		border-left-style: dashed;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--vertical-dashed-hairline {
+		width: 1px;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		background-color: transparent;
+		border-left-width: 0.5px;
+		border-left-style: dashed;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--vertical-dotted {
+		width: $ms-divider-width;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		background-color: transparent;
+		border-left-width: $ms-divider-width;
+		border-left-style: dotted;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-divider__line--vertical-dotted-hairline {
+		width: 1px;
+		height: $ms-divider-height-vertical;
+		/* #ifdef WEB */
+		height: var(--ms-font-md, #{$ms-divider-height-vertical});
+		/* #endif */
+		background-color: transparent;
+		border-left-width: 0.5px;
+		border-left-style: dotted;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	/* #ifdef APP-HARMONY */
+	.ms-divider__vdots {
+		width: 2px;
+		height: $ms-divider-height-vertical;
+		flex-direction: column;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-divider__vdot {
+		width: 1.5px;
+		height: 1.5px;
+		border-radius: 999px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-divider__content {
+		flex-direction: row;
+		align-items: center;
+		min-width: 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-shrink: 1;
+	}
+
+	.ms-divider__text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 1;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+</style>

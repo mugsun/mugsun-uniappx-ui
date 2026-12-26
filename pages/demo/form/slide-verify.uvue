@@ -1,0 +1,333 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">滑动验证</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-slide-verify</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">拖动滑块至终点或目标缺口完成轻量验证，支持失败复位与自定义外观。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与自定义文案</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<ms-slide-verify
+					id="probe-slide-verify"
+					ref="defaultRef"
+					@success="onDefaultSuccess"
+					@fail="onDefaultFail"
+				/>
+				<view class="demo-subsection">
+					<ms-slide-verify
+						tips="按住向右滑到底"
+						success-tips="校验通过"
+						:tolerance="20"
+						@success="onTipsSuccess"
+					/>
+				</view>
+				<view class="demo-wrap demo-sv-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onResetDefault">重置基础滑块</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<text class="demo-sv-status">{{ statusText }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">目标位验证</text>
+			</view>
+			<ms-sheet id="demo-section-target" radius="lg" padding="md" class="demo-section">
+				<ms-slide-verify
+					ref="targetRef"
+					:show-target="true"
+					:target-percent="targetPercent"
+					@success="onTargetSuccess"
+					@fail="onTargetFail"
+				/>
+				<view class="demo-wrap demo-sv-bar">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-slide-reset" size="sm" variant="outline" theme="primary" @click="onReset">
+							切换目标位并重置
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<text class="demo-sv-status">目标 {{ targetPercent }}%</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">失败态反馈与自动/手动复位</text>
+			</view>
+			<ms-sheet id="demo-section-fail" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">失败后自动回弹（1.2 秒内可重新拖动打断）</text>
+				<ms-slide-verify
+					id="probe-slide-auto-fail"
+					ref="autoFailRef"
+					fail-tips="未滑到终点，请重试"
+					:reset-auto="true"
+					:reset-delay="1200"
+					@fail="onAutoFail"
+					@reset="onAutoReset"
+					@success="onAutoSuccess"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">保持失败态（需手动复位或重新拖动）</text>
+					<ms-slide-verify
+						id="probe-slide-hold-fail"
+						ref="holdFailRef"
+						fail-tips="校验未通过，点击下方复位"
+						:reset-auto="false"
+						@fail="onHoldFail"
+						@success="onHoldSuccess"
+					/>
+					<view class="demo-wrap demo-sv-bar">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onResetHoldFail">手动复位</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<text class="demo-sv-status">{{ failLog }}</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义轨道与滑块</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-slide-verify
+					ref="slotRef"
+					:show-target="true"
+					:target-percent="65"
+					tips="拖至安全盾牌区"
+					success-tips="安全校验通过"
+					fail-tips="偏离目标区，请重试"
+					@complete="onSlotComplete"
+				>
+					<template #label="{ status, text }">
+						<text
+							:class="
+								status == 'success'
+									? 'demo-sv-slot-label demo-sv-slot-label--ok'
+									: status == 'fail'
+										? 'demo-sv-slot-label demo-sv-slot-label--fail'
+										: 'demo-sv-slot-label'
+							"
+						>
+							{{ text }}
+						</text>
+					</template>
+					<template #btn="{ status, dragging }">
+						<ms-icon
+							:name="status == 'success' ? 'shield-checkmark' : status == 'fail' ? 'close-line' : 'chevron-forward'"
+							size="md"
+							:tone="status == 'success' ? 'success' : status == 'fail' ? 'danger' : dragging ? 'primary' : 'secondary'"
+							:pressable="false"
+						/>
+					</template>
+					<template #target="{ matched }">
+						<ms-icon
+							name="shield-checkmark"
+							size="sm"
+							:tone="matched ? 'success' : 'primary'"
+							:pressable="false"
+						/>
+					</template>
+				</ms-slide-verify>
+				<view class="demo-wrap demo-sv-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onResetSlot">重置自定义示例</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<text class="demo-sv-status">{{ slotLog }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-disabled" radius="lg" padding="md" class="demo-section">
+				<ms-slide-verify disabled tips="已禁用拖动" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-sv-fail-log" class="demo-probe-line">{{ failLog }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const statusText = ref('尚未验证')
+	const failLog = ref('等待触发失败态')
+	const slotLog = ref('自定义滑块待验证')
+	const targetPercent = ref(55)
+	const defaultRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+	const targetRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+	const autoFailRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+	const holdFailRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+	const slotRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+
+	function onDefaultSuccess(): void {
+		statusText.value = '默认滑块：通过'
+		lastClick.value = 'ms-slide-verify default success'
+	}
+
+	function onDefaultFail(): void {
+		statusText.value = '默认滑块：未到终点'
+		lastClick.value = 'ms-slide-verify default fail'
+	}
+
+	function onTipsSuccess(): void {
+		statusText.value = '自定义文案：通过'
+		lastClick.value = 'ms-slide-verify tips success'
+	}
+
+	function onTargetSuccess(): void {
+		statusText.value = '目标位：对齐通过'
+		lastClick.value = 'ms-slide-verify target success'
+	}
+
+	function onTargetFail(): void {
+		statusText.value = '目标位：未对齐'
+		lastClick.value = 'ms-slide-verify target fail'
+	}
+
+	function onAutoFail(): void {
+		failLog.value = '自动复位组：未滑到底（1.2 秒后自动回弹）'
+		lastClick.value = 'ms-slide-verify auto-fail'
+	}
+
+	function onAutoReset(): void {
+		failLog.value = '自动复位组：已自动回弹'
+		lastClick.value = 'ms-slide-verify auto-reset'
+	}
+
+	function onAutoSuccess(): void {
+		failLog.value = '自动复位组：校验通过'
+		lastClick.value = 'ms-slide-verify auto-success'
+	}
+
+	function onHoldFail(): void {
+		failLog.value = '保持失败组：停留在失败态'
+		lastClick.value = 'ms-slide-verify hold-fail'
+	}
+
+	function onHoldSuccess(): void {
+		failLog.value = '保持失败组：校验通过'
+		lastClick.value = 'ms-slide-verify hold-success'
+	}
+
+	function onResetHoldFail(): void {
+		holdFailRef.value?.reset()
+		failLog.value = '保持失败组：已手动复位'
+		lastClick.value = 'ms-slide-verify hold-reset'
+	}
+
+	function onSlotComplete(passed: boolean): void {
+		slotLog.value = passed ? '自定义组：校验通过' : '自定义组：未命中目标'
+		lastClick.value = passed ? 'ms-slide-verify slot pass' : 'ms-slide-verify slot fail'
+	}
+
+	function onResetSlot(): void {
+		slotRef.value?.reset()
+		slotLog.value = '自定义组：已重置'
+		lastClick.value = 'ms-slide-verify slot reset'
+	}
+
+	function onResetDefault(): void {
+		defaultRef.value?.reset()
+		statusText.value = '已重置'
+		lastClick.value = 'ms-slide-verify default-reset'
+	}
+
+	function onReset(): void {
+		targetRef.value?.reset()
+		if (targetPercent.value == 55) {
+			targetPercent.value = 72
+		} else if (targetPercent.value == 72) {
+			targetPercent.value = 38
+		} else {
+			targetPercent.value = 55
+		}
+		statusText.value = '目标位已切至 ' + targetPercent.value.toString() + '%'
+		lastClick.value = 'ms-slide-verify reset'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			slideVerifyTap(): void {
+				lastClick.value = 'ms-slide-verify ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sv-bar {
+		margin-top: $ms-space-3;
+		align-items: center;
+	}
+
+	.demo-sv-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sv-slot-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sv-slot-label--ok {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.demo-sv-slot-label--fail {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

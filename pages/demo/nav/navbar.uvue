@@ -1,0 +1,342 @@
+<template>
+	<view :class="pageClass">
+		<ms-navbar v-if="showDefaultNav" title="默认导航栏" />
+		<ms-navbar
+			v-if="showFixed"
+			title="固定占位"
+			left-arrow
+			fixed
+			placeholder
+			:z-index="1000"
+			:safe-area-inset-top="false"
+			@go-back="toggleFixed"
+		/>
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">导航栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-navbar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面顶部导航，支持返回、首页、插槽与透明淡入。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与操作</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-navbar title="纯标题" :fixed="false" :safe-area-inset-top="false" />
+				<ms-navbar
+					id="probe-navbar"
+					title="带返回"
+					left-arrow
+					:fixed="false"
+					:safe-area-inset-top="false"
+					@go-back="onBack"
+				/>
+				<ms-navbar
+					title="返回与首页"
+					left-arrow
+					home-icon
+					:fixed="false"
+					:safe-area-inset-top="false"
+					@go-back="onBack"
+					@go-home="onHome"
+				/>
+				<ms-navbar title="右侧操作" left-arrow :border="false" :fixed="false" :safe-area-inset-top="false" @go-back="onBack">
+					<template #right>
+						<ms-icon name="more-line" size="md" tone="secondary" @click="onMore" />
+					</template>
+				</ms-navbar>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">对齐与截断</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-navbar title="左对齐标题" title-align="left" left-arrow :fixed="false" :safe-area-inset-top="false" />
+				<ms-navbar title="无底线左对齐" title-align="left" :border="false" :fixed="false" :safe-area-inset-top="false" />
+				<ms-navbar left-arrow left-text="返回" title="带返回文案" :fixed="false" :safe-area-inset-top="false" />
+				<ms-navbar
+					id="probe-navbar-truncate"
+					title="超长截断的导航栏标题文案"
+					:title-max-length="6"
+					left-arrow
+					:border="false"
+					:fixed="false"
+					:safe-area-inset-top="false"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">主题与插槽</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-navbar
+					id="probe-navbar-brand"
+					title="品牌色顶栏"
+					left-arrow
+					theme="brand"
+					:fixed="false"
+					:safe-area-inset-top="false"
+					@go-back="onBack"
+				/>
+				<view class="demo-stack-gap" />
+				<ms-navbar :fixed="false" :safe-area-inset-top="false">
+					<template #left>
+						<view class="demo-navbar-icon-btn" @click="onMore">
+							<ms-icon name="menu-line" size="md" tone="secondary" :pressable="false" />
+						</view>
+					</template>
+					<template #title>
+						<text class="demo-navbar-custom-title">自定义插槽</text>
+					</template>
+					<template #right>
+						<view class="demo-navbar-icon-btn" @click="onMore">
+							<ms-icon name="more-line" size="md" tone="secondary" :pressable="false" />
+						</view>
+					</template>
+				</ms-navbar>
+				<view class="demo-stack-gap" />
+				<view class="demo-navbar-toggle">
+					<ms-space size="xs" wrap>
+						<ms-button size="sm" variant="outline" @click="toggleDefaultNav">
+							{{ showDefaultNav ? '收起默认顶栏' : '预览默认吸顶导航栏' }}
+						</ms-button>
+						<ms-button id="probe-navbar-fixed-btn" size="sm" variant="outline" @click="toggleFixed">
+							{{ showFixed ? '收起固定顶栏' : '固定顶栏 + 占位' }}
+						</ms-button>
+					</ms-space>
+				</view>
+				<view class="demo-stack-gap" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">透明淡入</text>
+			</view>
+			<ms-sheet id="demo-section-clear" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<view class="demo-navbar-stage demo-navbar-stage--deep">
+					<ms-navbar
+						id="probe-navbar-clear"
+						title="品牌色"
+						left-arrow
+						theme="brand"
+						:transparent="clear"
+						:fixed="false"
+						:safe-area-inset-top="false"
+					/>
+					<text class="demo-navbar-stage-text demo-navbar-stage-text--on-deep">透明时露出页面背景</text>
+				</view>
+				<view class="demo-stack-gap" />
+				<view class="demo-navbar-stage demo-navbar-stage--soft">
+					<ms-navbar
+						title="浅色"
+						left-arrow
+						:transparent="clear"
+						:fixed="false"
+						:safe-area-inset-top="false"
+					/>
+					<text class="demo-navbar-stage-text">滚过后渐现底色与底边线</text>
+				</view>
+				<view class="demo-stack-gap" />
+				<view class="demo-navbar-toggle">
+					<ms-button id="demo-navbar-clear-btn" size="sm" variant="outline" @click="toggleClear">
+						{{ clear ? '垫上底色' : '变回透明' }}
+					</ms-button>
+				</view>
+				<view class="demo-stack-gap" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">滚动渐显与毛玻璃</text>
+			</view>
+			<ms-sheet id="demo-section-fade" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<view class="demo-navbar-stage demo-navbar-stage--soft">
+					<ms-navbar
+						id="probe-navbar-fade"
+						title="随滚动渐显"
+						left-arrow
+						blur
+						:scroll-top="simScrollTop"
+						:fade-threshold="80"
+						:fixed="false"
+						:safe-area-inset-top="false"
+						@go-back="onBack"
+					/>
+					<text class="demo-navbar-stage-text">当前滚动距离 {{ simScrollTop }}px（阈值 80px）</text>
+				</view>
+				<view class="demo-stack-gap" />
+				<view class="demo-navbar-stage demo-navbar-stage--deep">
+					<ms-navbar
+						id="probe-navbar-brand-blur"
+						title="品牌毛玻璃"
+						left-arrow
+						theme="brand"
+						blur
+						:scroll-top="simScrollTop"
+						:fade-threshold="80"
+						:fixed="false"
+						:safe-area-inset-top="false"
+						@go-back="onBack"
+					/>
+					<text class="demo-navbar-stage-text demo-navbar-stage-text--on-deep">深色封面保持品牌对比度</text>
+				</view>
+				<view class="demo-stack-gap" />
+				<view class="demo-navbar-toggle">
+					<ms-space size="xs" wrap>
+						<ms-button id="probe-navbar-scroll-0" size="sm" :variant="simScrollTop == 0 ? 'solid' : 'outline'" @click="setSimScroll(0)">0px</ms-button>
+						<ms-button size="sm" :variant="simScrollTop == 40 ? 'solid' : 'outline'" @click="setSimScroll(40)">40px</ms-button>
+						<ms-button id="probe-navbar-scroll-80" size="sm" :variant="simScrollTop == 80 ? 'solid' : 'outline'" @click="setSimScroll(80)">80px</ms-button>
+					</ms-space>
+				</view>
+				<view class="demo-stack-gap" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const showDefaultNav = ref(false)
+	const showFixed = ref(false)
+	const clear = ref(true)
+	const simScrollTop = ref(40)
+
+	function setSimScroll(v: number): void {
+		simScrollTop.value = v
+		lastClick.value = 'ms-navbar scroll ' + v.toString()
+	}
+
+	function toggleDefaultNav(): void {
+		showDefaultNav.value = !showDefaultNav.value
+		lastClick.value = showDefaultNav.value ? 'ms-navbar default-on' : 'ms-navbar default-off'
+	}
+
+	function toggleFixed(): void {
+		showFixed.value = !showFixed.value
+		lastClick.value = showFixed.value ? 'ms-navbar fixed-on' : 'ms-navbar fixed-off'
+	}
+
+	function toggleClear(): void {
+		clear.value = !clear.value
+		lastClick.value = clear.value ? 'ms-navbar clear-on' : 'ms-navbar clear-off'
+	}
+
+	function onBack(): void {
+		lastClick.value = 'ms-navbar back'
+		showMsToast('返回')
+	}
+
+	function onMore(): void {
+		lastClick.value = 'ms-navbar more'
+		showMsToast('更多操作')
+	}
+
+	function onHome(): void {
+		lastClick.value = 'ms-navbar home'
+		showMsToast('首页')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			navbarBack(): void {
+				onBack()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-stack-gap {
+		height: $ms-space-3;
+	}
+
+	.demo-navbar-toggle {
+		width: 100%;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		flex-direction: column;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.demo-navbar-icon-btn {
+		width: 44px;
+		height: 44px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-navbar-custom-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-navbar-stage {
+		padding-bottom: $ms-space-5;
+	}
+
+	.demo-navbar-stage--deep {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-navbar-stage--soft {
+		background-color: var(--ms-color-primary-light, #{$ms-color-primary-light});
+	}
+
+	.demo-navbar-stage-text {
+		padding-top: $ms-space-2;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-navbar-stage-text--on-deep {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+</style>

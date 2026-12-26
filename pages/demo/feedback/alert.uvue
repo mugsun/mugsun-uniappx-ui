@@ -1,0 +1,187 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">警告条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-alert</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面内嵌的语义警示信息，支持标题、操作与关闭。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">语义主题</text>
+			</view>
+			<view class="demo-alert-stack">
+				<view class="demo-alert-item"><ms-alert>默认警告条，右侧自带关闭按钮</ms-alert></view>
+				<view class="demo-alert-item"><ms-alert theme="primary" :closable="false">主色提醒</ms-alert></view>
+				<view class="demo-alert-item"><ms-alert theme="info" :closable="false">常规信息提醒</ms-alert></view>
+				<view class="demo-alert-item"><ms-alert theme="success" :closable="false">操作成功提醒</ms-alert></view>
+				<view class="demo-alert-item"><ms-alert theme="warning" :closable="false">风险预警提醒</ms-alert></view>
+				<view class="demo-alert-item demo-alert-item--last"><ms-alert theme="danger" :closable="false">严重错误提醒</ms-alert></view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">填充形态与标题</text>
+			</view>
+			<view class="demo-alert-stack">
+				<view class="demo-alert-item">
+					<ms-alert variant="solid" theme="primary" :closable="false">填充主色警告条</ms-alert>
+				</view>
+				<view class="demo-alert-item">
+					<ms-alert variant="solid" theme="info" :closable="false">填充常规信息警告条</ms-alert>
+				</view>
+				<view class="demo-alert-item">
+					<ms-alert variant="solid" theme="danger" :closable="false">填充危险警告条</ms-alert>
+				</view>
+				<view class="demo-alert-item demo-alert-item--last">
+					<ms-alert theme="warning" title="账单即将到期" :closable="false">请在 3 个工作日内完成续费确认，逾期将暂停部分高级功能。</ms-alert>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标、操作与关闭</text>
+			</view>
+			<view class="demo-alert-stack">
+				<view class="demo-alert-item">
+					<ms-alert
+						id="probe-alert-action"
+						theme="primary"
+						icon="time-outline"
+						:closable="false"
+						action="清空"
+						@action="onAlertAction"
+					>已恢复上次保存的草稿</ms-alert>
+				</view>
+				<view class="demo-alert-item">
+					<ms-alert id="probe-alert-body" theme="info" :show-icon="false" :closable="false" @click="onAlertBodyClick">无图标且可响应整条点击</ms-alert>
+				</view>
+				<view class="demo-alert-item">
+					<ms-alert theme="success">默认可直接点击右侧关闭</ms-alert>
+				</view>
+				<view id="probe-close-alert" class="demo-alert-item demo-alert-item--last demo-alert-slot">
+					<view :class="showClosable ? 'demo-alert-reset demo-alert-reset--muted' : 'demo-alert-reset'">
+						<ms-button id="probe-alert-reopen" size="sm" variant="outline" theme="primary" @click="reopenAlert">重开提醒</ms-button>
+					</view>
+					<view class="demo-alert-front">
+						<ms-alert v-model:visible="showClosable" theme="warning" @close="onAlertClose">关闭后支持下方按钮重新打开</ms-alert>
+					</view>
+				</view>
+				<text id="probe-alert-status" class="demo-result">{{ statusText }}</text>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const showClosable = ref(true)
+	const statusText = ref('点击操作按钮、整条或关闭按钮体验交互')
+	const lastClick = ref('')
+
+	function onAlertClose(): void {
+		statusText.value = '已关闭警告条，可点击按钮重新打开'
+		lastClick.value = 'ms-alert close'
+	}
+
+	function reopenAlert(): void {
+		showClosable.value = true
+		statusText.value = '已重新打开警告条'
+		lastClick.value = 'ms-alert reopen'
+	}
+
+	function onAlertAction(): void {
+		statusText.value = '已触发右侧操作：清空草稿'
+		lastClick.value = 'ms-alert action'
+	}
+
+	function onAlertBodyClick(): void {
+		statusText.value = '已触发整条点击事件'
+		lastClick.value = 'ms-alert click'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			alertClose: (): void => {
+				showClosable.value = false
+				lastClick.value = 'ms-alert close'
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-alert-stack {
+		flex-direction: column;
+	}
+
+	.demo-alert-item {
+		margin-bottom: $ms-space-3;
+		width: 100%;
+	}
+
+	.demo-alert-item--last {
+		margin-bottom: 0;
+	}
+
+	.demo-alert-slot {
+		position: relative;
+		min-height: 44px;
+		justify-content: center;
+	}
+
+	.demo-alert-reset {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		flex-direction: row;
+		align-items: center;
+		z-index: 1;
+		opacity: 1;
+	}
+
+	.demo-alert-reset--muted {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.demo-alert-front {
+		position: relative;
+		width: 100%;
+		z-index: 2;
+	}
+</style>

@@ -1,0 +1,292 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">思维导图</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tree-flat</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">画布绘制的平面树与思维导图，支持横纵方向、点击折叠、手势平移缩放与视图控制。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">横向与折叠交互</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-tree-flat ref="mainRef" :list="tree" :line-type="lineType" @node-click="onNode" @change="onChange" />
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-tree-flat" size="sm" variant="outline" @click="toggle">收起 / 展开</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="toggleLine">
+								{{ lineType == 'curve' ? '切换折线' : '切换曲线' }}
+							</ms-button>
+						</view>
+					</view>
+				</view>
+				<text class="demo-result">{{ stateText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">纵向布局</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-tree-flat :list="small" direction="vertical" line-type="curve" :height="220" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手势缩放平移与视图控制</text>
+			</view>
+			<text class="demo-part-desc">支持单指/鼠标拖拽平移、双指捏合或滚轮缩放、空白处双击复位与右下角浮条。</text>
+			<ms-sheet id="demo-section-interact" radius="lg" padding="md" class="demo-section">
+				<ms-tree-flat
+					ref="interactRef"
+					:list="showEmpty ? emptyList : largeTree"
+					line-type="curve"
+					:height="280"
+					:pannable="interactEnabled"
+					:zoomable="interactEnabled"
+					:show-controls="true"
+					:min-scale="0.3"
+					:max-scale="2.5"
+					@node-click="onNode"
+					@scale-change="onScaleChange"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-tf-grid">
+						<view class="demo-tf-cell">
+							<ms-button size="sm" variant="outline" block @click="applyScale(0.7)">0.7×</ms-button>
+						</view>
+						<view class="demo-tf-cell">
+							<ms-button size="sm" variant="outline" block @click="applyScale(1.5)">1.5×</ms-button>
+						</view>
+					</view>
+					<view class="demo-tf-grid demo-tf-grid--mt">
+						<view class="demo-tf-cell">
+							<ms-button size="sm" variant="outline" theme="primary" block @click="applyFit">适配视口</ms-button>
+						</view>
+						<view class="demo-tf-cell">
+							<ms-button size="sm" variant="outline" block @click="applyReset">1× 复位</ms-button>
+						</view>
+					</view>
+					<view class="demo-tf-grid demo-tf-grid--mt">
+						<view class="demo-tf-cell">
+							<ms-button
+								size="sm"
+								:variant="interactEnabled ? 'solid' : 'outline'"
+								theme="primary"
+								block
+								@click="toggleInteract"
+							>{{ interactEnabled ? '手势已开' : '只读模式' }}</ms-button>
+						</view>
+						<view class="demo-tf-cell">
+							<ms-button
+								id="probe-tree-empty"
+								size="sm"
+								:variant="showEmpty ? 'solid' : 'outline'"
+								block
+								@click="toggleEmpty"
+							>{{ showEmpty ? '恢复节点' : '空态预览' }}</ms-button>
+						</view>
+					</view>
+				</view>
+				<text class="demo-result">{{ viewNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认零配置视图</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-tree-flat :list="tree" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('none')
+	const stateText = ref<string>('点击节点可展开或收起子树')
+	const viewNote = ref<string>('倍率 1.00× · 偏移 (0, 0)')
+	const lineType = ref<string>('curve')
+	const interactEnabled = ref<boolean>(true)
+	const showEmpty = ref<boolean>(false)
+	const emptyList = ref<Record<string, any>[]>([])
+	const mainRef = ref<ComponentPublicInstance | null>(null)
+	const interactRef = ref<ComponentPublicInstance | null>(null)
+
+	function node(title: string, kids: Record<string, any>[], opened: boolean = true): Record<string, any> {
+		const row: Record<string, any> = {}
+		row['title'] = title
+		if (kids.length > 0) {
+			row['children'] = kids
+			row['opened'] = opened
+		}
+		return row
+	}
+
+	const leafNone: Record<string, any>[] = []
+
+	const tree = ref<Record<string, any>[]>([
+		node('组件库', [
+			node('基础', [node('按钮', leafNone), node('图标', leafNone), node('文本', leafNone)] as Record<string, any>[]),
+			node('表单', [node('输入框', leafNone), node('选择器', leafNone)] as Record<string, any>[]),
+			node('展示', [node('表格', leafNone), node('树形', leafNone), node('词云', leafNone)] as Record<string, any>[]),
+		] as Record<string, any>[]),
+	])
+
+	const small = ref<Record<string, any>[]>([
+		node('跨端适配', [node('Web', leafNone), node('小程序', leafNone), node('iOS', leafNone)] as Record<string, any>[]),
+	])
+
+	const largeTree = ref<Record<string, any>[]>([
+		node('应用架构', [
+			node('界面层', [
+				node('导航栏', leafNone),
+				node('表单套件', [node('校验规则', leafNone), node('日期选择', leafNone)] as Record<string, any>[]),
+				node('数据视图', [node('表格', leafNone), node('瀑布流', leafNone), node('虚拟列表', leafNone)] as Record<string, any>[]),
+			] as Record<string, any>[]),
+			node('能力层', [
+				node('主题令牌', [node('亮色变量', leafNone), node('暗色变量', leafNone)] as Record<string, any>[]),
+				node('图标仓库', leafNone),
+			] as Record<string, any>[]),
+			node('发布链路', [node('静态扫描', leafNone), node('多端编译', leafNone)] as Record<string, any>[]),
+		] as Record<string, any>[]),
+	])
+
+	function toggle(): void {
+		const inst = mainRef.value
+		if (inst != null) {
+			;(inst as any).toggleFirst()
+		}
+		lastClick.value = 'ms-tree-flat toggle'
+	}
+
+	function toggleLine(): void {
+		lineType.value = lineType.value == 'curve' ? 'straight' : 'curve'
+	}
+
+	function applyScale(scale: number): void {
+		const inst = interactRef.value
+		if (inst != null) {
+			;(inst as any).setScale(scale)
+		}
+		lastClick.value = 'ms-tree-flat scale ' + scale.toString()
+	}
+
+	function applyFit(): void {
+		const inst = interactRef.value
+		if (inst != null) {
+			;(inst as any).fitView(true)
+		}
+		lastClick.value = 'ms-tree-flat fit'
+	}
+
+	function applyReset(): void {
+		const inst = interactRef.value
+		if (inst != null) {
+			;(inst as any).resetView()
+		}
+		lastClick.value = 'ms-tree-flat reset'
+	}
+
+	function toggleInteract(): void {
+		interactEnabled.value = !interactEnabled.value
+		lastClick.value = interactEnabled.value ? 'ms-tree-flat interact-on' : 'ms-tree-flat interact-off'
+	}
+
+	function toggleEmpty(): void {
+		showEmpty.value = !showEmpty.value
+		lastClick.value = showEmpty.value ? 'ms-tree-flat empty-on' : 'ms-tree-flat empty-off'
+	}
+
+	function onNode(payload: Record<string, any>): void {
+		const t = payload['title']
+		lastClick.value = 'node ' + (t == null ? '' : (t as string))
+	}
+
+	function onChange(payload: Record<string, any>): void {
+		const visible = payload['visible']
+		const total = payload['total']
+		stateText.value =
+			'当前可见 ' +
+			(visible == null ? '0' : (visible as number).toString()) +
+			'/' +
+			(total == null ? '0' : (total as number).toString()) +
+			' 个节点'
+	}
+
+	function onScaleChange(payload: Record<string, any>): void {
+		const s = payload['scale'] != null ? (payload['scale'] as number) : 1
+		const px = payload['panX'] != null ? (payload['panX'] as number) : 0
+		const py = payload['panY'] != null ? (payload['panY'] as number) : 0
+		viewNote.value = '倍率 ' + s.toFixed(2) + '× · 偏移 (' + Math.round(px).toString() + ', ' + Math.round(py).toString() + ')'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			treeFlatTap(): void {
+				toggle()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tf-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-tf-grid--mt {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-tf-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+</style>

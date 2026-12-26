@@ -1,0 +1,833 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+	import { useMsConfig } from '../../common/config-context'
+	import { useSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msNextTick } from '../../common/next-tick'
+
+	defineOptions({
+		name: 'MsBacktop',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'round' | 'half-round' | 'round-dark' | 'half-round-dark'
+
+	type Props = {
+		/** 页面滚动距离（px） */
+		scrollTop?: number
+		/** 滚动超过该距离才显示（px） */
+		visibilityHeight?: number
+		/** 外观风格 */
+		theme?: Theme
+		/** 展示文案 */
+		text?: string
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 是否固定定位 */
+		fixed?: boolean
+		/** 是否相对父级定位（非 fixed） */
+		local?: boolean
+		/** 距右侧偏移（px）；未传时 half-round 自动贴边 0，round 默认 fixed 16 / local 12 */
+		right?: number
+		/** 距底部偏移（px）；未传时 fixed 默认 48，local 默认 12 */
+		bottom?: number
+		/** 悬浮层级 */
+		zIndex?: number
+		/** 页面回顶动画时长（ms） */
+		duration?: number
+		/** 固定定位时是否叠加底部安全区 */
+		safeAreaInsetBottom?: boolean
+		/** 点击回顶时是否触发轻触觉 */
+		haptic?: boolean
+		/** 是否在非 local 模式下自动调用 uni.pageScrollTo（默认 true） */
+		autoScroll?: boolean
+		/** 可选：目标 scroll-view 的元素 id，传入时点击直接将其 scrollTop 归零 */
+		targetId?: string
+		/** 是否启用悬浮液态玻璃材质（iOS 26 原生 <glass-effect-view>，其余端高透磨砂降级） */
+		glass?: boolean
+		/** 液态玻璃风格：regular 常规 / clear 更通透 */
+		glassStyle?: 'regular' | 'clear'
+		/** 液态玻璃着色（可选） */
+		tintColor?: string
+		/** 无障碍朗读文案 */
+		ariaLabel?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		scrollTop: 0,
+		visibilityHeight: 200,
+		theme: 'round',
+		text: '',
+		icon: 'skip-up-fill',
+		fixed: true,
+		local: false,
+		right: -1,
+		bottom: -1,
+		zIndex: 100,
+		duration: 300,
+		safeAreaInsetBottom: true,
+		haptic: true,
+		autoScroll: true,
+		targetId: '',
+		glass: false,
+		glassStyle: 'regular',
+		tintColor: '',
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['to-top', 'click'])
+	const instance = getCurrentInstance()
+	const msConfig = useMsConfig()
+
+	const { metrics, refresh: refreshSafeArea } = useSafeArea()
+	const { width: winWidth, height: winHeight } = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const FADE_MS = 180
+	let fadeTimer = -1
+	let fadeSeq = 0
+	let isDestroy = false
+	let activeFadeAnim: UniAnimation | null = null
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	const visible = computed((): boolean => {
+		return props.scrollTop >= props.visibilityHeight
+	})
+
+	const rendered = ref(visible.value)
+	const enterOpacityPending = ref(false)
+
+	const isHalfRound = computed((): boolean => {
+		return props.theme == 'half-round' || props.theme == 'half-round-dark'
+	})
+
+	const isDarkTone = computed((): boolean => {
+		return props.theme == 'round-dark' || props.theme == 'half-round-dark'
+	})
+
+	const isDocked = computed((): boolean => {
+		return props.fixed || props.local
+	})
+
+	const safeGlassStyle = computed((): 'regular' | 'clear' => (props.glassStyle == 'clear' ? 'clear' : 'regular'))
+	const safeGlassTint = computed((): string => (props.tintColor.length > 0 ? props.tintColor : 'transparent'))
+	const effectiveGlass = computed((): boolean => props.glass && msConfig.allowGlass.value)
+	const glassDegraded = computed((): boolean => props.glass && !msConfig.allowGlass.value)
+	const glassViewClass = computed((): string => {
+		if (isHalfRound.value) {
+			return 'ms-backtop__glass ms-backtop__glass--half'
+		}
+		if (showText.value) {
+			return 'ms-backtop__glass ms-backtop__glass--round ms-backtop__glass--round-text'
+		}
+		return 'ms-backtop__glass ms-backtop__glass--round'
+	})
+
+	const rootClass = computed((): string => {
+		const parts = [
+			'ms-backtop',
+			'ms-backtop--' + props.theme,
+		]
+		if (!isHalfRound.value && showText.value) {
+			parts.push('ms-backtop--round-text')
+		}
+		if (effectiveGlass.value) {
+			parts.push('ms-backtop--glass')
+			// #ifdef APP-IOS
+			parts.push('ms-backtop--native-glass')
+			// #endif
+		} else if (glassDegraded.value) {
+			parts.push('ms-backtop--glass-flat')
+		}
+		if (!msConfig.allowHeavyShadow.value) {
+			parts.push('ms-backtop--flat-shadow')
+		}
+		if (props.fixed && !props.local) {
+			parts.push('ms-backtop--fixed')
+		}
+		if (props.local) {
+			parts.push('ms-backtop--local')
+		}
+		if (isHalfRound.value && isDocked.value && (props.right == -1 || props.right == 0)) {
+			parts.push('ms-backtop--edge-right')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = props.zIndex
+		if (enterOpacityPending.value) {
+			style['opacity'] = 0
+		}
+		// #ifndef APP-IOS
+		if (effectiveGlass.value && props.tintColor.length > 0) {
+			style['background-color'] = props.tintColor
+		}
+		// #endif
+		if (!isDocked.value) {
+			return style
+		}
+		if (props.right >= 0) {
+			style['right'] = props.right.toString() + 'px'
+		} else if (isHalfRound.value) {
+			style['right'] = '0px'
+		} else if (props.local) {
+			style['right'] = '12px'
+		} else {
+			style['right'] = '16px'
+		}
+		if (props.fixed && !props.local) {
+			const baseBottom = props.bottom >= 0 ? props.bottom : 48
+			const extraSafe = props.safeAreaInsetBottom ? metrics.value.bottom : 0
+			style['bottom'] = (baseBottom + extraSafe).toString() + 'px'
+		} else if (props.bottom >= 0) {
+			style['bottom'] = props.bottom.toString() + 'px'
+		} else {
+			style['bottom'] = '12px'
+		}
+		return style
+	})
+
+	const showText = computed((): boolean => {
+		return props.text.length > 0
+	})
+
+	const iconSize = computed((): string => {
+		if (!isHalfRound.value && showText.value) {
+			return 'sm'
+		}
+		return 'md'
+	})
+
+	const iconTone = computed((): string => {
+		if (props.glass) {
+			return 'primary'
+		}
+		return isDarkTone.value ? 'on-primary' : 'primary'
+	})
+
+	const textClass = computed((): string => {
+		const parts = ['ms-backtop__text']
+		if (isHalfRound.value) {
+			parts.push('ms-backtop__text--row')
+		} else {
+			parts.push('ms-backtop__text--col')
+		}
+		if (props.glass) {
+			parts.push('ms-backtop__text--glass')
+		} else if (isDarkTone.value) {
+			parts.push('ms-backtop__text--on-primary')
+		}
+		return parts.join(' ')
+	})
+
+	function cancelFadeAnim(): void {
+		if (activeFadeAnim != null) {
+			try {
+				activeFadeAnim.cancel()
+			} catch (_e) {
+				/* ignore */
+			}
+			activeFadeAnim = null
+		}
+	}
+
+	function clearFade(): void {
+		cancelFadeAnim()
+		if (fadeTimer >= 0) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	function playEnterFade(): void {
+		clearFade()
+		fadeSeq = fadeSeq + 1
+		const seq = fadeSeq
+		const dur = msConfig.motionDuration(FADE_MS)
+		if (dur <= 0) {
+			enterOpacityPending.value = false
+			return
+		}
+		enterOpacityPending.value = true
+		// #ifdef MP-WEIXIN
+		msNextTick(() => {
+			if (isDestroy || !visible.value || seq != fadeSeq) {
+				enterOpacityPending.value = false
+				return
+			}
+			const el = rootRef.value
+			if (el == null) {
+				enterOpacityPending.value = false
+				return
+			}
+			enterOpacityPending.value = false
+			mpFadePlay(fadeJob, el, ['0', '1'], dur, 'ease-out', false, null)
+		}, instance)
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			if (isDestroy || !visible.value || seq != fadeSeq) {
+				enterOpacityPending.value = false
+				return
+			}
+			const el = rootRef.value
+			if (el == null) {
+				enterOpacityPending.value = false
+				return
+			}
+			enterOpacityPending.value = false
+			clearFade()
+			try {
+				activeFadeAnim = el.animate(
+					[
+						{ opacity: '0' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: dur,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					} as UniAnimationOption,
+				)
+			} catch (_e) {
+				activeFadeAnim = null
+			}
+			// #ifdef WEB
+			if (el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			// #endif
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy || seq != fadeSeq) {
+					return
+				}
+				activeFadeAnim = null
+				const style = el.style
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, dur + 16) as number
+		})
+		// #endif
+	}
+
+	function playLeaveFade(): void {
+		clearFade()
+		fadeSeq = fadeSeq + 1
+		const seq = fadeSeq
+		const el = rootRef.value
+		const dur = msConfig.motionDuration(FADE_MS)
+		if (el == null || dur <= 0) {
+			rendered.value = false
+			return
+		}
+		// #ifdef MP-WEIXIN
+		mpFadePlay(fadeJob, el, ['1', '0'], dur, 'ease-out', false, () => {
+			if (!isDestroy && seq == fadeSeq && !visible.value) {
+				rendered.value = false
+			}
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		clearFade()
+		const exitDur = Math.max(120, Math.round(dur * 0.8))
+		try {
+			activeFadeAnim = el.animate(
+				[
+					{ opacity: '1' } as UniAnimationKeyframe,
+					{ opacity: '0' } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[],
+				{
+					duration: exitDur,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+				} as UniAnimationOption,
+			)
+		} catch (_e) {
+			activeFadeAnim = null
+		}
+		// #ifdef WEB
+		if (el.style != null) {
+			el.style.setProperty('opacity', '0')
+		}
+		// #endif
+		fadeTimer = setTimeout(() => {
+			fadeTimer = -1
+			if (isDestroy || seq != fadeSeq) {
+				return
+			}
+			activeFadeAnim = null
+			if (!visible.value) {
+				rendered.value = false
+			}
+		}, exitDur + 16) as number
+		// #endif
+	}
+
+	watch(visible, (next: boolean, prev: boolean) => {
+		if (next) {
+			rendered.value = true
+			if (!prev && isDocked.value) {
+				playEnterFade()
+			}
+		} else if (prev) {
+			if (isDocked.value) {
+				playLeaveFade()
+			} else {
+				rendered.value = false
+			}
+		}
+	})
+
+	watch([winWidth, winHeight], () => {
+		refreshSafeArea()
+	})
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'button',
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : (props.text.length > 0 ? props.text : msConfig.t('a11yBacktop', '回到顶部')),
+		})
+	}
+
+	watch([rootRef, (): string => props.ariaLabel, (): string => props.text], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		fadeSeq = fadeSeq + 1
+		clearFade()
+	})
+
+	function scrollToTop(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('to-top')
+		emit('click')
+		if (!props.autoScroll) {
+			return
+		}
+		const scrollDur = msConfig.motionDuration(props.duration >= 0 ? props.duration : 300)
+		if (props.targetId.length > 0) {
+			const smooth = scrollDur > 0
+			// #ifdef MP-WEIXIN
+			try {
+				uni.createSelectorQuery()
+					.select('#' + props.targetId)
+					.node((res: any) => {
+						const node = res != null ? res.node : null
+						if (node != null && typeof node.scrollTo == 'function') {
+							node.scrollTo({ top: 0, animated: smooth })
+						}
+					})
+					.exec()
+			} catch (_e) {
+				/* ignore */
+			}
+			// #endif
+			// #ifndef MP-WEIXIN
+			try {
+				const targetEl = uni.getElementById(props.targetId) as any
+				if (targetEl != null) {
+					let scrollEl: any = targetEl
+					// #ifdef WEB
+					if (typeof targetEl.querySelector == 'function') {
+						const inner = targetEl.querySelector('.uni-scroll-view')
+						if (inner != null) scrollEl = inner
+					}
+					// #endif
+					if (typeof scrollEl.scrollTo == 'function') {
+						scrollEl.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'auto' })
+					} else {
+						scrollEl.scrollTop = 0
+					}
+				}
+			} catch (_e) {
+				/* ignore */
+			}
+			// #endif
+			return
+		}
+		if (props.local) {
+			return
+		}
+		try {
+			uni.pageScrollTo({
+				scrollTop: 0,
+				duration: scrollDur,
+				fail: () => {},
+			})
+		} catch (_e) {
+			/* ignore */
+		}
+	}
+
+	function onTap(): void {
+		scrollToTop()
+	}
+
+	function onKeydown(evt: any): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		scrollToTop()
+	}
+
+	defineExpose({
+		scrollToTop,
+	})
+</script>
+
+<template>
+	<view
+		v-if="rendered"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': ariaLabel.length > 0 ? ariaLabel : (text.length > 0 ? text : msConfig.t('a11yBacktop', '回到顶部')) }) }"
+		:class="rootClass"
+		:style="rootStyle"
+		hover-class="ms-backtop--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="100"
+		@click="onTap"
+		@keydown="onKeydown"
+	>
+		<!-- #ifdef APP-IOS -->
+		<glass-effect-view
+			v-if="effectiveGlass && safeGlassStyle == 'clear'"
+			:class="glassViewClass"
+			glass-style="clear"
+			:interactive="true"
+			:tint-color="safeGlassTint"
+		>
+			<view :class="isHalfRound ? 'ms-backtop__press ms-backtop__press--row' : 'ms-backtop__press'">
+				<slot>
+					<view class="ms-backtop__icon" flatten>
+						<ms-icon :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+					</view>
+					<text v-if="showText" :class="textClass" :max-lines="1">{{ text }}</text>
+				</slot>
+			</view>
+		</glass-effect-view>
+		<glass-effect-view
+			v-else-if="effectiveGlass"
+			:class="glassViewClass"
+			glass-style="regular"
+			:interactive="true"
+			:tint-color="safeGlassTint"
+		>
+			<view :class="isHalfRound ? 'ms-backtop__press ms-backtop__press--row' : 'ms-backtop__press'">
+				<slot>
+					<view class="ms-backtop__icon" flatten>
+						<ms-icon :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+					</view>
+					<text v-if="showText" :class="textClass" :max-lines="1">{{ text }}</text>
+				</slot>
+			</view>
+		</glass-effect-view>
+		<view
+			v-else
+			:class="isHalfRound ? 'ms-backtop__press ms-backtop__press--row' : 'ms-backtop__press'"
+		>
+			<slot>
+				<view class="ms-backtop__icon" flatten>
+					<ms-icon :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+				</view>
+				<text v-if="showText" :class="textClass" :max-lines="1">{{ text }}</text>
+			</slot>
+		</view>
+		<!-- #endif -->
+		<!-- #ifndef APP-IOS -->
+		<view v-if="effectiveGlass" :class="isHalfRound ? 'ms-backtop__glass-bg ms-backtop__glass-bg--half' : 'ms-backtop__glass-bg'" />
+		<view
+			:class="isHalfRound ? 'ms-backtop__press ms-backtop__press--row' : 'ms-backtop__press'"
+		>
+			<slot>
+				<view class="ms-backtop__icon" flatten>
+					<ms-icon :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+				</view>
+				<!-- #ifdef APP -->
+				<text v-if="showText" :class="textClass" :max-lines="1">{{ text }}</text>
+				<!-- #endif -->
+				<!-- #ifndef APP -->
+				<text v-if="showText" :class="textClass">{{ text }}</text>
+				<!-- #endif -->
+			</slot>
+		</view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-backtop {
+		position: relative;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		z-index: 100;
+		box-shadow: $ms-fab-shadow;
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-backtop:hover {
+		opacity: 0.9;
+	}
+
+	.ms-backtop:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-backtop__press {
+		position: relative;
+		z-index: 1;
+		width: 100%;
+		height: 100%;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-backtop__press--row {
+		width: auto;
+		height: auto;
+		flex-direction: row;
+	}
+
+	.ms-backtop--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.96);
+	}
+
+	.ms-backtop--fixed {
+		position: fixed;
+		right: 16px;
+		bottom: 48px;
+	}
+
+	.ms-backtop--local {
+		position: absolute;
+		right: 12px;
+		bottom: 12px;
+	}
+
+	.ms-backtop--round {
+		min-width: 48px;
+		min-height: 48px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-backtop--half-round {
+		flex-direction: row;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		height: 40px;
+		box-sizing: border-box;
+		border-top-left-radius: $ms-radius-pill;
+		border-bottom-left-radius: $ms-radius-pill;
+		border-top-right-radius: 0;
+		border-bottom-right-radius: 0;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-backtop--round-dark {
+		min-width: 48px;
+		min-height: 48px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-backtop--round-text {
+		width: 56px;
+		height: 56px;
+		min-width: 56px;
+		min-height: 56px;
+		padding: 6px 4px;
+		box-sizing: border-box;
+	}
+
+	.ms-backtop--half-round-dark {
+		flex-direction: row;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		height: 40px;
+		box-sizing: border-box;
+		border-top-left-radius: $ms-radius-pill;
+		border-bottom-left-radius: $ms-radius-pill;
+		border-top-right-radius: 0;
+		border-bottom-right-radius: 0;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-backtop--glass {
+		background-color: transparent;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-backtop--glass-flat {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-backtop--flat-shadow {
+		box-shadow: none;
+	}
+
+	.ms-backtop__glass-bg {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 0;
+		pointer-events: none;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+		/* #ifdef WEB || MP */
+		backdrop-filter: blur(18px) saturate(160%);
+		-webkit-backdrop-filter: blur(18px) saturate(160%);
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		backdrop-filter: blur(18px);
+		/* #endif */
+	}
+
+	.ms-backtop__glass-bg--half {
+		border-top-left-radius: $ms-radius-pill;
+		border-bottom-left-radius: $ms-radius-pill;
+		border-top-right-radius: 0;
+		border-bottom-right-radius: 0;
+	}
+
+	.ms-backtop--edge-right {
+		border-right-width: 0;
+	}
+
+	/* #ifdef APP-IOS */
+	.ms-backtop--native-glass {
+		background-color: transparent;
+		border-width: 0;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: 0;
+		padding-right: 0;
+		overflow: hidden;
+	}
+
+	.ms-backtop__glass {
+		width: 100%;
+		height: 100%;
+		overflow: hidden;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-backtop__glass--round {
+		min-width: 48px;
+		min-height: 48px;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-backtop__glass--round-text {
+		min-width: 56px;
+		min-height: 56px;
+		padding-top: 6px;
+		padding-bottom: 6px;
+		padding-left: 8px;
+		padding-right: 8px;
+		box-sizing: border-box;
+	}
+
+	.ms-backtop__glass--half {
+		min-height: 40px;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+		border-top-left-radius: $ms-radius-pill;
+		border-bottom-left-radius: $ms-radius-pill;
+		border-top-right-radius: 0;
+		border-bottom-right-radius: 0;
+	}
+	/* #endif */
+
+	.ms-backtop__icon {
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-backtop__text {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-backtop__text--col {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.25;
+		max-width: 48px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		white-space: nowrap;
+		/* #endif */
+	}
+
+	.ms-backtop__text--row {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+	}
+
+	.ms-backtop__text--glass {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-backtop__text--on-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+</style>

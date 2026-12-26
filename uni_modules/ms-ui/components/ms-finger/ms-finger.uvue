@@ -1,0 +1,596 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsFinger',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 滑动手势触发阈值（px） */
+		swipeThreshold?: number
+		/** 双击判定间隔（ms） */
+		doubleTapInterval?: number
+		/** 长按触发延迟（ms） */
+		longPressDelay?: number
+		/** 是否延迟单击以等待双击消歧（默认 false 保持即时触发） */
+		waitDoubleTap?: boolean
+		/** 按下时是否显示轻微按压变暗态（包裹图片/画布时可关闭） */
+		pressable?: boolean
+		/** 是否阻止 touchmove 冒泡 */
+		stopPropagation?: boolean
+		/** 是否在 touchmove 中阻止默认滚动 */
+		preventScroll?: boolean
+		/** Web 端 CSS touch-action 策略：auto | none | pan-x | pan-y */
+		touchAction?: string
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否启用长按/双击/滑动轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍朗读标签 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		swipeThreshold: 40,
+		doubleTapInterval: 280,
+		longPressDelay: 500,
+		waitDoubleTap: false,
+		pressable: true,
+		stopPropagation: false,
+		preventScroll: false,
+		touchAction: 'auto',
+		disabled: false,
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	/**
+	 * 声明 click：Web 端宿主写 @tap 会编译成 click 监听，未声明时原生 click 透传到根节点，
+	 * 导致禁用态仍触发、双击后又被单击覆盖。单击判定只走下方 emit（tap 与 click 同发）。
+	 */
+	const emit = defineEmits([
+		'start',
+		'move',
+		'end',
+		'cancel',
+		'tap',
+		'click',
+		'doubletap',
+		'longpress',
+		'swipe',
+		'pinch',
+		'rotate',
+	])
+	const msConfig = useMsConfig()
+
+	const DOUBLE_TAP_MAX_DIST = 36
+	const SWIPE_MAX_MS = 650
+	const SWIPE_MIN_V = 0.15
+	const MOVE_THROTTLE_MS = 16
+
+	const rootRef = ref<UniElement | null>(null)
+
+	const resolvedAriaLabel = computed((): string => {
+		return props.ariaLabel.length > 0 ? props.ariaLabel : msConfig.t('a11yGestureArea', '手势交互区')
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-finger', 'custom-class']
+		if (props.disabled) {
+			parts.push('ms-finger--disabled')
+		} else {
+			parts.push('ms-finger--interactive')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-finger--static')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const rootHoverClass = computed((): string => {
+		return props.pressable && !props.disabled ? 'ms-finger--pressed' : 'none'
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef WEB
+		if (props.touchAction.length > 0 && props.touchAction != 'auto') {
+			style['touch-action'] = props.touchAction
+		}
+		// #endif
+		return style
+	})
+
+	let startX = 0.0
+	let startY = 0.0
+	let startAt = 0
+	let prevX = 0.0
+	let prevY = 0.0
+	let prevAt = 0
+	let lastMoveEmitAt = 0
+	let lastPinchEmitAt = 0
+	let moved = false
+	let multiTouch = false
+	let longFired = false
+	let longTimer = -1
+	let singleTapTimer = -1
+	let lastTapAt = 0
+	let lastTapX = 0.0
+	let lastTapY = 0.0
+	let pinchStartDist = 0.0
+	let rotateStartAngle = 0.0
+	let isDestroy = false
+	// #ifdef WEB
+	const MOUSE_AFTER_TOUCH_MS = 800
+	let touchAt = 0
+	let webMouseActive = false
+	let attachedDom: HTMLElement | null = null
+	// #endif
+
+	function normalizeAngleDelta(raw: number): number {
+		let d = raw
+		while (d > 180) d = d - 360
+		while (d < -180) d = d + 360
+		return d
+	}
+
+	function point(x: number, y: number): Record<string, any> {
+		return { x, y }
+	}
+
+	function dist(x0: number, y0: number, x1: number, y1: number): number {
+		const dx = x1 - x0
+		const dy = y1 - y0
+		return Math.sqrt(dx * dx + dy * dy)
+	}
+
+	function angle(x0: number, y0: number, x1: number, y1: number): number {
+		return (Math.atan2(y1 - y0, x1 - x0) * 180) / Math.PI
+	}
+
+	function clearLong(): void {
+		if (longTimer != -1) {
+			clearTimeout(longTimer)
+			longTimer = -1
+		}
+	}
+
+	function clearSingleTapTimer(): void {
+		if (singleTapTimer != -1) {
+			clearTimeout(singleTapTimer)
+			singleTapTimer = -1
+		}
+	}
+
+	function beginSinglePointer(x: number, y: number): void {
+		const now = Date.now()
+		startX = x
+		startY = y
+		startAt = now
+		prevX = x
+		prevY = y
+		prevAt = now
+		moved = false
+		multiTouch = false
+		longFired = false
+		pinchStartDist = 0
+		emit('start', point(x, y))
+		clearLong()
+		longTimer = setTimeout(() => {
+			longTimer = -1
+			if (!isDestroy && !moved && !multiTouch && !props.disabled) {
+				longFired = true
+				if (props.haptic) {
+					msConfig.triggerHaptic('medium')
+				}
+				emit('longpress', point(startX, startY))
+			}
+		}, props.longPressDelay)
+	}
+
+	function moveSinglePointer(x: number, y: number): void {
+		const dx = x - startX
+		const dy = y - startY
+		if (Math.abs(dx) > 8 || Math.abs(dy) > 8) {
+			moved = true
+			clearLong()
+		}
+		const now = Date.now()
+		if (now - lastMoveEmitAt < MOVE_THROTTLE_MS) {
+			return
+		}
+		const dt = Math.max(1, now - prevAt)
+		const stepX = x - prevX
+		const stepY = y - prevY
+		prevX = x
+		prevY = y
+		prevAt = now
+		lastMoveEmitAt = now
+		const payload = point(x, y)
+		payload['dx'] = dx
+		payload['dy'] = dy
+		payload['stepX'] = stepX
+		payload['stepY'] = stepY
+		payload['vx'] = Math.round((stepX / dt) * 1000) / 1000
+		payload['vy'] = Math.round((stepY / dt) * 1000) / 1000
+		emit('move', payload)
+	}
+
+	function finishSinglePointer(endX: number, endY: number): void {
+		clearLong()
+		emit('end', point(endX, endY))
+		if (longFired) {
+			return
+		}
+		const now = Date.now()
+		const duration = Math.max(1, now - startAt)
+		const dx = endX - startX
+		const dy = endY - startY
+		const absX = Math.abs(dx)
+		const absY = Math.abs(dy)
+		const vx = dx / duration
+		const vy = dy / duration
+		const speed = Math.sqrt(dx * dx + dy * dy) / duration
+
+		if ((absX >= props.swipeThreshold || absY >= props.swipeThreshold) && (duration <= SWIPE_MAX_MS || speed >= SWIPE_MIN_V)) {
+			const direction = absX > absY ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up'
+			const payload: Record<string, any> = {
+				direction,
+				dx,
+				dy,
+				vx: Math.round(vx * 1000) / 1000,
+				vy: Math.round(vy * 1000) / 1000,
+				duration,
+			}
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			emit('swipe', payload)
+			return
+		}
+
+		if (moved) {
+			return
+		}
+		const withinInterval = now - lastTapAt <= props.doubleTapInterval
+		const withinDist = dist(endX, endY, lastTapX, lastTapY) <= DOUBLE_TAP_MAX_DIST
+		if (lastTapAt > 0 && withinInterval && withinDist) {
+			clearSingleTapTimer()
+			lastTapAt = 0
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			emit('doubletap', point(endX, endY))
+			return
+		}
+
+		lastTapAt = now
+		lastTapX = endX
+		lastTapY = endY
+		const p = point(endX, endY)
+		if (props.waitDoubleTap) {
+			clearSingleTapTimer()
+			singleTapTimer = setTimeout(() => {
+				singleTapTimer = -1
+				if (!isDestroy && !props.disabled) {
+					emit('tap', p)
+					emit('click', p)
+				}
+			}, props.doubleTapInterval)
+		} else {
+			emit('tap', p)
+			emit('click', p)
+		}
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		const touches = evt != null && evt.touches != null ? evt.touches : []
+		if (props.disabled || touches.length == 0) {
+			return
+		}
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (touches.length >= 2) {
+			multiTouch = true
+			moved = true
+			clearLong()
+			const a = touches[0]
+			const b = touches[1]
+			pinchStartDist = dist(a.clientX, a.clientY, b.clientX, b.clientY)
+			rotateStartAngle = angle(a.clientX, a.clientY, b.clientX, b.clientY)
+			return
+		}
+		const t = touches[0]
+		beginSinglePointer(t.clientX, t.clientY)
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		const touches = evt != null && evt.touches != null ? evt.touches : []
+		if (props.disabled || touches.length == 0) {
+			return
+		}
+		if (props.stopPropagation && typeof (evt as any).stopPropagation == 'function') {
+			try {
+				evt.stopPropagation()
+			} catch (_e) {}
+		}
+		if (props.preventScroll && typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (touches.length >= 2) {
+			multiTouch = true
+			moved = true
+			clearLong()
+			const a = touches[0]
+			const b = touches[1]
+			const d = dist(a.clientX, a.clientY, b.clientX, b.clientY)
+			const ang = angle(a.clientX, a.clientY, b.clientX, b.clientY)
+			// 若第二根手指在 move 阶段进入或初始间距为 0，当帧初始化基准，消除跳变
+			if (pinchStartDist <= 0) {
+				pinchStartDist = d > 1 ? d : 1
+				rotateStartAngle = ang
+				return
+			}
+			const now = Date.now()
+			if (now - lastPinchEmitAt < MOVE_THROTTLE_MS) {
+				return
+			}
+			lastPinchEmitAt = now
+			const cx = (a.clientX + b.clientX) / 2
+			const cy = (a.clientY + b.clientY) / 2
+			const scale = d / pinchStartDist
+			emit('pinch', {
+				scale: Math.round(scale * 1000) / 1000,
+				cx,
+				cy,
+			})
+			const delta = normalizeAngleDelta(ang - rotateStartAngle)
+			emit('rotate', {
+				angle: Math.round(delta * 10) / 10,
+				cx,
+				cy,
+			})
+			return
+		}
+		if (multiTouch) {
+			return
+		}
+		const t = touches[0]
+		moveSinglePointer(t.clientX, t.clientY)
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		const touches = evt != null && evt.touches != null ? evt.touches : []
+		const changedTouches = evt != null && evt.changedTouches != null ? evt.changedTouches : []
+		if (props.disabled || changedTouches.length == 0) {
+			clearLong()
+			if (touches.length == 0) {
+				multiTouch = false
+				pinchStartDist = 0
+			}
+			return
+		}
+		const t = changedTouches[0]
+		if (multiTouch) {
+			// 多指场景仅最后一根手指离屏时发一次 end
+			if (touches.length == 0) {
+				clearLong()
+				multiTouch = false
+				pinchStartDist = 0
+				emit('end', point(t.clientX, t.clientY))
+			}
+			return
+		}
+		finishSinglePointer(t.clientX, t.clientY)
+	}
+
+	function onTouchCancel(evt: UniTouchEvent): void {
+		clearLong()
+		clearSingleTapTimer()
+		moved = false
+		multiTouch = false
+		pinchStartDist = 0
+		longFired = false
+		if (props.disabled) {
+			return
+		}
+		const changedTouches = evt != null && evt.changedTouches != null ? evt.changedTouches : []
+		const endX = changedTouches.length > 0 ? changedTouches[0].clientX : startX
+		const endY = changedTouches.length > 0 ? changedTouches[0].clientY : startY
+		const p = point(endX, endY)
+		emit('cancel', p)
+		emit('end', p)
+	}
+
+	// #ifdef WEB
+	function detachWebWin(): void {
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0 || props.disabled || Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) {
+			return
+		}
+		webMouseActive = true
+		beginSinglePointer(evt.clientX, evt.clientY)
+		detachWebWin()
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebMouseMove(evt: MouseEvent): void {
+		if (!webMouseActive || props.disabled) {
+			return
+		}
+		moveSinglePointer(evt.clientX, evt.clientY)
+	}
+
+	function onWebMouseUp(evt: MouseEvent): void {
+		if (!webMouseActive) {
+			return
+		}
+		webMouseActive = false
+		detachWebWin()
+		if (props.disabled) {
+			clearLong()
+			return
+		}
+		finishSinglePointer(evt.clientX, evt.clientY)
+	}
+	// #endif
+
+	function onKeydown(evt: any): void {
+		// #ifdef WEB
+		if (props.disabled) return
+		const k = evt != null ? evt.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			if (props.haptic) msConfig.triggerHaptic('light')
+			const p = point(0, 0)
+			emit('tap', p)
+			emit('click', p)
+			return
+		}
+		let direction = ''
+		if (k == 'ArrowLeft') direction = 'left'
+		else if (k == 'ArrowRight') direction = 'right'
+		else if (k == 'ArrowUp') direction = 'up'
+		else if (k == 'ArrowDown') direction = 'down'
+		if (direction.length > 0) {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emit('swipe', {
+				direction,
+				dx: direction == 'right' ? props.swipeThreshold : direction == 'left' ? -props.swipeThreshold : 0,
+				dy: direction == 'down' ? props.swipeThreshold : direction == 'up' ? -props.swipeThreshold : 0,
+				vx: 0,
+				vy: 0,
+				duration: 1,
+			})
+		}
+		// #endif
+	}
+
+	function applyFingerA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'region',
+			'aria-label': resolvedAriaLabel.value,
+			'aria-disabled': props.disabled ? 'true' : 'false',
+			tabindex: props.disabled ? '-1' : '0',
+		})
+	}
+
+	onMounted(() => {
+		applyFingerA11y()
+		// #ifdef WEB
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedDom = domEl
+			attachedDom.addEventListener('mousedown', onWebMouseDown)
+		}
+		// #endif
+	})
+
+	watch(
+		(): string => (props.disabled ? '1' : '0') + '|' + resolvedAriaLabel.value,
+		() => {
+			applyFingerA11y()
+		},
+	)
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearLong()
+		clearSingleTapTimer()
+		// #ifdef WEB
+		webMouseActive = false
+		detachWebWin()
+		if (attachedDom != null) {
+			attachedDom.removeEventListener('mousedown', onWebMouseDown)
+			attachedDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', tabindex: disabled ? -1 : 0, 'aria-label': resolvedAriaLabel, 'aria-disabled': disabled ? 'true' : 'false' }) }"
+		:class="rootClass"
+		:style="rootStyle"
+		:hover-class="rootHoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@touchstart="onTouchStart"
+		@touchmove="onTouchMove"
+		@touchend="onTouchEnd"
+		@touchcancel="onTouchCancel"
+		@keydown="onKeydown"
+	>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-finger {
+		width: 100%;
+		min-height: 44px;
+		border-radius: $ms-radius-md;
+		overflow: visible;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-finger--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-finger--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-finger--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-finger--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+</style>

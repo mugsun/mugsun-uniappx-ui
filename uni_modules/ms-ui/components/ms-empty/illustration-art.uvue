@@ -1,0 +1,336 @@
+<script setup lang="ts">
+	/**
+	 * 内部共用矢量插画叠层渲染器：
+	 * - 自动消费 useMsConfig().isDark / reducedMotion 与 msPrimaryHex() 实时生成亮/暗双色盘 + 品牌色聚焦 SVG；
+	 * - 严格遵守五端矢量保真规范：不加 flatten、固定 mode="aspectFit"、鸿蒙走本地缓存 .svg 文件；
+	 * - 部件级 60fps 微动效由蒸汽原生全小写 @keyframes 驱动（reducedMotion 或 animated=false 自动静止）。
+	 */
+	import { msPrimaryHex } from '../../common/brand'
+	import { useMsConfig } from '../../common/config-context'
+	import {
+		buildMsIllustrationLayers,
+		type MsIllustrationLayer,
+		type MsIllustrationMotion,
+		type MsIllustrationName,
+	} from '../../common/illustration-svg'
+	// #ifdef APP-HARMONY
+	import { getCachedHarmonySvgPath, writeHarmonySvgFile } from '../../common/svg-src'
+	// #endif
+	// #ifndef APP-HARMONY
+	import { encodeMsSvgDataUri } from '../../common/svg-src'
+	// #endif
+
+	defineOptions({
+		name: 'MsIllustrationArt',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 插画场景名 */
+		name?: MsIllustrationName
+		/** 舞台宽度（px） */
+		width?: number
+		/** 舞台高度（px） */
+		height?: number
+		/** 是否启用部件级微动效（自动尊重 reducedMotion） */
+		animated?: boolean
+		/** 强制深色/浅色（如全屏黑底看图器显式传 true）；未传时自动跟随全局与局部配置 */
+		dark?: boolean | null
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		name: 'empty',
+		width: 120,
+		height: 108,
+		animated: true,
+		dark: null,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+
+	const effectiveDark = computed((): boolean => {
+		if (props.dark != null) {
+			return props.dark!
+		}
+		return msConfig.isDark.value
+	})
+
+	const effectivePrimary = computed((): string => {
+		return msPrimaryHex(effectiveDark.value)
+	})
+
+	const motionEnabled = computed((): boolean => {
+		return props.animated && !msConfig.reducedMotion.value
+	})
+
+	const ambientMotionEnabled = computed((): boolean => {
+		return props.animated && msConfig.allowAmbientMotion.value
+	})
+
+	const rawLayers = computed((): MsIllustrationLayer[] => {
+		return buildMsIllustrationLayers(props.name, effectiveDark.value, effectivePrimary.value)
+	})
+
+	// #ifdef APP-HARMONY
+	const harmonySrcs = ref<string[]>([])
+	let writeSeq = 0
+	let isDestroyed = false
+
+	function syncHarmonyLayers(): void {
+		const seq = ++writeSeq
+		const layers = rawLayers.value
+		const out: string[] = []
+		let pending = 0
+		for (let i = 0; i < layers.length; i++) {
+			const hit = getCachedHarmonySvgPath(layers[i].svg)
+			if (hit.length > 0) {
+				out.push(hit)
+			} else {
+				out.push('')
+				pending = pending + 1
+			}
+		}
+		if (pending == 0) {
+			harmonySrcs.value = out
+			return
+		}
+		harmonySrcs.value = out.slice(0)
+		for (let i = 0; i < layers.length; i++) {
+			if (out[i].length > 0) {
+				continue
+			}
+			const idx = i
+			writeHarmonySvgFile(
+				layers[idx].svg,
+				(filePath: string) => {
+					if (isDestroyed || seq != writeSeq) {
+						return
+					}
+					const next = harmonySrcs.value.slice(0)
+					next[idx] = filePath
+					harmonySrcs.value = next
+				},
+				() => {},
+			)
+		}
+	}
+
+	watch(
+		(): string => props.name + '|' + (effectiveDark.value ? '1' : '0') + '|' + effectivePrimary.value,
+		() => {
+			syncHarmonyLayers()
+		},
+		{ immediate: true },
+	)
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+	})
+	// #endif
+
+	type RenderedLayer = {
+		key: string
+		src: string
+		layerClass: string
+	}
+
+	function motionClassName(motion: MsIllustrationMotion): string {
+		if (!motionEnabled.value || motion == 'none') {
+			return 'ms-illu__layer'
+		}
+		if ((motion == 'float' || motion == 'scan' || motion == 'drift') && !ambientMotionEnabled.value) {
+			return 'ms-illu__layer'
+		}
+		return 'ms-illu__layer ms-illu__layer--' + motion
+	}
+
+	const renderedLayers = computed((): RenderedLayer[] => {
+		const layers = rawLayers.value
+		const out: RenderedLayer[] = []
+		for (let i = 0; i < layers.length; i++) {
+			let src = ''
+			// #ifdef APP-HARMONY
+			src = i < harmonySrcs.value.length ? harmonySrcs.value[i] : ''
+			// #endif
+			// #ifndef APP-HARMONY
+			src = encodeMsSvgDataUri(layers[i].svg)
+			// #endif
+			out.push({
+				key: 'l' + i.toString(),
+				src,
+				layerClass: motionClassName(layers[i].motion),
+			} as RenderedLayer)
+		}
+		return out
+	})
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-illu custom-class ' + props.customClass : 'ms-illu custom-class'
+	})
+
+	const boxStyle = computed((): Record<string, any> => {
+		const w = props.width > 0 ? props.width : 120
+		const h = props.height > 0 ? props.height : 108
+		return {
+			width: w.toString() + 'px',
+			height: h.toString() + 'px',
+		} as Record<string, any>
+	})
+</script>
+
+<template>
+	<view :class="rootClass" :style="boxStyle">
+		<view
+			v-for="item in renderedLayers"
+			:key="item.key"
+			:class="item.layerClass"
+			:style="boxStyle"
+		>
+			<image
+				v-if="item.src.length > 0"
+				class="ms-illu__img"
+				:style="boxStyle"
+				:src="item.src"
+				mode="aspectFit"
+			/>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	.ms-illu {
+		position: relative;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.ms-illu__layer {
+		position: absolute;
+		top: 0;
+		left: 0;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.ms-illu__img {
+		width: 100%;
+		height: 100%;
+	}
+
+	@keyframes ms-illu-float {
+		0% {
+			transform: translateY(0px);
+		}
+		50% {
+			transform: translateY(-3px);
+		}
+		100% {
+			transform: translateY(0px);
+		}
+	}
+
+	@keyframes ms-illu-scan {
+		0% {
+			transform: translateX(0px) translateY(0px);
+		}
+		50% {
+			transform: translateX(-3.5px) translateY(-2px);
+		}
+		100% {
+			transform: translateX(0px) translateY(0px);
+		}
+	}
+
+	@keyframes ms-illu-drift {
+		0% {
+			transform: translateY(0px);
+		}
+		50% {
+			transform: translateY(-2.5px);
+		}
+		100% {
+			transform: translateY(0px);
+		}
+	}
+
+	@keyframes ms-illu-rise {
+		0% {
+			transform: translateY(6px);
+			opacity: 0.25;
+		}
+		100% {
+			transform: translateY(0px);
+			opacity: 1;
+		}
+	}
+
+	@keyframes ms-illu-pop {
+		0% {
+			transform: scale(0.86);
+			opacity: 0.3;
+		}
+		100% {
+			transform: scale(1);
+			opacity: 1;
+		}
+	}
+
+	@keyframes ms-illu-halo {
+		0% {
+			transform: scale(0.82);
+			opacity: 0.15;
+		}
+		100% {
+			transform: scale(1);
+			opacity: 1;
+		}
+	}
+
+	.ms-illu__layer--float {
+		animation-name: ms-illu-float;
+		animation-duration: 3.2s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.ms-illu__layer--scan {
+		animation-name: ms-illu-scan;
+		animation-duration: 3.6s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.ms-illu__layer--drift {
+		animation-name: ms-illu-drift;
+		animation-duration: 3.6s;
+		animation-timing-function: ease-in-out;
+		animation-iteration-count: infinite;
+	}
+
+	.ms-illu__layer--rise {
+		animation-name: ms-illu-rise;
+		animation-duration: 0.48s;
+		animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+		animation-iteration-count: 1;
+	}
+
+	.ms-illu__layer--pop {
+		animation-name: ms-illu-pop;
+		animation-duration: 0.42s;
+		animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+		animation-iteration-count: 1;
+	}
+
+	.ms-illu__layer--halo {
+		animation-name: ms-illu-halo;
+		animation-duration: 0.46s;
+		animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+		animation-iteration-count: 1;
+	}
+</style>

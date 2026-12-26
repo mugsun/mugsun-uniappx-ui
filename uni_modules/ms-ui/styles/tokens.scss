@@ -1,0 +1,513 @@
+// ms-ui 完整 design tokens（引入轻量核心层 tokens-core.scss + 各组件专属尺寸令牌）
+@import './tokens-core.scss';
+
+// 按钮阶梯：高度、圆角按档位定死（不引入样式 props）
+$ms-btn-radius: 12px;
+$ms-btn-height-xs: 28px;
+$ms-btn-height-sm: 34px;
+$ms-btn-height-md: 42px;
+$ms-btn-height-lg: 48px;
+// 两字中文可一行四档；过大 min-width 会在 390 宽演示卡里挤换行
+$ms-btn-min-width-sm: 56px;
+$ms-btn-min-width-md: 72px;
+$ms-btn-min-width-lg: 88px;
+
+$ms-tag-height-sm: 20px;
+$ms-tag-height-md: 24px;
+$ms-tag-height-lg: 28px;
+$ms-tag-radius: 6px;
+
+$ms-badge-dot-sm: 6px;
+$ms-badge-dot-md: 8px;
+$ms-badge-height-sm: 16px;
+$ms-badge-height-md: 18px;
+$ms-badge-font-xs: 9px;
+$ms-badge-font-sm: 9px;
+$ms-badge-font-md: 10px;
+$ms-badge-font-lg: 12px;
+$ms-badge-font-xl: 13px;
+
+$ms-divider-width: 1px;
+$ms-divider-height-vertical: 16px;
+
+// 列表行按 iOS 的行取值：行高 52，标题 17 / 22，描述 13 / 18。
+// 上下留白 10：单行是 22 + 20 = 42，由最小高度撑到 52；带描述是 22 + 2 + 18 + 20 = 62
+$ms-cell-min-height: 52px;
+$ms-cell-padding-h: 16px;
+$ms-cell-padding-v: 10px;
+$ms-cell-title-size: 17px;
+$ms-cell-title-line: 22px;
+$ms-cell-desc-size: 13px;
+$ms-cell-desc-line: 18px;
+// 描述和标题之间、箭头和它左边内容之间的间隔
+$ms-cell-desc-gap: 2px;
+$ms-cell-arrow-gap: 6px;
+// 右侧备注按内容占宽，超过这个宽度才省略。240px 可完整容纳省市区三级串与企业全称，同时配合标题保底宽度不挤扁长标题
+$ms-cell-note-max-width: 240px;
+// 标题区保底宽度：约 4.5 个汉字，行窄且备注长时优先保护标题不断行，短标题时把多余空间让给右侧备注
+$ms-cell-title-min-width: 72px;
+
+$ms-sheet-padding-md: 16px;
+$ms-sheet-padding-lg: 20px;
+$ms-sheet-shadow: $ms-shadow-md;
+
+$ms-card-padding: 16px;
+$ms-card-image-sm: 96px;
+$ms-card-image-md: 150px;
+$ms-card-image-lg: 200px;
+$ms-card-shadow: $ms-shadow-md;
+
+$ms-empty-icon-size: 64px;
+$ms-empty-image-size: 120px;
+
+// 输入框高 44、字号 16
+$ms-input-height: 44px;
+$ms-input-padding-h: 12px;
+// 4 汉字 @16px ≈64；border-box 含 padding-right 12 → 至少 76，留余量取 88
+$ms-input-label-width: 88px;
+// AL4：清空热区 ≥24
+$ms-input-clear-hit: 24px;
+// 蒸汽 input/placeholder-style 禁 CSS 变量，组件内用此字面量
+$ms-input-placeholder-color: #707076;
+
+$ms-textarea-height-sm: 72px;
+$ms-textarea-height-md: 96px;
+$ms-textarea-height-lg: 120px;
+$ms-textarea-padding-v: 8px;
+// 蒸汽 textarea placeholder-style 禁 CSS 变量
+$ms-textarea-placeholder-color: #707076;
+
+$ms-checkbox-size: 20px;
+
+$ms-popup-side-width: 260px;
+$ms-popup-max-height: 560px;
+$ms-popup-center-width: 304px;
+
+$ms-snackbar-offset: 72px;
+$ms-snackbar-max-width: 480px;
+$ms-snackbar-min-height: 48px;
+$ms-snackbar-shadow: $ms-shadow-lg;
+
+$ms-toast-offset: 96px;
+$ms-toast-max-width: 260px;
+$ms-toast-text-max: 200px;
+$ms-toast-bg: rgba(28, 28, 30, 0.97);
+$ms-toast-text: #ffffff;
+
+$ms-sidebar-rail-width: 104px;
+$ms-sidebar-item-height: 48px;
+$ms-sidebar-line-width: 3px;
+$ms-sidebar-line-height: 16px;
+$ms-sidebar-label-max: 72px;
+$ms-sidebar-height: 320px;
+
+$ms-tabs-height-md: 44px;
+$ms-tabs-height-lg: 52px;
+$ms-tabs-line-width: 20px;
+$ms-tabs-line-height: 3px;
+
+// 分段选择：三档是整条轨道的高（iOS 的分段控件高 32）；选中块四周留 2，每一项的高 = 轨道高 − 4
+$ms-segmented-height-sm: 28px;
+$ms-segmented-height: 32px;
+$ms-segmented-height-lg: 40px;
+$ms-segmented-inset: 2px;
+$ms-segmented-item-height-sm: 24px;
+$ms-segmented-item-height: 28px;
+$ms-segmented-item-height-lg: 36px;
+$ms-segmented-font-sm: 12px;
+$ms-segmented-font: 13px;
+$ms-segmented-font-lg: 15px;
+// 选中块的投影：白卡片上选中块和轨道只差一点亮度，靠这一道分开
+$ms-segmented-thumb-shadow: $ms-shadow-sm;
+
+// 开关：精致现代正圆滑块比例（md 50×30 轨道 + 26×26 正圆滑块，四周留 2），sm、lg 等比缩放。
+// on-left 是开启时滑块的 left：轨道宽 − 留白 − 滑块宽
+$ms-switch-inset: 2px;
+$ms-switch-width-sm: 42px;
+$ms-switch-height-sm: 24px;
+$ms-switch-thumb-width-sm: 20px;
+$ms-switch-thumb-height-sm: 20px;
+$ms-switch-thumb-on-left-sm: 20px;
+$ms-switch-width: 50px;
+$ms-switch-height: 30px;
+$ms-switch-thumb-width: 26px;
+$ms-switch-thumb-height: 26px;
+$ms-switch-thumb-on-left: 22px;
+$ms-switch-width-lg: 58px;
+$ms-switch-height-lg: 34px;
+$ms-switch-thumb-width-lg: 30px;
+$ms-switch-thumb-height-lg: 30px;
+$ms-switch-thumb-on-left-lg: 26px;
+
+$ms-result-icon-size: 64px;
+$ms-result-image-size: 120px;
+$ms-footer-logo-size: 24px;
+$ms-title-h1: 28px;
+$ms-title-h2: 24px;
+$ms-title-h3: 20px;
+$ms-title-h4: 18px;
+$ms-title-h5: 16px;
+$ms-title-h6: 14px;
+$ms-money-int-md: 16px;
+$ms-money-int-lg: 24px;
+$ms-money-affix-md: 12px;
+$ms-money-affix-lg: 14px;
+$ms-more-collapsed-sm: 48px;
+$ms-more-collapsed-md: 72px;
+$ms-more-collapsed-lg: 120px;
+// 约一行正文高：只淡化末行，40px 在 sm/md 下会盖掉大半可读内容
+$ms-more-fade-height: 24px;
+$ms-pagination-btn-size: 36px;
+$ms-pagination-gap: 8px;
+$ms-table-cell-h: 44px;
+$ms-table-cell-pad-x: 12px;
+$ms-table-col-min: 96px;
+$ms-image-group-gap: 8px;
+$ms-image-group-cell-h: 108px;
+$ms-qrcode-size-sm: 120px;
+$ms-qrcode-size-md: 160px;
+$ms-qrcode-size-lg: 200px;
+$ms-qrcode-logo-sm: 28px;
+$ms-qrcode-logo-md: 36px;
+$ms-qrcode-logo-lg: 44px;
+$ms-barcode-h-sm: 48px;
+$ms-barcode-h-md: 64px;
+$ms-barcode-h-lg: 80px;
+$ms-barcode-gap: 8px;
+$ms-watermark-gap-sm: 72px;
+$ms-watermark-gap-md: 96px;
+$ms-watermark-gap-lg: 120px;
+$ms-watermark-font: 14px;
+$ms-watermark-opacity: 0.12;
+$ms-image-viewer-z: 1100;
+$ms-tree-row-h: 44px;
+$ms-tree-indent: 20px;
+
+$ms-picker-header-height: 50px;
+
+$ms-cascader-step-max: 148px;
+$ms-cascader-option-height: 48px;
+
+$ms-swipe-cell-action-width: 72px;
+$ms-swipe-cell-action-width-wide: 96px;
+$ms-swipe-cell-action-font: 14px;
+$ms-swipe-cell-action-gap: 4px;
+$ms-swipe-cell-threshold: 20px;
+$ms-swipe-cell-min-height: 56px;
+
+$ms-sticky-z-index: 10;
+$ms-sticky-bar-height: 44px;
+$ms-sticky-bar-font: 14px;
+$ms-sticky-bar-padding-h: 12px;
+$ms-sticky-demo-height: 220px;
+
+$ms-pull-refresh-bar-height: 60px;
+$ms-pull-refresh-threshold: 60px;
+$ms-pull-refresh-height: 360px;
+$ms-pull-refresh-tip-font: 13px;
+$ms-pull-refresh-tip-gap: 8px;
+
+$ms-indexbar-height: 360px;
+$ms-indexbar-key-size: 20px;
+$ms-indexbar-key-font: 11px;
+$ms-indexbar-bar-width: 28px;
+$ms-indexbar-anchor-height: 28px;
+$ms-indexbar-anchor-font: 12px;
+$ms-indexbar-row-min-height: 44px;
+$ms-indexbar-tip-size: 48px;
+$ms-indexbar-tip-font: 20px;
+$ms-indexbar-tip-right: 40px;
+
+$ms-calendar-cell-size: 44px;
+$ms-calendar-weekbar-height: 32px;
+$ms-calendar-month-title-height: 40px;
+$ms-calendar-panel-height: 320px;
+$ms-calendar-month-body-height: 268px;
+$ms-calendar-mark-font: 10px;
+
+$ms-swiper-height: 160px;
+$ms-swiper-dot: 6px;
+$ms-swiper-dot-bar: 16px;
+$ms-swiper-nav-btn: 32px;
+$ms-swiper-nav-inset: 12px;
+$ms-swiper-nav-bg: rgba(0, 0, 0, 0.4);
+
+$ms-steps-circle: 24px;
+$ms-steps-dot: 10px;
+$ms-steps-line: 2px;
+$ms-steps-line-v-height: 32px;
+$ms-steps-title-max: 72px;
+$ms-steps-item-min-height: 64px;
+
+$ms-collapse-header-height: 52px;
+$ms-collapse-card-gap: 12px;
+$ms-collapse-label-max: 200px;
+
+$ms-dropdown-bar-height: 48px;
+$ms-dropdown-panel-max-height: 240px;
+$ms-dropdown-option-height: 48px;
+$ms-dropdown-region-height: 320px;
+$ms-dropdown-footer-height: 56px;
+
+$ms-tabbar-height: 60px;
+$ms-tabbar-safe-bottom: 8px;
+$ms-tabbar-placeholder: 68px;
+$ms-tabbar-round-shadow: $ms-shadow-lg;
+
+$ms-navbar-height: 50px;
+$ms-navbar-btn: 44px;
+$ms-navbar-side-width: 56px;
+$ms-navbar-title-max: 200px;
+
+$ms-popover-max-width: 240px;
+$ms-popover-text-max: 208px;
+$ms-popover-gap: 8px;
+$ms-popover-arrow: 6px;
+$ms-popover-shadow: $ms-shadow-lg;
+$ms-popover-dark-bg: #3a3a3c;
+$ms-popover-dark-text: #ffffff;
+$ms-popover-dark-border: rgba(255, 255, 255, 0.14);
+$ms-popover-dark-sep: rgba(255, 255, 255, 0.12);
+$ms-popover-dark-pressed: rgba(255, 255, 255, 0.1);
+
+$ms-drawer-item: 50px;
+$ms-drawer-list-height: 320px;
+
+$ms-action-sheet-item: 50px;
+$ms-action-sheet-item-tall: 64px;
+
+$ms-slider-rail: 3px;
+$ms-slider-capsule: 24px;
+$ms-slider-thumb: 24px;
+$ms-slider-thumb-capsule: 18px;
+
+$ms-code-input-size: 44px;
+$ms-code-input-font: 20px;
+
+$ms-stepper-btn-sm: 28px;
+$ms-stepper-btn-md: 32px;
+$ms-stepper-btn-lg: 40px;
+$ms-stepper-input-width: 48px;
+
+$ms-fab-size: 56px;
+$ms-fab-inset-sm: 8px;
+$ms-fab-inset-md: 16px;
+$ms-fab-inset-lg: 24px;
+$ms-fab-panel-gap: 12px;
+$ms-fab-shadow: $ms-shadow-lg;
+
+// 轨道/滑块宽度须与 ms-scroll-x 内的换算常量保持一致
+$ms-scroll-x-bar-width: 60px;
+$ms-scroll-x-bar-height: 4px;
+$ms-scroll-x-thumb-width: 20px;
+
+// 搜索栏整条高 48，里面的输入区高 44、字号 17、默认是胶囊形（iOS 的搜索框是高 48 上下的胶囊）。
+// 胶囊两端是圆弧，左右内边距比圆角矩形多留一点
+$ms-search-height: 48px;
+$ms-search-box-height: 44px;
+$ms-search-padding-h: 14px;
+// AL4：清空热区 ≥24（蒸汽定高定宽）
+$ms-search-clear-hit: 24px;
+// 蒸汽 input placeholder-style 禁 CSS 变量
+$ms-search-placeholder-color: #707076;
+
+$ms-loading-spinner-sm: 16px;
+$ms-loading-spinner-md: 20px;
+$ms-loading-spinner-lg: 28px;
+$ms-loading-text-sm: 12px;
+$ms-loading-text-md: 14px;
+$ms-loading-text-lg: 16px;
+$ms-loading-spinner-color: #76767b;
+$ms-loading-spinner-color-primary: #006ee6;
+// 深色浮层（toast）上的指示器与文字
+$ms-loading-spinner-color-inverse: #ffffff;
+
+$ms-image-size-sm: 72px;
+$ms-image-size-md: 120px;
+$ms-image-size-lg: 160px;
+$ms-image-placeholder-bg: #f7f7fa;
+
+// ms-upload tokens
+$ms-upload-tile-size: 80px;
+$ms-upload-tile-gap: 8px;
+$ms-upload-radius: 12px;
+// 删除：点得到的范围 hit=28；看得见的圆钮 mark=20，居中后离两条边各 4
+	$ms-upload-close-hit: 28px;
+	$ms-upload-close-mark: 20px;
+$ms-upload-status-font: 12px;
+$ms-upload-name-font: 12px;
+$ms-upload-add-icon: 28px;
+
+// ms-tree-select tokens（高度固定，禁 height prop）
+$ms-tree-select-h: 336px;
+$ms-tree-select-left-w: 104px;
+$ms-tree-select-item-h: 44px;
+
+// ms-virtual-list tokens（容器高 = itemHeight × visibleCount，禁 height prop）
+$ms-virtual-list-row-pad-x: 12px;
+
+// ms-waterfall tokens（列分桶排版，间距/圆角禁 prop）
+$ms-waterfall-gutter: 8px;
+$ms-waterfall-radius: 12px;
+$ms-waterfall-tile-pad: 12px;
+$ms-waterfall-empty-h: 120px;
+
+// ms-input-tag tokens（尺寸/间距禁 prop）
+$ms-input-tag-h: 32px;
+$ms-input-tag-tag-h: 28px;
+$ms-input-tag-gap: 8px;
+// AL4：宿主标签高 28，关闭热区须 ≥24（图标仍 sm 可视）
+$ms-input-tag-close-hit: 24px;
+
+// ms-mention tokens（面板高度/行高禁 prop）
+$ms-mention-control-h: 32px;
+$ms-mention-panel-max-h: 180px;
+$ms-mention-option-h: 40px;
+
+// ms-picker-city tokens（空态高度禁 prop）
+$ms-picker-city-empty-h: 220px;
+
+// ms-picker-selected tokens（行高/列表高禁 prop）
+$ms-picker-selected-row-h: 48px;
+$ms-picker-selected-list-h: 320px;
+
+// ms-color-picker tokens（色块尺寸禁 prop）
+$ms-color-picker-chip: 40px;
+$ms-color-picker-swatch: 28px;
+$ms-color-picker-hue-h: 24px;
+
+// ms-weekbar tokens（周名高/日格/打点禁 prop）
+$ms-weekbar-name-h: 24px;
+$ms-weekbar-chip: 30px;
+$ms-weekbar-dot: 4px;
+
+// ms-keyboard tokens（键高/间距/侧栏宽/预览高禁 prop）
+$ms-keyboard-key-h: 48px;
+$ms-keyboard-gap: 6px;
+$ms-keyboard-side-w: 72px;
+$ms-keyboard-preview-h: 44px;
+
+// ms-sign-board tokens（画板高度禁 prop）
+$ms-sign-board-h: 180px;
+
+// ms-slide-verify tokens（轨道/拇指高度禁 prop）
+$ms-slide-verify-h: 44px;
+$ms-slide-verify-thumb: 44px;
+
+// ms-finger tokens（手势区最小高度禁 prop）
+$ms-finger-min-h: 120px;
+
+// ms-drag tokens（行高禁 prop）
+$ms-drag-item-h: 50px;
+$ms-drag-gap: 0px;
+
+// ms-transition tokens（时长/位移禁样式 prop）
+$ms-transition-duration: 300ms;
+$ms-transition-slide-offset: 24px;
+
+// ms-animation tokens（时长/位移禁样式 prop）
+$ms-animation-duration: 300ms;
+$ms-animation-slide-offset: 24px;
+
+// ms-rolling-number tokens（字号禁 prop）
+$ms-rolling-number-fs-sm: 20px;
+$ms-rolling-number-fs-md: 28px;
+$ms-rolling-number-fs-lg: 40px;
+$ms-rolling-number-fs-xl: 48px;
+
+// ms-swiper-fx tokens（高度/点禁样式 prop）
+$ms-swiper-fx-h: 160px;
+$ms-swiper-fx-dot: 8px;
+$ms-swiper-fx-radius: 12px;
+
+// ms-barrage tokens（层高/行高/字号禁样式 prop）
+$ms-barrage-h: 120px;
+$ms-barrage-row-h: 28px;
+$ms-barrage-fs: 12px;
+
+// ms-view-tofull tokens（时长/关闭字号禁样式 prop）
+$ms-view-tofull-duration: 300ms;
+$ms-view-tofull-close: 13px;
+$ms-view-tofull-z: 50;
+
+// ms-text-cloud tokens（画布高度/字号上下限禁样式 prop）
+$ms-text-cloud-h: 180px;
+$ms-text-cloud-fs-min: 12px;
+$ms-text-cloud-fs-max: 30px;
+
+// ms-modal-page tokens（顶栏高度/标题字号禁样式 prop）
+$ms-modal-page-nav-h: 50px;
+$ms-modal-page-fs-title: 17px;
+// 点遮罩可关时面板下移，顶部露出可点的遮罩条
+$ms-modal-page-inset: 56px;
+
+// ms-image-resizer tokens（舞台/裁剪窗/工具条禁样式 prop）
+$ms-image-resizer-h: 320px;
+$ms-image-resizer-crop: 240px;
+$ms-image-resizer-toolbar-h: 48px;
+$ms-image-resizer-fs: 13px;
+
+// ms-guide tokens（卡宽/圆角/字号禁样式 prop）
+$ms-guide-card-w: 300px;
+$ms-guide-dialog-w: 280px;
+$ms-guide-radius: 12px;
+$ms-guide-title-fs: 16px;
+$ms-guide-content-fs: 13px;
+$ms-guide-counter-fs: 12px;
+
+// ms-tree-flat tokens（画布高度/节点高/字号禁样式 prop）
+$ms-tree-flat-h: 320px;
+$ms-tree-flat-node-h: 30px;
+$ms-tree-flat-fs: 13px;
+
+// ms-markdown tokens（正文字号/块间距/代码字号/圆角禁样式 prop）
+$ms-markdown-fs: 14px;
+$ms-markdown-gap: 10px;
+$ms-markdown-code-fs: 12px;
+$ms-markdown-radius: 6px;
+
+// ms-chart tokens（画布高度/字号/圆角禁样式 prop）
+$ms-chart-h: 220px;
+$ms-chart-fs: 13px;
+$ms-chart-radius: 6px;
+
+// ms-graph tokens
+$ms-graph-h: 320px;
+$ms-graph-fs: 12px;
+$ms-graph-radius: 6px;
+$ms-graph-node-r: 18px;
+
+// ms-editor tokens（源码区高度/工具条高/字号禁样式 prop）
+$ms-editor-h: 220px;
+$ms-editor-tool-h: 30px;
+$ms-editor-fs: 13px;
+
+// ms-devtool tokens（标题栏高/行高/字号禁样式 prop）
+$ms-devtool-bar-h: 40px;
+$ms-devtool-row-h: 32px;
+$ms-devtool-fs: 12px;
+
+// ms-chat tokens（头像/字号/行距/气泡圆角禁样式 prop）
+$ms-chat-avatar: 32px;
+$ms-chat-fs: 14px;
+$ms-chat-gap: 12px;
+$ms-chat-bubble-radius: 10px;
+$ms-chat-action-fs: 12px;
+$ms-chat-thinking-pad: 8px;
+
+// ms-webview tokens（容器高/工具条高/字号禁样式 prop）
+$ms-webview-h: 260px;
+$ms-webview-bar-h: 36px;
+$ms-webview-fs: 13px;
+
+// ms-svg tokens（默认边长禁样式 prop）
+$ms-svg-size: 24px;
+
+// ms-blur tokens（圆角/内边距禁样式 prop）
+$ms-blur-radius: 12px;
+$ms-blur-pad: 12px;
+
+// ms-camera tokens（取景框高/工具条高/字号禁样式 prop）
+$ms-camera-h: 220px;
+$ms-camera-bar-h: 44px;
+$ms-camera-fs: 13px;

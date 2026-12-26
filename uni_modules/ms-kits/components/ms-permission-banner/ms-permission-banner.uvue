@@ -1,0 +1,643 @@
+<script setup lang="ts">
+	/**
+	 * Android 权限用途顶部浮层：深度对接 HX 5.39 官方 uni.createRequestPermissionListener()，
+	 * 在系统授权弹窗出现时自动顶部滑出用途说明并在关闭后自动收起（满足华为/小米/OPPO/vivo 应用市场上架审核要求），
+	 * iOS / Web / 微信小程序提供手工 show()/hide() 与演示兜底。
+	 * cite: docs/api/create-request-permission-listener.md
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { getDefaultPermissionGuide, type PermissionGuideEntry } from '../../index'
+	import { useMsConfig, useMsZIndex } from '../../../ms-ui/common/config-context'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { getMsSafeArea, isMpNativeNavPage } from '../../../ms-ui/common/safe-area'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { useMsBackStack } from '../../../ms-ui/common/back-stack'
+
+	defineOptions({
+		name: 'MsPermissionBanner',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 是否在 Android 上自动注册 uni.createRequestPermissionListener() 监听 */
+		autoListen?: boolean
+		/** 受控显隐（支持 v-model:visible，用于 iOS/Web/小程序或手动触发） */
+		visible?: boolean
+		/** 受控显隐（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 默认标题（未命中已知权限映射表时作为通用兜底） */
+		title?: string
+		/** 默认用途说明 */
+		desc?: string
+		/** desc 别名：默认用途说明 */
+		description?: string
+		/** 自定义权限说明映射表（覆盖或扩展内置常见 Android 权限文案） */
+		descriptions?: Record<string, PermissionGuideEntry>
+		/** 手动展示后的自动收起时长（ms，0 表示不自动收起） */
+		autoHideMs?: number
+		/** 浮层层级 */
+		zIndex?: number
+		/** 点击关闭按钮是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		autoListen: true,
+		visible: false,
+		modelValue: null,
+		title: '应用权限使用说明',
+		desc: '该权限仅用于当前正在使用的功能，拒绝后不影响其他核心体验。',
+		description: '',
+		descriptions: (): Record<string, PermissionGuideEntry> => ({}),
+		autoHideMs: 0,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'show', 'hide', 'setting'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const hasActionSlot = computed((): boolean => slots.action != null)
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '应用权限使用说明', 'permissionTitle'))
+	const _i18nDesc = computed((): string => {
+		if (props.description.length > 0) return props.description
+		return msConfig.tDefault(props.desc, '该权限仅用于当前正在使用的功能，拒绝后不影响其他核心体验。', 'permissionDefaultDesc')
+	})
+
+	const { width: winWidth, height: winHeight, isWide, sheetMaxWidth } = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const activeVisible = computed((): boolean => (props.modelValue != null ? props.modelValue : props.visible))
+	const shown = ref(activeVisible.value)
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => shown.value,
+		20,
+	)
+	const rendered = ref(activeVisible.value)
+	const activeTitle = ref(_i18nTitle.value)
+	const activeDesc = ref(_i18nDesc.value)
+	const activePerms = ref<string[]>([])
+	const topOffset = ref(12)
+	let delayTimer = -1
+	let enterTimer = -1
+	let hideTimer = -1
+	let autoHideTimer = -1
+	let destroyed = false
+	// #ifdef APP-ANDROID
+	let listener: RequestPermissionListener | null = null
+	// #endif
+
+	useMsBackStack(shown, () => {
+		hide()
+	})
+
+	function refreshTopOffset(): void {
+		try {
+			const win = uni.getWindowInfo()
+			const winTop = win.windowTop > 0 ? win.windowTop : 0
+			const statusBar = win.statusBarHeight > 0 ? win.statusBarHeight : 0
+			const screenH = typeof win.screenHeight == 'number' && win.screenHeight > 0 ? win.screenHeight : 0
+			const winH = typeof win.windowHeight == 'number' && win.windowHeight > 0 ? win.windowHeight : 0
+			const screenTop = typeof win.screenTop == 'number' && win.screenTop > 0 ? win.screenTop : 0
+			// #ifdef MP-WEIXIN
+			const hasNativeNav = isMpNativeNavPage()
+			// #endif
+			// #ifndef MP-WEIXIN
+			const hasNativeNav = screenTop > 0 || (screenH > 0 && winH > 0 && screenH - winH >= statusBar + 20)
+			// #endif
+			if (winTop > 0) {
+				topOffset.value = winTop + 10
+			} else if (hasNativeNav) {
+				topOffset.value = 10
+			} else {
+				// #ifdef MP-WEIXIN
+				const capsuleClear = getMsSafeArea().headerHeight + 8
+				topOffset.value = capsuleClear > statusBar + 10 ? capsuleClear : statusBar + 10
+				// #endif
+				// #ifndef MP-WEIXIN
+				topOffset.value = statusBar + 10
+				// #endif
+			}
+		} catch (_e) {
+			topOffset.value = 12
+		}
+	}
+
+	const hostClass = computed((): string => {
+		return rendered.value
+			? 'ms-perm-banner-host ms-perm-banner-host--open'
+			: 'ms-perm-banner-host ms-perm-banner-host--closed'
+	})
+
+	const hostStyle = computed((): Record<string, any> => {
+		if (!rendered.value) {
+			return {}
+		}
+		return {
+			top: topOffset.value.toString() + 'px',
+			'z-index': effectiveZIndex.value.toString(),
+		}
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-perm-banner',
+			shown.value ? 'ms-perm-banner--show' : 'ms-perm-banner--hide',
+		]
+		if (isWide.value) {
+			parts.push('ms-perm-banner--wide')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const wrapStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {
+			transform: shown.value ? 'translateY(0px)' : 'translateY(-120%)',
+			opacity: shown.value ? '1' : '0',
+			'transition-duration': msConfig.motionDuration(220).toString() + 'ms',
+		}
+		return style
+	})
+
+	const cardStyle = computed((): Record<string, any> => {
+		if (!isWide.value) {
+			return {}
+		}
+		return {
+			'max-width': sheetMaxWidth.value,
+		}
+	})
+
+	function resolveGuide(perms: string[]): PermissionGuideEntry {
+		const matched: PermissionGuideEntry[] = []
+		const seenTitles: string[] = []
+		for (let i = 0; i < perms.length; i++) {
+			const key = perms[i]
+			const entry = props.descriptions[key] ?? getDefaultPermissionGuide(key, msConfig.locale.value)
+			if (entry != null && seenTitles.indexOf(entry.title) < 0) {
+				seenTitles.push(entry.title)
+				matched.push(entry)
+			}
+		}
+		if (matched.length == 0) {
+			return { title: _i18nTitle.value, desc: _i18nDesc.value }
+		}
+		if (matched.length == 1) {
+			return matched[0]
+		}
+		const shortNames: string[] = []
+		const descs: string[] = []
+		const suffix = msConfig.t('permissionSuffix', '权限使用说明')
+		const titleWord = msConfig.t('permissionTitleWord', '权限使用说明')
+		const sep = msConfig.t('listSep', '、')
+		for (let i = 0; i < matched.length; i++) {
+			let shortTitle = matched[i].title
+			if (suffix.length > 0 && shortTitle.endsWith(suffix)) {
+				shortTitle = shortTitle.slice(0, shortTitle.length - suffix.length)
+			} else if (titleWord.length > 0 && shortTitle.endsWith(titleWord)) {
+				shortTitle = shortTitle.slice(0, shortTitle.length - titleWord.length)
+			}
+			shortNames.push(shortTitle.trim())
+			descs.push(matched[i].desc)
+		}
+		return {
+			title: shortNames.join(sep) + suffix,
+			desc: descs.join(' '),
+		}
+	}
+
+	function clearHideTimers(): void {
+		if (enterTimer != -1) {
+			clearTimeout(enterTimer)
+			enterTimer = -1
+		}
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+		if (autoHideTimer != -1) {
+			clearTimeout(autoHideTimer)
+			autoHideTimer = -1
+		}
+	}
+
+	function show(customTitle?: string, customDesc?: string): void {
+		clearHideTimers()
+		activePerms.value = []
+		activeTitle.value = customTitle != null && customTitle.length > 0 ? customTitle : _i18nTitle.value
+		activeDesc.value = customDesc != null && customDesc.length > 0 ? customDesc : _i18nDesc.value
+		openBanner()
+	}
+
+	function showPermission(permission: string | string[]): void {
+		clearHideTimers()
+		const list = Array.isArray(permission) ? permission : [permission]
+		activePerms.value = list
+		const guide = resolveGuide(list)
+		activeTitle.value = guide.title
+		activeDesc.value = guide.desc
+		openBanner()
+	}
+
+	function openBanner(): void {
+		refreshTopOffset()
+		rendered.value = true
+		// #ifdef APP-ANDROID || MP-WEIXIN
+		enterTimer = setTimeout(() => {
+			enterTimer = -1
+			if (!destroyed) {
+				shown.value = true
+			}
+		}, 20) as number
+		// #endif
+		// #ifndef APP-ANDROID || MP-WEIXIN
+		nextTick(() => {
+			if (!destroyed) {
+				shown.value = true
+			}
+		})
+		// #endif
+		emit('update:visible', true)
+		emit('update:modelValue', true)
+		emit('show', { title: activeTitle.value, desc: activeDesc.value })
+		if (props.autoHideMs > 0) {
+			autoHideTimer = setTimeout(() => {
+				autoHideTimer = -1
+				if (!destroyed) {
+					hide()
+				}
+			}, props.autoHideMs) as number
+		}
+	}
+
+	function hide(): void {
+		if (delayTimer != -1) {
+			clearTimeout(delayTimer)
+			delayTimer = -1
+		}
+		clearHideTimers()
+		shown.value = false
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('hide')
+		const unmountDelay = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(220) + 40
+		if (unmountDelay == 0) {
+			rendered.value = false
+			return
+		}
+		hideTimer = setTimeout(() => {
+			hideTimer = -1
+			if (!destroyed && !shown.value) {
+				rendered.value = false
+			}
+		}, unmountDelay) as number
+	}
+
+	function onCloseTap(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		hide()
+	}
+
+	function onCloseKeydown(evt: any): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onCloseTap()
+	}
+
+	function openSetting(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('setting', { permissions: activePerms.value })
+		// #ifdef APP || MP-WEIXIN
+		try {
+			uni.openAppAuthorizeSetting({
+				fail: () => {},
+			})
+		} catch (_e) {
+			/* ignore */
+		}
+		// #endif
+	}
+
+	// #ifdef APP-ANDROID
+	function stopAndroidListener(): void {
+		if (listener != null) {
+			listener.stop()
+			listener = null
+		}
+	}
+
+	function startAndroidListener(): void {
+		stopAndroidListener()
+		if (!props.autoListen || destroyed) {
+			return
+		}
+		listener = uni.createRequestPermissionListener()
+		listener.onConfirm((permissions: string[]) => {
+			if (destroyed) {
+				return
+			}
+			const guide = resolveGuide(permissions)
+			if (delayTimer != -1) {
+				clearTimeout(delayTimer)
+			}
+			delayTimer = setTimeout(() => {
+				delayTimer = -1
+				if (!destroyed) {
+					show(guide.title, guide.desc)
+				}
+			}, 100) as number
+		})
+		listener.onComplete((_permissions: string[]) => {
+			if (!destroyed) {
+				hide()
+			}
+		})
+	}
+	// #endif
+
+	watch(
+		(): boolean => activeVisible.value,
+		(next: boolean) => {
+			if (next) {
+				clearHideTimers()
+				refreshTopOffset()
+				rendered.value = true
+				// #ifdef APP-ANDROID || MP-WEIXIN
+				enterTimer = setTimeout(() => {
+					enterTimer = -1
+					if (!destroyed) {
+						shown.value = true
+					}
+				}, 20) as number
+				// #endif
+				// #ifndef APP-ANDROID || MP-WEIXIN
+				nextTick(() => {
+					if (!destroyed) {
+						shown.value = true
+					}
+				})
+				// #endif
+			} else if (shown.value || rendered.value) {
+				shown.value = false
+				clearHideTimers()
+				const closeDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(220) + 40
+				if (closeDur <= 0) {
+					rendered.value = false
+				} else {
+					hideTimer = setTimeout(() => {
+						hideTimer = -1
+						if (!destroyed && !shown.value) {
+							rendered.value = false
+						}
+					}, closeDur) as number
+				}
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.autoListen,
+		() => {
+			// #ifdef APP-ANDROID
+			startAndroidListener()
+			// #endif
+		},
+	)
+
+	watch([winWidth, winHeight], () => {
+		refreshTopOffset()
+	})
+
+	watch(
+		(): string => _i18nTitle.value,
+		(next: string) => {
+			activeTitle.value = next
+		},
+	)
+
+	watch(
+		(): string => _i18nDesc.value,
+		(next: string) => {
+			activeDesc.value = next
+		},
+	)
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-label': activeTitle.value + msConfig.t('a11yCommaSep', '，') + activeDesc.value,
+		})
+	}
+
+	watch([rootRef, activeTitle, activeDesc], () => {
+		applyA11y()
+	})
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (activePerms.value.length > 0) {
+				const guide = resolveGuide(activePerms.value)
+				activeTitle.value = guide.title
+				activeDesc.value = guide.desc
+			}
+		},
+	)
+
+	// #ifdef WEB
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (evt.key == 'Escape' && shown.value) {
+			hide()
+		}
+	}
+	// #endif
+
+	onMounted(() => {
+		refreshTopOffset()
+		applyA11y()
+		// #ifdef WEB
+		window.addEventListener('keydown', onWebKeyDown)
+		// #endif
+		// #ifdef APP-ANDROID
+		startAndroidListener()
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		if (delayTimer != -1) {
+			clearTimeout(delayTimer)
+			delayTimer = -1
+		}
+		clearHideTimers()
+		// #ifdef WEB
+		window.removeEventListener('keydown', onWebKeyDown)
+		// #endif
+		// #ifdef APP-ANDROID
+		stopAndroidListener()
+		// #endif
+	})
+
+	defineExpose({ show, showPermission, hide, openSetting })
+</script>
+
+<template>
+	<view :class="hostClass" :style="hostStyle">
+		<view v-if="rendered" ref="rootRef" :class="rootClass" :style="wrapStyle">
+			<view class="ms-perm-banner__card" :style="cardStyle">
+				<view class="ms-perm-banner__head">
+					<ms-icon name="shield-line" size="sm" tone="primary" :pressable="false" />
+					<text class="ms-perm-banner__title" flatten>{{ activeTitle }}</text>
+					<view
+						class="ms-perm-banner__close"
+						:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('close', '关闭') })"
+						hover-class="ms-perm-banner__close--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onCloseTap"
+						@keydown="onCloseKeydown"
+					>
+						<ms-icon name="close-line" size="xs" tone="secondary" :pressable="false" />
+					</view>
+				</view>
+				<text class="ms-perm-banner__desc">{{ activeDesc }}</text>
+				<view v-if="hasActionSlot" class="ms-perm-banner__actions">
+					<slot name="action" :open-setting="openSetting" />
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-perm-banner-host {
+		position: fixed;
+		left: 0;
+		top: 0;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-perm-banner-host--closed {
+		width: 0;
+		height: 0;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.ms-perm-banner-host--open {
+		left: $ms-space-4;
+		right: $ms-space-4;
+		overflow: visible;
+		pointer-events: auto;
+	}
+
+	.ms-perm-banner {
+		width: 100%;
+		flex-direction: column;
+		align-items: center;
+		transition-property: transform, opacity;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-perm-banner--hide {
+		pointer-events: none;
+	}
+
+	.ms-perm-banner--show {
+		pointer-events: auto;
+	}
+
+	.ms-perm-banner__card {
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-lg;
+		flex-direction: column;
+	}
+
+	.ms-perm-banner__head {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-perm-banner__title {
+		flex: 1;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-perm-banner__close {
+		width: 44px;
+		height: 44px;
+		margin-top: -10px;
+		margin-right: -15px;
+		margin-bottom: -10px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-perm-banner__close:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-perm-banner__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-perm-banner__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-perm-banner__desc {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-perm-banner__actions {
+		margin-top: $ms-space-2;
+		flex-direction: row;
+		justify-content: flex-end;
+	}
+</style>

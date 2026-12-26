@@ -1,0 +1,325 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	defineOptions({
+		name: 'MsTitle',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Level = 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
+	type Align = 'left' | 'center' | 'right'
+	type Tone = 'default' | 'secondary' | 'primary'
+
+	type Props = {
+		/** 内容文案 */
+		content?: string
+		/** 标题层级 */
+		level?: Level
+		/** 最大显示行数，>0 时超出省略 */
+		lines?: number
+		/** 水平对齐方式 */
+		align?: Align
+		/** 语义色阶 */
+		tone?: Tone
+		/** 是否展示按压态与可点光标（不影响 @click 触发） */
+		clickable?: boolean
+		/** 可点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 是否允许长按选字复制 */
+		selectable?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		content: '',
+		level: 'h1',
+		lines: 0,
+		align: 'left',
+		tone: 'default',
+		clickable: false,
+		haptic: true,
+		selectable: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const hasClickListener = computed((): boolean => {
+		const vp = instance?.vnode?.props
+		return vp != null && vp['onClick'] != null
+	})
+
+	const isInteractive = computed((): boolean => {
+		return props.clickable || hasClickListener.value
+	})
+
+	const isPureStatic = computed((): boolean => {
+		return !isInteractive.value && !props.selectable
+	})
+
+	const headingLevel = computed((): number => {
+		const n = parseInt(props.level.substring(1), 10)
+		return isNaN(n) ? 1 : n
+	})
+
+	const effectiveLines = computed((): number => {
+		return props.lines > 0 ? Math.floor(props.lines) : 0
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-title',
+			'ms-title--' + props.level,
+			'ms-title--align-' + props.align,
+			'ms-title--tone-' + props.tone,
+		]
+		if (effectiveLines.value > 0) {
+			parts.push('ms-title--clamp')
+		}
+		if (props.clickable) {
+			parts.push('ms-title--clickable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-title--static')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const hoverCls = computed((): string => {
+		return props.clickable ? 'ms-title--pressed' : 'none'
+	})
+
+	const useMaxLines = computed((): boolean => effectiveLines.value > 0)
+
+	const maxLinesAttr = computed((): number => effectiveLines.value)
+
+	const clampStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifndef APP
+		if (effectiveLines.value > 0) {
+			style['-webkit-line-clamp'] = effectiveLines.value.toString()
+		}
+		// #endif
+		return style
+	})
+
+	function onTap(): void {
+		if (props.haptic && props.clickable) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function onKeyActivate(): void {
+		if (!props.clickable) {
+			return
+		}
+		onTap()
+	}
+</script>
+
+<template>
+	<!-- #ifdef APP -->
+	<text
+		v-if="isPureStatic && useMaxLines"
+		:class="rootClass"
+		:max-lines="maxLinesAttr"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<text
+		v-else-if="isPureStatic"
+		:class="rootClass"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<text
+		v-else-if="useMaxLines"
+		:class="rootClass"
+		:max-lines="maxLinesAttr"
+		:selectable="selectable"
+		:hover-class="hoverCls"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<text
+		v-else
+		:class="rootClass"
+		:selectable="selectable"
+		:hover-class="hoverCls"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<!-- #endif -->
+	<!-- #ifdef WEB -->
+	<text
+		v-if="isPureStatic"
+		:class="rootClass"
+		:style="clampStyle"
+		role="heading"
+		:aria-level="headingLevel"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<text
+		v-else
+		:class="rootClass"
+		:style="clampStyle"
+		role="heading"
+		:aria-level="headingLevel"
+		:tabindex="clickable ? 0 : undefined"
+		:selectable="selectable"
+		:user-select="selectable"
+		:hover-class="hoverCls"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown.enter.prevent="onKeyActivate"
+		@keydown.space.prevent="onKeyActivate"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<!-- #endif -->
+	<!-- #ifndef APP || WEB -->
+	<text
+		v-if="isPureStatic"
+		:class="rootClass"
+		:style="clampStyle"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<text
+		v-else
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:user-select="selectable"
+		:hover-class="hoverCls"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+	>
+		<slot>{{ content }}</slot>
+	</text>
+	<!-- #endif -->
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-title {
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-title--tone-default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-title--tone-secondary {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-title--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-title--clickable {
+		padding-top: 6px;
+		padding-bottom: 6px;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-title--clickable:hover {
+		opacity: 0.84;
+	}
+
+	.ms-title--clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 3px;
+	}
+	/* #endif */
+
+	.ms-title--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-title--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-title--clamp {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		/* #endif */
+	}
+
+	.ms-title--h1 {
+		font-size: var(--ms-font-4xl, #{$ms-title-h1});
+		line-height: 1.35;
+		font-weight: 700;
+	}
+
+	.ms-title--h2 {
+		font-size: var(--ms-font-3xl, #{$ms-title-h2});
+		line-height: 1.35;
+		font-weight: 700;
+	}
+
+	.ms-title--h3 {
+		font-size: var(--ms-font-2xl, #{$ms-title-h3});
+		line-height: 1.35;
+	}
+
+	.ms-title--h4 {
+		font-size: var(--ms-font-xl, #{$ms-title-h4});
+		line-height: 1.35;
+	}
+
+	.ms-title--h5 {
+		font-size: var(--ms-font-lg, #{$ms-title-h5});
+		line-height: 1.4;
+	}
+
+	.ms-title--h6 {
+		font-size: var(--ms-font-md, #{$ms-title-h6});
+		line-height: 1.4;
+	}
+
+	.ms-title--align-left {
+		text-align: left;
+		align-self: stretch;
+	}
+
+	.ms-title--align-center {
+		text-align: center;
+		align-self: stretch;
+	}
+
+	.ms-title--align-right {
+		text-align: right;
+		align-self: stretch;
+	}
+</style>

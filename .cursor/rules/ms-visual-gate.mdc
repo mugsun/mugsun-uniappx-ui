@@ -1,0 +1,22 @@
+---
+description: 多端视觉与动效目检标准（R1-R8，机器门禁的必要补充）
+alwaysApply: true
+---
+
+# 多端视觉与动效目检（R1–R8）
+
+机器门禁（`npm run verify` + Playwright 契约）仅作防退化护栏，不能替代真机/模拟器实操截图与序列帧逐项审查（见 `DESIGN-BLUEPRINTS.md` 与 `ms-ledger-driven-qa`）。
+
+| # | 维度 | 不合格判据 |
+| --- | --- | --- |
+| R1 | 裁切 | 文字/图标/徽标被容器或视口切断，或非预期省略号 |
+| R2 | 溢出 | 出现横向溢出或元素越出内容区右缘（含 320px 窄屏） |
+| R3 | 光学对齐 | 图标与文字基线偏心、左右留白不对称、圆角不同心 |
+| R4 | 节奏层级 | 间距脱离 token 阶梯、双层留白/双层边框、暗黑浮层融团 |
+| R5 | 叠层 | 弹层/角标压锚或被裁剪、非阻断提示阻塞交互 |
+| R6 | 对比度 | 亮/暗（含曜石黑）次要文字、反白图标或禁用态不可辨 |
+| R7 | 交互态与动效 | 缺按压/禁用/加载态、连点抖动、白帧 > 2、快滑白屏或黑闪 |
+| R8 | 跨端一致 | 与 Web/其它端版式无正当原因偏离（Web 绿 ≠ App/MP 绿） |
+
+- 多端全量验收集成台账：`node scripts/qa-ledger.mjs` + `scripts/video-motion-gate.mjs` + `scripts/verify-four-platform-video-qa.mjs`。
+- 严禁未逐图 `read_file` 目检即宣称通过。

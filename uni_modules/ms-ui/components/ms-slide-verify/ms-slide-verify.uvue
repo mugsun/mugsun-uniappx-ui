@@ -1,0 +1,1140 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsSlideVerify',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type SlideVerifyStatus = 'idle' | 'dragging' | 'verifying' | 'success' | 'fail'
+
+	export type SlideVerifyTracePoint = {
+		x: number
+		y: number
+		t: number
+	}
+
+	export type SlideVerifyTrace = {
+		duration: number
+		offset: number
+		target: number
+		points: SlideVerifyTracePoint[]
+	}
+
+	type Props = {
+		/** 可选 v-model 双向绑定验证结果 */
+		modelValue?: boolean
+		/** 提示文案 */
+		tips?: string
+		/** 验证成功文案 */
+		successTips?: string
+		/** 验证失败文案 */
+		failTips?: string
+		/** 异步校验中文案 */
+		verifyingTips?: string
+		/** 失败后是否自动复位 */
+		resetAuto?: boolean
+		/** 自动复位延迟（ms），<= 0 时立即复位 */
+		resetDelay?: number
+		/** 是否显示目标缺口位置 */
+		showTarget?: boolean
+		/** 目标位置 0~100 */
+		targetPercent?: number
+		/** 滑块与目标允许误差（px） */
+		tolerance?: number
+		/** 可选异步风控校验钩子，返回 false 判失败 */
+		beforeVerify?: ((trace: SlideVerifyTrace) => boolean | Promise<boolean>) | null
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否启用触觉反馈（命中目标槽/成功 light，失败 medium） */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: false,
+		tips: '拖动滑块完成验证',
+		successTips: '验证成功',
+		failTips: '验证失败，请重试',
+		verifyingTips: '校验中…',
+		resetAuto: true,
+		resetDelay: 1200,
+		showTarget: false,
+		targetPercent: 100,
+		tolerance: 8,
+		beforeVerify: null,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'start', 'success', 'fail', 'complete', 'reset'])
+	const slots = useSlots()
+	const msConfig = useMsConfig()
+	const hasCustomLabelSlot = computed((): boolean => slots['label'] != null)
+
+	const THUMB = 44
+	const DEFAULT_TIPS = '拖动滑块完成验证'
+	const TARGET_TIPS = '拖到虚线框'
+	const DEFAULT_FAIL_TIPS = '验证失败，请重试'
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const trackRef = ref<UniElement | null>(null)
+	const thumbRef = ref<UniElement | null>(null)
+	const fillRef = ref<UniElement | null>(null)
+
+	const offset = ref(0)
+	const trackWidth = ref(0)
+	const trackLeft = ref(0)
+	const effectiveThumb = ref(THUMB)
+	const status = ref<SlideVerifyStatus>(props.modelValue ? 'success' : 'idle')
+	const dragTargetMatched = ref<boolean>(false)
+
+	let destroyed = false
+	let wasTargetMatched = false
+	let startX = 0
+	let startOffset = 0
+	let liveOffset = 0
+	let activeTouchId: number | null = null
+	let dragStartAt = 0
+	let tracePoints: SlideVerifyTracePoint[] = []
+	let failTimer = -1
+	let measureTimer = -1
+	let resetSeq = 0
+	let verifySeq = 0
+	// #ifdef WEB
+	let attachedThumbDom: HTMLElement | null = null
+	// #endif
+
+	const dragging = computed((): boolean => status.value == 'dragging')
+	const isVerifying = computed((): boolean => status.value == 'verifying')
+	const isSuccess = computed((): boolean => status.value == 'success')
+	const isFail = computed((): boolean => status.value == 'fail')
+	const safeTolerance = computed((): number => (props.tolerance >= 2 ? props.tolerance : 2))
+
+	const maxOffset = computed((): number => {
+		const usable = trackWidth.value - effectiveThumb.value - 2
+		return usable > 0 ? usable : 0
+	})
+
+	const clampedTargetPercent = computed((): number => {
+		let percent = props.targetPercent
+		if (percent < 0) percent = 0
+		if (percent > 100) percent = 100
+		return percent
+	})
+
+	const targetLeft = computed((): number => {
+		return Math.round((clampedTargetPercent.value / 100) * maxOffset.value)
+	})
+
+	const targetMatched = computed((): boolean => {
+		if (!props.showTarget) {
+			return false
+		}
+		if (dragging.value) {
+			return dragTargetMatched.value
+		}
+		return Math.abs(offset.value - targetLeft.value) <= safeTolerance.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify', 'custom-class']
+		if (props.disabled) parts.push('ms-slide-verify--disabled')
+		if (isSuccess.value) parts.push('ms-slide-verify--ok')
+		if (isFail.value) parts.push('ms-slide-verify--fail')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ') + ' '
+	})
+
+	const trackClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify__track']
+		if (isSuccess.value) parts.push('ms-slide-verify__track--ok')
+		else if (isFail.value) parts.push('ms-slide-verify__track--fail')
+		return parts.join(' ')
+	})
+
+	const tipsClass = computed((): string => {
+		if (hasCustomLabelSlot.value && tipsOverFill.value) {
+			return isSuccess.value
+				? 'ms-slide-verify__fill-text ms-slide-verify__fill-text--ok'
+				: 'ms-slide-verify__fill-text ms-slide-verify__fill-text--primary'
+		}
+		return isFail.value
+			? 'ms-slide-verify__tips ms-slide-verify__tips--fail'
+			: 'ms-slide-verify__tips'
+	})
+
+	const fillTextClass = computed((): string => {
+		return isSuccess.value
+			? 'ms-slide-verify__fill-text ms-slide-verify__fill-text--ok'
+			: 'ms-slide-verify__fill-text ms-slide-verify__fill-text--primary'
+	})
+
+	const fillClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify__fill']
+		if (isSuccess.value) parts.push('ms-slide-verify__fill--ok')
+		if (dragging.value || msConfig.reducedMotion.value) parts.push('ms-slide-verify__fill--dragging')
+		return parts.join(' ')
+	})
+
+	const targetClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify__target']
+		if (targetMatched.value) parts.push('ms-slide-verify__target--matched')
+		if (msConfig.reducedMotion.value) parts.push('ms-slide-verify__target--static')
+		return parts.join(' ')
+	})
+
+	const thumbClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify__thumb']
+		if (props.disabled) parts.push('ms-slide-verify__thumb--disabled')
+		if (isSuccess.value) parts.push('ms-slide-verify__thumb--ok')
+		else if (isFail.value) parts.push('ms-slide-verify__thumb--fail')
+		if (dragging.value || msConfig.reducedMotion.value) parts.push('ms-slide-verify__thumb--dragging')
+		return parts.join(' ')
+	})
+
+	const thumbInnerClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-slide-verify__thumb-inner ms-slide-verify__thumb-inner--static'
+			: 'ms-slide-verify__thumb-inner'
+	})
+
+	const thumbIconWrapClass = computed((): string => {
+		if (!isSuccess.value) {
+			return 'ms-slide-verify__icon-wrap'
+		}
+		return msConfig.reducedMotion.value
+			? 'ms-slide-verify__icon-wrap'
+			: 'ms-slide-verify__icon-wrap ms-slide-verify__icon-wrap--ok'
+	})
+
+	function computeFillWidth(off: number): number {
+		const tw = trackWidth.value
+		if (tw <= 0) {
+			return 0
+		}
+		if (isSuccess.value && !props.showTarget) {
+			return Math.round(tw)
+		}
+		if (off <= 0) {
+			return 0
+		}
+		const w = Math.round(off + effectiveThumb.value / 2)
+		return w > tw ? Math.round(tw) : w
+	}
+
+	const fillInnerRef = ref<UniElement | null>(null)
+
+	function computeFillTransforms(off: number): { outer: string; inner: string } {
+		const tw = trackWidth.value
+		if (tw <= 0) {
+			if (isSuccess.value && !props.showTarget) {
+				return { outer: 'translateX(0px)', inner: 'translateX(0px)' }
+			}
+			return { outer: 'translateX(-100%)', inner: 'translateX(100%)' }
+		}
+		const fillW = computeFillWidth(off)
+		const shift = Math.max(0, Math.round(tw - fillW))
+		return {
+			outer: 'translateX(-' + shift.toString() + 'px)',
+			inner: 'translateX(' + shift.toString() + 'px)',
+		}
+	}
+
+	const fillInnerClass = computed((): string => {
+		const parts: string[] = ['ms-slide-verify__fill-inner']
+		if (dragging.value || msConfig.reducedMotion.value) {
+			parts.push('ms-slide-verify__fill-inner--dragging')
+		}
+		return parts.join(' ')
+	})
+
+	function applyDirectSlide(next: number): void {
+		liveOffset = next
+		// #ifndef MP-WEIXIN
+		const tEl = thumbRef.value
+		const fEl = fillRef.value
+		const fiEl = fillInnerRef.value
+		if (tEl != null && tEl.style != null) {
+			tEl.style.setProperty('transform', 'translateX(' + Math.round(next).toString() + 'px)')
+			const tfs = computeFillTransforms(next)
+			if (fEl != null && fEl.style != null) {
+				fEl.style.setProperty('transform', tfs.outer)
+			}
+			if (fiEl != null && fiEl.style != null) {
+				fiEl.style.setProperty('transform', tfs.inner)
+			}
+			return
+		}
+		// #endif
+		offset.value = next
+	}
+
+	/** 非 MP 端由 applyDirectSlide / syncDirectSlide 全权直写 GPU transform，零 width 回流 */
+	const fillStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		return {
+			transform: computeFillTransforms(offset.value).outer,
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	const fillInnerStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const wrap = tipsWrapStyle.value
+		if (wrap['paddingLeft'] != null) style['paddingLeft'] = wrap['paddingLeft']
+		if (wrap['paddingRight'] != null) style['paddingRight'] = wrap['paddingRight']
+		// #ifdef MP-WEIXIN
+		style['transform'] = computeFillTransforms(offset.value).inner
+		// #endif
+		return style
+	})
+
+	const thumbStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		return {
+			transform: 'translateX(' + Math.round(offset.value).toString() + 'px)',
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	function syncDirectSlide(): void {
+		// #ifndef MP-WEIXIN
+		const tfs = computeFillTransforms(offset.value)
+		const fEl = fillRef.value
+		if (fEl != null && fEl.style != null) {
+			fEl.style.setProperty('transform', tfs.outer)
+		}
+		const fiEl = fillInnerRef.value
+		if (fiEl != null && fiEl.style != null) {
+			fiEl.style.setProperty('transform', tfs.inner)
+		}
+		const tEl = thumbRef.value
+		if (tEl != null && tEl.style != null) {
+			tEl.style.setProperty('transform', 'translateX(' + Math.round(offset.value).toString() + 'px)')
+		}
+		// #endif
+	}
+
+	const thumbIconName = computed((): string => {
+		if (isSuccess.value) return 'check-line'
+		if (isFail.value) return 'close-line'
+		return 'arrow-right-s-line'
+	})
+
+	const thumbIconTone = computed((): string => {
+		if (isSuccess.value) return 'success'
+		if (isFail.value) return 'danger'
+		if (dragging.value) return 'primary'
+		return 'secondary'
+	})
+
+	const showTargetBox = computed((): boolean => props.showTarget && !isSuccess.value)
+
+	const resolvedFailTips = computed((): string => {
+		if (props.failTips.length == 0) {
+			return msConfig.t('verifyFailed', DEFAULT_FAIL_TIPS)
+		}
+		return msConfig.tDefault(props.failTips, DEFAULT_FAIL_TIPS, 'verifyFailed')
+	})
+
+	const tipsText = computed((): string => {
+		if (isVerifying.value) return msConfig.tDefault(props.verifyingTips, '校验中…', 'loading')
+		if (isSuccess.value) return msConfig.tDefault(props.successTips, '验证成功', 'verifyPassed')
+		if (isFail.value) return resolvedFailTips.value
+		if (showTargetBox.value && props.tips == DEFAULT_TIPS) {
+			return msConfig.t('slideVerifyHint', TARGET_TIPS)
+		}
+		return msConfig.tDefault(props.tips, DEFAULT_TIPS, 'slideVerifyPrompt')
+	})
+
+	const TIPS_MIN_ROOM = 84
+	const tipsMinRoom = computed((): number => TIPS_MIN_ROOM)
+	/**
+	 * 光学居中布局：
+	 * - 标准模式与待拖态：全轨左右对称留白（滑块宽 + 4px），文案严格居于整条轨道正中；
+	 * - 目标位模式验证通过/校验中：优先居中于已填充区域或更宽一侧，避免被停驻的目标滑块挡字。
+	 */
+	const tipsWrapStyle = computed((): Record<string, string | number> => {
+		const thumbW = effectiveThumb.value
+		const safePad = (thumbW + 4).toString() + 'px'
+		const style: Record<string, string | number> = {
+			paddingLeft: safePad,
+			paddingRight: safePad,
+		}
+		if (!props.showTarget || trackWidth.value <= 0) {
+			return style
+		}
+		const minRoom = tipsMinRoom.value
+		if (isSuccess.value || isVerifying.value) {
+			const filledLeft = targetLeft.value
+			const rightRoom = trackWidth.value - targetLeft.value - thumbW
+			if (filledLeft >= minRoom) {
+				style['paddingLeft'] = '12px'
+				style['paddingRight'] = (Math.round(trackWidth.value - filledLeft) + 4).toString() + 'px'
+			} else if (rightRoom >= minRoom) {
+				style['paddingLeft'] = (Math.round(targetLeft.value + thumbW) + 4).toString() + 'px'
+				style['paddingRight'] = '12px'
+			}
+			return style
+		}
+		const before = targetLeft.value - thumbW
+		const after = trackWidth.value - targetLeft.value - thumbW
+		if (before >= minRoom && before >= after) {
+			style['paddingLeft'] = (thumbW + 4).toString() + 'px'
+			style['paddingRight'] = (Math.round(trackWidth.value - targetLeft.value) + 4).toString() + 'px'
+		} else if (after >= minRoom) {
+			style['paddingLeft'] = (Math.round(targetLeft.value + thumbW) + 4).toString() + 'px'
+			style['paddingRight'] = '8px'
+		}
+		return style
+	})
+
+	const tipsOverFill = computed((): boolean => {
+		if (!isSuccess.value && !isVerifying.value) {
+			return false
+		}
+		if (!props.showTarget) {
+			return true
+		}
+		return targetLeft.value >= tipsMinRoom.value
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(thumbRef.value, {
+			role: 'slider',
+			'aria-label': tipsText.value,
+			'aria-valuemin': '0',
+			'aria-valuemax': '100',
+			'aria-valuenow': maxOffset.value > 0 ? Math.round((offset.value / maxOffset.value) * 100).toString() : '0',
+			'aria-disabled': props.disabled || isSuccess.value ? 'true' : 'false',
+			tabindex: props.disabled || isSuccess.value ? '-1' : '0',
+		})
+	}
+
+	function clearFailTimer(): void {
+		resetSeq = resetSeq + 1
+		if (failTimer != -1) {
+			clearTimeout(failTimer)
+			failTimer = -1
+		}
+	}
+
+	function measure(): void {
+		// #ifndef MP-WEIXIN
+		const el = trackRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((rect: DOMRect) => {
+					if (destroyed) return
+					if (rect.width > 0) {
+						trackWidth.value = rect.width
+						trackLeft.value = rect.left
+						if (rect.height >= 40 && rect.height <= 64) {
+							effectiveThumb.value = Math.round(rect.height)
+						}
+						if (isSuccess.value) {
+							const goal = props.showTarget ? targetLeft.value : maxOffset.value
+							offset.value = goal
+							liveOffset = goal
+						}
+						syncDirectSlide()
+					}
+				})
+				.catch(() => {})
+			return
+		}
+		// #endif
+		const proxy = instance != null ? instance.proxy : null
+		const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+		query
+			.select('.ms-slide-verify__track')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (destroyed || ret.length == 0 || ret[0] == null) {
+					return
+				}
+				const box = ret[0] as NodeInfo
+				if (box.width != null && box.width > 0 && box.left != null) {
+					trackWidth.value = box.width
+					trackLeft.value = box.left
+					if (box.height != null && box.height >= 40 && box.height <= 64) {
+						effectiveThumb.value = Math.round(box.height)
+					}
+					if (isSuccess.value) {
+						const goal = props.showTarget ? targetLeft.value : maxOffset.value
+						offset.value = goal
+						liveOffset = goal
+					}
+				}
+			})
+	}
+
+	function clampOffset(value: number): number {
+		if (value < 0) return 0
+		if (value > maxOffset.value) return maxOffset.value
+		return value
+	}
+
+	function recordTrace(x: number, y: number): void {
+		if (tracePoints.length < 160) {
+			tracePoints.push({
+				x: Math.round(x),
+				y: Math.round(y),
+				t: Date.now() - dragStartAt,
+			})
+		}
+	}
+
+	function beginDrag(clientX: number, clientY: number = 0): void {
+		if (props.disabled || isSuccess.value || isVerifying.value) {
+			return
+		}
+		if (isFail.value) {
+			clearFailTimer()
+			offset.value = 0
+		}
+		if (trackWidth.value <= 0) {
+			measure()
+		}
+		dragStartAt = Date.now()
+		tracePoints = []
+		recordTrace(clientX, clientY)
+		status.value = 'dragging'
+		startX = clientX
+		startOffset = offset.value
+		liveOffset = offset.value
+		emit('start')
+	}
+
+	function moveDrag(clientX: number, clientY: number = 0): void {
+		if (!dragging.value || props.disabled || isSuccess.value) {
+			return
+		}
+		recordTrace(clientX, clientY)
+		const next = clampOffset(startOffset + (clientX - startX))
+		applyDirectSlide(next)
+		if (props.showTarget) {
+			const matched = Math.abs(next - targetLeft.value) <= safeTolerance.value
+			if (matched != dragTargetMatched.value) {
+				dragTargetMatched.value = matched
+			}
+			if (matched && !wasTargetMatched && props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			wasTargetMatched = matched
+		}
+	}
+
+	function triggerFail(trace: SlideVerifyTrace): void {
+		offset.value = 0
+		liveOffset = 0
+		applyDirectSlide(0)
+		emit('update:modelValue', false)
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		emit('fail', trace)
+		emit('complete', false, trace)
+		if (props.resetAuto && props.resetDelay <= 0) {
+			status.value = 'idle'
+			syncA11y()
+			return
+		}
+		status.value = 'fail'
+		syncA11y()
+		if (props.resetAuto && props.resetDelay > 0) {
+			clearFailTimer()
+			const seq = resetSeq
+			failTimer = setTimeout(() => {
+				failTimer = -1
+				if (destroyed || seq != resetSeq || status.value != 'fail') {
+					return
+				}
+				reset()
+			}, props.resetDelay)
+		}
+	}
+
+	function triggerSuccess(goal: number, trace: SlideVerifyTrace): void {
+		clearFailTimer()
+		offset.value = goal
+		liveOffset = goal
+		status.value = 'success'
+		syncDirectSlide()
+		emit('update:modelValue', true)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('success', trace)
+		emit('complete', true, trace)
+		syncA11y()
+	}
+
+	function finishWithVerify(goal: number, trace: SlideVerifyTrace): void {
+		if (props.beforeVerify != null) {
+			offset.value = goal
+			liveOffset = goal
+			status.value = 'verifying'
+			syncDirectSlide()
+			const seq = ++verifySeq
+			Promise.resolve(props.beforeVerify(trace))
+				.then((passed) => {
+					if (destroyed || seq != verifySeq) return
+					if (passed == false) {
+						triggerFail(trace)
+					} else {
+						triggerSuccess(goal, trace)
+					}
+				})
+				.catch(() => {
+					if (!destroyed && seq == verifySeq) {
+						triggerFail(trace)
+					}
+				})
+			return
+		}
+		triggerSuccess(goal, trace)
+	}
+
+	function endDrag(): void {
+		if (!dragging.value) {
+			return
+		}
+		activeTouchId = null
+		wasTargetMatched = false
+		dragTargetMatched.value = false
+		offset.value = liveOffset
+		const goal = props.showTarget ? targetLeft.value : maxOffset.value
+		const diff = Math.abs(liveOffset - goal)
+		const ok = trackWidth.value > 0 && maxOffset.value > 0 && diff <= safeTolerance.value
+		const trace: SlideVerifyTrace = {
+			duration: Math.max(0, Date.now() - dragStartAt),
+			offset: Math.round(liveOffset),
+			target: Math.round(goal),
+			points: tracePoints.slice(),
+		}
+		if (!ok) {
+			triggerFail(trace)
+			return
+		}
+		finishWithVerify(goal, trace)
+	}
+
+	function findTrackedTouch(list: any[]): any | null {
+		if (list == null || list.length == 0) return null
+		if (activeTouchId == null) return list[0]
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].identifier == activeTouchId) {
+				return list[i]
+			}
+		}
+		return null
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		if (props.disabled || isSuccess.value || isVerifying.value || evt.changedTouches == null || evt.changedTouches.length == 0) {
+			return
+		}
+		if (activeTouchId != null) {
+			return
+		}
+		if (typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+		const t = evt.changedTouches[0] as any
+		activeTouchId = typeof t.identifier == 'number' ? t.identifier : 0
+		beginDrag(t.clientX, t.clientY != null ? t.clientY : 0)
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		if (typeof (evt as any).stopPropagation == 'function') {
+			try {
+				evt.stopPropagation()
+			} catch (_e) {}
+		}
+		if (!dragging.value || evt.changedTouches == null || evt.changedTouches.length == 0) {
+			return
+		}
+		const t = findTrackedTouch(evt.changedTouches as any[])
+		if (t == null) {
+			return
+		}
+		if (typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+		moveDrag(t.clientX, t.clientY != null ? t.clientY : 0)
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		if (activeTouchId != null && evt.changedTouches != null && evt.changedTouches.length > 0) {
+			const hit = findTrackedTouch(evt.changedTouches as any[])
+			if (hit == null) {
+				return
+			}
+		}
+		endDrag()
+	}
+
+	// #ifdef WEB
+	function onWinMouseMove(evt: MouseEvent): void {
+		if (!dragging.value) return
+		moveDrag(evt.clientX, evt.clientY)
+	}
+
+	function onWinMouseUp(): void {
+		detachWinMouse()
+		endDrag()
+	}
+
+	function detachWinMouse(): void {
+		window.removeEventListener('mousemove', onWinMouseMove)
+		window.removeEventListener('mouseup', onWinMouseUp)
+	}
+
+	function onMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0) return
+		beginDrag(evt.clientX, evt.clientY)
+		if (dragging.value) {
+			detachWinMouse()
+			window.addEventListener('mousemove', onWinMouseMove)
+			window.addEventListener('mouseup', onWinMouseUp)
+		}
+	}
+
+	function onThumbKeyDown(evt: KeyboardEvent): void {
+		if (props.disabled || isSuccess.value || isVerifying.value) return
+		if (evt.key == 'Enter' || evt.key == ' ') {
+			evt.preventDefault()
+			const goal = props.showTarget ? targetLeft.value : maxOffset.value
+			if (goal > 0) {
+				dragStartAt = Date.now()
+				tracePoints = []
+				finishWithVerify(goal, { duration: 120, offset: Math.round(goal), target: Math.round(goal), points: [] })
+			}
+		}
+	}
+	// #endif
+
+	function reset(): void {
+		clearFailTimer()
+		verifySeq = verifySeq + 1
+		activeTouchId = null
+		// #ifdef WEB
+		detachWinMouse()
+		// #endif
+		wasTargetMatched = false
+		dragTargetMatched.value = false
+		offset.value = 0
+		liveOffset = 0
+		status.value = 'idle'
+		applyDirectSlide(0)
+		emit('update:modelValue', false)
+		emit('reset')
+		syncA11y()
+	}
+
+	watch(
+		(): boolean => props.modelValue,
+		(next: boolean) => {
+			if (next && !isSuccess.value) {
+				const goal = props.showTarget ? targetLeft.value : maxOffset.value
+				offset.value = goal
+				liveOffset = goal
+				status.value = 'success'
+				syncDirectSlide()
+				syncA11y()
+			} else if (!next && isSuccess.value) {
+				reset()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure()
+		},
+	)
+
+	watch(
+		(): string => tipsText.value + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		syncDirectSlide()
+		measure()
+		syncA11y()
+		measureTimer = setTimeout(() => {
+			measureTimer = -1
+			if (!destroyed && trackWidth.value <= 0) {
+				measure()
+			}
+		}, 120)
+		// #ifdef WEB
+		const rawEl = thumbRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedThumbDom = domEl
+			attachedThumbDom.addEventListener('mousedown', onMouseDown)
+			attachedThumbDom.addEventListener('keydown', onThumbKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearFailTimer()
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+		// #ifdef WEB
+		detachWinMouse()
+		if (attachedThumbDom != null) {
+			attachedThumbDom.removeEventListener('mousedown', onMouseDown)
+			attachedThumbDom.removeEventListener('keydown', onThumbKeyDown)
+			attachedThumbDom = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		reset: reset,
+		isVerified(): boolean {
+			return isSuccess.value
+		},
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view ref="trackRef" :class="trackClass">
+			<view class="ms-slide-verify__tips-wrap" :style="tipsWrapStyle">
+				<slot name="label" :status="status" :text="tipsText">
+					<text :class="tipsClass">{{ tipsText }}</text>
+				</slot>
+			</view>
+			<view ref="fillRef" :class="fillClass" :style="fillStyle">
+				<view v-if="!hasCustomLabelSlot" ref="fillInnerRef" :class="fillInnerClass" :style="fillInnerStyle">
+					<text :class="fillTextClass">{{ tipsText }}</text>
+				</view>
+			</view>
+			<view
+				v-if="showTargetBox"
+				:class="targetClass"
+				:style="{ left: targetLeft + 'px' }"
+			>
+				<slot name="target" :percent="clampedTargetPercent" :matched="targetMatched" />
+			</view>
+			<view
+				ref="thumbRef"
+				:class="thumbClass"
+				:style="thumbStyle"
+				@touchstart="onTouchStart"
+				@touchmove.stop="onTouchMove"
+				@touchend="onTouchEnd"
+				@touchcancel="onTouchEnd"
+			>
+				<view
+					:class="thumbInnerClass"
+					hover-class="ms-slide-verify__thumb-inner--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="80"
+				>
+					<slot name="btn" :status="status" :dragging="dragging">
+						<view :class="thumbIconWrapClass">
+							<ms-icon :name="thumbIconName" size="md" :tone="thumbIconTone" :pressable="false" />
+						</view>
+					</slot>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-slide-verify {
+		width: 100%;
+	}
+
+	.ms-slide-verify--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-slide-verify__track {
+		position: relative;
+		width: 100%;
+		height: var(--ms-slide-verify-h, #{$ms-slide-verify-h});
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+		flex-direction: row;
+		align-items: center;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-slide-verify__track--ok {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-slide-verify__track--fail {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-slide-verify__fill {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		overflow: hidden;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform: translateX(-100%);
+		transition-property: transform, background-color;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		pointer-events: none;
+	}
+
+	.ms-slide-verify__fill-inner {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		box-sizing: border-box;
+		align-items: center;
+		justify-content: center;
+		transform: translateX(100%);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		pointer-events: none;
+	}
+
+	.ms-slide-verify__fill-inner--dragging {
+		transition-duration: 0ms;
+	}
+
+	.ms-slide-verify__fill--dragging {
+		transition-duration: 0ms;
+	}
+
+	.ms-slide-verify__fill--ok {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-slide-verify__fill-text {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.3;
+		font-weight: $ms-font-weight-semibold;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-slide-verify__fill-text--ok {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-slide-verify__fill-text--primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-slide-verify__tips-wrap {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		box-sizing: border-box;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+	}
+
+	.ms-slide-verify__tips {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-slide-verify__tips--fail {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-slide-verify__target {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: var(--ms-slide-verify-h, #{$ms-slide-verify-thumb});
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		opacity: 0.65;
+		pointer-events: none;
+		transition-property: border-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-slide-verify__target--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-slide-verify__target--matched {
+		opacity: 1;
+		border-color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-slide-verify__thumb {
+		position: absolute;
+		left: 0;
+		top: 0;
+		bottom: 0;
+		width: var(--ms-slide-verify-h, #{$ms-slide-verify-thumb});
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 0;
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-sm;
+		box-shadow: $ms-shadow-sm;
+		transform: translateX(0px);
+		transition-property: transform, border-color, background-color;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: grab;
+		touch-action: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-slide-verify__thumb:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-slide-verify__thumb--disabled:hover,
+	.ms-slide-verify__thumb--ok:hover {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	.ms-slide-verify__thumb:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-slide-verify__thumb--dragging {
+		transition-duration: 0ms;
+		/* #ifdef WEB */
+		cursor: grabbing;
+		/* #endif */
+	}
+
+	.ms-slide-verify__thumb--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-slide-verify__thumb-inner {
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-slide-verify__thumb-inner--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-slide-verify__thumb-inner--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-slide-verify__icon-wrap {
+		align-items: center;
+		justify-content: center;
+	}
+
+	@keyframes ms-sv-ok-pop {
+		0% {
+			transform: scale(0.72);
+			opacity: 0.4;
+		}
+		65% {
+			transform: scale(1.08);
+			opacity: 1;
+		}
+		100% {
+			transform: scale(1);
+			opacity: 1;
+		}
+	}
+
+	.ms-slide-verify__icon-wrap--ok {
+		animation-name: ms-sv-ok-pop;
+		animation-duration: $ms-motion-duration-base;
+		animation-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-slide-verify__thumb--ok {
+		border-right-color: var(--ms-color-success, #{$ms-color-success});
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-slide-verify__thumb--fail {
+		border-right-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

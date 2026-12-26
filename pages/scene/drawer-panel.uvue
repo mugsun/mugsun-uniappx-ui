@@ -1,0 +1,1036 @@
+<template>
+	<view :class="pageClass">
+		<!-- 排序栏和快捷条件不跟列表滚 -->
+		<view class="fp-head">
+			<view class="fp-bar">
+				<view
+					id="fp-sort-default"
+					class="fp-bar-item"
+					hover-class="fp-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSort(SORT_DEFAULT)"
+				>
+					<text :class="sortKey == SORT_DEFAULT ? 'fp-bar-text fp-bar-text--on' : 'fp-bar-text'">默认</text>
+				</view>
+				<view
+					id="fp-sort-newest"
+					class="fp-bar-item"
+					hover-class="fp-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSort(SORT_NEWEST)"
+				>
+					<text :class="sortKey == SORT_NEWEST ? 'fp-bar-text fp-bar-text--on' : 'fp-bar-text'">最新</text>
+				</view>
+				<!-- 截止：第一次点是快到期的在前，再点换方向 -->
+				<view
+					id="fp-sort-due"
+					class="fp-bar-item"
+					hover-class="fp-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSortDue"
+				>
+					<text :class="dueSorted ? 'fp-bar-text fp-bar-text--on' : 'fp-bar-text'">截止</text>
+					<view class="fp-bar-icon">
+						<ms-icon :name="dueIcon" size="xs" :tone="dueSorted ? 'primary' : 'tertiary'" :pressable="false" />
+					</view>
+				</view>
+				<view class="fp-bar-rule"></view>
+				<view
+					id="fp-open"
+					class="fp-bar-item"
+					hover-class="fp-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onOpenPanel"
+				>
+					<text :class="activeCount > 0 ? 'fp-bar-text fp-bar-text--on' : 'fp-bar-text'">筛选</text>
+					<view v-if="activeCount > 0" id="fp-count" class="fp-count">
+						<text class="fp-count-text">{{ activeCount }}</text>
+					</view>
+					<view v-else class="fp-bar-icon">
+						<ms-icon name="funnel-outline" size="xs" tone="tertiary" :pressable="false" />
+					</view>
+				</view>
+			</view>
+
+			<!-- 快捷条件：点一下就生效，和面板里的「状态」是同一组 -->
+			<view class="fp-quick">
+				<view
+					v-for="(statusName, statusIndex) in statuses"
+					:key="statusName"
+					:class="statusIndex == statuses.length - 1 ? 'fp-quick-cell fp-quick-cell--last' : 'fp-quick-cell'"
+				>
+					<ms-tag
+						:id="'fp-quick-' + statusIndex"
+						checkable
+						:checked="appliedStatuses[statusIndex]"
+						:theme="appliedStatuses[statusIndex] ? 'primary' : 'default'"
+						variant="light"
+						shape="round"
+						size="md"
+						@change="onQuickStatus(statusIndex)"
+					>{{ statusName }}</ms-tag>
+				</view>
+			</view>
+		</view>
+
+		<scroll-view id="fp-scroll" class="fp-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="fp-summary">
+				<text id="fp-summary" class="fp-summary-text">{{ summaryText }}</text>
+				<view
+					v-if="activeCount > 0"
+					id="fp-clear"
+					class="fp-link"
+					hover-class="fp-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onClearAll"
+				>
+					<text class="fp-link-text">清空条件</text>
+				</view>
+			</view>
+
+			<view v-if="shownTickets.length == 0" id="fp-empty" class="fp-empty">
+				<ms-empty
+					icon="funnel-outline"
+					title="没有符合条件的工单"
+					description="放宽一些条件再试试"
+					action-text="清空条件"
+					@action="onClearAll"
+				/>
+			</view>
+
+			<view v-else class="fp-group">
+				<view id="fp-list" class="fp-card">
+					<view
+						v-for="(ticket, ticketIndex) in shownTickets"
+						:id="'fp-row-' + ticket.id"
+						:key="ticket.id"
+						class="fp-row"
+						hover-class="fp-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onOpen(ticket.id)"
+					>
+						<view :class="'fp-tile fp-tone--' + kindTones[ticket.kind]">
+							<ms-icon :name="kindIcons[ticket.kind]" size="md" tone="inverse" :pressable="false" />
+						</view>
+						<view :class="ticketIndex == shownTickets.length - 1 ? 'fp-row-main fp-row-main--last' : 'fp-row-main'">
+							<view class="fp-row-top">
+								<text :class="ticket.status == STATUS_CLOSED ? 'fp-title fp-title--off' : 'fp-title'">{{ ticket.title }}</text>
+								<text :class="'fp-state fp-state--' + ticket.status">{{ statuses[ticket.status] }}</text>
+							</view>
+							<view class="fp-marks">
+								<text :class="'fp-mark fp-mark--level' + ticket.level">{{ levels[ticket.level] }}</text>
+								<text class="fp-mark fp-mark--plain">{{ kinds[ticket.kind] }}</text>
+								<text v-if="ticket.mine" class="fp-mark fp-mark--mine">我提交的</text>
+							</view>
+							<view class="fp-row-foot">
+								<text class="fp-place">{{ ticket.code }} · {{ ticket.place }}</text>
+								<text :class="dueClass(ticket)">{{ dueText(ticket) }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+				<text class="fp-foot">没有更多了</text>
+			</view>
+		</scroll-view>
+
+		<!-- 筛选面板：里面改的是草稿，点「查看」才生效，关掉就作废 -->
+		<ms-popup :visible="panelOpen" placement="bottom" title="筛选" close-btn :body-swipe-to-close="false" @update:visible="onPanelVisible">
+			<scroll-view id="fp-panel" class="fp-panel" direction="vertical" :style="panelStyle" :show-scrollbar="false" :bounces="false">
+				<text class="fp-panel-caption fp-panel-caption--first">状态</text>
+				<view class="fp-chips">
+					<view v-for="(statusName, statusIndex) in statuses" :key="statusName" class="fp-chip-cell">
+						<ms-tag
+							:id="'fp-status-' + statusIndex"
+							checkable
+							:checked="draftStatuses[statusIndex]"
+							:theme="draftStatuses[statusIndex] ? 'primary' : 'default'"
+							variant="light"
+							shape="round"
+							size="lg"
+							@change="onDraftStatus(statusIndex)"
+						>{{ statusName }}</ms-tag>
+					</view>
+				</view>
+
+				<text class="fp-panel-caption">紧急程度</text>
+				<view class="fp-chips">
+					<view v-for="(levelName, levelIndex) in levels" :key="levelName" class="fp-chip-cell">
+						<ms-tag
+							:id="'fp-level-' + levelIndex"
+							checkable
+							:checked="draftLevels[levelIndex]"
+							:theme="draftLevels[levelIndex] ? 'primary' : 'default'"
+							variant="light"
+							shape="round"
+							size="lg"
+							@change="onDraftLevel(levelIndex)"
+						>{{ levelName }}</ms-tag>
+					</view>
+				</view>
+
+				<text class="fp-panel-caption">类型</text>
+				<view class="fp-chips">
+					<view v-for="(kindName, kindIndex) in kinds" :key="kindName" class="fp-chip-cell">
+						<ms-tag
+							:id="'fp-kind-' + kindIndex"
+							checkable
+							:checked="draftKinds[kindIndex]"
+							:theme="draftKinds[kindIndex] ? 'primary' : 'default'"
+							variant="light"
+							shape="round"
+							size="lg"
+							@change="onDraftKind(kindIndex)"
+						>{{ kindName }}</ms-tag>
+					</view>
+				</view>
+
+				<text class="fp-panel-caption">提交时间</text>
+				<ms-segmented id="fp-period" :value="draftPeriod" :options="periodOptions" block size="sm" @change="onDraftPeriod" />
+
+				<view class="fp-switch-row">
+					<text class="fp-switch-label">只看我提交的</text>
+					<ms-switch id="fp-mine" v-model="draftMine" />
+				</view>
+			</scroll-view>
+
+			<template #footer>
+				<view class="fp-panel-foot">
+					<view class="fp-panel-side">
+						<ms-button id="fp-reset" theme="default" variant="outline" block @click="onDraftReset">重置</ms-button>
+					</view>
+					<view class="fp-panel-main">
+						<ms-button id="fp-apply" theme="primary" block :disabled="draftTotal == 0" @click="onDraftApply">{{ applyText }}</ms-button>
+					</view>
+				</view>
+			</template>
+		</ms-popup>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { getMsSafeArea, msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	type Ticket = {
+		id: string
+		/** 工单号，列表里显示 */
+		code: string
+		title: string
+		/** 类型：kinds 的下标 */
+		kind: number
+		/** 状态：statuses 的下标 */
+		status: number
+		/** 紧急程度：levels 的下标 */
+		level: number
+		/** 几天前提交的，0 是今天 */
+		age: number
+		/** 离截止还有几天：0 是今天，负数是已经超期 */
+		due: number
+		place: string
+		/** 是不是我提交的 */
+		mine: boolean
+	}
+
+	const SORT_DEFAULT = 0
+	const SORT_NEWEST = 1
+	const SORT_DUE_SOON = 2
+	const SORT_DUE_LATER = 3
+
+	const statuses: string[] = ['待处理', '处理中', '已完成', '已关闭']
+	/** 从这一项起算办完了：已完成、已关闭不再提截止时间 */
+	const STATUS_DONE = 2
+	const STATUS_CLOSED = 3
+	const levels: string[] = ['一般', '较急', '紧急']
+	const kinds: string[] = ['设备', '网络', '账号', '保洁', '其他']
+	/** 每种类型的图标和底色，顺序和 kinds 一致 */
+	const kindIcons: string[] = ['construct-outline', 'wifi-outline', 'key-outline', 'leaf-outline', 'ellipsis-horizontal']
+	const kindTones: string[] = ['blue', 'indigo', 'purple', 'green', 'amber']
+	/** 提交时间每一档最多往前算几天，和 periodOptions 一一对应；第 0 档是不限 */
+	const periodDays: number[] = [0, 0, 6, 29]
+	const periodOptions: Record<string, any>[] = [
+		{ label: '不限' } as Record<string, any>,
+		{ label: '今天' } as Record<string, any>,
+		{ label: '近 7 天' } as Record<string, any>,
+		{ label: '近 30 天' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	/**
+	 * 面板里滚动区的高度（蒸汽模式不支持百分比高度，只能算出来）：
+	 * 不超过内容本身的高度，不超过窗口的一半，
+	 * 也不超过弹层限高减掉标题栏、内边距、按钮栏以后剩下的那一段。
+	 */
+	const PANEL_CONTENT = 412
+	const PANEL_RATIO = 0.62
+	const PANEL_ROOM = 448
+
+	function makeTicket(
+		id: string,
+		title: string,
+		kind: number,
+		status: number,
+		level: number,
+		age: number,
+		due: number,
+		place: string,
+		mine: boolean,
+	): Ticket {
+		return {
+			id: id,
+			code: '#' + id,
+			title: title,
+			kind: kind,
+			status: status,
+			level: level,
+			age: age,
+			due: due,
+			place: place,
+			mine: mine,
+		} as Ticket
+	}
+
+	/** 示例数据：顺序就是「默认」排序，没办完的、急的在前 */
+	const catalog: Ticket[] = [
+		makeTicket('1015', '茶水间地面有积水', 3, 0, 2, 0, 0, 'A 座 2 层茶水间', false),
+		makeTicket('1016', '会议室投影仪没有信号', 0, 1, 2, 0, 0, 'B 座 2 号会议室', false),
+		makeTicket('1010', '空调不制冷', 0, 0, 1, 2, -1, 'B 座 4 层', false),
+		makeTicket('1003', '车位地锁损坏', 4, 0, 1, 9, -3, '地下车库', false),
+		makeTicket('1014', '打印机卡纸，出不了纸', 0, 0, 1, 0, 1, 'A 座 3 层', true),
+		makeTicket('1012', '门禁卡刷不开', 2, 1, 1, 1, 0, 'A 座大堂', true),
+		makeTicket('1013', '无线网络频繁掉线', 1, 1, 1, 1, 1, 'A 座 5 层', true),
+		makeTicket('1011', '申请开通报表系统权限', 2, 0, 0, 1, 3, '线上', true),
+		makeTicket('1005', '视频会议回声严重', 1, 0, 0, 5, 2, 'B 座 1 号会议室', false),
+		makeTicket('1007', '快递柜打不开', 4, 1, 0, 3, 4, 'A 座大堂', false),
+		makeTicket('1009', '卫生间洗手液用完了', 3, 2, 0, 2, -1, 'B 座 3 层', true),
+		makeTicket('1008', '工位网口没有信号', 1, 2, 0, 3, -2, 'A 座 4 层', false),
+		makeTicket('1006', '新同事邮箱开通', 2, 2, 0, 4, -3, '线上', false),
+		makeTicket('1004', '走廊灯管闪烁', 0, 2, 0, 6, -4, 'A 座 3 层走廊', false),
+		makeTicket('1002', '办公椅扶手松动', 0, 3, 0, 12, -10, 'A 座 4 层', true),
+		makeTicket('1001', '前台绿植枯萎', 3, 3, 0, 20, -18, '前台', false),
+	] as Ticket[]
+
+	function allOff(size: number): boolean[] {
+		const flags: boolean[] = []
+		for (let index = 0; index < size; index++) {
+			flags.push(false)
+		}
+		return flags
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('fp-page')
+	})
+
+	const sortKey = ref(SORT_DEFAULT)
+
+	/* —— 已经生效的条件 —— */
+	const appliedStatuses = ref<boolean[]>(allOff(statuses.length))
+	const appliedLevels = ref<boolean[]>(allOff(levels.length))
+	const appliedKinds = ref<boolean[]>(allOff(kinds.length))
+	const appliedPeriod = ref(0)
+	const appliedMine = ref(false)
+
+	/* —— 面板里的草稿：打开面板时从已生效的条件拷一份 —— */
+	const panelOpen = ref(false)
+	const draftStatuses = ref<boolean[]>(allOff(statuses.length))
+	const draftLevels = ref<boolean[]>(allOff(levels.length))
+	const draftKinds = ref<boolean[]>(allOff(kinds.length))
+	const draftPeriod = ref(0)
+	const draftMine = ref(false)
+
+	const windowHeight = ref(667)
+	const safeBottom = ref(0)
+
+	function countOn(flags: boolean[]): number {
+		let count = 0
+		for (let index = 0; index < flags.length; index++) {
+			if (flags[index]) {
+				count = count + 1
+			}
+		}
+		return count
+	}
+
+	/**
+	 * 一条工单符不符合一组条件。已生效的条件和面板里的草稿都用它算。
+	 * 同一组里选了几项是「或」，一项都没选就是不限；组和组之间是「且」。
+	 */
+	function matchTicket(
+		ticket: Ticket,
+		statusFlags: boolean[],
+		levelFlags: boolean[],
+		kindFlags: boolean[],
+		period: number,
+		mineOnly: boolean,
+	): boolean {
+		if (countOn(statusFlags) > 0 && !statusFlags[ticket.status]) {
+			return false
+		}
+		if (countOn(levelFlags) > 0 && !levelFlags[ticket.level]) {
+			return false
+		}
+		if (countOn(kindFlags) > 0 && !kindFlags[ticket.kind]) {
+			return false
+		}
+		if (period > 0 && ticket.age > periodDays[period]) {
+			return false
+		}
+		if (mineOnly && !ticket.mine) {
+			return false
+		}
+		return true
+	}
+
+	/** 按截止时间排：没办完的在前，按截止时间排；办完的排在后面，新的在前 */
+	function compareDue(left: Ticket, right: Ticket, direction: number): number {
+		const leftOpen = left.status < STATUS_DONE
+		const rightOpen = right.status < STATUS_DONE
+		if (leftOpen != rightOpen) {
+			return leftOpen ? -1 : 1
+		}
+		if (!leftOpen) {
+			return left.age - right.age
+		}
+		return (left.due - right.due) * direction
+	}
+
+	/** 列表：先按已生效的条件筛，再排序 */
+	const shownTickets = computed((): Ticket[] => {
+		const list: Ticket[] = []
+		for (let index = 0; index < catalog.length; index++) {
+			const ticket = catalog[index]
+			if (matchTicket(ticket, appliedStatuses.value, appliedLevels.value, appliedKinds.value, appliedPeriod.value, appliedMine.value)) {
+				list.push(ticket)
+			}
+		}
+		if (sortKey.value == SORT_NEWEST) {
+			list.sort((left: Ticket, right: Ticket): number => left.age - right.age)
+		} else if (sortKey.value == SORT_DUE_SOON) {
+			list.sort((left: Ticket, right: Ticket): number => compareDue(left, right, 1))
+		} else if (sortKey.value == SORT_DUE_LATER) {
+			list.sort((left: Ticket, right: Ticket): number => compareDue(left, right, -1))
+		}
+		return list
+	})
+
+	/** 已生效的条件一共几项：选中的每个标签各算一项，提交时间算一项，「只看我提交的」算一项 */
+	const activeCount = computed((): number => {
+		let count = countOn(appliedStatuses.value) + countOn(appliedLevels.value) + countOn(appliedKinds.value)
+		if (appliedPeriod.value > 0) {
+			count = count + 1
+		}
+		if (appliedMine.value) {
+			count = count + 1
+		}
+		return count
+	})
+
+	const summaryText = computed((): string => {
+		if (activeCount.value == 0) {
+			return '共 ' + shownTickets.value.length + ' 条工单'
+		}
+		return '共 ' + shownTickets.value.length + ' 条 · 已选 ' + activeCount.value + ' 个条件'
+	})
+
+	const dueSorted = computed((): boolean => {
+		return sortKey.value == SORT_DUE_SOON || sortKey.value == SORT_DUE_LATER
+	})
+
+	const dueIcon = computed((): string => {
+		if (sortKey.value == SORT_DUE_SOON) {
+			return 'arrow-up'
+		}
+		if (sortKey.value == SORT_DUE_LATER) {
+			return 'arrow-down'
+		}
+		return 'swap-vertical'
+	})
+
+	/** 按草稿算，点「查看」以后会剩几条 */
+	const draftTotal = computed((): number => {
+		let count = 0
+		for (let index = 0; index < catalog.length; index++) {
+			if (matchTicket(catalog[index], draftStatuses.value, draftLevels.value, draftKinds.value, draftPeriod.value, draftMine.value)) {
+				count = count + 1
+			}
+		}
+		return count
+	})
+
+	const applyText = computed((): string => {
+		return draftTotal.value == 0 ? '没有符合的工单' : '查看 ' + draftTotal.value + ' 条工单'
+	})
+
+	const panelStyle = computed((): Record<string, any> => {
+		let height = Math.round(windowHeight.value * PANEL_RATIO)
+		if (height > PANEL_CONTENT) {
+			height = PANEL_CONTENT
+		}
+		if (height > PANEL_ROOM - safeBottom.value) {
+			height = PANEL_ROOM - safeBottom.value
+		}
+		const style: Record<string, any> = {}
+		style['height'] = height + 'px'
+		return style
+	})
+
+	function ageText(age: number): string {
+		if (age == 0) {
+			return '今天提交'
+		}
+		if (age == 1) {
+			return '昨天提交'
+		}
+		return age + ' 天前提交'
+	}
+
+	/** 右下角那句话：没办完的写离截止还有多久，办完的写哪天提交的 */
+	function dueText(ticket: Ticket): string {
+		if (ticket.status >= STATUS_DONE) {
+			return ageText(ticket.age)
+		}
+		if (ticket.due < 0) {
+			return '已超期 ' + (0 - ticket.due) + ' 天'
+		}
+		if (ticket.due == 0) {
+			return '今天截止'
+		}
+		if (ticket.due == 1) {
+			return '明天截止'
+		}
+		return ticket.due + ' 天后截止'
+	}
+
+	function dueClass(ticket: Ticket): string {
+		if (ticket.status >= STATUS_DONE) {
+			return 'fp-due'
+		}
+		if (ticket.due < 0) {
+			return 'fp-due fp-due--late'
+		}
+		if (ticket.due == 0) {
+			return 'fp-due fp-due--today'
+		}
+		return 'fp-due'
+	}
+
+	function tip(text: string): void {
+		showMsToast(text)
+	}
+
+	function onSort(key: number): void {
+		sortKey.value = key
+	}
+
+	function onSortDue(): void {
+		sortKey.value = sortKey.value == SORT_DUE_SOON ? SORT_DUE_LATER : SORT_DUE_SOON
+	}
+
+	/** 切换一组开关里的一项，返回新数组 */
+	function toggled(flags: boolean[], index: number): boolean[] {
+		const next = flags.slice()
+		next[index] = !next[index]
+		return next
+	}
+
+	function onQuickStatus(index: number): void {
+		appliedStatuses.value = toggled(appliedStatuses.value, index)
+	}
+
+	function onOpenPanel(): void {
+		draftStatuses.value = appliedStatuses.value.slice()
+		draftLevels.value = appliedLevels.value.slice()
+		draftKinds.value = appliedKinds.value.slice()
+		draftPeriod.value = appliedPeriod.value
+		draftMine.value = appliedMine.value
+		panelOpen.value = true
+	}
+
+	function onPanelVisible(open: boolean): void {
+		panelOpen.value = open
+	}
+
+	function onDraftStatus(index: number): void {
+		draftStatuses.value = toggled(draftStatuses.value, index)
+	}
+
+	function onDraftLevel(index: number): void {
+		draftLevels.value = toggled(draftLevels.value, index)
+	}
+
+	function onDraftKind(index: number): void {
+		draftKinds.value = toggled(draftKinds.value, index)
+	}
+
+	function onDraftPeriod(index: number): void {
+		draftPeriod.value = index
+	}
+
+	function onDraftReset(): void {
+		draftStatuses.value = allOff(statuses.length)
+		draftLevels.value = allOff(levels.length)
+		draftKinds.value = allOff(kinds.length)
+		draftPeriod.value = 0
+		draftMine.value = false
+	}
+
+	function onDraftApply(): void {
+		appliedStatuses.value = draftStatuses.value.slice()
+		appliedLevels.value = draftLevels.value.slice()
+		appliedKinds.value = draftKinds.value.slice()
+		appliedPeriod.value = draftPeriod.value
+		appliedMine.value = draftMine.value
+		panelOpen.value = false
+	}
+
+	function onClearAll(): void {
+		appliedStatuses.value = allOff(statuses.length)
+		appliedLevels.value = allOff(levels.length)
+		appliedKinds.value = allOff(kinds.length)
+		appliedPeriod.value = 0
+		appliedMine.value = false
+	}
+
+	/** 这里接工单详情：示例里只提示一下 */
+	function onOpen(id: string): void {
+		for (let index = 0; index < catalog.length; index++) {
+			if (catalog[index].id == id) {
+				tip('打开：' + catalog[index].title)
+				return
+			}
+		}
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		const safe = getMsSafeArea()
+		windowHeight.value = safe.windowHeight
+		safeBottom.value = safe.bottom
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	$fp-gutter: $ms-space-4;
+	$fp-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+	$fp-tile-size: 44px;
+
+	/* 类型图标底色的渐变：只在这一页用。每组两个颜色，从左上到右下 */
+	$fp-blue-a: #5ab0ff;
+	$fp-blue-b: #0a7bff;
+	$fp-indigo-a: #8e8bff;
+	$fp-indigo-b: #5146e0;
+	$fp-purple-a: #d58bf0;
+	$fp-purple-b: #9a2bb5;
+	$fp-green-a: #5fd08a;
+	$fp-green-b: #129f40;
+	$fp-amber-a: #ffd35a;
+	$fp-amber-b: #f0a000;
+
+	.fp-page {
+		flex: 1;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.fp-press {
+		opacity: 0.6;
+	}
+
+	/* —— 顶部：排序栏和快捷条件 —— */
+	.fp-head {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.fp-bar {
+		flex-direction: row;
+		align-items: center;
+		height: 44px;
+	}
+
+	.fp-bar-item {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: 44px;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fp-bar-text {
+		font-size: 15px;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.fp-bar-text--on {
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.fp-bar-icon {
+		margin-left: 3px;
+	}
+
+	.fp-bar-rule {
+		width: 1px;
+		height: 16px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	/* 「筛选」右边的数字：已经生效了几项条件 */
+	.fp-count {
+		min-width: 18px;
+		height: 18px;
+		margin-left: $ms-space-1;
+		padding: 0 5px;
+		border-radius: 9px;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.fp-count-text {
+		font-size: 12px;
+		line-height: 16px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.fp-quick {
+		flex-direction: row;
+		flex-wrap: wrap;
+		padding: $ms-space-1 $fp-gutter 2px;
+	}
+
+	.fp-quick-cell {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.fp-quick-cell--last {
+		margin-right: 0;
+	}
+
+	/* —— 列表 —— */
+	.fp-scroll {
+		flex: 1;
+	}
+
+	.fp-summary {
+		flex-direction: row;
+		align-items: center;
+		min-height: 44px;
+		padding: 0 $fp-gutter 0 20px;
+	}
+
+	.fp-summary-text {
+		flex: 1;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.fp-link {
+		flex-shrink: 0;
+		height: 44px;
+		padding: 0 $ms-space-1 0 $ms-space-3;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fp-link-text {
+		font-size: 13px;
+		line-height: 18px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.fp-group {
+		padding: 0 $fp-gutter $ms-space-5;
+	}
+
+	.fp-card {
+		border-radius: 16px;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $fp-card-shadow;
+		overflow: hidden;
+	}
+
+	/* 分隔线画在文字那一块的下边，从文字左端起 */
+	.fp-row {
+		flex-direction: row;
+		align-items: flex-start;
+		padding-left: $ms-space-3;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.fp-tile {
+		flex-shrink: 0;
+		width: $fp-tile-size;
+		height: $fp-tile-size;
+		margin-top: 14px;
+		border-radius: $ms-radius-md;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.fp-row-main {
+		flex: 1;
+		margin-left: $ms-space-3;
+		padding: $ms-space-3 $ms-space-3 $ms-space-3 0;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.fp-row-main--last {
+		border-bottom-color: transparent;
+	}
+
+	.fp-row-top {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.fp-title {
+		flex: 1;
+		font-size: 16px;
+		line-height: 22px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.fp-title--off {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 状态：右上角的小胶囊，四种状态各用一种语义色 */
+	.fp-state {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		padding: 2px $ms-space-2;
+		border-radius: $ms-radius-pill;
+		font-size: 12px;
+		line-height: 16px;
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.fp-state--0 {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.fp-state--1 {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.fp-state--2 {
+		color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.fp-state--3 {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.fp-marks {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 6px;
+	}
+
+	/* 小标：紧急程度三档三种颜色，类型是灰底 */
+	.fp-mark {
+		margin-right: 6px;
+		padding: 1px 6px;
+		border-radius: 5px;
+		font-size: 11px;
+		line-height: 16px;
+	}
+
+	.fp-mark--plain {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.fp-mark--level0 {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.fp-mark--level1 {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.fp-mark--level2 {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.fp-mark--mine {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.fp-row-foot {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 6px;
+	}
+
+	.fp-place {
+		flex: 1;
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* 截止时间：今天到期用警示色，超期用危险色 */
+	.fp-due {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		font-size: 12px;
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.fp-due--today {
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.fp-due--late {
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.fp-empty {
+		padding-top: 56px;
+	}
+
+	.fp-foot {
+		padding-top: $ms-space-4;
+		font-size: 13px;
+		line-height: 18px;
+		text-align: center;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	/* —— 筛选面板 —— */
+	.fp-panel-caption {
+		padding: $ms-space-4 0 $ms-space-2;
+		font-size: 13px;
+		line-height: 18px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.fp-panel-caption--first {
+		padding-top: 0;
+	}
+
+	/* 标签折行排：间距写在每个格子的右边和下边 */
+	.fp-chips {
+		flex-direction: row;
+		flex-wrap: wrap;
+	}
+
+	.fp-chip-cell {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.fp-switch-row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 44px;
+		margin-top: $ms-space-4;
+	}
+
+	.fp-switch-label {
+		flex: 1;
+		font-size: 16px;
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.fp-panel-foot {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-3;
+	}
+
+	.fp-panel-side {
+		width: 104px;
+		margin-right: $ms-space-3;
+	}
+
+	.fp-panel-main {
+		flex: 1;
+	}
+
+	/* —— 渐变底 —— */
+	.fp-tone--blue {
+		background-image: linear-gradient(to bottom right, $fp-blue-a, $fp-blue-b);
+	}
+
+	.fp-tone--indigo {
+		background-image: linear-gradient(to bottom right, $fp-indigo-a, $fp-indigo-b);
+	}
+
+	.fp-tone--purple {
+		background-image: linear-gradient(to bottom right, $fp-purple-a, $fp-purple-b);
+	}
+
+	.fp-tone--green {
+		background-image: linear-gradient(to bottom right, $fp-green-a, $fp-green-b);
+	}
+
+	.fp-tone--amber {
+		background-image: linear-gradient(to bottom right, $fp-amber-a, $fp-amber-b);
+	}
+</style>

@@ -1,0 +1,755 @@
+<script setup lang="ts">
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+	import { useSafeArea } from '../../common/safe-area'
+	import { msNextTick } from '../../common/next-tick'
+	import { cancelMsAnim } from '../../common/dom-util'
+	/**
+	 * 轻提示：开合 UniElement.animate opacity（叠层禁 transform；cite unielement.md#animate）。
+	 * Android 重复开合走 rootOpacity 兜底；小程序走 mpFadePlay；无图标纯文案居中零左偏。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsToast',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'success' | 'warning' | 'error' | 'danger' | 'loading'
+	type Appearance = 'dark' | 'light'
+	type Placement = 'top' | 'middle' | 'bottom'
+	type Direction = 'horizontal' | 'vertical'
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 触发计数（递增时重置相同文案的自动关闭倒计时） */
+		triggerKey?: number
+		/** 消息文案 */
+		message?: string
+		/** 主题色（兼容 danger / error 别名） */
+		theme?: Theme
+		/** 外观风格：dark 经典暗色浮层；light 现代浅色浮层卡片（配语义彩色图标） */
+		appearance?: Appearance
+		/** 自定义图标名（icons.ts 注册名）；theme 自带图标时可省 */
+		icon?: string
+		/** 方向 */
+		direction?: Direction
+		/** 弹出/摆放位置 */
+		placement?: Placement
+		/** placement 别名：弹出/摆放位置 */
+		position?: Placement | ''
+		/** 毫秒；0 表示不自动关闭；-1 跟随 theme 默认（loading 不自动关闭，其余 2000ms） */
+		duration?: number
+		/** 显示遮罩挡住点击穿透 */
+		showOverlay?: boolean
+		/** 是否启用语义轻触觉反馈 */
+		haptic?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		triggerKey: 0,
+		message: '',
+		theme: 'default',
+		appearance: 'dark',
+		icon: '',
+		direction: 'horizontal',
+		placement: 'middle',
+		position: '',
+		duration: -1,
+		showOverlay: false,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'close'])
+	const msConfig = useMsConfig()
+	const { metrics: safeMetrics } = useSafeArea()
+
+	const isOpen = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue! : props.visible
+	})
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => isOpen.value,
+		10,
+	)
+
+	let timer = -1
+	let hideTimer = -1
+	let animSeq = 0
+	let isDestroy = false
+	let activeAnim: UniAnimation | null = null
+	let activeBoxAnim: UniAnimation | null = null
+	const FADE_MS = 180
+	// #ifdef MP-WEIXIN
+	const self = getCurrentInstance()
+	let mpEnterTimer = -1
+	// #endif
+
+	const idPrefix = ref('mstt')
+	const rendered = ref(isOpen.value)
+	const rootOpacity = ref('0')
+	const boxTransform = ref('scale(1) translateY(0px)')
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref(false)
+	let hmTimer = -1
+	// #endif
+
+	function rootElId(): string {
+		return idPrefix.value + '-root'
+	}
+
+	const normalizedTheme = computed((): 'default' | 'success' | 'warning' | 'error' | 'loading' => {
+		if (props.theme == 'danger' || props.theme == 'error') return 'error'
+		if (props.theme == 'success' || props.theme == 'warning' || props.theme == 'loading') return props.theme
+		return 'default'
+	})
+	const resolvedPlacement = computed((): Placement => (props.position.length > 0 ? (props.position as Placement) : props.placement))
+
+	/** 无遮罩时根层全屏但须放行点击：否则提示期间整页点不动，duration=0 时永久卡死 */
+	const rootClass = computed((): string => {
+		const base = 'ms-toast ms-toast--' + resolvedPlacement.value + ' custom-class'
+		const withCustom = props.customClass.length > 0 ? base + ' ' + props.customClass : base
+		return props.showOverlay ? withCustom : withCustom + ' ms-toast--passthrough'
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = effectiveZIndex.value.toString()
+		const topPad = resolvedPlacement.value == 'top' ? (safeMetrics.value.top > 0 ? safeMetrics.value.top + 48 : 96) : 0
+		const bottomPad =
+			resolvedPlacement.value == 'bottom' ? (safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom + 48 : 96) : 0
+		style['padding-top'] = topPad.toString() + 'px'
+		style['padding-bottom'] = bottomPad.toString() + 'px'
+		// #ifdef APP-HARMONY
+		style['top'] = hmLayoutReady.value ? '0px' : '1px'
+		// #endif
+		style['opacity'] = rootOpacity.value
+		return style
+	})
+
+	/* 竖排是「图标为主」的强反馈：大图标 + 更宽的方块 */
+	const isVertical = computed((): boolean => props.direction == 'vertical')
+	const isLight = computed((): boolean => props.appearance == 'light')
+
+	/** 文案/方向/外观变化时强制重建内容盒，根治 ArkUI 蒸汽多行切短文案残留高度 */
+	const boxLayoutKey = computed((): string => {
+		return (
+			props.triggerKey.toString() +
+			'|' +
+			props.direction +
+			'|' +
+			props.appearance +
+			'|' +
+			normalizedTheme.value +
+			'|' +
+			props.message.length.toString()
+		)
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-toast__box', 'ms-toast__box--' + props.direction]
+		if (isLight.value) {
+			parts.push('ms-toast__box--light')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-toast__box--static')
+		}
+		return parts.join(' ')
+	})
+
+	const boxStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		style['transform'] = boxTransform.value
+		// #endif
+		return style
+	})
+
+	const resolvedIconTone = computed((): 'inverse' | 'primary' | 'success' | 'warning' | 'danger' => {
+		if (!isLight.value) return 'inverse'
+		if (normalizedTheme.value == 'success') return 'success'
+		if (normalizedTheme.value == 'warning') return 'warning'
+		if (normalizedTheme.value == 'error') return 'danger'
+		return 'primary'
+	})
+
+	const resolvedLoadingTone = computed((): 'inverse' | 'primary' => {
+		return isLight.value ? 'primary' : 'inverse'
+	})
+
+	const iconName = computed((): string => {
+		if (props.icon.length > 0) {
+			return props.icon
+		}
+		if (normalizedTheme.value == 'success') {
+			return 'check-line'
+		}
+		if (normalizedTheme.value == 'warning') {
+			return 'information-line'
+		}
+		if (normalizedTheme.value == 'error') {
+			return 'close-circle-line'
+		}
+		return ''
+	})
+
+	const isLoading = computed((): boolean => normalizedTheme.value == 'loading')
+
+	const hasVisualPrefix = computed((): boolean => {
+		return isLoading.value || iconName.value.length > 0
+	})
+
+	const textClass = computed((): string => {
+		const lightMod = isLight.value ? ' ms-toast__text--light' : ''
+		if (props.direction == 'vertical') {
+			return hasVisualPrefix.value
+				? 'ms-toast__text ms-toast__text--vertical ms-toast__text--vertical-gap' + lightMod
+				: 'ms-toast__text ms-toast__text--vertical' + lightMod
+		}
+		return hasVisualPrefix.value
+			? 'ms-toast__text ms-toast__text--horizontal-gap' + lightMod
+			: 'ms-toast__text ms-toast__text--centered' + lightMod
+	})
+
+	function clearTimer(): void {
+		if (timer != -1) {
+			clearTimeout(timer)
+			timer = -1
+		}
+	}
+
+	function cancelActiveAnim(): void {
+		activeAnim = cancelMsAnim(activeAnim)
+		activeBoxAnim = cancelMsAnim(activeBoxAnim)
+	}
+
+	function clearHideTimer(): void {
+		cancelActiveAnim()
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+		// #ifdef APP-HARMONY
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		if (mpEnterTimer != -1) {
+			clearTimeout(mpEnterTimer)
+			mpEnterTimer = -1
+		}
+		// #endif
+	}
+
+	function emitClose(): void {
+		clearTimer()
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function triggerSemanticHaptic(): void {
+		if (props.haptic && (normalizedTheme.value == 'success' || normalizedTheme.value == 'warning' || normalizedTheme.value == 'error')) {
+			msConfig.triggerHaptic(normalizedTheme.value == 'error' ? 'medium' : 'light')
+		}
+	}
+
+	function scheduleClose(): void {
+		clearTimer()
+		const ms = props.duration >= 0 ? props.duration : (normalizedTheme.value == 'loading' ? 0 : 2000)
+		if (!isOpen.value || ms <= 0) {
+			return
+		}
+		timer = setTimeout(() => {
+			timer = -1
+			if (isDestroy) {
+				return
+			}
+			emitClose()
+		}, ms)
+	}
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+	const boxRef = ref<UniElement | null>(null)
+
+	function boxOffsetY(): string {
+		return resolvedPlacement.value == 'top' ? '-6px' : '6px'
+	}
+
+	/** cite: unielement.md#animate —— 开合 opacity + 内容盒 GPU scale/translateY（带 animSeq 防连点竞态与 reducedMotion 支持） */
+	function animateOpacity(seq: number, from: number, to: number, then: (() => void) | null): void {
+		const durMs = msConfig.motionDuration(FADE_MS)
+		const yOff = boxOffsetY()
+		const startTf = to == 1 ? (from >= 0.8 ? 'scale(0.97) translateY(0px)' : 'scale(0.94) translateY(' + yOff + ')') : 'scale(1) translateY(0px)'
+		const endTf = to == 1 ? 'scale(1) translateY(0px)' : 'scale(0.95) translateY(' + yOff + ')'
+		if (durMs <= 0) {
+			cancelActiveAnim()
+			rootOpacity.value = to.toString()
+			boxTransform.value = 'scale(1) translateY(0px)'
+			msNextTick(() => {
+				if (isDestroy || seq != animSeq) return
+				const el = rootRef.value
+				if (el != null && el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+				}
+				const bEl = boxRef.value
+				if (bEl != null && bEl.style != null) {
+					bEl.style.setProperty('transform', 'scale(1) translateY(0px)')
+				}
+				if (then != null) then()
+			}, self)
+			return
+		}
+		// #ifdef MP-WEIXIN
+		rootOpacity.value = from.toString()
+		boxTransform.value = startTf
+		msNextTick(() => {
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			mpEnterTimer = setTimeout(() => {
+				mpEnterTimer = -1
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				rootOpacity.value = to.toString()
+				boxTransform.value = endTf
+				if (then != null) {
+					hideTimer = setTimeout(() => {
+						hideTimer = -1
+						if (!isDestroy && seq == animSeq) {
+							then()
+						}
+					}, durMs + 24)
+				}
+			}, 16)
+		}, self)
+		// #endif
+		// #ifndef MP-WEIXIN
+		let left = 30
+		const attempt = (): void => {
+			nextTick(() => {
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				let el: UniElement | null = null
+				try {
+					el = rootRef.value ?? uni.getElementById(rootElId())
+				} catch (_e) {
+					el = null
+				}
+				if (el == null) {
+					if (left > 0) {
+						left = left - 1
+						attempt()
+						return
+					}
+					rootOpacity.value = to.toString()
+					if (then != null) {
+						then()
+					}
+					return
+				}
+				const style = el.style
+				const boxEl = boxRef.value
+				const boxStyleObj = boxEl != null ? boxEl.style : null
+				cancelActiveAnim()
+				if (style != null) {
+					style.setProperty('opacity', from.toString())
+				}
+				if (boxStyleObj != null) {
+					boxStyleObj.setProperty('transform', startTf)
+				}
+				const runDur = to == 0 ? Math.max(120, Math.round(durMs * 0.72)) : durMs
+				try {
+					activeAnim = el.animate(
+						[
+							{ opacity: from.toString() } as UniAnimationKeyframe,
+							{ opacity: to.toString() } as UniAnimationKeyframe,
+						] as UniAnimationKeyframe[],
+						{
+							duration: runDur,
+							easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						} as UniAnimationOption,
+					)
+				} catch (_err) {
+					activeAnim = null
+				}
+				if (boxEl != null) {
+					try {
+						activeBoxAnim = boxEl.animate(
+							[
+								{ transform: startTf } as UniAnimationKeyframe,
+								{ transform: endTf } as UniAnimationKeyframe,
+							] as UniAnimationKeyframe[],
+							{
+								duration: runDur,
+								easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+							} as UniAnimationOption,
+						)
+					} catch (_err2) {
+						activeBoxAnim = null
+					}
+				}
+				// #ifdef WEB
+				if (style != null) {
+					style.setProperty('opacity', to.toString())
+				}
+				if (boxStyleObj != null) {
+					boxStyleObj.setProperty('transform', endTf)
+				}
+				rootOpacity.value = to.toString()
+				// #endif
+				// #ifndef WEB
+				if (to == 1) {
+					rootOpacity.value = '1'
+				}
+				// #endif
+				if (hideTimer != -1) {
+					clearTimeout(hideTimer)
+					hideTimer = -1
+				}
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					if (isDestroy || seq != animSeq) {
+						return
+					}
+					activeAnim = null
+					activeBoxAnim = null
+					try {
+						const byRefEl = rootRef.value
+						const byIdEl = uni.getElementById(rootElId())
+						const refStyle = byRefEl != null ? byRefEl.style : null
+						if (refStyle != null) {
+							refStyle.setProperty('opacity', to.toString())
+						}
+						const idStyle2 = byIdEl != null ? byIdEl.style : null
+						if (byIdEl != null && byIdEl != byRefEl && idStyle2 != null) {
+							idStyle2.setProperty('opacity', to.toString())
+						}
+						if (byRefEl == null && byIdEl == null && style != null) {
+							style.setProperty('opacity', to.toString())
+						}
+						const curBox = boxRef.value
+						const curBoxStyle = curBox != null ? curBox.style : boxStyleObj
+						if (curBoxStyle != null) {
+							curBoxStyle.setProperty('transform', endTf)
+						}
+						rootOpacity.value = to.toString()
+					} catch (_e2) {
+						rootOpacity.value = to.toString()
+					}
+					if (then != null) {
+						then()
+					}
+				}, runDur + 24)
+			})
+		}
+		attempt()
+		// #endif
+	}
+
+	// #ifdef APP-HARMONY
+	function pulseHarmonyLayout(seq: number): void {
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+		hmLayoutReady.value = false
+		rootOpacity.value = '0.99'
+		hmTimer = setTimeout(() => {
+			hmTimer = -1
+			if (!isDestroy && seq == animSeq) {
+				hmLayoutReady.value = true
+				rootOpacity.value = '1'
+			}
+		}, 32)
+	}
+	// #endif
+
+	function openFade(): void {
+		const wasRendered = rendered.value
+		clearHideTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		triggerSemanticHaptic()
+		rendered.value = true
+		// #ifdef APP-HARMONY
+		pulseHarmonyLayout(seq)
+		// #endif
+		// #ifndef APP-HARMONY
+		if (wasRendered) {
+			rootOpacity.value = '1'
+			const el = rootRef.value
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			animateOpacity(seq, 0.88, 1, null)
+			return
+		}
+		rootOpacity.value = '0'
+		animateOpacity(seq, 0, 1, null)
+		// #endif
+	}
+
+	function closeFade(): void {
+		clearHideTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		animateOpacity(seq, 1, 0, () => {
+			rendered.value = false
+			// #ifdef APP-HARMONY
+			hmLayoutReady.value = false
+			// #endif
+		})
+	}
+
+	const contentSig = computed((): string => {
+		return (
+			props.message +
+			'|' +
+			props.theme +
+			'|' +
+			props.appearance +
+			'|' +
+			props.icon +
+			'|' +
+			props.direction +
+			'|' +
+			props.placement +
+			'|' +
+			props.position +
+			'|' +
+			props.duration.toString() +
+			'|' +
+			props.showOverlay.toString() +
+			'|' +
+			props.triggerKey.toString()
+		)
+	})
+
+	/** 合并显隐与内容监听：避免同帧 visible=true + message 变更时后者取消入场动画 */
+	watch(
+		() => [isOpen.value, contentSig.value] as [boolean, string],
+		([v, sig]: [boolean, string], [prevV, prevSig]: [boolean, string]) => {
+			if (v && !prevV) {
+				openFade()
+				scheduleClose()
+				nextTick(() => {
+					syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
+				})
+				return
+			}
+			if (!v && prevV) {
+				clearTimer()
+				closeFade()
+				return
+			}
+			if (v && prevV && sig != prevSig) {
+				clearHideTimer()
+				animSeq = animSeq + 1
+				const seq = animSeq
+				rendered.value = true
+				// #ifdef APP-HARMONY
+				pulseHarmonyLayout(seq)
+				// #endif
+				// #ifndef APP-HARMONY
+				animateOpacity(seq, 0.88, 1, null)
+				// #endif
+				triggerSemanticHaptic()
+				scheduleClose()
+			}
+		},
+	)
+
+	onMounted(() => {
+		idPrefix.value = 'mstt' + Math.floor(Math.random() * 100000000).toString()
+		if (isOpen.value) {
+			openFade()
+			nextTick(() => {
+				syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
+			})
+		}
+		scheduleClose()
+	})
+
+	defineExpose({
+		restartTimer: scheduleClose,
+		resetTimer: scheduleClose,
+		close: emitClose,
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearTimer()
+		clearHideTimer()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" v-if="rendered" :id="rootElId()" :class="rootClass" :style="rootStyle">
+		<view v-if="showOverlay" class="ms-toast__mask" />
+		<view ref="boxRef" :key="boxLayoutKey" :class="boxClass" :style="boxStyle">
+			<ms-loading v-if="isLoading" :size="isVertical ? 'lg' : 'md'" :tone="resolvedLoadingTone" text="" :indicator="true" />
+			<ms-icon
+				v-else-if="iconName.length > 0"
+				:name="iconName"
+				:size="isVertical ? 'xl' : 'md'"
+				:tone="resolvedIconTone"
+				:pressable="false"
+			/>
+			<text v-if="message.length > 0" :class="textClass">{{ message }}</text>
+			<slot v-else />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	/** 叠层不用 transform：fixed + flex 对位；开合 UniElement.animate opacity */
+	.ms-toast {
+		position: fixed;
+		left: 0;
+		top: 0;
+		/* #ifdef WEB */
+		top: var(--window-top, 0px);
+		/* #endif */
+		right: 0;
+		bottom: 0;
+		flex-direction: column;
+		align-items: center;
+		/* #ifdef APP-HARMONY */
+		opacity: 1;
+		/* #endif */
+		/* #ifndef APP-HARMONY */
+		opacity: 0;
+		/* #endif */
+		/* #ifdef MP-WEIXIN */
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* cite: https://doc.dcloud.net.cn/uni-app-x/css/pointer-events.html（非拍平 view 全端支持） */
+	.ms-toast--passthrough {
+		pointer-events: none;
+	}
+
+	.ms-toast--top {
+		justify-content: flex-start;
+		padding-top: $ms-toast-offset;
+	}
+
+	.ms-toast--middle {
+		justify-content: center;
+	}
+
+	.ms-toast--bottom {
+		justify-content: flex-end;
+		padding-bottom: $ms-toast-offset;
+	}
+
+	.ms-toast__mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: $ms-overlay-bg;
+	}
+
+	.ms-toast__box {
+		align-items: center;
+		justify-content: center;
+		max-width: $ms-toast-max-width;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
+		box-shadow: $ms-shadow-lg;
+		padding-left: 18px;
+		padding-right: 18px;
+		padding-top: 11px;
+		padding-bottom: 11px;
+		/* #ifdef MP-WEIXIN */
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-toast__box--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-toast__box--light {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-toast__box--horizontal {
+		flex-direction: row;
+	}
+
+	/* 竖排时左右留白写在文字上（见 .ms-toast__text--vertical），不写成盒子的内边距：
+	 * App 端纵向容器的 min-width 不含自己的左右内边距，写在盒子上会比 Web、小程序宽出两份留白 */
+	.ms-toast__box--vertical {
+		flex-direction: column;
+		min-width: 116px;
+		min-height: 108px;
+		padding-left: 0;
+		padding-right: 0;
+		padding-top: $ms-space-5;
+		padding-bottom: $ms-space-4;
+	}
+
+	.ms-toast__text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		line-height: 20px;
+		/** flex 子项默认 min-width:auto 会撑破 max-width，用显式上限逼折行 */
+		max-width: $ms-toast-text-max;
+		white-space: normal;
+	}
+
+	.ms-toast__text--light {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-toast__text--horizontal-gap {
+		padding-left: $ms-space-2;
+	}
+
+	.ms-toast__text--centered {
+		text-align: center;
+	}
+
+	.ms-toast__text--vertical {
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		text-align: center;
+	}
+
+	.ms-toast__text--vertical-gap {
+		padding-top: $ms-space-2;
+	}
+</style>

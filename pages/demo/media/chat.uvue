@@ -1,0 +1,198 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">对话</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-chat</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">对话消息列表，支持 Markdown 和流式输出。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础对话</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-chat :messages="basic" @message-click="onMessage" @action="onAction" />
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-chat" size="sm" variant="outline" theme="primary" @click="appendMessage">追加消息</ms-button>
+					</view>
+				</view>
+				<text id="demo-chat-feedback" class="demo-result">{{ actionFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">Markdown、思考折叠与操作</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-chat :messages="richMsgs" @thinking-toggle="onThink" @action="onAction" />
+				<text id="demo-chat-think-state" class="demo-result">{{ thinkFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态与气泡样式</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">加载 / 出错 / 流式</text>
+				<ms-chat :messages="statusMsgs" @retry="onRetry" />
+				<text id="demo-chat-retry-state" class="demo-result">{{ statusFeedback }}</text>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">描边气泡</text>
+					<ms-chat :messages="outlineMsgs" variant="outline" layout="left" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">默认空态</text>
+					<ms-chat />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const clickedRole = ref('')
+	const actionFeedback = ref('点击消息操作图标或下方按钮查看实时交互')
+	const thinkFeedback = ref('点击“查看思考过程”可展开完整推理步骤')
+	const statusFeedback = ref('点击错误气泡可触发重新生成')
+
+	function msg(role: string, text: string): Record<string, any> {
+		const row: Record<string, any> = {}
+		row['role'] = role
+		row['text'] = text
+		return row
+	}
+
+	function rich(
+		role: string,
+		text: string,
+		name: string,
+		datetime: string,
+		status: string,
+	): Record<string, any> {
+		const row = msg(role, text)
+		row['name'] = name
+		row['datetime'] = datetime
+		row['status'] = status
+		return row
+	}
+
+	const basic = ref([
+		msg('user', '帮我总结一下这份发布说明。'),
+		msg('assistant', '本次新增图表与 Markdown 渲染，并补齐了编辑器与调试面板。'),
+	] as Record<string, any>[])
+
+	const mdAssistant = rich(
+		'assistant',
+		'## 能力\n- **Markdown** 正文排版\n- *思考过程* 折叠展开\n- 快捷复制、重试与点赞反馈',
+		'助手',
+		'10:29',
+		'',
+	)
+	mdAssistant['format'] = 'markdown'
+	mdAssistant['thinking'] = '先解析块级结构，再按行内片段着色并挂载操作栏。'
+
+	const richMsgs = ref([
+		rich('user', '支持哪些 AI 对话特性？', '产品', '10:28', ''),
+		mdAssistant,
+	] as Record<string, any>[])
+
+	const statusMsgs = ref([
+		rich('assistant', '', '助手', '10:30', 'pending'),
+		rich('assistant', '', '助手', '10:31', 'error'),
+		rich('assistant', '正在流式生成发布摘要：', '助手', '10:32', 'streaming'),
+	] as Record<string, any>[])
+
+	const outlineMsgs = ref([
+		rich('user', '左对齐描边气泡示例。', '用户', '10:33', ''),
+		rich('assistant', '适合问答或客服记录展示。', '助手', '10:33', ''),
+	] as Record<string, any>[])
+
+	function appendMessage(): void {
+		const idx = basic.value.length + 1
+		basic.value.push(msg('user', '第 ' + idx.toString() + ' 条消息'))
+		actionFeedback.value = '已追加第 ' + idx.toString() + ' 条对话消息'
+		lastClick.value = 'ms-chat append'
+	}
+
+	function onMessage(payload: Record<string, any>): void {
+		const r = payload['role']
+		clickedRole.value = r == null ? '' : (r as string)
+		actionFeedback.value = '已选中消息（' + (clickedRole.value == 'assistant' ? '助手' : '用户') + '）'
+	}
+
+	function onRetry(_payload: Record<string, any>): void {
+		statusFeedback.value = '已触发重试生成'
+		lastClick.value = 'ms-chat retry'
+	}
+
+	function onAction(payload: Record<string, any>): void {
+		const n = payload['name']
+		const name = n == null ? '' : (n as string)
+		const labelMap: Record<string, string> = {
+			copy: '已复制消息正文',
+			retry: '已请求重新生成',
+			good: '已点赞反馈',
+			bad: '已标记待改进',
+		}
+		actionFeedback.value = labelMap[name] != null ? labelMap[name] : '已触发操作：' + name
+		lastClick.value = 'ms-chat action ' + name
+	}
+
+	function onThink(payload: Record<string, any>): void {
+		const c = payload['collapsed']
+		const collapsed = c == null ? true : (c as boolean)
+		thinkFeedback.value = collapsed ? '思考过程已收起' : '思考过程已展开'
+		lastClick.value = collapsed ? 'ms-chat think close' : 'ms-chat think open'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getClickedRole(): string {
+				return clickedRole.value
+			},
+			chatTap(): void {
+				appendMessage()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

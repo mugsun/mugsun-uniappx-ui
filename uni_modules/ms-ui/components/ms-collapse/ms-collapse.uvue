@@ -1,0 +1,412 @@
+<script setup lang="ts">
+	/**
+	 * 折叠面板：每项交由内部私有 MsCollapsePanel 管理自身 ref 与原生/小程序动效，
+	 * 彻底解决微信小程序 Shadow DOM getElementById 失效、forwards 动画锁死、200px 标题截断、
+	 * 异步 items defaultExpandAll 失效与受控态撕裂问题。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import MsCollapsePanel, { type CollapseKey, type CollapsePanelItem } from './collapse-panel.uvue'
+
+	defineOptions({
+		name: 'MsCollapse',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 每项支持 name / label / content / note / icon / disabled */
+		items?: Record<string, any>[]
+		/** 展开的项键集合（受控；兼容 v-model:value） */
+		value?: CollapseKey[] | null
+		/** 展开的项键集合（兼容默认 v-model） */
+		modelValue?: CollapseKey[] | null
+		/** 手风琴：每次只展开一个 */
+		accordion?: boolean
+		/** 风格：default 通栏 / card 卡片 */
+		theme?: string
+		/** 通栏模式是否显示底部分割线 */
+		border?: boolean
+		/** border 别名：是否显示底部分割线 */
+		bordered?: boolean | null
+		/** 是否显示展开箭头 */
+		expandIcon?: boolean
+		/** 整体禁用（项上 disabled 优先） */
+		disabled?: boolean
+		/** 首次是否全部展开（未受控或受控为空数组时收敛同步） */
+		defaultExpandAll?: boolean
+		/** 展开/收起前异步拦截，返回 false 阻止切换 */
+		beforeChange?: ((key: CollapseKey, nextExpanded: boolean) => boolean | Promise<boolean>) | null
+		/** 列表为空时的占位提示文案 */
+		emptyText?: string
+		/** 展开收起是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): Record<string, any>[] => [] as Record<string, any>[],
+		value: null,
+		modelValue: null,
+		accordion: false,
+		theme: 'default',
+		border: true,
+		bordered: null,
+		expandIcon: true,
+		disabled: false,
+		defaultExpandAll: false,
+		beforeChange: null,
+		emptyText: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'click', 'update:value', 'update:modelValue'])
+	const msConfig = useMsConfig()
+
+	const slots = useSlots()
+	const hasTitleSlot = computed((): boolean => slots['title'] != null)
+	const hasContentSlot = computed((): boolean => slots['content'] != null)
+	const hasEmptySlot = computed((): boolean => slots['empty'] != null)
+
+	const isControlled = computed((): boolean => props.modelValue != null || props.value != null)
+	const externalVal = computed((): CollapseKey[] => {
+		if (props.modelValue != null) return props.modelValue
+		if (props.value != null) return props.value
+		return [] as CollapseKey[]
+	})
+
+	let userInteracted = false
+	let changeSeq = 0
+	let isDestroy = false
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-collapse', 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		if (value == null) return ''
+		return typeof value == 'string' ? value : value.toString()
+	}
+
+	function readBoolean(row: Record<string, any>, key: string): boolean {
+		return Boolean(row[key])
+	}
+
+	function readKey(row: Record<string, any>, index: number): CollapseKey {
+		const val = row['name']
+		if (typeof val == 'number' && !Number.isNaN(val)) return val
+		if (typeof val == 'string' && val.length > 0) return val
+		return index
+	}
+
+	function encodeDomKey(key: CollapseKey): string {
+		if (typeof key == 'number') {
+			return 'n_' + key.toString().replace('-', 'm').replace('.', 'd')
+		}
+		let out = 's_'
+		for (let i = 0; i < key.length; i++) {
+			const ch = key.charAt(i)
+			const code = key.charCodeAt(i)
+			const isSafe =
+				(code >= 48 && code <= 57) ||
+				(code >= 65 && code <= 90) ||
+				(code >= 97 && code <= 122) ||
+				ch == '-'
+			out += isSafe ? ch : '_u' + code.toString(16) + '_'
+		}
+		return out
+	}
+
+	const normalized = computed((): CollapsePanelItem[] => {
+		const list: CollapsePanelItem[] = []
+		const seen = new Map<string, number>()
+		for (let i = 0; i < props.items.length; i++) {
+			const row = props.items[i]
+			const key = readKey(row, i)
+			const baseDom = encodeDomKey(key)
+			const dup = seen.get(baseDom) ?? 0
+			seen.set(baseDom, dup + 1)
+			const domKey = dup > 0 ? baseDom + '_dup_' + i.toString() : baseDom
+			list.push({
+				name: key,
+				domKey,
+				label: readString(row, 'label'),
+				content: readString(row, 'content'),
+				note: readString(row, 'note'),
+				icon: readString(row, 'icon'),
+				disabled: readBoolean(row, 'disabled'),
+				index: i,
+				raw: row,
+			} as CollapsePanelItem)
+		}
+		return list
+	})
+
+	function sameKey(a: CollapseKey, b: CollapseKey): boolean {
+		return typeof a == typeof b && a == b
+	}
+
+	function copyKeys(src: CollapseKey[]): CollapseKey[] {
+		const out: CollapseKey[] = []
+		for (let i = 0; i < src.length; i++) out.push(src[i])
+		return out
+	}
+
+	function hasKey(list: CollapseKey[], target: CollapseKey): boolean {
+		for (let i = 0; i < list.length; i++) {
+			if (sameKey(list[i], target)) return true
+		}
+		return false
+	}
+
+	function removeKey(list: CollapseKey[], target: CollapseKey): CollapseKey[] {
+		const out: CollapseKey[] = []
+		for (let i = 0; i < list.length; i++) {
+			if (!sameKey(list[i], target)) out.push(list[i])
+		}
+		return out
+	}
+
+	function convergeAccordion(keys: CollapseKey[]): CollapseKey[] {
+		if (props.accordion && keys.length > 1) {
+			return [keys[0]]
+		}
+		return copyKeys(keys)
+	}
+
+	function computeInitialExpanded(): CollapseKey[] {
+		if (externalVal.value.length > 0) {
+			return convergeAccordion(externalVal.value)
+		}
+		if (props.defaultExpandAll && !isControlled.value && normalized.value.length > 0) {
+			const all: CollapseKey[] = []
+			for (let i = 0; i < normalized.value.length; i++) {
+				all.push(normalized.value[i].name)
+			}
+			return convergeAccordion(all)
+		}
+		return [] as CollapseKey[]
+	}
+
+	const expanded = ref<CollapseKey[]>(computeInitialExpanded())
+
+	function serializeKeys(list: CollapseKey[]): string {
+		let out = ''
+		for (let i = 0; i < list.length; i++) {
+			if (i > 0) out += '|'
+			const item = list[i]
+			const raw = item.toString()
+			const tag = typeof item == 'number' ? 'n' : 's'
+			out += tag + ':' + raw.length.toString() + ':' + raw
+		}
+		return out
+	}
+
+	function commitExpanded(next: CollapseKey[], emitChange: boolean = true): void {
+		const converged = convergeAccordion(next)
+		expanded.value = converged
+		emit('update:value', converged)
+		emit('update:modelValue', converged)
+		if (emitChange) {
+			emit('change', converged)
+		}
+	}
+
+	function initExpanded(emitWhenSynced: boolean): void {
+		const initial = computeInitialExpanded()
+		expanded.value = initial
+		if (emitWhenSynced && externalVal.value.length > 0 && serializeKeys(initial) != serializeKeys(externalVal.value)) {
+			emit('update:value', initial)
+			emit('update:modelValue', initial)
+		}
+	}
+
+	function isExpanded(item: CollapsePanelItem): boolean {
+		return hasKey(expanded.value, item.name)
+	}
+
+	function isDisabled(item: CollapsePanelItem): boolean {
+		return item.disabled || props.disabled
+	}
+
+	function applyToggle(item: CollapsePanelItem): void {
+		userInteracted = true
+		const opened = isExpanded(item)
+		if (opened) {
+			commitExpanded(removeKey(expanded.value, item.name))
+			return
+		}
+		if (props.accordion) {
+			commitExpanded([item.name])
+			return
+		}
+		const next = copyKeys(expanded.value)
+		next.push(item.name)
+		commitExpanded(next)
+	}
+
+	function onToggle(item: CollapsePanelItem): void {
+		if (isDisabled(item)) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('click', item.name, item.index)
+		const nextOpen = !isExpanded(item)
+		if (props.beforeChange != null) {
+			const seq = ++changeSeq
+			Promise.resolve(props.beforeChange(item.name, nextOpen))
+				.then((allow) => {
+					if (!isDestroy && seq == changeSeq && allow != false) {
+						applyToggle(item)
+					}
+				})
+				.catch(() => {})
+			return
+		}
+		applyToggle(item)
+	}
+
+	function toggle(key: CollapseKey): void {
+		const list = normalized.value
+		for (let i = 0; i < list.length; i++) {
+			if (sameKey(list[i].name, key)) {
+				onToggle(list[i])
+				return
+			}
+		}
+	}
+
+	function expandAll(): void {
+		if (props.disabled) return
+		userInteracted = true
+		const all: CollapseKey[] = []
+		for (let i = 0; i < normalized.value.length; i++) {
+			if (!isDisabled(normalized.value[i])) {
+				all.push(normalized.value[i].name)
+			}
+		}
+		commitExpanded(all)
+	}
+
+	function collapseAll(): void {
+		if (props.disabled) return
+		userInteracted = true
+		commitExpanded([] as CollapseKey[])
+	}
+
+	watch(
+		(): string => serializeKeys(externalVal.value),
+		(nextSig: string) => {
+			if (!isControlled.value) return
+			const converged = convergeAccordion(externalVal.value)
+			if (serializeKeys(converged) == serializeKeys(expanded.value)) return
+			expanded.value = converged
+			if (nextSig != serializeKeys(converged)) {
+				emit('update:value', converged)
+				emit('update:modelValue', converged)
+			}
+		},
+	)
+
+	/** 异步加载 items 时，非受控且开启 defaultExpandAll 自动展开 */
+	watch(
+		(): number => normalized.value.length,
+		(len: number, prev: number) => {
+			if (prev == 0 && len > 0 && !userInteracted && props.defaultExpandAll && !isControlled.value && expanded.value.length == 0) {
+				const all: CollapseKey[] = []
+				for (let i = 0; i < normalized.value.length; i++) {
+					all.push(normalized.value[i].name)
+				}
+				expanded.value = convergeAccordion(all)
+			}
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		initExpanded(true)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		changeSeq = changeSeq + 1
+	})
+
+	defineExpose({
+		getExpanded(): CollapseKey[] {
+			return copyKeys(expanded.value)
+		},
+		toggle,
+		expandAll,
+		collapseAll,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view v-if="normalized.length == 0 && (hasEmptySlot || emptyText.length > 0)" class="ms-collapse__empty">
+			<slot name="empty">
+				<text class="ms-collapse__empty-text" flatten>{{ emptyText }}</text>
+			</slot>
+		</view>
+		<MsCollapsePanel
+			v-for="item in normalized"
+			:key="item.domKey"
+			:item="item"
+			:expanded="isExpanded(item)"
+			:disabled="isDisabled(item)"
+			:theme="theme"
+			:border="bordered != null ? bordered : border"
+			:is-last="item.index == normalized.length - 1"
+			:expand-icon="expandIcon"
+			:has-title-slot="hasTitleSlot"
+			:has-content-slot="hasContentSlot"
+			@toggle="onToggle"
+		>
+			<template v-if="hasTitleSlot" #title="sp">
+				<slot
+					name="title"
+					:item="sp.item"
+					:index="sp.index"
+					:panelKey="sp.panelKey"
+					:expanded="sp.expanded"
+					:disabled="sp.disabled"
+				/>
+			</template>
+			<template v-if="hasContentSlot" #content="sp">
+				<slot
+					name="content"
+					:item="sp.item"
+					:index="sp.index"
+					:panelKey="sp.panelKey"
+					:expanded="sp.expanded"
+					:disabled="sp.disabled"
+				/>
+			</template>
+		</MsCollapsePanel>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-collapse {
+		width: 100%;
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-collapse__empty {
+		padding-top: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-collapse__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

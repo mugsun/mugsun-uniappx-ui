@@ -1,0 +1,164 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">周选择条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-weekbar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">单行七天快捷日期条，支持切周、打点标记与日期禁选。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认与回到今天</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认样式</text>
+				<ms-weekbar v-model="defaultDate" @change="onBasicChange" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">显示月份与快捷回今天</text>
+					<ms-weekbar
+						id="probe-weekbar"
+						ref="jumpRef"
+						v-model="basicDate"
+						show-month
+						show-today-btn
+						@change="onBasicChange"
+						@weekchange="onWeekChange"
+					/>
+					<view class="demo-row demo-wb-bar">
+						<ms-button id="probe-wb-today-btn" class="demo-row-gap" size="sm" variant="outline" theme="primary" @click="jumpToToday">跳到今日</ms-button>
+						<text id="probe-wb-note" class="demo-wb-note">已选 {{ basicDate }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">圆形选中与周日起始</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-weekbar v-model="circleDate" mode="circular" :first-day="6" @change="onCircleChange" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">纯文字高亮（无底色、隐藏切周箭头）</text>
+					<ms-weekbar v-model="plainDate" :show-action="false" mode="none" @change="onPlainChange" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">打点、范围限制与禁用</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">打点 + 起止范围 + 禁用日</text>
+				<ms-weekbar
+					v-model="rangeDate"
+					:marked-dates="marked"
+					:disabled-dates="banned"
+					:start-date="rangeStart"
+					:end-date="rangeEnd"
+					@change="onRangeChange"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">整体禁用</text>
+					<ms-weekbar v-model="basicDate" :disabled="true" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const defaultDate = ref('2026-08-31')
+	const basicDate = ref('2026-08-31')
+	const circleDate = ref('2026-09-02')
+	const plainDate = ref('2026-08-31')
+	const rangeDate = ref('2026-08-31')
+	const rangeStart = '2026-08-30'
+	const rangeEnd = '2026-09-05'
+	const marked = ['2026-09-01', '2026-09-04']
+	const banned = ['2026-09-02', '2026-09-03']
+	const jumpRef = ref<MsWeekbarComponentPublicInstance | null>(null)
+
+	function onBasicChange(value: string): void {
+		lastClick.value = 'ms-weekbar basic ' + value
+	}
+
+	function onWeekChange(dates: string[]): void {
+		lastClick.value = 'ms-weekbar week ' + dates[0] + '~' + dates[6]
+	}
+
+	function onCircleChange(value: string): void {
+		lastClick.value = 'ms-weekbar circular ' + value
+	}
+
+	function onPlainChange(value: string): void {
+		lastClick.value = 'ms-weekbar plain ' + value
+	}
+
+	function onRangeChange(value: string): void {
+		lastClick.value = 'ms-weekbar range ' + value
+	}
+
+	function jumpToToday(): void {
+		jumpRef.value?.toToday()
+		lastClick.value = 'ms-weekbar toToday'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			weekbarTap(): void {
+				basicDate.value = '2026-09-04'
+				lastClick.value = 'ms-weekbar basic 2026-09-04'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-wb-bar {
+		margin-top: $ms-space-3;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.demo-wb-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

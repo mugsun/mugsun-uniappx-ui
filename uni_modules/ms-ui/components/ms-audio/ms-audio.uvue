@@ -1,0 +1,909 @@
+<script setup lang="ts">
+	/**
+	 * 音频 / 语音消息条：与 ms-voice-input 形成完整录音-播放闭环。
+	 *
+	 * - variant="bubble"：聊天语音气泡（左右方向、时长比例宽度、声波律动、未读红点）。
+	 * - variant="card"：音频播放卡片（播放/暂停、点击进度条快进、等宽时间、倍速切换）。
+	 * - 传入 src 时直连 uni.createInnerAudioContext() 原生播放并在卸载时 destroy()；
+	 *   未传 src 时提供平滑模拟播放预览，零属性即可完整交互。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsAudio',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Variant = 'bubble' | 'card'
+	type Direction = 'left' | 'right'
+
+	type Props = {
+		/** 音频资源地址（留空时进入模拟演示播放模式） */
+		src?: string
+		/** 音频总时长（秒），用于首帧渲染宽度与时间显示 */
+		duration?: number
+		/** 展示形态：bubble（语音气泡）| card（播放卡片） */
+		variant?: Variant
+		/** 气泡朝向：left（接收方浅底）| right（发送方品牌色底） */
+		direction?: Direction
+		/** 卡片标题 */
+		title?: string
+		/** 卡片副标题（如来源、大小） */
+		subtitle?: string
+		/** 是否未读（仅 bubble 形态显示小红点，首次播放后自动触发 read 事件） */
+		unread?: boolean
+		/** 是否循环播放 */
+		loop?: boolean
+		/** 卡片模式是否显示倍速切换（1x / 1.5x / 2x） */
+		showRate?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 点击是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		duration: 12,
+		variant: 'bubble',
+		direction: 'left',
+		title: '音频播放',
+		subtitle: '',
+		unread: false,
+		loop: false,
+		showRate: false,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['play', 'pause', 'ended', 'timeupdate', 'seek', 'error', 'read'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const trackRef = ref<UniElement | null>(null)
+
+	const playing = ref(false)
+	const currentTime = ref(0)
+	const totalDuration = ref(props.duration > 0 ? props.duration : 12)
+	const waveTick = ref(2)
+	const rateIndex = ref(0)
+	const RATES: number[] = [1.0, 1.5, 2.0]
+
+	let audioCtx: InnerAudioContext | null = null
+	let waveTimer = -1
+	let simTimer = -1
+	let isDestroyed = false
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '音频播放', 'audioTrack'))
+	const playAriaLabel = computed((): string => {
+		return (playing.value ? msConfig.t('pause', '暂停') : msConfig.t('play', '播放')) + ' ' + _i18nTitle.value
+	})
+	const rateAriaLabel = computed((): string => {
+		return msConfig.t('a11yAudioRate', '倍速切换') + ' ' + rateLabel.value
+	})
+	const seekAriaLabel = computed((): string => {
+		return msConfig.t('a11yAudioSeek', '播放进度') + ' ' + timeLabel.value
+	})
+
+	const currentRate = computed((): number => RATES[rateIndex.value])
+	const rateLabel = computed((): string => {
+		return currentRate.value.toFixed(1) + 'x'
+	})
+
+	const progressPct = computed((): number => {
+		const total = totalDuration.value > 0 ? totalDuration.value : 1
+		const pct = (currentTime.value / total) * 100
+		if (pct < 0) return 0
+		if (pct > 100) return 100
+		return pct
+	})
+
+	const progressFillStyle = computed((): Record<string, string | number> => {
+		return {
+			transform: 'scaleX(' + (progressPct.value / 100).toFixed(4) + ')',
+		}
+	})
+
+	const progressDotStyle = computed((): Record<string, string | number> => {
+		return {
+			left: progressPct.value.toFixed(2) + '%',
+		}
+	})
+
+	const bubbleStyle = computed((): Record<string, string | number> => {
+		const sec = Math.max(1, Math.min(60, Math.round(totalDuration.value)))
+		const w = Math.round(96 + (sec / 60) * 124)
+		return {
+			width: w.toString() + 'px',
+		}
+	})
+
+	function formatSec(sec: number): string {
+		const s = Math.max(0, Math.floor(sec))
+		const m = Math.floor(s / 60)
+		const r = s % 60
+		return (m < 10 ? '0' + m.toString() : m.toString()) + ':' + (r < 10 ? '0' + r.toString() : r.toString())
+	}
+
+	const durationBadge = computed((): string => {
+		return Math.max(1, Math.round(totalDuration.value)).toString() + '"'
+	})
+
+	const timeLabel = computed((): string => {
+		return formatSec(currentTime.value) + ' / ' + formatSec(totalDuration.value)
+	})
+
+	function clearWaveTimer(): void {
+		if (waveTimer != -1) {
+			clearInterval(waveTimer)
+			waveTimer = -1
+		}
+	}
+
+	function clearSimTimer(): void {
+		if (simTimer != -1) {
+			clearInterval(simTimer)
+			simTimer = -1
+		}
+	}
+
+	function startWaveAnim(): void {
+		clearWaveTimer()
+		if (msConfig.reducedMotion.value) {
+			waveTick.value = 2
+			return
+		}
+		waveTick.value = 0
+		waveTimer = setInterval(() => {
+			if (isDestroyed || !playing.value || msConfig.reducedMotion.value) {
+				clearWaveTimer()
+				waveTick.value = 2
+				return
+			}
+			waveTick.value = (waveTick.value + 1) % 3
+		}, 320) as number
+	}
+
+	function stopWaveAnim(): void {
+		clearWaveTimer()
+		waveTick.value = 2
+	}
+
+	function destroyAudio(): void {
+		if (audioCtx != null) {
+			try {
+				audioCtx.stop()
+				audioCtx.destroy()
+			} catch (_e) {}
+			audioCtx = null
+		}
+	}
+
+	function ensureAudioCtx(): InnerAudioContext | null {
+		if (props.src.length == 0) return null
+		if (audioCtx != null) return audioCtx
+		try {
+			const ctx = uni.createInnerAudioContext()
+			ctx.src = props.src
+			ctx.loop = props.loop
+			// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+			try {
+				ctx.playbackRate = currentRate.value
+			} catch (_e) {}
+			// #endif
+			ctx.onPlay(() => {
+				if (isDestroyed || playing.value) return
+				playing.value = true
+				startWaveAnim()
+				emit('play')
+			})
+			ctx.onPause(() => {
+				if (isDestroyed || !playing.value) return
+				playing.value = false
+				stopWaveAnim()
+				emit('pause')
+			})
+			ctx.onStop(() => {
+				if (isDestroyed) return
+				playing.value = false
+				stopWaveAnim()
+			})
+			ctx.onTimeUpdate(() => {
+				if (isDestroyed) return
+				if (ctx.duration > 0) {
+					totalDuration.value = ctx.duration
+				}
+				currentTime.value = ctx.currentTime
+				emit('timeupdate', currentTime.value, totalDuration.value)
+			})
+			ctx.onEnded(() => {
+				if (isDestroyed) return
+				playing.value = false
+				currentTime.value = 0
+				stopWaveAnim()
+				emit('ended')
+			})
+			ctx.onError((err: any) => {
+				if (isDestroyed) return
+				playing.value = false
+				stopWaveAnim()
+				emit('error', err)
+			})
+			audioCtx = ctx
+			return ctx
+		} catch (e) {
+			emit('error', e)
+			return null
+		}
+	}
+
+	function startSimPlayback(): void {
+		clearSimTimer()
+		playing.value = true
+		startWaveAnim()
+		emit('play')
+		simTimer = setInterval(() => {
+			if (isDestroyed || !playing.value) {
+				clearSimTimer()
+				return
+			}
+			const next = currentTime.value + 0.2 * currentRate.value
+			if (next >= totalDuration.value) {
+				if (props.loop) {
+					currentTime.value = 0
+				} else {
+					currentTime.value = 0
+					playing.value = false
+					clearSimTimer()
+					stopWaveAnim()
+					emit('ended')
+				}
+			} else {
+				currentTime.value = next
+				emit('timeupdate', currentTime.value, totalDuration.value)
+			}
+		}, 200) as number
+	}
+
+	function play(): void {
+		if (props.disabled) return
+		if (props.unread) {
+			emit('read')
+		}
+		if (props.src.length > 0) {
+			const ctx = ensureAudioCtx()
+			if (ctx != null) {
+				ctx.play()
+				return
+			}
+		}
+		startSimPlayback()
+	}
+
+	function pause(): void {
+		clearSimTimer()
+		if (audioCtx != null) {
+			try {
+				audioCtx.pause()
+			} catch (_e) {}
+		}
+		if (playing.value) {
+			playing.value = false
+			stopWaveAnim()
+			emit('pause')
+		}
+	}
+
+	function stop(): void {
+		clearSimTimer()
+		if (audioCtx != null) {
+			try {
+				audioCtx.stop()
+			} catch (_e) {}
+		}
+		playing.value = false
+		currentTime.value = 0
+		stopWaveAnim()
+	}
+
+	function seek(position: number): void {
+		const clamped = Math.max(0, Math.min(totalDuration.value, position))
+		currentTime.value = clamped
+		if (audioCtx != null) {
+			try {
+				audioCtx.seek(clamped)
+			} catch (_e) {}
+		}
+		emit('seek', clamped)
+	}
+
+	function toggle(): void {
+		if (props.disabled) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (playing.value) {
+			pause()
+		} else {
+			play()
+		}
+	}
+
+	function cycleRate(): void {
+		if (props.disabled) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		rateIndex.value = (rateIndex.value + 1) % RATES.length
+		if (audioCtx != null) {
+			// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+			try {
+				audioCtx.playbackRate = currentRate.value
+			} catch (_e) {}
+			// #endif
+		}
+	}
+
+	function extractClientX(evt: any): number | null {
+		if (evt == null) return null
+		if (typeof evt.clientX == 'number') return evt.clientX as number
+		if (evt.detail != null && typeof evt.detail.x == 'number') return evt.detail.x as number
+		if (evt.touches != null && evt.touches.length > 0 && typeof evt.touches[0].clientX == 'number') {
+			return evt.touches[0].clientX as number
+		}
+		return null
+	}
+
+	function onTrackKeydown(evt: any): void {
+		if (props.disabled) return
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		const step = Math.max(1, Math.round(totalDuration.value * 0.1))
+		if (key == 'ArrowRight' || key == 'ArrowUp') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			seek(currentTime.value + step)
+		} else if (key == 'ArrowLeft' || key == 'ArrowDown') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			seek(currentTime.value - step)
+		} else if (key == 'Home') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			seek(0)
+		} else if (key == 'End') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			seek(totalDuration.value)
+		}
+	}
+
+	function onTrackTap(evt: any): void {
+		if (props.disabled) return
+		const cx = extractClientX(evt)
+		if (cx == null) return
+		const applyRatio = (left: number, width: number): void => {
+			if (width <= 0) return
+			const ratio = Math.max(0, Math.min(1, (cx - left) / width))
+			if (props.haptic) msConfig.triggerHaptic('light')
+			seek(ratio * totalDuration.value)
+		}
+		// #ifndef MP-WEIXIN
+		const el = trackRef.value
+		if (el != null && typeof (el as any).getBoundingClientRectAsync == 'function') {
+			el.getBoundingClientRectAsync()
+				.then((r: DOMRect) => {
+					if (!isDestroyed) applyRatio(r.left, r.width)
+				})
+				.catch(() => {})
+			return
+		}
+		// #endif
+		const proxy = instance != null ? instance.proxy : null
+		const q = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+		q.select('.ms-audio__track')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (isDestroyed || ret == null || ret.length == 0 || ret[0] == null) return
+				const box = ret[0] as NodeInfo
+				if (box.left != null && box.width != null) {
+					applyRatio(box.left, box.width)
+				}
+			})
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-audio', 'ms-audio--' + props.variant, 'custom-class']
+		if (props.disabled) parts.push('ms-audio--disabled')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const bubbleClass = computed((): string => {
+		const parts: string[] = ['ms-audio__bubble', 'ms-audio__bubble--' + props.direction]
+		if (playing.value) parts.push('ms-audio__bubble--playing')
+		if (props.disabled) parts.push('ms-audio__ctrl--disabled')
+		return parts.join(' ')
+	})
+
+	function waveBarClass(idx: number): string {
+		const on = !playing.value || waveTick.value >= idx
+		const parts: string[] = ['ms-audio__wave-bar', 'ms-audio__wave-bar--' + idx.toString()]
+		if (props.direction == 'right') {
+			parts.push('ms-audio__wave-bar--on-primary')
+		}
+		if (!on) {
+			parts.push('ms-audio__wave-bar--dim')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-audio__wave-bar--static')
+		}
+		return parts.join(' ')
+	}
+
+	watch(
+		(): string => props.src,
+		() => {
+			stop()
+			destroyAudio()
+		},
+	)
+
+	watch(
+		(): number => props.duration,
+		(next: number) => {
+			if (next > 0 && props.src.length == 0) {
+				totalDuration.value = next
+			}
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: props.variant == 'card' ? 'region' : 'group',
+			'aria-label': _i18nTitle.value,
+			'aria-disabled': props.disabled ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => props.variant + '|' + props.title + '|' + (props.disabled ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		isDestroyed = false
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearWaveTimer()
+		clearSimTimer()
+		destroyAudio()
+	})
+
+	defineExpose({ play, pause, toggle, stop, seek })
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="variant == 'bubble'" :class="direction == 'right' ? 'ms-audio__bubble-row ms-audio__bubble-row--right' : 'ms-audio__bubble-row'">
+			<view
+				:class="bubbleClass"
+				:style="bubbleStyle"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': playAriaLabel, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : 'ms-audio--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="toggle"
+				@keydown.enter.prevent="toggle"
+				@keydown.space.prevent="toggle"
+			>
+				<view :class="direction == 'right' ? 'ms-audio__waves ms-audio__waves--right' : 'ms-audio__waves'">
+					<view :class="waveBarClass(0)" />
+					<view :class="waveBarClass(1)" />
+					<view :class="waveBarClass(2)" />
+				</view>
+				<text :class="direction == 'right' ? 'ms-audio__sec ms-audio__sec--on-primary' : 'ms-audio__sec'" flatten>{{ durationBadge }}</text>
+			</view>
+			<view v-if="unread" class="ms-audio__unread" />
+		</view>
+
+		<view v-else class="ms-audio__card">
+			<view
+				:class="disabled ? 'ms-audio__play-btn ms-audio__ctrl--disabled' : 'ms-audio__play-btn'"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': playAriaLabel, 'aria-disabled': disabled ? 'true' : 'false' })"
+				:hover-class="disabled ? 'none' : 'ms-audio--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="toggle"
+				@keydown.enter.prevent="toggle"
+				@keydown.space.prevent="toggle"
+			>
+				<ms-icon
+					:name="playing ? 'pause' : 'play-fill'"
+					size="md"
+					tone="on-primary"
+					:pressable="false"
+				/>
+			</view>
+
+			<view class="ms-audio__meta">
+				<view class="ms-audio__top">
+					<text class="ms-audio__title" :max-lines="1" flatten>{{ _i18nTitle }}</text>
+					<!-- #ifndef APP-HARMONY -->
+					<view
+						v-if="showRate"
+						:class="disabled ? 'ms-audio__rate ms-audio__ctrl--disabled' : 'ms-audio__rate'"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': rateAriaLabel, 'aria-disabled': disabled ? 'true' : 'false' })"
+						:hover-class="disabled ? 'none' : 'ms-audio--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="cycleRate"
+						@keydown.enter.prevent="cycleRate"
+						@keydown.space.prevent="cycleRate"
+					>
+						<text class="ms-audio__rate-text" flatten>{{ rateLabel }}</text>
+					</view>
+					<!-- #endif -->
+				</view>
+
+				<view
+					:ref="(el: any) => { trackRef = el; bindMsA11y(el, { role: 'slider', tabindex: disabled ? -1 : 0, 'aria-label': seekAriaLabel, 'aria-valuemin': 0, 'aria-valuemax': Math.round(totalDuration), 'aria-valuenow': Math.round(currentTime) }) }"
+					:class="disabled ? 'ms-audio__track ms-audio__ctrl--disabled' : 'ms-audio__track'"
+					@click="onTrackTap"
+					@keydown="onTrackKeydown"
+				>
+					<view class="ms-audio__track-bg" flatten />
+					<view class="ms-audio__track-fill" :style="progressFillStyle" />
+					<view v-if="playing || currentTime > 0" class="ms-audio__track-dot" :style="progressDotStyle" />
+				</view>
+
+				<view class="ms-audio__foot">
+					<text v-if="subtitle.length > 0" class="ms-audio__sub" :max-lines="1">{{ subtitle }}</text>
+					<text class="ms-audio__time" flatten>{{ timeLabel }}</text>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-audio {
+		flex-direction: column;
+	}
+
+	.ms-audio--card {
+		width: 100%;
+	}
+
+	.ms-audio--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-audio--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-audio__bubble-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-audio__bubble-row--right {
+		flex-direction: row-reverse;
+	}
+
+	.ms-audio__bubble {
+		height: 40px;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		flex-shrink: 1;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-lg;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-audio__bubble:hover {
+		opacity: 0.9;
+	}
+
+	.ms-audio__bubble:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-audio__bubble--left {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-audio__bubble--right {
+		flex-direction: row-reverse;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-audio__waves {
+		flex-direction: row;
+		align-items: center;
+		height: 16px;
+	}
+
+	.ms-audio__waves--right {
+		flex-direction: row-reverse;
+	}
+
+	.ms-audio__wave-bar {
+		width: 3px;
+		border-radius: 2px;
+		margin-left: 1.5px;
+		margin-right: 1.5px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transition-property: opacity;
+		transition-duration: 160ms;
+	}
+
+	.ms-audio__wave-bar--on-primary {
+		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-audio__wave-bar--0 {
+		height: 6px;
+	}
+
+	.ms-audio__wave-bar--1 {
+		height: 11px;
+	}
+
+	.ms-audio__wave-bar--2 {
+		height: 15px;
+	}
+
+	.ms-audio__wave-bar--dim {
+		opacity: 0.25;
+	}
+
+	.ms-audio__wave-bar--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-audio__sec {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-audio__sec--on-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-audio__unread {
+		width: 8px;
+		height: 8px;
+		border-radius: $ms-radius-pill;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-audio__card {
+		width: 100%;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		flex-direction: row;
+		align-items: center;
+		box-sizing: border-box;
+	}
+
+	.ms-audio__play-btn {
+		width: 44px;
+		height: 44px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-audio__play-btn:hover {
+		opacity: 0.9;
+	}
+
+	.ms-audio__play-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-audio__meta {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+	}
+
+	.ms-audio__top {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-audio__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-audio__rate {
+		margin-left: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		min-width: 44px;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		box-sizing: border-box;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-audio__rate:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-audio__rate:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-audio__rate-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.3;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-audio__track {
+		position: relative;
+		width: 100%;
+		height: 36px;
+		justify-content: center;
+		margin-top: 2px;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-audio__track:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-audio__track-bg {
+		width: 100%;
+		height: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-switch-off, #{$ms-color-switch-off});
+	}
+
+	.ms-audio__track-fill {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 16px;
+		height: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform-origin: left center;
+	}
+
+	.ms-audio__track-dot {
+		position: absolute;
+		top: 13px;
+		width: 10px;
+		height: 10px;
+		transform: translateX(-5px);
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		pointer-events: none;
+	}
+
+	.ms-audio__foot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-audio__sub {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-audio__time {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex-shrink: 0;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-audio__ctrl--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-audio__ctrl--disabled:hover {
+		opacity: 1;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+</style>

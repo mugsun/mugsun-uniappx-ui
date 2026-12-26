@@ -1,0 +1,629 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	/**
+	 * AI 推荐提问 / 快捷追问胶囊组件：
+	 * - 支持 list（欢迎建议卡）、wrap（追问药丸流）、grid（自适应场景网格）、horizontal（单行横滑追问胶囊）四种版式；
+	 * - 无空态负边距泄漏、消除冗余包裹节点、select 回传完整原始 item，并支持 #header-extra / #item / #empty 插槽。
+	 */
+	defineOptions({
+		name: 'MsPrompts',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Layout = 'list' | 'wrap' | 'grid' | 'horizontal'
+
+	type PromptRow = {
+		index: number
+		key: string
+		label: string
+		description: string
+		icon: string
+		iconTone: string
+		disabled: boolean
+		raw: any
+	}
+
+	type GridSlot = {
+		row: PromptRow | null
+		key: string
+	}
+
+	type Props = {
+		/** 分组标题（可选） */
+		title?: string
+		/** 提示词数组：可传字符串或 { label, description?, icon?, iconTone?, disabled?, key?, ... } */
+		items?: any[]
+		/** 布局：list / wrap / grid / horizontal */
+		layout?: Layout
+		/** grid 布局列数；0 表示按屏幕宽度自适应（<320px: 1 列，320-599px: 2 列，600-899px: 3 列，>=900px: 4 列） */
+		columns?: number
+		/** 点击推荐词时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		items: (): any[] => [] as any[],
+		layout: 'list',
+		columns: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['select'])
+	const msConfig = useMsConfig()
+
+	const { width: winWidth } = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const slots = useSlots()
+
+	const hasHeaderExtra = computed((): boolean => slots['header-extra'] != null)
+	const hasHeader = computed((): boolean => props.title.length > 0 || hasHeaderExtra.value)
+
+	function readStr(obj: Record<string, any>, key: string): string {
+		const v = obj[key]
+		return v == null ? '' : '' + v!
+	}
+
+	const rows = computed((): PromptRow[] => {
+		const out: PromptRow[] = []
+		const source = Array.isArray(props.items) ? props.items : ([] as any[])
+		for (let i = 0; i < source.length; i++) {
+			const raw = source[i]
+			if (raw == null) {
+				continue
+			}
+			if (typeof raw == 'string') {
+				const text = (raw as string).trim()
+				if (text.length == 0) {
+					continue
+				}
+				out.push({
+					index: i,
+					key: 'p-' + i.toString(),
+					label: text,
+					description: '',
+					icon: '',
+					iconTone: 'primary',
+					disabled: false,
+					raw,
+				} as PromptRow)
+				continue
+			}
+			if (typeof raw != 'object') {
+				continue
+			}
+			const obj = raw as Record<string, any>
+			const label = readStr(obj, 'label')
+			const desc = readStr(obj, 'description')
+			if (label.length == 0 && desc.length == 0) {
+				continue
+			}
+			const explicitKey = readStr(obj, 'key')
+			const tone = readStr(obj, 'iconTone')
+			out.push({
+				index: i,
+				key: explicitKey.length > 0 ? explicitKey : 'p-' + i.toString(),
+				label,
+				description: desc,
+				icon: readStr(obj, 'icon'),
+				iconTone: tone.length > 0 ? tone : 'primary',
+				disabled: obj['disabled'] == true,
+				raw,
+			} as PromptRow)
+		}
+		return out
+	})
+
+	const effectiveColumns = computed((): number => {
+		if (props.columns > 0) {
+			if (props.columns >= 4) {
+				return 4
+			}
+			if (props.columns <= 1) {
+				return 1
+			}
+			return Math.floor(props.columns)
+		}
+		const w = winWidth.value
+		if (w < 320) {
+			return 1
+		}
+		if (w >= 900) {
+			return 4
+		}
+		if (w >= 600) {
+			return 3
+		}
+		return 2
+	})
+
+	const gridRows = computed((): GridSlot[][] => {
+		const list = rows.value
+		const cols = effectiveColumns.value
+		const out: GridSlot[][] = []
+		for (let i = 0; i < list.length; i += cols) {
+			const group: GridSlot[] = []
+			for (let c = 0; c < cols; c++) {
+				const idx = i + c
+				if (idx < list.length) {
+					group.push({ row: list[idx], key: 'g-' + list[idx].key } as GridSlot)
+				} else {
+					group.push({ row: null, key: 'g-empty-' + i.toString() + '-' + c.toString() } as GridSlot)
+				}
+			}
+			out.push(group)
+		}
+		return out
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-prompts', 'custom-class']
+		if (props.layout == 'horizontal') {
+			parts.push('ms-prompts--horizontal')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	function itemClass(row: PromptRow, isLast: boolean): string {
+		const parts: string[] = ['ms-prompts__item', 'ms-prompts__item--' + props.layout]
+		if (props.layout == 'list' && isLast) {
+			parts.push('ms-prompts__item--list-last')
+		}
+		if (props.layout == 'horizontal' && isLast) {
+			parts.push('ms-prompts__item--horizontal-last')
+		}
+		if (props.layout == 'wrap' && row.description.length > 0) {
+			parts.push('ms-prompts__item--wrap-card')
+		}
+		if (row.disabled) {
+			parts.push('ms-prompts__item--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-prompts__item--static')
+		}
+		return parts.join(' ')
+	}
+
+	function onSelect(row: PromptRow): void {
+		if (row.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('select', {
+			index: row.index,
+			label: row.label,
+			description: row.description,
+			item: row.raw,
+		} as Record<string, any>)
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'list',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yPrompts', '推荐提问'),
+		})
+	}
+
+	watch(
+		(): string => props.title + '|' + props.layout + '|' + rows.value.length.toString() + '|' + msConfig.locale.value,
+		() => {
+			nextTick(() => {
+				syncA11y()
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="hasHeader" class="ms-prompts__header">
+			<text v-if="title.length > 0" class="ms-prompts__title">{{ title }}</text>
+			<view v-if="hasHeaderExtra" class="ms-prompts__header-extra">
+				<slot name="header-extra" />
+			</view>
+		</view>
+
+		<view v-if="rows.length == 0" class="ms-prompts__empty">
+			<slot name="empty" />
+		</view>
+
+		<view v-else-if="layout == 'grid'" class="ms-prompts__grid">
+			<view
+				v-for="(group, rIdx) in gridRows"
+				:key="rIdx"
+				:class="rIdx == gridRows.length - 1 ? 'ms-prompts__grid-row ms-prompts__grid-row--last' : 'ms-prompts__grid-row'"
+			>
+				<view
+					v-for="(slot, cIdx) in group"
+					:key="slot.key"
+					:class="cIdx == effectiveColumns - 1 ? 'ms-prompts__grid-col ms-prompts__grid-col--last' : 'ms-prompts__grid-col'"
+				>
+					<view
+						v-if="slot.row != null"
+						:class="itemClass(slot.row, false)"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': slot.row.disabled ? 'true' : 'false', tabindex: slot.row.disabled ? -1 : 0 })"
+						:hover-class="slot.row.disabled ? 'none' : 'ms-prompts__item--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onSelect(slot.row)"
+						@keydown.enter.prevent="onSelect(slot.row)"
+						@keydown.space.prevent="onSelect(slot.row)"
+					>
+						<slot name="item" :item="slot.row.raw" :index="slot.row.index">
+							<view v-if="slot.row.icon.length > 0" class="ms-prompts__icon">
+								<ms-icon :name="slot.row.icon" size="sm" :tone="slot.row.iconTone" :pressable="false" />
+							</view>
+							<view class="ms-prompts__text-col ms-prompts__text-col--fill">
+								<text class="ms-prompts__label">{{ slot.row.label }}</text>
+								<text v-if="slot.row.description.length > 0" class="ms-prompts__desc">{{ slot.row.description }}</text>
+							</view>
+						</slot>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<scroll-view
+			v-else-if="layout == 'horizontal'"
+			class="ms-prompts__scroll"
+			direction="horizontal"
+			:show-scrollbar="false"
+			:bounces="false"
+		>
+			<view class="ms-prompts__horizontal-track">
+				<view
+					v-for="(row, rIdx) in rows"
+					:key="row.key"
+					:class="itemClass(row, rIdx == rows.length - 1)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': row.disabled ? 'true' : 'false', tabindex: row.disabled ? -1 : 0 })"
+					:hover-class="row.disabled ? 'none' : 'ms-prompts__item--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSelect(row)"
+					@keydown.enter.prevent="onSelect(row)"
+					@keydown.space.prevent="onSelect(row)"
+				>
+					<slot name="item" :item="row.raw" :index="row.index">
+						<view v-if="row.icon.length > 0" class="ms-prompts__icon">
+							<ms-icon :name="row.icon" size="sm" :tone="row.iconTone" :pressable="false" />
+						</view>
+						<view class="ms-prompts__text-col">
+							<text class="ms-prompts__label ms-prompts__label--nowrap" :max-lines="1">{{ row.label }}</text>
+						</view>
+					</slot>
+				</view>
+			</view>
+		</scroll-view>
+
+		<view v-else-if="layout == 'wrap'" class="ms-prompts__list ms-prompts__list--wrap">
+			<view
+				v-for="row in rows"
+				:key="row.key"
+				:class="itemClass(row, false)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': row.disabled ? 'true' : 'false', tabindex: row.disabled ? -1 : 0 })"
+				:hover-class="row.disabled ? 'none' : 'ms-prompts__item--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onSelect(row)"
+				@keydown.enter.prevent="onSelect(row)"
+				@keydown.space.prevent="onSelect(row)"
+			>
+				<slot name="item" :item="row.raw" :index="row.index">
+					<view v-if="row.icon.length > 0" class="ms-prompts__icon">
+						<ms-icon :name="row.icon" size="sm" :tone="row.iconTone" :pressable="false" />
+					</view>
+					<view class="ms-prompts__text-col">
+						<text class="ms-prompts__label">{{ row.label }}</text>
+						<text v-if="row.description.length > 0" class="ms-prompts__desc">{{ row.description }}</text>
+					</view>
+				</slot>
+			</view>
+		</view>
+
+		<view v-else class="ms-prompts__list ms-prompts__list--list">
+			<view
+				v-for="(row, rIdx) in rows"
+				:key="row.key"
+				:class="itemClass(row, rIdx == rows.length - 1)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': row.disabled ? 'true' : 'false', tabindex: row.disabled ? -1 : 0 })"
+				:hover-class="row.disabled ? 'none' : 'ms-prompts__item--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onSelect(row)"
+				@keydown.enter.prevent="onSelect(row)"
+				@keydown.space.prevent="onSelect(row)"
+			>
+				<slot name="item" :item="row.raw" :index="row.index">
+					<view v-if="row.icon.length > 0" class="ms-prompts__icon">
+						<ms-icon :name="row.icon" size="sm" :tone="row.iconTone" :pressable="false" />
+					</view>
+					<view class="ms-prompts__text-col ms-prompts__text-col--fill">
+						<text class="ms-prompts__label">{{ row.label }}</text>
+						<text v-if="row.description.length > 0" class="ms-prompts__desc">{{ row.description }}</text>
+					</view>
+					<ms-icon
+						name="chevron-forward"
+						size="sm"
+						tone="tertiary"
+						:pressable="false"
+					/>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-prompts {
+		flex-direction: column;
+		width: 100%;
+		overflow: visible;
+	}
+
+	.ms-prompts--horizontal {
+		overflow: hidden;
+	}
+
+	.ms-prompts__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-prompts__header-extra {
+		flex-direction: row;
+		align-items: center;
+		margin-left: $ms-space-2;
+	}
+
+	.ms-prompts__title {
+		flex: 1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-prompts__empty {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-prompts__list {
+		width: 100%;
+		overflow: visible;
+	}
+
+	.ms-prompts__list--list {
+		flex-direction: column;
+	}
+
+	.ms-prompts__list--wrap {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-bottom: -$ms-space-2;
+	}
+
+	.ms-prompts__scroll {
+		width: 100%;
+		flex-direction: row;
+		overflow: hidden;
+	}
+
+	.ms-prompts__horizontal-track {
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		align-self: flex-start;
+		flex-wrap: nowrap;
+		flex-shrink: 0;
+		padding-top: 3px;
+		padding-bottom: 3px;
+		padding-left: 2px;
+		padding-right: 2px;
+	}
+
+	.ms-prompts__grid {
+		width: 100%;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.ms-prompts__grid-row {
+		width: 100%;
+		flex-direction: row;
+		margin-bottom: $ms-space-2;
+		overflow: visible;
+	}
+
+	.ms-prompts__grid-row--last {
+		margin-bottom: 0;
+	}
+
+	.ms-prompts__grid-col {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		margin-right: $ms-space-2;
+		overflow: visible;
+	}
+
+	.ms-prompts__grid-col--last {
+		margin-right: 0;
+	}
+
+	.ms-prompts__item {
+		flex-direction: row;
+		align-items: center;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scale(1);
+		transition-property: opacity, transform, background-color, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-prompts__item--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-prompts__item:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-prompts__item--disabled:hover {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-prompts__item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-prompts__item--list {
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-md;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-prompts__item--list-last {
+		margin-bottom: 0;
+	}
+
+	.ms-prompts__item--wrap {
+		height: 40px;
+		box-sizing: border-box;
+		padding-top: 0;
+		padding-right: $ms-space-3;
+		padding-bottom: 0;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+	}
+
+	.ms-prompts__item--wrap-card {
+		height: auto;
+		min-height: 40px;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		border-radius: $ms-radius-md;
+		align-items: flex-start;
+	}
+
+	.ms-prompts__item--horizontal {
+		height: 40px;
+		box-sizing: border-box;
+		padding-top: 0;
+		padding-right: $ms-space-3;
+		padding-bottom: 0;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-prompts__item--horizontal-last {
+		margin-right: 0;
+	}
+
+	.ms-prompts__item--grid {
+		flex: 1;
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-md;
+		align-items: flex-start;
+	}
+
+	.ms-prompts__item--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.98);
+	}
+
+	.ms-prompts__item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-prompts__icon {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-prompts__text-col {
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.ms-prompts__text-col--fill {
+		flex: 1;
+	}
+
+	.ms-prompts__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-prompts__label--nowrap {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-prompts__desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

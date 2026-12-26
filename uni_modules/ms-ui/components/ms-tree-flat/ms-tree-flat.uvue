@@ -1,0 +1,1908 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
+	// #endif
+	import { msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../common/brand'
+	import { attachMsThemeObserver } from '../../common/theme-observer'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	/**
+	 * 平面树 / 思维导图：数据布局（layoutDirty + O(1) Map 索引）与视图矩阵重绘彻底解耦，
+	 * 暗色自适应画布色板、可见列宽与超长标题截断、首帧锚点实测、按缩放反算命中容差、
+	 * 可选缩放工具条、海报导出（exportImage / saveToAlbum）、App/鸿蒙窗口缩放响应与无障碍语义。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsTreeFlat',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type FlatTheme = 'auto' | 'light' | 'dark'
+
+	type ThemeColors = {
+		brand: string
+		nodeBg: string
+		nodeBorder: string
+		nodeText: string
+		rootText: string
+		line: string
+		dotBg: string
+		dotBorder: string
+		dotText: string
+		activeBorder: string
+		activeBg: string
+	}
+
+	type Props = {
+		/** 数据列表 */
+		list?: Record<string, any>[]
+		/** 高度（px） */
+		height?: number
+		/** 方向：horizontal / vertical */
+		direction?: string
+		/** 连线样式：straight / curve */
+		lineType?: string
+		/** 字号（px） */
+		fontSize?: number
+		/** 是否可折叠 */
+		collapsible?: boolean
+		/** 是否允许单指 / 鼠标拖拽平移 */
+		pannable?: boolean
+		/** 是否允许双指捏合 / 缩放与空白处双击复位 */
+		zoomable?: boolean
+		/** Web 端无修饰键时是否允许滚轮直接缩放（默认 false，需 Ctrl/Meta 防锁死页面滚动） */
+		wheelZoom?: boolean
+		/** 缩放下限（钳至 >= 0.1） */
+		minScale?: number
+		/** 缩放上限（钳至 >= minScale） */
+		maxScale?: number
+		/** 单节点最大宽度（px，超长标题自动省略） */
+		maxNodeWidth?: number
+		/** 初次绘制或树结构变化时是否自动适配视口并居中 */
+		autoFit?: boolean
+		/** 主题模式：auto 跟随宿主 / light / dark */
+		theme?: FlatTheme
+		/** 自定义标题字段名 */
+		labelKey?: string
+		/** 自定义子节点字段名 */
+		childrenKey?: string
+		/** 自定义展开字段名 */
+		openedKey?: string
+		/** 是否在右下角显示缩放控制浮条 */
+		showControls?: boolean
+		/** 自定义品牌主色（空则随主题） */
+		brandColor?: string
+		/** 自定义连线色（空则随主题） */
+		lineColor?: string
+		/** 空态占位文案 */
+		emptyText?: string
+		/** 点击节点或双击复位时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		height: 320,
+		direction: 'horizontal',
+		lineType: 'straight',
+		fontSize: 13,
+		collapsible: true,
+		pannable: true,
+		zoomable: true,
+		wheelZoom: false,
+		minScale: 0.2,
+		maxScale: 3,
+		maxNodeWidth: 180,
+		autoFit: true,
+		theme: 'auto',
+		labelKey: 'title',
+		childrenKey: 'children',
+		openedKey: 'opened',
+		showControls: false,
+		brandColor: '',
+		lineColor: '',
+		emptyText: '暂无节点',
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+
+	const _i18nEmptyText = computed((): string => {
+		return props.emptyText == '暂无节点' ? msConfig.t('emptyNodes', '暂无节点') : props.emptyText
+	})
+
+	const fitLabel = computed((): string => msConfig.t('fitView', '适配'))
+	const zoomOutLabel = computed((): string => msConfig.t('a11yMindmapZoomOut', '缩小思维导图'))
+	const zoomInLabel = computed((): string => msConfig.t('a11yMindmapZoomIn', '放大思维导图'))
+	const fitAriaLabel = computed((): string => msConfig.t('a11yMindmapFit', '适配思维导图视口'))
+
+	const emit = defineEmits(['node-click', 'change', 'scale-change', 'save'])
+
+	const instance = getCurrentInstance()
+	const canvasId = 'ms-tree-flat-' + Math.floor(Math.random() * 100000).toString()
+	const PAD_H = 10
+	const GAP_ALONG = 36
+	const GAP_ACROSS = 10
+	const FRAME_MS = 16
+	const PAN_SLOP = 6
+	const TAP_SLOP = 10
+	const TAP_MAX_MS = 300
+	const DBL_TAP_MS = 300
+	const DBL_TAP_DIST = 30
+
+	const rootRef = ref<UniElement | null>(null)
+	const { width: winWidth, height: winHeight } = useWindowSize()
+
+	let boardCtx: CanvasRenderingContext2D | null = null
+	let boardEl: UniCanvasElement | null = null
+	let boardGen = 0
+	let asking = false
+	let gone = false
+	let drawTimer = -1
+	let drawDue = 0
+	const isDarkMode = ref(false)
+	let lastBrandColor = ''
+	const hasPainted = ref(false)
+	const isGrabbing = ref(false)
+
+	let stopThemeObserver: (() => void) | null = null
+
+	// 扁平节点表（下标即节点 id）
+	let nTitle: string[] = []
+	let nDisplayTitle: string[] = []
+	let nParent: number[] = []
+	let nDepth: number[] = []
+	let nBranch: number[] = []
+	let nKids: number[][] = []
+	let nOpen: boolean[] = []
+	let nDescCount: number[] = []
+	let nRoots: number[] = []
+	let selectedNodeId = -1
+
+	// 布局产物（逻辑坐标）+ O(1) 映射表，测量与折叠重排解耦、平移缩放零重排
+	let measureDirty = true
+	let layoutDirty = true
+	let cachedDpr = 0
+	let rIdx: number[] = []
+	let rx: number[] = []
+	let ry: number[] = []
+	let rw: number[] = []
+	let rh: number[] = []
+	let rectIndexMap = new Map<number, number>()
+	let acrossCursor = 0
+	let alongStart: number[] = []
+	let nodeW: number[] = []
+	let nodeH = 30
+	let lastEmittedVisible = -1
+	let lastEmittedTotal = -1
+
+	// 持久视图变换态
+	let viewScale = 1
+	let viewPanX = 0
+	let viewPanY = 0
+	let boundLeft = 0
+	let boundTop = 0
+	let contentW = 0
+	let contentH = 0
+	let lastCanvasW = 0
+	let lastCanvasH = 0
+	let canvasRectLeft = 0
+	let canvasRectTop = 0
+	let viewReady = false
+	let pendingViewMode = ''
+
+	const isEmpty = computed((): boolean => props.list.length == 0)
+	const isVertical = computed((): boolean => props.direction == 'vertical')
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-tree-flat custom-class ' + props.customClass
+			: 'ms-tree-flat custom-class'
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	const canvasClass = computed((): string => {
+		const parts: string[] = ['ms-tree-flat__canvas']
+		if (hasPainted.value) parts.push('ms-tree-flat__canvas--ready')
+		if (isGrabbing.value) parts.push('ms-tree-flat__canvas--grabbing')
+		if (!props.pannable) parts.push('ms-tree-flat__canvas--static')
+		if (msConfig.reducedMotion.value) parts.push('ms-tree-flat__canvas--no-motion')
+		return parts.join(' ')
+	})
+
+	const ctrlBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-tree-flat__ctrl-btn ms-tree-flat__ctrl-btn--static'
+			: 'ms-tree-flat__ctrl-btn'
+	})
+
+	const ctrlBtnGapClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-tree-flat__ctrl-btn ms-tree-flat__ctrl-btn--gap ms-tree-flat__ctrl-btn--static'
+			: 'ms-tree-flat__ctrl-btn ms-tree-flat__ctrl-btn--gap'
+	})
+
+	function detectDarkTheme(): boolean {
+		if (props.theme == 'dark') return true
+		if (props.theme == 'light') return false
+		// #ifdef WEB
+		try {
+			const rawEl = rootRef.value as any
+			const domEl: HTMLElement | null =
+				rawEl != null && rawEl.$el != null
+					? (rawEl.$el as HTMLElement)
+					: rawEl instanceof HTMLElement
+						? rawEl
+						: null
+			if (domEl != null && domEl.closest('.ms-theme-dark') != null) return true
+			if (domEl != null && domEl.closest('.ms-theme-light') != null) return false
+			if (document.documentElement.classList.contains('ms-theme-dark')) return true
+		} catch (_e) {}
+		return msConfig.isDark.value
+		// #endif
+		// #ifndef WEB
+		return msConfig.isDark.value
+		// #endif
+	}
+
+	watch(
+		(): boolean => msConfig.isDark.value,
+		() => {
+			if (!gone) {
+				isDarkMode.value = detectDarkTheme()
+				scheduleDraw(40)
+			}
+		},
+	)
+
+	function parseRgbChannel(raw: string): number[] | null {
+		const s = raw.trim()
+		if (s.length == 7 && s.charAt(0) == '#') {
+			return [
+				parseInt(s.substring(1, 3), 16),
+				parseInt(s.substring(3, 5), 16),
+				parseInt(s.substring(5, 7), 16),
+			]
+		}
+		if (s.indexOf('rgb') == 0) {
+			const open = s.indexOf('(')
+			const close = s.indexOf(')')
+			if (open >= 0 && close > open) {
+				const parts = s.substring(open + 1, close).split(',')
+				if (parts.length >= 3) {
+					const r = parseFloat(parts[0].trim())
+					const g = parseFloat(parts[1].trim())
+					const b = parseFloat(parts[2].trim())
+					if (!isNaN(r) && !isNaN(g) && !isNaN(b)) {
+						return [r, g, b]
+					}
+				}
+			}
+		}
+		return null
+	}
+
+	function contrastTextOn(color: string): string {
+		const rgb = parseRgbChannel(color)
+		if (rgb == null) return '#ffffff'
+		const r = rgb[0] / 255
+		const g = rgb[1] / 255
+		const b = rgb[2] / 255
+		const lr = r <= 0.03928 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4)
+		const lg = g <= 0.03928 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4)
+		const lb = b <= 0.03928 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4)
+		const lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb
+		return 1.05 / (lum + 0.05) >= 4.5 ? '#ffffff' : '#111111'
+	}
+
+	function resolveActiveBrandColor(dark: boolean): string {
+		if (props.brandColor.length > 0) return props.brandColor
+		// #ifdef WEB
+		try {
+			const rawEl = rootRef.value as any
+			const domEl: HTMLElement | null =
+				rawEl != null && rawEl.$el != null
+					? (rawEl.$el as HTMLElement)
+					: rawEl instanceof HTMLElement
+						? rawEl
+						: null
+			if (domEl != null) {
+				const cssPrimary = window.getComputedStyle(domEl).getPropertyValue('--ms-color-primary').trim()
+				if (cssPrimary.length > 0) {
+					return cssPrimary
+				}
+			}
+		} catch (_e) {}
+		// #endif
+		return msPrimaryHex(dark)
+	}
+
+	function resolveThemeColors(): ThemeColors {
+		const dark = isDarkMode.value
+		const activeBrand = resolveActiveBrandColor(dark)
+		const rootOnBrand = contrastTextOn(activeBrand)
+		const base: ThemeColors = dark
+			? {
+					brand: activeBrand,
+					nodeBg: '#2c2c2e',
+					nodeBorder: '#48484a',
+					nodeText: '#f2f2f7',
+					rootText: rootOnBrand,
+					line: '#636366',
+					dotBg: '#1c1c1e',
+					dotBorder: '#636366',
+					dotText: activeBrand,
+					activeBorder: activeBrand,
+					activeBg: '#1c3557',
+				}
+			: {
+					brand: activeBrand,
+					nodeBg: '#ffffff',
+					nodeBorder: '#e5e5ea',
+					nodeText: '#1c1c1e',
+					rootText: rootOnBrand,
+					line: '#c7c7cc',
+					dotBg: '#ffffff',
+					dotBorder: '#c7c7cc',
+					dotText: activeBrand,
+					activeBorder: activeBrand,
+					activeBg: '#eaf4ff',
+				}
+		if (props.lineColor.length > 0) {
+			base.line = props.lineColor
+			base.dotBorder = props.lineColor
+		}
+		return base
+	}
+
+	function refreshDarkState(repaintIfChanged: boolean): void {
+		const next = detectDarkTheme()
+		const nextBrand = resolveActiveBrandColor(next)
+		const changed = next != isDarkMode.value || nextBrand != lastBrandColor
+		isDarkMode.value = next
+		lastBrandColor = nextBrand
+		if (changed && repaintIfChanged && !gone && !isEmpty.value) {
+			scheduleDraw(40)
+		}
+	}
+
+	function syncA11y(): void {
+		const label =
+			props.ariaLabel.length > 0
+				? props.ariaLabel
+				: isEmpty.value
+					? _i18nEmptyText.value
+					: msConfig.tf('a11yMindmapNodes', { count: nTitle.length }, '思维导图，共 {count} 个节点')
+		syncMsA11y(rootRef.value, {
+			role: 'img',
+			'aria-label': label,
+		})
+	}
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (!gone) {
+				syncA11y()
+			}
+		},
+	)
+
+	function safeMinScale(): number {
+		return props.minScale >= 0.1 ? props.minScale : 0.1
+	}
+
+	function safeMaxScale(): number {
+		const lo = safeMinScale()
+		return props.maxScale >= lo ? props.maxScale : lo
+	}
+
+	function clampScale(s: number): number {
+		const lo = safeMinScale()
+		const hi = safeMaxScale()
+		if (s < lo) return lo
+		if (s > hi) return hi
+		return s
+	}
+
+	/** 限制平移边界：始终保留至少 36px 内容在视口内，防止拖飞找不回 */
+	function clampPan(cw: number, ch: number): void {
+		if (cw <= 0 || ch <= 0 || contentW <= 0 || contentH <= 0) return
+		const scaledW = contentW * viewScale
+		const scaledH = contentH * viewScale
+		const margin = 36
+		const minPanX = margin - scaledW
+		const maxPanX = cw - margin
+		const minPanY = margin - scaledH
+		const maxPanY = ch - margin
+		if (viewPanX < minPanX) viewPanX = minPanX
+		if (viewPanX > maxPanX) viewPanX = maxPanX
+		if (viewPanY < minPanY) viewPanY = minPanY
+		if (viewPanY > maxPanY) viewPanY = maxPanY
+	}
+
+	function emitScaleChange(): void {
+		emit('scale-change', {
+			scale: Math.round(viewScale * 1000) / 1000,
+			panX: Math.round(viewPanX * 10) / 10,
+			panY: Math.round(viewPanY * 10) / 10,
+		})
+	}
+
+	function applyViewPreset(mode: string, cw: number, ch: number, emitEvent: boolean): void {
+		if (contentW <= 0 || contentH <= 0) return
+		const topPad = 12
+		const bottomPad = props.showControls ? 64 : 12
+		const availH = Math.max(48, ch - topPad - bottomPad)
+		if (mode == 'reset') {
+			const s = clampScale(1)
+			viewScale = s
+			viewPanX = (cw - contentW * s) / 2
+			viewPanY = topPad + (availH - contentH * s) / 2
+		} else {
+			const shrinkOnly = mode != 'fit-all'
+			const sx = (cw - 16) / contentW
+			const sy = availH / contentH
+			let s = sx < sy ? sx : sy
+			if (shrinkOnly && s > 1) s = 1
+			s = clampScale(s)
+			viewScale = s
+			viewPanX = (cw - contentW * s) / 2
+			viewPanY = topPad + (availH - contentH * s) / 2
+		}
+		viewReady = true
+		if (emitEvent) emitScaleChange()
+	}
+
+	function branchAccentColor(branchIdx: number, dark: boolean, fallbackBrand: string): string {
+		const pal = dark
+			? [fallbackBrand, '#34d399', '#818cf8', '#fbbf24', '#fb7185', '#22d3ee']
+			: [fallbackBrand, '#10b981', '#6366f1', '#f59e0b', '#f43f5e', '#06b6d4']
+		const idx = branchIdx >= 0 ? branchIdx % pal.length : 0
+		return pal[idx]
+	}
+
+	function tintRgba(color: string, alpha: number): string {
+		const rgb = parseRgbChannel(color)
+		if (rgb == null) return 'rgba(22, 119, 255, ' + alpha.toString() + ')'
+		return 'rgba(' + rgb[0].toString() + ', ' + rgb[1].toString() + ', ' + rgb[2].toString() + ', ' + alpha.toString() + ')'
+	}
+
+	function countDescendants(id: number): number {
+		if (id >= 0 && id < nDescCount.length) {
+			return nDescCount[id]
+		}
+		return 0
+	}
+
+	function computeDescCounts(id: number): number {
+		let total = 0
+		const kids = nKids[id]
+		for (let k = 0; k < kids.length; k++) {
+			total = total + 1 + computeDescCounts(kids[k])
+		}
+		nDescCount[id] = total
+		return total
+	}
+
+	function addNode(row: Record<string, any>, parent: number, depth: number, branchIdx: number): number {
+		if (row == null) return -1
+		const t = row[props.labelKey]
+		const id = nTitle.length
+		nTitle.push(t == null ? '' : typeof t == 'string' ? t : String(t))
+		nParent.push(parent)
+		nDepth.push(depth)
+		nBranch.push(branchIdx)
+		nKids.push([] as number[])
+		const op = row[props.openedKey]
+		nOpen.push(op == null ? true : op == true)
+		if (parent >= 0) {
+			nKids[parent].push(id)
+		} else {
+			nRoots.push(id)
+		}
+		const kids = row[props.childrenKey]
+		if (Array.isArray(kids)) {
+			for (let i = 0; i < kids.length; i++) {
+				const childBranch = depth == 0 ? i : branchIdx
+				addNode(kids[i] as Record<string, any>, id, depth + 1, childBranch)
+			}
+		}
+		return id
+	}
+
+	function build(): void {
+		nTitle = []
+		nDisplayTitle = []
+		nParent = []
+		nDepth = []
+		nBranch = []
+		nKids = []
+		nOpen = []
+		nDescCount = []
+		nRoots = []
+		selectedNodeId = -1
+		for (let i = 0; i < props.list.length; i++) {
+			addNode(props.list[i], -1, 0, i)
+		}
+		nDescCount = new Array(nTitle.length).fill(0)
+		for (let r = 0; r < nRoots.length; r++) {
+			computeDescCounts(nRoots[r])
+		}
+		measureDirty = true
+		layoutDirty = true
+		syncA11y()
+	}
+
+	function truncateTitle(ctx: CanvasRenderingContext2D, raw: string, maxInnerW: number): string {
+		if (raw.length == 0 || ctx.measureText(raw).width <= maxInnerW) {
+			return raw
+		}
+		let lo = 1
+		let hi = raw.length
+		while (lo < hi) {
+			const mid = Math.ceil((lo + hi) / 2)
+			const candidate = raw.slice(0, mid) + '…'
+			if (ctx.measureText(candidate).width <= maxInnerW) {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		return raw.slice(0, Math.max(1, lo)) + '…'
+	}
+
+	function measure(ctx: CanvasRenderingContext2D): void {
+		nodeW = []
+		nDisplayTitle = []
+		const maxW = props.maxNodeWidth >= 72 ? props.maxNodeWidth : 180
+		const maxInnerW = maxW - PAD_H * 2
+		ctx.font = props.fontSize.toString() + 'px sans-serif'
+		for (let i = 0; i < nTitle.length; i++) {
+			const disp = truncateTitle(ctx, nTitle[i], maxInnerW)
+			nDisplayTitle.push(disp)
+			const w = ctx.measureText(disp).width + PAD_H * 2
+			nodeW.push(w < 48 ? 48 : w > maxW ? maxW : w)
+		}
+		nodeH = props.fontSize + 17
+	}
+
+	function alongSizeOf(i: number): number {
+		return isVertical.value ? nodeH : nodeW[i]
+	}
+
+	function acrossSizeOf(i: number): number {
+		return isVertical.value ? nodeW[i] : nodeH
+	}
+
+	/** 仅依据当前可见分支统计各列最大沿轴尺寸，折叠宽子树后立刻回收多余空白 */
+	function computeVisibleAlongStarts(): void {
+		let maxVisibleDepth = 0
+		const colSize: number[] = []
+		const visit = (id: number): void => {
+			const d = nDepth[id]
+			if (d > maxVisibleDepth) maxVisibleDepth = d
+			while (colSize.length <= d) colSize.push(0)
+			const s = alongSizeOf(id)
+			if (s > colSize[d]) colSize[d] = s
+			const openKids = props.collapsible ? nOpen[id] : true
+			if (openKids) {
+				const kids = nKids[id]
+				for (let k = 0; k < kids.length; k++) {
+					visit(kids[k])
+				}
+			}
+		}
+		for (let r = 0; r < nRoots.length; r++) {
+			visit(nRoots[r])
+		}
+		alongStart = []
+		let acc = 0
+		for (let d = 0; d <= maxVisibleDepth; d++) {
+			alongStart.push(acc)
+			acc = acc + (d < colSize.length ? colSize[d] : 0) + GAP_ALONG
+		}
+	}
+
+	function place(i: number): number {
+		const openKids = props.collapsible ? nOpen[i] : true
+		const kids = nKids[i]
+		let center = 0
+		if (kids.length == 0 || !openKids) {
+			const size = acrossSizeOf(i)
+			center = acrossCursor + size / 2
+			acrossCursor = acrossCursor + size + GAP_ACROSS
+		} else {
+			let first = 0
+			let last = 0
+			for (let k = 0; k < kids.length; k++) {
+				const c = place(kids[k])
+				if (k == 0) first = c
+				last = c
+			}
+			center = (first + last) / 2
+		}
+		const along = alongStart[nDepth[i]]
+		const across = center - acrossSizeOf(i) / 2
+		const idx = rIdx.length
+		rIdx.push(i)
+		rectIndexMap.set(i, idx)
+		rx.push(isVertical.value ? across : along)
+		ry.push(isVertical.value ? along : across)
+		rw.push(nodeW[i])
+		rh.push(nodeH)
+		return center
+	}
+
+	function ensureLayout(ctx: CanvasRenderingContext2D): void {
+		if (!layoutDirty) return
+		layoutDirty = false
+		rIdx = []
+		rx = []
+		ry = []
+		rw = []
+		rh = []
+		rectIndexMap.clear()
+		acrossCursor = 0
+		if (measureDirty || nodeW.length != nTitle.length) {
+			measureDirty = false
+			measure(ctx)
+		}
+		computeVisibleAlongStarts()
+		for (let r = 0; r < nRoots.length; r++) {
+			place(nRoots[r])
+		}
+		if (rIdx.length == 0) {
+			boundLeft = 0
+			boundTop = 0
+			contentW = 0
+			contentH = 0
+			return
+		}
+		let minX = rx[0]
+		let minY = ry[0]
+		let maxX = rx[0] + rw[0]
+		let maxY = ry[0] + rh[0]
+		for (let i = 1; i < rIdx.length; i++) {
+			if (rx[i] < minX) minX = rx[i]
+			if (ry[i] < minY) minY = ry[i]
+			if (rx[i] + rw[i] > maxX) maxX = rx[i] + rw[i]
+			if (ry[i] + rh[i] > maxY) maxY = ry[i] + rh[i]
+		}
+		boundLeft = minX
+		boundTop = minY
+		contentW = maxX - minX
+		contentH = maxY - minY
+	}
+
+	function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+		const rr = Math.min(r, w / 2, h / 2)
+		const right = x + w
+		const bottom = y + h
+		ctx.beginPath()
+		ctx.moveTo(x + rr, y)
+		ctx.arcTo(right, y, right, bottom, rr)
+		ctx.arcTo(right, bottom, x, bottom, rr)
+		ctx.arcTo(x, bottom, x, y, rr)
+		ctx.arcTo(x, y, right, y, rr)
+		ctx.closePath()
+	}
+
+	function drawLink(ctx: CanvasRenderingContext2D, p: number, c: number): void {
+		const px = rx[p]
+		const py = ry[p]
+		const pw = rw[p]
+		const ph = rh[p]
+		const cx = rx[c]
+		const cy = ry[c]
+		const cw2 = rw[c]
+		const ch2 = rh[c]
+		let x1 = 0
+		let y1 = 0
+		let x2 = 0
+		let y2 = 0
+		if (isVertical.value) {
+			x1 = px + pw / 2
+			y1 = py + ph
+			x2 = cx + cw2 / 2
+			y2 = cy
+		} else {
+			x1 = px + pw
+			y1 = py + ph / 2
+			x2 = cx
+			y2 = cy + ch2 / 2
+		}
+		ctx.beginPath()
+		ctx.moveTo(x1, y1)
+		if (props.lineType == 'curve') {
+			if (isVertical.value) {
+				const my = (y1 + y2) / 2
+				ctx.bezierCurveTo(x1, my, x2, my, x2, y2)
+			} else {
+				const mx = (x1 + x2) / 2
+				ctx.bezierCurveTo(mx, y1, mx, y2, x2, y2)
+			}
+		} else {
+			if (isVertical.value) {
+				const my = (y1 + y2) / 2
+				ctx.lineTo(x1, my)
+				ctx.lineTo(x2, my)
+			} else {
+				const mx = (x1 + x2) / 2
+				ctx.lineTo(mx, y1)
+				ctx.lineTo(mx, y2)
+			}
+			ctx.lineTo(x2, y2)
+		}
+		ctx.stroke()
+	}
+
+	function renderCanvas(ctx: CanvasRenderingContext2D, board: UniCanvasElement, cw: number, ch: number): void {
+		if (gone || isEmpty.value) return
+		const safeW = cw > 24 ? cw : Math.max(200, winWidth.value - 32)
+		const safeH = ch > 24 ? ch : props.height
+		lastCanvasW = safeW
+		lastCanvasH = safeH
+		refreshDarkState(false)
+
+		if (cachedDpr <= 0) {
+			const dprRaw = uni.getWindowInfo().pixelRatio
+			cachedDpr = dprRaw > 0 ? dprRaw : 2
+		}
+		const dpr = cachedDpr
+		const bufferW = Math.floor(safeW * dpr)
+		const bufferH = Math.floor(safeH * dpr)
+		if (board.width != bufferW) board.width = bufferW
+		if (board.height != bufferH) board.height = bufferH
+
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.scale(dpr, dpr)
+		const dark = isDarkMode.value
+		ctx.fillStyle = dark ? '#18181b' : '#ffffff'
+		ctx.fillRect(0, 0, safeW, safeH)
+		// 细腻画板点阵背景：单次 beginPath + rect + fill 合批绘制（350+ draw calls → 1 draw call）
+		ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(15, 23, 42, 0.05)'
+		ctx.beginPath()
+		for (let gx = 16; gx < safeW - 6; gx += 20) {
+			for (let gy = 16; gy < safeH - 6; gy += 20) {
+				ctx.rect(gx, gy, 1.5, 1.5)
+			}
+		}
+		ctx.fill()
+
+		ensureLayout(ctx)
+		if (rIdx.length == 0) {
+			ctx.restore()
+			return
+		}
+
+		if (pendingViewMode.length > 0) {
+			const mode = pendingViewMode
+			pendingViewMode = ''
+			applyViewPreset(mode, safeW, safeH, true)
+		} else if (!viewReady) {
+			applyViewPreset(props.autoFit ? 'fit' : 'reset', safeW, safeH, false)
+		}
+		clampPan(safeW, safeH)
+
+		const colors = resolveThemeColors()
+		ctx.translate(viewPanX, viewPanY)
+		ctx.scale(viewScale, viewScale)
+		ctx.translate(-boundLeft, -boundTop)
+
+		// 1. 按分支色绘制优雅平滑连线
+		ctx.lineCap = 'round'
+		for (let i = 0; i < rIdx.length; i++) {
+			const id = rIdx[i]
+			const p = nParent[id]
+			if (p < 0) continue
+			const pi = rectIndexMap.get(p)
+			if (pi != null) {
+				const bColor = props.lineColor.length > 0
+					? props.lineColor
+					: tintRgba(branchAccentColor(nBranch[id], dark, colors.brand), dark ? 0.62 : 0.52)
+				ctx.strokeStyle = bColor
+				ctx.lineWidth = nDepth[id] == 1 ? 2 : 1.5
+				drawLink(ctx, pi, i)
+			}
+		}
+
+		// 2. 分层级绘制主题节点（根节点品牌渐变胶囊 / 一级分支柔色胶囊 / 叶子轻卡片）
+		ctx.textBaseline = 'middle'
+		ctx.textAlign = 'center'
+		const visible = rIdx.length
+		for (let i = 0; i < visible; i++) {
+			const id = rIdx[i]
+			const depth = nDepth[id]
+			const isRoot = nParent[id] < 0
+			const isSelected = id == selectedNodeId
+			const bAcc = branchAccentColor(nBranch[id], dark, colors.brand)
+
+			// 柔和选中外环
+			if (isSelected) {
+				roundRectPath(ctx, rx[i] - 3, ry[i] - 3, rw[i] + 6, rh[i] + 6, 11)
+				ctx.fillStyle = tintRgba(isRoot ? colors.brand : bAcc, dark ? 0.28 : 0.16)
+				ctx.fill()
+			}
+
+			// 轻盈底阴影托底
+			roundRectPath(ctx, rx[i], ry[i] + 1.5, rw[i], rh[i], isRoot ? 10 : 8)
+			ctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.32)' : 'rgba(15, 23, 42, 0.055)'
+			ctx.fill()
+
+			roundRectPath(ctx, rx[i], ry[i], rw[i], rh[i], isRoot ? 10 : 8)
+			if (isRoot) {
+				const grad = ctx.createLinearGradient(rx[i], ry[i], rx[i], ry[i] + rh[i])
+				grad.addColorStop(0, colors.brand)
+				grad.addColorStop(1, tintRgba(colors.brand, 0.88))
+				ctx.fillStyle = grad
+				ctx.fill()
+				ctx.strokeStyle = colors.brand
+				ctx.lineWidth = 1
+				ctx.stroke()
+			} else if (depth == 1) {
+				ctx.fillStyle = isSelected
+					? tintRgba(bAcc, dark ? 0.28 : 0.18)
+					: tintRgba(bAcc, dark ? 0.18 : 0.10)
+				ctx.fill()
+				ctx.strokeStyle = tintRgba(bAcc, dark ? 0.58 : 0.44)
+				ctx.lineWidth = isSelected ? 1.6 : 1.1
+				ctx.stroke()
+			} else {
+				ctx.fillStyle = isSelected ? colors.activeBg : (dark ? '#242428' : '#ffffff')
+				ctx.fill()
+				ctx.strokeStyle = isSelected ? bAcc : (dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.10)')
+				ctx.lineWidth = isSelected ? 1.5 : 1
+				ctx.stroke()
+			}
+
+			ctx.font = (isRoot || depth == 1 ? '600 ' : '500 ') + props.fontSize.toString() + 'px sans-serif'
+			ctx.fillStyle = isRoot ? colors.rootText : (depth == 1 ? (dark ? '#f4f4f5' : '#18181b') : colors.nodeText)
+			const titleText = i < nDisplayTitle.length && id < nDisplayTitle.length ? nDisplayTitle[id] : nTitle[id]
+			ctx.fillText(titleText, rx[i] + rw[i] / 2, ry[i] + rh[i] / 2 + 0.5)
+
+			// 折叠/展开微章：外偏 4px 避免切咬根节点，折叠态展示隐藏后代数 (+N)
+			if (nKids[id].length > 0 && props.collapsible) {
+				const bx = isVertical.value ? rx[i] + rw[i] / 2 : rx[i] + rw[i] + 5
+				const by = isVertical.value ? ry[i] + rh[i] + 5 : ry[i] + rh[i] / 2
+				const badgeAccent = isRoot ? colors.brand : bAcc
+				if (nOpen[id]) {
+					ctx.beginPath()
+					ctx.arc(bx, by, 6.5, 0, Math.PI * 2)
+					ctx.fillStyle = dark ? '#242428' : '#ffffff'
+					ctx.fill()
+					ctx.strokeStyle = tintRgba(badgeAccent, dark ? 0.7 : 0.55)
+					ctx.lineWidth = 1.2
+					ctx.stroke()
+					ctx.font = '600 10px sans-serif'
+					ctx.fillStyle = badgeAccent
+					ctx.fillText('−', bx, by + 0.5)
+				} else {
+					const cnt = countDescendants(id)
+					const badgeLabel = '+' + cnt.toString()
+					const bw = badgeLabel.length > 2 ? 22 : 18
+					const bh = 14
+					roundRectPath(ctx, bx - bw / 2, by - bh / 2, bw, bh, 7)
+					ctx.fillStyle = badgeAccent
+					ctx.fill()
+					ctx.font = '600 9px sans-serif'
+					ctx.fillStyle = contrastTextOn(badgeAccent)
+					ctx.fillText(badgeLabel, bx, by + 0.5)
+				}
+			}
+		}
+		ctx.restore()
+		hasPainted.value = true
+
+		// 仅在可见节点数或总节点数真实变化时通知父组件，平移/缩放零滥发
+		if (visible != lastEmittedVisible || nTitle.length != lastEmittedTotal) {
+			lastEmittedVisible = visible
+			lastEmittedTotal = nTitle.length
+			emit('change', {
+				visible: visible,
+				total: nTitle.length,
+			})
+		}
+	}
+
+	function measureCanvasRect(cb?: (w: number, h: number) => void): void {
+		// #ifdef WEB
+		const board = boardEl
+		if (board != null) {
+			const box = board.getBoundingClientRect()
+			canvasRectLeft = box.left
+			canvasRectTop = box.top
+			const w = box.width > 0 ? box.width : board.offsetWidth
+			const h = box.height > 0 ? box.height : props.height
+			if (cb != null) cb(w, h)
+		}
+		// #endif
+		// #ifdef APP
+		const el = rootRef.value
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+			el.getBoundingClientRectAsync()!
+				.then((rect: DOMRect) => {
+					if (gone) return
+					canvasRectLeft = rect.left
+					canvasRectTop = rect.top
+					const w = rect.width > 2 ? rect.width - 2 : lastCanvasW
+					const h = rect.height > 2 ? rect.height - 2 : props.height
+					if (cb != null) cb(w, h)
+				})
+				.catch(() => {
+					if (cb != null) cb(lastCanvasW > 0 ? lastCanvasW : winWidth.value - 32, props.height)
+				})
+		} else if (cb != null) {
+			cb(lastCanvasW > 0 ? lastCanvasW : winWidth.value - 32, props.height)
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy == null) {
+			if (cb != null) cb(winWidth.value - 32, props.height)
+			return
+		}
+		uni.createSelectorQuery()
+			.in(proxy)
+			.select('.ms-tree-flat__canvas')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (gone) return
+				let w = lastCanvasW > 0 ? lastCanvasW : winWidth.value - 32
+				let h = props.height
+				if (ret != null && ret.length > 0 && ret[0] != null) {
+					const rect = ret[0] as Record<string, any>
+					if (typeof rect['left'] == 'number') canvasRectLeft = rect['left'] as number
+					if (typeof rect['top'] == 'number') canvasRectTop = rect['top'] as number
+					if (typeof rect['width'] == 'number' && rect['width'] > 2) w = rect['width'] as number
+					if (typeof rect['height'] == 'number' && rect['height'] > 2) h = rect['height'] as number
+				}
+				if (cb != null) cb(w, h)
+			})
+		// #endif
+	}
+
+	function dropBoard(): void {
+		boardCtx = null
+		boardEl = null
+		boardGen++
+	}
+
+	function draw(needMeasure: boolean = false): void {
+		if (gone || isEmpty.value) return
+		const ctx = boardCtx
+		const board = boardEl
+		if (ctx != null && board != null) {
+			if (needMeasure || lastCanvasW <= 0) {
+				measureCanvasRect((w: number, h: number) => {
+					if (!gone && boardCtx != null && boardEl != null) {
+						renderCanvas(boardCtx!, boardEl!, w, h)
+					}
+				})
+			} else {
+				renderCanvas(ctx!, board!, lastCanvasW, lastCanvasH)
+			}
+			return
+		}
+		if (asking || instance?.proxy == null) return
+		asking = true
+		const gen = boardGen
+		let canvasComp: any = instance.proxy
+		// #ifdef MP-WEIXIN
+		canvasComp = (instance.proxy as any).$scope ?? instance.proxy
+		// #endif
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: canvasComp,
+			success: (context) => {
+				asking = false
+				if (gone) return
+				if (gen != boardGen) {
+					draw(true)
+					return
+				}
+				const got = context.getContext('2d')
+				if (got == null || got.canvas == null) return
+				boardCtx = got
+				boardEl = got.canvas
+				measureCanvasRect((w: number, h: number) => {
+					if (!gone && boardCtx != null && boardEl != null) {
+						renderCanvas(boardCtx!, boardEl!, w, h)
+					}
+				})
+			},
+			fail: () => {
+				asking = false
+			},
+		})
+	}
+
+	function armDraw(delay: number, needMeasure: boolean): void {
+		drawTimer = setTimeout(() => {
+			drawTimer = -1
+			draw(needMeasure)
+			const left = drawDue - Date.now()
+			if (left > FRAME_MS) {
+				armDraw(left, false)
+			}
+		}, delay)
+	}
+
+	function scheduleDraw(delay: number, needMeasure: boolean = false): void {
+		if (gone) return
+		const due = Date.now() + delay
+		if (due > drawDue) drawDue = due
+		if (drawTimer == -1) {
+			armDraw(delay, needMeasure)
+		}
+	}
+
+	function clearDrawTimer(): void {
+		if (drawTimer != -1) {
+			clearTimeout(drawTimer)
+			drawTimer = -1
+		}
+	}
+
+	function fitView(shrinkOnly: boolean = true): void {
+		if (lastCanvasW > 0 && lastCanvasH > 0 && contentW > 0 && contentH > 0) {
+			applyViewPreset(shrinkOnly ? 'fit' : 'fit-all', lastCanvasW, lastCanvasH, true)
+			draw(false)
+			return
+		}
+		pendingViewMode = shrinkOnly ? 'fit' : 'fit-all'
+		draw(true)
+	}
+
+	function resetView(): void {
+		if (lastCanvasW > 0 && lastCanvasH > 0 && contentW > 0 && contentH > 0) {
+			applyViewPreset('reset', lastCanvasW, lastCanvasH, true)
+			draw(false)
+			return
+		}
+		pendingViewMode = 'reset'
+		draw(true)
+	}
+
+	function setScale(scale: number): void {
+		const nextScale = clampScale(scale)
+		const cx = lastCanvasW > 0 ? lastCanvasW / 2 : (winWidth.value - 32) / 2
+		const cy = lastCanvasH > 0 ? lastCanvasH / 2 : props.height / 2
+		if (viewScale > 0 && viewReady) {
+			const ratio = nextScale / viewScale
+			viewPanX = cx - (cx - viewPanX) * ratio
+			viewPanY = cy - (cy - viewPanY) * ratio
+		}
+		viewScale = nextScale
+		viewReady = true
+		clampPan(lastCanvasW, lastCanvasH)
+		emitScaleChange()
+		draw(false)
+	}
+
+	function zoomBy(delta: number): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		setScale(Math.round((viewScale + delta) * 100) / 100)
+	}
+
+	function onCtrlFit(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		fitView(true)
+	}
+
+	/** 命中容差按 viewScale 反算：缩小到 0.2x 同样好点，放大到 3x 不误触 */
+	function hitAt(lx: number, ly: number): boolean {
+		const invScale = 1 / Math.max(0.15, viewScale)
+		const padX = Math.max(4, Math.min(24, 8 * invScale))
+		const padY = Math.max(4, Math.min(20, 6 * invScale))
+		const dotRadius = Math.max(7, Math.min(26, 12 * invScale))
+
+		for (let i = 0; i < rIdx.length; i++) {
+			const id = rIdx[i]
+			const hasKids = nKids[id].length > 0
+			let hit = lx >= rx[i] - padX && lx <= rx[i] + rw[i] + padX && ly >= ry[i] - padY && ly <= ry[i] + rh[i] + padY
+			if (!hit && hasKids && props.collapsible) {
+				const bx = isVertical.value ? rx[i] + rw[i] / 2 : rx[i] + rw[i]
+				const by = isVertical.value ? ry[i] + rh[i] : ry[i] + rh[i] / 2
+				const dx = lx - bx
+				const dy = ly - by
+				if (dx * dx + dy * dy <= dotRadius * dotRadius) {
+					hit = true
+				}
+			}
+			if (!hit) continue
+			selectedNodeId = id
+			if (hasKids && props.collapsible) {
+				nOpen[id] = !nOpen[id]
+				layoutDirty = true
+				if (props.autoFit) {
+					pendingViewMode = 'fit'
+				}
+			}
+			draw(false)
+			emit('node-click', {
+				title: nTitle[id],
+				depth: nDepth[id],
+				hasChildren: hasKids,
+				opened: nOpen[id],
+			})
+			return true
+		}
+		return false
+	}
+
+	// #ifdef WEB
+	const MOUSE_AFTER_TOUCH_MS = 800
+	let touchAt = 0
+	// #endif
+
+	// #ifdef APP-IOS
+	const SAME_TAP_MS = 400
+	let tapKind = ''
+	let tapAt = 0
+	function firstOfTap(kind: string): boolean {
+		const now = Date.now()
+		if (kind != tapKind && now - tapAt < SAME_TAP_MS) return false
+		tapKind = kind
+		tapAt = now
+		return true
+	}
+	// #endif
+
+	let lastBlankTapAt = 0
+	let lastBlankTapX = 0
+	let lastBlankTapY = 0
+
+	function hitLocal(x: number, y: number): void {
+		const hit = hitAt((x - viewPanX) / viewScale + boundLeft, (y - viewPanY) / viewScale + boundTop)
+		if (hit) {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			lastBlankTapAt = 0
+			return
+		}
+		if (!props.zoomable) return
+		const now = Date.now()
+		const dx = x - lastBlankTapX
+		const dy = y - lastBlankTapY
+		if (
+			lastBlankTapAt > 0 &&
+			now - lastBlankTapAt <= DBL_TAP_MS &&
+			dx * dx + dy * dy <= DBL_TAP_DIST * DBL_TAP_DIST
+		) {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			lastBlankTapAt = 0
+			fitView(true)
+			return
+		}
+		lastBlankTapAt = now
+		lastBlankTapX = x
+		lastBlankTapY = y
+	}
+
+	function onPointer(clientX: number, clientY: number): void {
+		// #ifdef WEB
+		if (boardEl != null) {
+			const box = boardEl.getBoundingClientRect()
+			canvasRectLeft = box.left
+			canvasRectTop = box.top
+			hitLocal(clientX - box.left, clientY - box.top)
+		}
+		// #endif
+		// #ifndef WEB
+		measureCanvasRect(() => {
+			hitLocal(clientX - canvasRectLeft, clientY - canvasRectTop)
+		})
+		// #endif
+	}
+
+	// 手势状态机：none / tap / pan / pinch
+	let gestureMode = 'none'
+	let gestureStartX = 0
+	let gestureStartY = 0
+	let gestureStartAt = 0
+	let panOriginX = 0
+	let panOriginY = 0
+	let pinchDist0 = 1
+	let pinchMidX0 = 0
+	let pinchMidY0 = 0
+	let pinchScale0 = 1
+	let pinchPanX0 = 0
+	let pinchPanY0 = 0
+	let suppressNextClick = false
+
+	function calcTouchDist(x1: number, y1: number, x2: number, y2: number): number {
+		const dx = x2 - x1
+		const dy = y2 - y1
+		const d = Math.sqrt(dx * dx + dy * dy)
+		return d > 1 ? d : 1
+	}
+
+	function beginPinch(x1: number, y1: number, x2: number, y2: number): void {
+		gestureMode = 'pinch'
+		suppressNextClick = true
+		pinchDist0 = calcTouchDist(x1, y1, x2, y2)
+		pinchMidX0 = (x1 + x2) / 2 - canvasRectLeft
+		pinchMidY0 = (y1 + y2) / 2 - canvasRectTop
+		pinchScale0 = viewScale
+		pinchPanX0 = viewPanX
+		pinchPanY0 = viewPanY
+	}
+
+	function beginSinglePress(clientX: number, clientY: number): void {
+		gestureMode = 'tap'
+		gestureStartX = clientX
+		gestureStartY = clientY
+		gestureStartAt = Date.now()
+		panOriginX = viewPanX
+		panOriginY = viewPanY
+		suppressNextClick = false
+	}
+
+	function updateSingleMove(clientX: number, clientY: number): void {
+		if (!props.pannable) return
+		if (gestureMode != 'tap' && gestureMode != 'pan') return
+		const dx = clientX - gestureStartX
+		const dy = clientY - gestureStartY
+		if (gestureMode == 'tap') {
+			if (dx * dx + dy * dy <= PAN_SLOP * PAN_SLOP) return
+			gestureMode = 'pan'
+			isGrabbing.value = true
+			suppressNextClick = true
+		}
+		viewPanX = panOriginX + dx
+		viewPanY = panOriginY + dy
+		clampPan(lastCanvasW, lastCanvasH)
+		emitScaleChange()
+		scheduleDraw(FRAME_MS, false)
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		// #ifdef WEB
+		measureCanvasRect()
+		// #endif
+		const touches = evt.touches
+		if (touches != null && touches.length >= 2 && props.zoomable) {
+			beginPinch(touches[0].clientX, touches[0].clientY, touches[1].clientX, touches[1].clientY)
+			return
+		}
+		const t =
+			touches != null && touches.length > 0
+				? touches[0]
+				: evt.changedTouches != null && evt.changedTouches.length > 0
+					? evt.changedTouches[0]
+					: null
+		if (t == null) return
+		beginSinglePress(t.clientX, t.clientY)
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		const touches = evt.touches
+		if (touches != null && touches.length >= 2 && props.zoomable) {
+			// #ifdef WEB
+			if (typeof (evt as any).preventDefault == 'function') {
+				;(evt as any).preventDefault()
+			}
+			// #endif
+			if (gestureMode != 'pinch') {
+				beginPinch(touches[0].clientX, touches[0].clientY, touches[1].clientX, touches[1].clientY)
+				return
+			}
+			const dist = calcTouchDist(
+				touches[0].clientX,
+				touches[0].clientY,
+				touches[1].clientX,
+				touches[1].clientY,
+			)
+			const midX = (touches[0].clientX + touches[1].clientX) / 2 - canvasRectLeft
+			const midY = (touches[0].clientY + touches[1].clientY) / 2 - canvasRectTop
+			const nextScale = clampScale(pinchScale0 * (dist / pinchDist0))
+			const ratio = nextScale / pinchScale0
+			viewScale = nextScale
+			viewPanX = midX - (pinchMidX0 - pinchPanX0) * ratio
+			viewPanY = midY - (pinchMidY0 - pinchPanY0) * ratio
+			clampPan(lastCanvasW, lastCanvasH)
+			suppressNextClick = true
+			emitScaleChange()
+			scheduleDraw(FRAME_MS, false)
+			return
+		}
+		if (touches != null && touches.length == 1) {
+			updateSingleMove(touches[0].clientX, touches[0].clientY)
+			// #ifdef WEB
+			if (gestureMode == 'pan' && typeof (evt as any).preventDefault == 'function') {
+				;(evt as any).preventDefault()
+			}
+			// #endif
+		}
+	}
+
+	function onTouchCancel(): void {
+		gestureMode = 'none'
+		isGrabbing.value = false
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (evt.touches != null && evt.touches.length > 0) {
+			if (gestureMode == 'pinch') gestureMode = 'none'
+			return
+		}
+		const wasTap = gestureMode == 'tap'
+		const hadGesture = gestureMode == 'pan' || gestureMode == 'pinch'
+		gestureMode = 'none'
+		isGrabbing.value = false
+		if (evt.changedTouches == null || evt.changedTouches.length == 0) {
+			return
+		}
+		const t = evt.changedTouches[0]
+		const dx = t.clientX - gestureStartX
+		const dy = t.clientY - gestureStartY
+		const dt = Date.now() - gestureStartAt
+		// #ifdef APP-IOS
+		if (!firstOfTap('touch')) return
+		// #endif
+		if (hadGesture) {
+			suppressNextClick = true
+			return
+		}
+		if (wasTap && dt < TAP_MAX_MS && dx * dx + dy * dy <= TAP_SLOP * TAP_SLOP) {
+			onPointer(t.clientX, t.clientY)
+		}
+	}
+
+	// #ifdef APP-IOS
+	function onBoardClick(evt: UniPointerEvent): void {
+		if (suppressNextClick) {
+			suppressNextClick = false
+			return
+		}
+		if (!firstOfTap('click')) return
+		onPointer(evt.clientX, evt.clientY)
+	}
+	// #endif
+
+	// #ifdef WEB
+	function onMouseDown(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) return
+		measureCanvasRect()
+		beginSinglePress(evt.clientX, evt.clientY)
+	}
+
+	function onMouseMove(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) return
+		updateSingleMove(evt.clientX, evt.clientY)
+	}
+
+	function onMouseUp(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) return
+		const wasTap = gestureMode == 'tap'
+		const hadGesture = gestureMode == 'pan'
+		gestureMode = 'none'
+		isGrabbing.value = false
+		if (hadGesture) return
+		const dx = evt.clientX - gestureStartX
+		const dy = evt.clientY - gestureStartY
+		const dt = Date.now() - gestureStartAt
+		if (wasTap && dt < TAP_MAX_MS && dx * dx + dy * dy <= TAP_SLOP * TAP_SLOP) {
+			onPointer(evt.clientX, evt.clientY)
+		}
+	}
+
+	function onWheel(evt: any): void {
+		if (!props.zoomable) return
+		// 仅在按下 Ctrl/Meta（含触控板捏合）或显式开启 wheelZoom 时接管滚轮，防止锁死整页滚动
+		const wantsZoom = props.wheelZoom || evt['ctrlKey'] == true || evt['metaKey'] == true
+		if (!wantsZoom) return
+		if (typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		if (boardEl == null) return
+		const box = boardEl.getBoundingClientRect()
+		const clientX = evt['clientX'] != null ? (evt['clientX'] as number) : box.left + box.width / 2
+		const clientY = evt['clientY'] != null ? (evt['clientY'] as number) : box.top + box.height / 2
+		const deltaY = evt['deltaY'] != null ? (evt['deltaY'] as number) : 0
+		const lx = clientX - box.left
+		const ly = clientY - box.top
+		const factor = Math.exp(-deltaY * 0.0015)
+		const nextScale = clampScale(viewScale * factor)
+		if (nextScale == viewScale) return
+		const ratio = nextScale / viewScale
+		viewPanX = lx - (lx - viewPanX) * ratio
+		viewPanY = ly - (ly - viewPanY) * ratio
+		viewScale = nextScale
+		viewReady = true
+		clampPan(lastCanvasW, lastCanvasH)
+		emitScaleChange()
+		scheduleDraw(FRAME_MS, false)
+	}
+	// #endif
+
+	function exportImage(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (gone || isEmpty.value) {
+				resolve('')
+				return
+			}
+			// #ifdef WEB
+			try {
+				resolve(boardEl != null ? boardEl.toDataURL('image/png') : '')
+			} catch (_e) {
+				resolve('')
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (boardEl == null) {
+				resolve('')
+				return
+			}
+			exportMpCanvasPng(boardEl, instance?.proxy, 'ms_tree_flat').then(resolve)
+			// #endif
+			// #ifdef APP
+			const el = rootRef.value
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => resolve(gone ? '' : res.tempFilePath),
+				fail: () => resolve(''),
+			})
+			// #endif
+		})
+	}
+
+	function saveToAlbum(filename: string = 'mindmap.png'): Promise<boolean> {
+		return exportImage().then((filePath: string): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (gone || filePath.length == 0) {
+					if (!gone) emit('save', { ok: false })
+					resolve(false)
+					return
+				}
+				// #ifdef WEB
+				try {
+					const link = document.createElement('a')
+					link.href = filePath
+					link.download = filename.length > 0 ? filename : 'mindmap.png'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+					if (props.haptic) msConfig.triggerHaptic('light')
+					emit('save', { ok: true, path: filePath })
+					resolve(true)
+				} catch (_e) {
+					emit('save', { ok: false })
+					resolve(false)
+				}
+				// #endif
+				// #ifndef WEB
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						if (gone) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) msConfig.triggerHaptic('light')
+						emit('save', { ok: true, path: filePath })
+						resolve(true)
+					},
+					fail: (err) => {
+						if (gone) {
+							resolve(false)
+							return
+						}
+						emit('save', { ok: false, errMsg: err?.errMsg ?? '' })
+						resolve(false)
+					},
+				})
+				// #endif
+			})
+		})
+	}
+
+	function shapeOf(row: Record<string, any>): string {
+		if (row == null) return ''
+		const op = row[props.openedKey]
+		const opened = op == null ? true : op == true
+		let key = opened ? '+' : '-'
+		const kids = row[props.childrenKey]
+		if (Array.isArray(kids)) {
+			key = key + '('
+			for (let i = 0; i < kids.length; i++) {
+				key = key + shapeOf(kids[i] as Record<string, any>)
+			}
+			key = key + ')'
+		}
+		return key
+	}
+
+	function shapeKey(): string {
+		let key = props.labelKey + '|' + props.childrenKey + '|' + props.openedKey + '|'
+		for (let i = 0; i < props.list.length; i++) {
+			key = key + shapeOf(props.list[i])
+		}
+		return key
+	}
+
+	function collectTitles(row: Record<string, any>, out: string[]): void {
+		if (row == null) return
+		const t = row[props.labelKey]
+		out.push(t == null ? '' : typeof t == 'string' ? t : String(t))
+		const kids = row[props.childrenKey]
+		if (Array.isArray(kids)) {
+			for (let i = 0; i < kids.length; i++) {
+				collectTitles(kids[i] as Record<string, any>, out)
+			}
+		}
+	}
+
+	function titlesKey(): string {
+		const out: string[] = []
+		for (let i = 0; i < props.list.length; i++) {
+			collectTitles(props.list[i], out)
+		}
+		return out.join('\u001f')
+	}
+
+	watch(
+		(): string => shapeKey(),
+		() => {
+			build()
+			if (props.autoFit) pendingViewMode = 'fit'
+			scheduleDraw(60, false)
+		},
+	)
+
+	watch(
+		(): string => titlesKey(),
+		() => {
+			const out: string[] = []
+			for (let i = 0; i < props.list.length; i++) {
+				collectTitles(props.list[i], out)
+			}
+			if (out.length == nTitle.length) {
+				nTitle = out
+				measureDirty = true
+				layoutDirty = true
+			}
+			scheduleDraw(60, false)
+		},
+	)
+
+	watch(
+		(): string =>
+			props.direction +
+			'|' +
+			props.lineType +
+			'|' +
+			props.fontSize.toString() +
+			'|' +
+			props.maxNodeWidth.toString() +
+			'|' +
+			props.height.toString() +
+			'|' +
+			props.theme +
+			'|' +
+			props.brandColor +
+			'|' +
+			props.lineColor +
+			'|' +
+			(props.collapsible ? '1' : '0'),
+		() => {
+			measureDirty = true
+			layoutDirty = true
+			refreshDarkState(false)
+			if (props.autoFit) pendingViewMode = 'fit'
+			scheduleDraw(60, true)
+		},
+	)
+
+	watch([winWidth, winHeight, msPrimaryLight, msPrimaryDark], () => {
+		cachedDpr = 0
+		if (!gone && !isEmpty.value) {
+			if (props.autoFit) pendingViewMode = 'fit'
+			scheduleDraw(100, true)
+		}
+	})
+
+	watch(isEmpty, (empty) => {
+		if (empty) {
+			hasPainted.value = false
+			lastEmittedVisible = -1
+			lastEmittedTotal = -1
+		}
+		dropBoard()
+		syncA11y()
+	})
+
+	onMounted(() => {
+		refreshDarkState(false)
+		build()
+		stopThemeObserver = attachMsThemeObserver(rootRef, () => refreshDarkState(true))
+		scheduleDraw(80, true)
+	})
+
+	onBeforeUnmount(() => {
+		gone = true
+		clearDrawTimer()
+		if (stopThemeObserver != null) {
+			stopThemeObserver()
+			stopThemeObserver = null
+		}
+		dropBoard()
+	})
+
+	defineExpose({
+		redraw: (): void => draw(true),
+		toggleFirst: (): void => {
+			for (let i = 0; i < nTitle.length; i++) {
+				if (nKids[i].length > 0) {
+					nOpen[i] = !nOpen[i]
+					layoutDirty = true
+					if (props.autoFit) {
+						pendingViewMode = 'fit'
+					}
+					draw(false)
+					return
+				}
+			}
+		},
+		fitView,
+		resetView,
+		setScale,
+		exportImage,
+		saveToAlbum,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<!-- #ifdef WEB -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			:class="canvasClass"
+			@mousedown="onMouseDown"
+			@mousemove="onMouseMove"
+			@mouseup="onMouseUp"
+			@mouseleave="onTouchCancel"
+			@wheel="onWheel"
+			@touchstart="onTouchStart"
+			@touchmove="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifdef APP-IOS -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			:class="canvasClass"
+			@touchstart="onTouchStart"
+			@touchmove.stop="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+			@click="onBoardClick"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifdef MP-WEIXIN -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			:disable-scroll="pannable || zoomable"
+			:class="canvasClass"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifndef WEB || APP-IOS || MP-WEIXIN -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			:class="canvasClass"
+			@touchstart="onTouchStart"
+			@touchmove.stop="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+
+		<view v-if="showControls && !isEmpty" class="ms-tree-flat__controls">
+			<view
+				:class="ctrlBtnClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': zoomOutLabel })"
+				hover-class="ms-tree-flat__ctrl-btn--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="zoomBy(-0.25)"
+				@keydown.enter.stop.prevent="zoomBy(-0.25)"
+				@keydown.space.stop.prevent="zoomBy(-0.25)"
+			>
+				<text class="ms-tree-flat__ctrl-text">−</text>
+			</view>
+			<view
+				:class="ctrlBtnGapClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': fitAriaLabel })"
+				hover-class="ms-tree-flat__ctrl-btn--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onCtrlFit"
+				@keydown.enter.stop.prevent="onCtrlFit"
+				@keydown.space.stop.prevent="onCtrlFit"
+			>
+				<text class="ms-tree-flat__ctrl-text">{{ fitLabel }}</text>
+			</view>
+			<view
+				:class="ctrlBtnGapClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': zoomInLabel })"
+				hover-class="ms-tree-flat__ctrl-btn--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="zoomBy(0.25)"
+				@keydown.enter.stop.prevent="zoomBy(0.25)"
+				@keydown.space.stop.prevent="zoomBy(0.25)"
+			>
+				<text class="ms-tree-flat__ctrl-text">+</text>
+			</view>
+		</view>
+
+		<view v-if="isEmpty" class="ms-tree-flat__empty-box">
+			<slot name="empty">
+				<ms-empty size="sm" :description="_i18nEmptyText" />
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-tree-flat {
+		position: relative;
+		width: 100%;
+		height: $ms-tree-flat-h;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-tree-flat__canvas {
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: grab;
+		/* #endif */
+	}
+
+	.ms-tree-flat__canvas--ready {
+		opacity: 1;
+	}
+
+	.ms-tree-flat__canvas--grabbing {
+		/* #ifdef WEB */
+		cursor: grabbing;
+		/* #endif */
+	}
+
+	.ms-tree-flat__canvas--static {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-tree-flat__canvas--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-tree-flat__controls {
+		position: absolute;
+		right: 10px;
+		bottom: 10px;
+		flex-direction: row;
+		align-items: center;
+		padding: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-sm;
+		overflow: visible;
+		z-index: 2;
+	}
+
+	.ms-tree-flat__ctrl-btn {
+		min-width: 32px;
+		height: 30px;
+		padding-left: 9px;
+		padding-right: 9px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-tree-flat__ctrl-btn--gap {
+		margin-left: 2px;
+	}
+
+	/* #ifdef WEB */
+	.ms-tree-flat__ctrl-btn:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-tree-flat__ctrl-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -1px;
+	}
+	/* #endif */
+
+	.ms-tree-flat__ctrl-btn--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-tree-flat__ctrl-btn--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tree-flat__ctrl-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tree-flat__empty-box {
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-tree-flat__empty {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-sm, #{$ms-tree-flat-fs});
+		text-align: center;
+	}
+</style>

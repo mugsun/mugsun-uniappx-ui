@@ -1,0 +1,941 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 日期时间选择：静态列选项与选中下标彻底解耦（单列滚动不再重建 200 项对象）、
+	 * minDate + minuteStep 步长对齐双向保界、Date.UTC 零夏令时偏差、ISO/斜杠格式解析、
+	 * @pickstart/@pickend 滑中确认锁与共用面板子组件。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import MsPickerDatePanel from './date-picker-panel.uvue'
+	import type { StaticDateColumn, StaticDateOption } from './date-picker-panel.uvue'
+
+	defineOptions({
+		name: 'MsPickerDate',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type MsPickerDateMode = 'year' | 'month' | 'date' | 'hour' | 'minute' | 'second' | 'time' | 'time-second'
+
+	type DateTuple = {
+		y: number
+		m: number
+		d: number
+		h: number
+		mi: number
+		s: number
+	}
+
+	type Props = {
+		/** 选中值：'YYYY-MM-DD HH:mm:ss' / ISO / 'YYYY/MM/DD'，或纯时间 'HH:mm'（兼容 v-model:value） */
+		value?: string
+		/** 选中值（兼容默认 v-model） */
+		modelValue?: string | null
+		/** 选择精度 */
+		mode?: MsPickerDateMode
+		/** 起始年 */
+		startYear?: number
+		/** 结束年 */
+		endYear?: number
+		/** 可选下界日期/时间串（如 '2026-03-01' 或 '08:30'），设置后自动钳位 */
+		minDate?: string
+		/** 可选上界日期/时间串（如 '2026-06-30' 或 '18:00'），设置后自动钳位 */
+		maxDate?: string
+		/** 分钟步长 */
+		minuteStep?: number
+		/** 自定义输出格式模板（支持 YYYY/MM/DD/HH/mm/ss，空串按 mode 输出默认格式） */
+		format?: string
+		/** 自定义选项显示文案 */
+		formatter?: ((type: string, value: number) => string) | null
+		/** 自定义选项过滤（可过滤特定小时/分钟） */
+		filter?: ((type: string, values: number[]) => number[]) | null
+		/** 是否显示顶部「今天/此刻」一键跳转按钮 */
+		showToday?: boolean
+		/** 一键跳转按钮文案（默认随精度切换「今天」/「此刻」） */
+		todayText?: string
+		/** 是否显示 */
+		visible?: boolean
+		/** 标题 */
+		title?: string
+		/** 取消文案 */
+		cancelText?: string
+		/** 确定文案 */
+		confirmText?: string
+		/** 是否显示头部 */
+		header?: boolean
+		/** 单项高度 px */
+		itemHeight?: number
+		/** 可视项数 */
+		visibleItemCount?: number
+		/** 是否弹出层包裹 */
+		usePopup?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 一行开箱表单项标题；传非空串且不写默认槽时自动渲染触发行 */
+		fieldLabel?: string
+		/** 开箱表单项未选占位文案 */
+		placeholder?: string
+		/** 内置触发行是否显示底部分割线（置于卡片末行时传 false） */
+		bordered?: boolean
+		/** 弹层层级（默认 960，低于顶层 dialogPage） */
+		zIndex?: number
+		/** 滚轮切换与确认时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: '',
+		modelValue: null,
+		mode: 'date',
+		startYear: 2020,
+		endYear: 2030,
+		minDate: '',
+		maxDate: '',
+		minuteStep: 1,
+		format: '',
+		formatter: null,
+		filter: null,
+		showToday: false,
+		todayText: '',
+		visible: false,
+		title: '',
+		cancelText: '取消',
+		confirmText: '确定',
+		header: true,
+		itemHeight: 44,
+		visibleItemCount: 5,
+		usePopup: true,
+		disabled: false,
+		fieldLabel: '',
+		placeholder: '请选择',
+		bordered: true,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+	const emit = defineEmits(['update:visible', 'update:value', 'update:modelValue', 'change', 'pick', 'confirm', 'cancel', 'close'])
+	const msConfig = useMsConfig()
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '请选择', 'select'))
+
+	const currentVal = computed((): string => (props.modelValue != null ? props.modelValue! : props.value))
+	const innerVisible = ref<boolean>(props.visible)
+	const rolling = ref<boolean>(false)
+
+	const year = ref<number>(props.startYear)
+	const month = ref<number>(1)
+	const day = ref<number>(1)
+	const hour = ref<number>(0)
+	const minute = ref<number>(0)
+	const second = ref<number>(0)
+
+	const wheelValue = ref<number[]>([] as number[])
+
+	let isDestroy = false
+	let bounceTimer = -1
+	let rollingTimer = -1
+
+	function clearBounceTimer(): void {
+		if (bounceTimer != -1) {
+			clearTimeout(bounceTimer)
+			bounceTimer = -1
+		}
+	}
+
+	function clearRollingTimer(): void {
+		if (rollingTimer != -1) {
+			clearTimeout(rollingTimer)
+			rollingTimer = -1
+		}
+	}
+
+	function pad(input: number): string {
+		return input < 10 && input >= 0 ? '0' + input.toString() : input.toString()
+	}
+
+	function daysInMonth(y: number, m: number): number {
+		if (m == 2) {
+			const leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+			return leap ? 29 : 28
+		}
+		if (m == 4 || m == 6 || m == 9 || m == 11) return 30
+		return 31
+	}
+
+	function parseNumber(text: string): number {
+		const parsed = parseInt(text, 10)
+		return isNaN(parsed) ? 0 : parsed
+	}
+
+	const isTimeOnly = computed((): boolean => props.mode == 'time' || props.mode == 'time-second')
+
+	function depth(): number {
+		if (props.mode == 'year') return 1
+		if (props.mode == 'month') return 2
+		if (props.mode == 'hour') return 4
+		if (props.mode == 'minute') return 5
+		if (props.mode == 'second') return 6
+		return 3
+	}
+
+	/** 解析 YYYY-MM-DD / YYYY/MM/DD / ISO YYYY-MM-DDTHH:mm:ss 及纯时间 HH:mm:ss */
+	function parseDateTuple(raw: string, fillEnd: boolean): DateTuple | null {
+		const trimmed = raw.trim()
+		if (trimmed.length == 0) return null
+		if (isTimeOnly.value && trimmed.indexOf('-') < 0 && trimmed.indexOf('/') < 0 && trimmed.indexOf('T') < 0) {
+			const tp = trimmed.split(':')
+			const h = tp.length > 0 ? parseNumber(tp[0]) : fillEnd ? 23 : 0
+			const mi = tp.length > 1 ? parseNumber(tp[1]) : fillEnd ? 59 : 0
+			const s = tp.length > 2 ? parseNumber(tp[2]) : fillEnd ? 59 : 0
+			return {
+				y: 2000,
+				m: 1,
+				d: 1,
+				h: h < 0 ? 0 : h > 23 ? 23 : h,
+				mi: mi < 0 ? 0 : mi > 59 ? 59 : mi,
+				s: s < 0 ? 0 : s > 59 ? 59 : s,
+			}
+		}
+		const normalized = trimmed.replace('T', ' ').replace(/\//g, '-')
+		const spaceIdx = normalized.indexOf(' ')
+		const dateSeg = spaceIdx >= 0 ? normalized.substring(0, spaceIdx) : normalized
+		const timeSeg = spaceIdx >= 0 ? normalized.substring(spaceIdx + 1).trim() : ''
+		const dp = dateSeg.split('-')
+		if (dp.length == 0) return null
+		const y = parseNumber(dp[0])
+		if (y < 1000 || y > 9999) return null
+		const rawM = dp.length > 1 ? parseNumber(dp[1]) : fillEnd ? 12 : 1
+		const m = rawM < 1 ? 1 : rawM > 12 ? 12 : rawM
+		const maxD = daysInMonth(y, m)
+		const rawD = dp.length > 2 ? parseNumber(dp[2]) : fillEnd ? maxD : 1
+		const d = rawD < 1 ? 1 : rawD > maxD ? maxD : rawD
+		let h = fillEnd ? 23 : 0
+		let mi = fillEnd ? 59 : 0
+		let s = fillEnd ? 59 : 0
+		if (timeSeg.length > 0) {
+			const tp = timeSeg.split(':')
+			if (tp.length > 0) {
+				const ph = parseNumber(tp[0])
+				h = ph < 0 ? 0 : ph > 23 ? 23 : ph
+			}
+			if (tp.length > 1) {
+				const pm = parseNumber(tp[1])
+				mi = pm < 0 ? 0 : pm > 59 ? 59 : pm
+			}
+			if (tp.length > 2) {
+				const ps = parseNumber(tp[2])
+				s = ps < 0 ? 0 : ps > 59 ? 59 : ps
+			}
+		}
+		return { y, m, d, h, mi, s }
+	}
+
+	const minBound = computed((): DateTuple | null => parseDateTuple(props.minDate, false))
+	const maxBound = computed((): DateTuple | null => parseDateTuple(props.maxDate, true))
+
+	const effectiveStartYear = computed((): number => {
+		const mb = minBound.value
+		if (mb != null && !isTimeOnly.value) return mb.y
+		return props.startYear
+	})
+
+	const effectiveEndYear = computed((): number => {
+		const xb = maxBound.value
+		let end = props.endYear
+		if (xb != null && !isTimeOnly.value) end = xb.y
+		return end < effectiveStartYear.value ? effectiveStartYear.value : end
+	})
+
+	/** 使用 Date.UTC 消除夏令时切换日偏差 */
+	function tupleWeight(t: DateTuple): number {
+		if (isTimeOnly.value) return t.h * 3600 + t.mi * 60 + t.s
+		return Date.UTC(t.y, t.m - 1, t.d, t.h, t.mi, t.s)
+	}
+
+	function alignMinuteWithBounds(t: DateTuple): void {
+		const step = props.minuteStep > 0 ? props.minuteStep : 1
+		if (step <= 1) return
+		const mb = minBound.value
+		const xb = maxBound.value
+		let best = 0
+		let bestDist = 60
+		for (let m = 0; m <= 59; m += step) {
+			const dist = Math.abs(m - t.mi)
+			if (dist < bestDist) {
+				bestDist = dist
+				best = m
+			}
+		}
+		t.mi = best
+		// 步长对齐后若跌破 minBound，基于 UTC 分钟推进（含跨小时与跨天 23:50 -> 次日 00:00 进位）
+		if (mb != null && tupleWeight(t) < tupleWeight(mb)) {
+			const ceilMin = Math.ceil(mb.mi / step) * step
+			if (ceilMin <= 59) {
+				t.mi = ceilMin
+			} else if (isTimeOnly.value) {
+				if (t.h < 23) {
+					t.h = t.h + 1
+					t.mi = 0
+				} else {
+					t.mi = Math.floor(59 / step) * step
+				}
+			} else {
+				const nextUtc = new Date(Date.UTC(mb.y, mb.m - 1, mb.d, mb.h, 0, 0) + 3600000)
+				t.y = nextUtc.getUTCFullYear()
+				t.m = nextUtc.getUTCMonth() + 1
+				t.d = nextUtc.getUTCDate()
+				t.h = nextUtc.getUTCHours()
+				t.mi = 0
+				t.s = 0
+			}
+		}
+		// 若推进或对齐后超出 maxBound，完整回退到 xb 并向下取最近合法步进分，绝不越上界
+		if (xb != null && tupleWeight(t) > tupleWeight(xb)) {
+			if (!isTimeOnly.value) {
+				t.y = xb.y
+				t.m = xb.m
+				t.d = xb.d
+			}
+			t.h = xb.h
+			const floorMin = Math.floor(xb.mi / step) * step
+			t.mi = floorMin >= 0 ? floorMin : 0
+			t.s = xb.s
+		}
+	}
+
+	function snapToFilteredColumns(): void {
+		if (props.filter == null) return
+		const cols = staticColumns.value
+		for (let i = 0; i < cols.length; i++) {
+			const c = cols[i]
+			if (c.items.length == 0) continue
+			let cur = 0
+			if (c.type == 'year') cur = year.value
+			else if (c.type == 'month') cur = month.value
+			else if (c.type == 'date') cur = day.value
+			else if (c.type == 'hour') cur = hour.value
+			else if (c.type == 'minute') cur = minute.value
+			else if (c.type == 'second') cur = second.value
+			const snapped = c.items[indexOfValue(c.items, cur)].value
+			if (c.type == 'year') year.value = snapped
+			else if (c.type == 'month') month.value = snapped
+			else if (c.type == 'date') day.value = snapped
+			else if (c.type == 'hour') hour.value = snapped
+			else if (c.type == 'minute') minute.value = snapped
+			else if (c.type == 'second') second.value = snapped
+		}
+	}
+
+	function clampCurrentToBounds(): void {
+		const maxD = daysInMonth(year.value, month.value)
+		if (day.value > maxD) day.value = maxD
+		else if (day.value < 1) day.value = 1
+
+		if (!isTimeOnly.value) {
+			if (year.value < effectiveStartYear.value) year.value = effectiveStartYear.value
+			else if (year.value > effectiveEndYear.value) year.value = effectiveEndYear.value
+		}
+		const cur: DateTuple = {
+			y: year.value,
+			m: month.value,
+			d: day.value,
+			h: hour.value,
+			mi: minute.value,
+			s: second.value,
+		}
+		const mb = minBound.value
+		const xb = maxBound.value
+		if (mb != null && tupleWeight(cur) < tupleWeight(mb)) {
+			if (!isTimeOnly.value) {
+				cur.y = mb.y
+				cur.m = mb.m
+				cur.d = mb.d
+			}
+			cur.h = mb.h
+			cur.mi = mb.mi
+			cur.s = mb.s
+		} else if (xb != null && tupleWeight(cur) > tupleWeight(xb)) {
+			if (!isTimeOnly.value) {
+				cur.y = xb.y
+				cur.m = xb.m
+				cur.d = xb.d
+			}
+			cur.h = xb.h
+			cur.mi = xb.mi
+			cur.s = xb.s
+		}
+		if (isTimeOnly.value || depth() >= 5) {
+			alignMinuteWithBounds(cur)
+		}
+		year.value = cur.y
+		month.value = cur.m
+		day.value = cur.d
+		hour.value = cur.h
+		minute.value = cur.mi
+		second.value = cur.s
+		snapToFilteredColumns()
+	}
+
+	function seedTodayDefaults(): void {
+		const now = new Date()
+		let y = now.getFullYear()
+		if (y < effectiveStartYear.value) y = effectiveStartYear.value
+		else if (y > effectiveEndYear.value) y = effectiveEndYear.value
+		year.value = y
+		month.value = now.getMonth() + 1
+		day.value = now.getDate()
+		hour.value = now.getHours()
+		minute.value = now.getMinutes()
+		second.value = now.getSeconds()
+		clampCurrentToBounds()
+	}
+
+	function parseValue(): void {
+		const parsed = parseDateTuple(currentVal.value, false)
+		if (parsed == null) {
+			seedTodayDefaults()
+			return
+		}
+		if (!isTimeOnly.value) {
+			year.value = parsed.y
+			month.value = parsed.m
+			day.value = parsed.d
+		}
+		hour.value = parsed.h
+		minute.value = parsed.mi
+		second.value = parsed.s
+		clampCurrentToBounds()
+	}
+
+	function buildRange(type: string, from: number, to: number, step: number, suffix: string): StaticDateOption[] {
+		const rawVals: number[] = []
+		let cursor = from
+		while (cursor <= to) {
+			rawVals.push(cursor)
+			cursor += step
+		}
+		const vals = props.filter != null ? props.filter(type, rawVals) : rawVals
+		const items: StaticDateOption[] = []
+		for (let i = 0; i < vals.length; i++) {
+			const v = vals[i]
+			const label =
+				props.formatter != null
+					? props.formatter(type, v)
+					: (type == 'year' ? v.toString() : pad(v)) + suffix
+			items.push({ label, value: v, index: i })
+		}
+		return items
+	}
+
+	/** 静态列集合：与选中值彻底解耦，单列滚动零数组重建 */
+	const staticColumns = computed((): StaticDateColumn[] => {
+		const list: StaticDateColumn[] = []
+		const step = props.minuteStep > 0 ? props.minuteStep : 1
+		const uYear = msConfig.t('pickerUnitYear', '年')
+		const uMonth = msConfig.t('pickerUnitMonth', '月')
+		const uDay = msConfig.t('pickerUnitDay', '日')
+		const uHour = msConfig.t('pickerUnitHour', '时')
+		const uMin = msConfig.t('pickerUnitMinute', '分')
+		const uSec = msConfig.t('pickerUnitSecond', '秒')
+		if (isTimeOnly.value) {
+			list.push({ type: 'hour', items: buildRange('hour', 0, 23, 1, uHour) })
+			list.push({ type: 'minute', items: buildRange('minute', 0, 59, step, uMin) })
+			if (props.mode == 'time-second') {
+				list.push({ type: 'second', items: buildRange('second', 0, 59, 1, uSec) })
+			}
+			return list
+		}
+		const size = depth()
+		list.push({ type: 'year', items: buildRange('year', effectiveStartYear.value, effectiveEndYear.value, 1, uYear) })
+		if (size >= 2) list.push({ type: 'month', items: buildRange('month', 1, 12, 1, uMonth) })
+		// 日列保持固定 31 项避免 iOS 蒸汽 picker-view 动态列重置；超当月天数置灰并回弹
+		if (size >= 3) list.push({ type: 'date', items: buildRange('date', 1, 31, 1, uDay) })
+		if (size >= 4) list.push({ type: 'hour', items: buildRange('hour', 0, 23, 1, uHour) })
+		if (size >= 5) list.push({ type: 'minute', items: buildRange('minute', 0, 59, step, uMin) })
+		if (size >= 6) list.push({ type: 'second', items: buildRange('second', 0, 59, 1, uSec) })
+		return list
+	})
+
+	function indexOfValue(items: StaticDateOption[], value: number): number {
+		if (items.length == 0) return 0
+		let bestIdx = 0
+		let bestDist = Math.abs(items[0].value - value)
+		for (let i = 0; i < items.length; i++) {
+			if (items[i].value == value) return i
+			const dist = Math.abs(items[i].value - value)
+			if (dist < bestDist) {
+				bestDist = dist
+				bestIdx = i
+			}
+		}
+		return bestIdx
+	}
+
+	const pickedIndexes = computed((): number[] => {
+		const cols = staticColumns.value
+		const out: number[] = []
+		for (let i = 0; i < cols.length; i++) {
+			const c = cols[i]
+			let v = 0
+			if (c.type == 'year') v = year.value
+			else if (c.type == 'month') v = month.value
+			else if (c.type == 'date') v = day.value
+			else if (c.type == 'hour') v = hour.value
+			else if (c.type == 'minute') v = minute.value
+			else if (c.type == 'second') v = second.value
+			out.push(indexOfValue(c.items, v))
+		}
+		return out
+	})
+
+	/** 集中预计算各列禁用标志，消除模板渲染期重复日期边界判断 */
+	const disabledFlags = computed((): boolean[][] => {
+		const cols = staticColumns.value
+		const mb = minBound.value
+		const xb = maxBound.value
+		const curMaxD = daysInMonth(year.value, month.value)
+		const atMinY = !isTimeOnly.value && mb != null && year.value == mb.y
+		const atMaxY = !isTimeOnly.value && xb != null && year.value == xb.y
+		const atMinYM = atMinY && mb != null && month.value == mb.m
+		const atMaxYM = atMaxY && xb != null && month.value == xb.m
+		const atMinYMD = atMinYM && mb != null && day.value == mb.d
+		const atMaxYMD = atMaxYM && xb != null && day.value == xb.d
+
+		const matrix: boolean[][] = []
+		for (let ci = 0; ci < cols.length; ci++) {
+			const col = cols[ci]
+			const flags: boolean[] = []
+			for (let oi = 0; oi < col.items.length; oi++) {
+				const v = col.items[oi].value
+				let dis = false
+				if (col.type == 'date' && v > curMaxD) {
+					dis = true
+				} else if (mb != null || xb != null) {
+					if (!isTimeOnly.value) {
+						if (col.type == 'month') {
+							dis = (atMinY && mb != null && v < mb.m) || (atMaxY && xb != null && v > xb.m)
+						} else if (col.type == 'date') {
+							dis = (atMinYM && mb != null && v < mb.d) || (atMaxYM && xb != null && v > xb.d)
+						} else if (col.type == 'hour') {
+							dis = (atMinYMD && mb != null && v < mb.h) || (atMaxYMD && xb != null && v > xb.h)
+						} else if (col.type == 'minute') {
+							dis =
+								(atMinYMD && mb != null && hour.value == mb.h && v < mb.mi) ||
+								(atMaxYMD && xb != null && hour.value == xb.h && v > xb.mi)
+						} else if (col.type == 'second') {
+							dis =
+								(atMinYMD && mb != null && hour.value == mb.h && minute.value == mb.mi && v < mb.s) ||
+								(atMaxYMD && xb != null && hour.value == xb.h && minute.value == xb.mi && v > xb.s)
+						}
+					} else {
+						if (col.type == 'hour') {
+							dis = (mb != null && v < mb.h) || (xb != null && v > xb.h)
+						} else if (col.type == 'minute') {
+							dis =
+								(mb != null && hour.value == mb.h && v < mb.mi) ||
+								(xb != null && hour.value == xb.h && v > xb.mi)
+						} else if (col.type == 'second') {
+							dis =
+								(mb != null && hour.value == mb.h && minute.value == mb.mi && v < mb.s) ||
+								(xb != null && hour.value == xb.h && minute.value == xb.mi && v > xb.s)
+						}
+					}
+				}
+				flags.push(dis)
+			}
+			matrix.push(flags)
+		}
+		return matrix
+	})
+
+	function joinIdx(list: number[]): string {
+		return list.join(',')
+	}
+
+	function syncWheelImmediate(): void {
+		clearBounceTimer()
+		wheelValue.value = pickedIndexes.value.slice()
+	}
+
+	/** 显式驱动滚轮回弹：不再受 watch(draft) 竞态覆盖 */
+	function syncWheelWithBounce(raw: number[], target: number[]): void {
+		clearBounceTimer()
+		const rawKey = joinIdx(raw)
+		const targetKey = joinIdx(target)
+		const curKey = joinIdx(wheelValue.value)
+		if (rawKey != targetKey && curKey == targetKey) {
+			wheelValue.value = raw.slice()
+			bounceTimer = setTimeout(() => {
+				bounceTimer = -1
+				if (!isDestroy) wheelValue.value = target.slice()
+			}, 16)
+		} else {
+			wheelValue.value = target.slice()
+		}
+	}
+
+	const formatted = computed((): string => {
+		const maxD = daysInMonth(year.value, month.value)
+		const safeD = day.value > maxD ? maxD : day.value
+		const tpl = props.format.trim()
+		if (tpl.length > 0) {
+			return tpl
+				.split('YYYY')
+				.join(year.value.toString())
+				.split('MM')
+				.join(pad(month.value))
+				.split('DD')
+				.join(pad(safeD))
+				.split('HH')
+				.join(pad(hour.value))
+				.split('mm')
+				.join(pad(minute.value))
+				.split('ss')
+				.join(pad(second.value))
+		}
+		if (isTimeOnly.value) {
+			const base = pad(hour.value) + ':' + pad(minute.value)
+			return props.mode == 'time-second' ? base + ':' + pad(second.value) : base
+		}
+		const size = depth()
+		let text = year.value.toString()
+		if (size >= 2) text += '-' + pad(month.value)
+		if (size >= 3) text += '-' + pad(safeD)
+		if (size >= 4) text += ' ' + pad(hour.value)
+		if (size >= 5) text += ':' + pad(minute.value)
+		if (size >= 6) text += ':' + pad(second.value)
+		return text
+	})
+
+	const resolvedTodayText = computed((): string => {
+		if (props.todayText.length > 0) return props.todayText
+		return isTimeOnly.value || depth() >= 4 ? msConfig.t('now', '此刻') : msConfig.t('today', '今天')
+	})
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-picker-date-root custom-class ' + props.customClass
+			: 'ms-picker-date-root custom-class'
+	})
+
+	const triggerClass = computed((): string => {
+		return _effDisabled.value ? 'ms-picker-date__trigger ms-picker-date__trigger--disabled' : 'ms-picker-date__trigger'
+	})
+
+	function onPickStart(): void {
+		rolling.value = true
+		clearRollingTimer()
+		// 兜底释放：防止个别端未触发 @pickend 导致确认按钮卡锁
+		rollingTimer = setTimeout(() => {
+			rollingTimer = -1
+			if (!isDestroy) rolling.value = false
+		}, 1200)
+	}
+
+	function onPickEnd(): void {
+		clearRollingTimer()
+		rolling.value = false
+	}
+
+	function onPickChange(event: UniPickerViewChangeEvent): void {
+		const raw = event.detail.value.slice()
+		if (_effDisabled.value) {
+			parseValue()
+			syncWheelWithBounce(raw, pickedIndexes.value)
+			return
+		}
+		const prevFormatted = formatted.value
+		const cols = staticColumns.value
+		for (let i = 0; i < raw.length && i < cols.length; i++) {
+			const column = cols[i]
+			const rawIdx = raw[i]
+			const picked = !isNaN(rawIdx) && rawIdx >= 0 && rawIdx < column.items.length ? rawIdx : 0
+			const value = column.items[picked].value
+			if (column.type == 'year') year.value = value
+			else if (column.type == 'month') month.value = value
+			else if (column.type == 'date') day.value = value
+			else if (column.type == 'hour') hour.value = value
+			else if (column.type == 'minute') minute.value = value
+			else if (column.type == 'second') second.value = value
+		}
+		clampCurrentToBounds()
+		syncWheelWithBounce(raw, pickedIndexes.value)
+		if (formatted.value != prevFormatted) {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emit('pick', formatted.value)
+			emit('change', formatted.value)
+		_formField.notifyChange()
+		}
+	}
+
+	function goToday(): void {
+		if (_effDisabled.value) return
+		const prev = formatted.value
+		seedTodayDefaults()
+		syncWheelImmediate()
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (formatted.value != prev) {
+			emit('pick', formatted.value)
+			emit('change', formatted.value)
+		_formField.notifyChange()
+		}
+	}
+
+	function setPanelVisible(open: boolean): void {
+		innerVisible.value = open
+		rolling.value = false
+		emit('update:visible', open)
+		if (!open) emit('close')
+	}
+
+	function close(): void {
+		if (props.usePopup && innerVisible.value) setPanelVisible(false)
+	}
+
+	function onCancel(): void {
+		if (_effDisabled.value) return
+		parseValue()
+		syncWheelImmediate()
+		emit('cancel')
+		close()
+	}
+
+	function onConfirm(): void {
+		if (_effDisabled.value || rolling.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('update:value', formatted.value)
+		emit('update:modelValue', formatted.value)
+		emit('confirm', formatted.value)
+		_formField.notifyChange()
+		close()
+	}
+
+	const wheelMounted = ref(false)
+
+	function onPopupClosed(): void {
+		if (props.usePopup && !innerVisible.value) {
+			wheelMounted.value = false
+		}
+	}
+
+	watch(
+		(): boolean => innerVisible.value,
+		(open: boolean) => {
+			if (open) {
+				nextTick(() => {
+					if (innerVisible.value) {
+						wheelMounted.value = true
+					}
+				})
+			}
+		},
+		{ immediate: true },
+	)
+
+	function onTriggerTap(): void {
+		if (!props.usePopup || _effDisabled.value) return
+		parseValue()
+		syncWheelImmediate()
+		setPanelVisible(true)
+	}
+
+	function onPopupVisible(open: boolean): void {
+		if (!open && innerVisible.value) {
+			parseValue()
+			syncWheelImmediate()
+			setPanelVisible(false)
+		}
+	}
+
+	watch(
+		(): string => currentVal.value,
+		() => {
+			if (!props.usePopup || !innerVisible.value) {
+				parseValue()
+				syncWheelImmediate()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.visible,
+		(shown: boolean) => {
+			if (shown && _effDisabled.value) {
+				innerVisible.value = false
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = shown
+			if (shown) {
+				parseValue()
+				syncWheelImmediate()
+			}
+		},
+	)
+
+	watch(
+		(): string =>
+			props.mode +
+			'|' +
+			props.startYear.toString() +
+			'|' +
+			props.endYear.toString() +
+			'|' +
+			props.minDate +
+			'|' +
+			props.maxDate +
+			'|' +
+			props.minuteStep.toString(),
+		() => {
+			parseValue()
+			syncWheelImmediate()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		parseValue()
+		syncWheelImmediate()
+		if (props.visible && !_effDisabled.value) innerVisible.value = true
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearBounceTimer()
+		clearRollingTimer()
+	})
+
+	const { height: winHeight } = useWindowSize()
+	const effectiveVisibleCount = computed((): number => {
+		if (winHeight.value < 460 && props.visibleItemCount > 3) {
+			return 3
+		}
+		return props.visibleItemCount
+	})
+
+	defineExpose({
+		getValue(): string {
+			return formatted.value
+		},
+		confirm: onConfirm,
+		cancel: onCancel,
+		open: onTriggerTap,
+		close,
+		goToday,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view
+			v-if="usePopup"
+			:class="triggerClass"
+			@click="onTriggerTap"
+			@keydown.enter.prevent="onTriggerTap"
+			@keydown.space.prevent="onTriggerTap"
+		>
+			<slot :value="currentVal" :disabled="_effDisabled">
+				<ms-cell
+					v-if="fieldLabel.length > 0"
+					:title="fieldLabel"
+					:note="currentVal.length > 0 ? currentVal : _i18nPlaceholder"
+					:disabled="_effDisabled"
+					:bordered="bordered"
+					arrow
+				/>
+			</slot>
+		</view>
+		<ms-popup
+			v-if="usePopup"
+			:visible="innerVisible"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPopupVisible"
+			@closed="onPopupClosed"
+		>
+			<MsPickerDatePanel
+				:inline="false"
+				:mount-wheel="wheelMounted"
+				:disabled="_effDisabled"
+				:header="header"
+				:title="title"
+				:cancel-text="_i18nCancelText"
+				:confirm-text="_i18nConfirmText"
+				:show-today="showToday"
+				:today-text="resolvedTodayText"
+				:columns="staticColumns"
+				:picked-indexes="pickedIndexes"
+				:wheel-value="wheelValue"
+				:disabled-flags="disabledFlags"
+				:item-height="itemHeight"
+				:visible-item-count="effectiveVisibleCount"
+				:rolling="rolling"
+				@pick-start="onPickStart"
+				@pick-end="onPickEnd"
+				@pick-change="onPickChange"
+				@cancel="onCancel"
+				@confirm="onConfirm"
+				@today="goToday"
+			/>
+		</ms-popup>
+		<MsPickerDatePanel
+			v-else
+			:inline="true"
+			:disabled="_effDisabled"
+			:header="header"
+			:title="title"
+			:cancel-text="_i18nCancelText"
+			:confirm-text="_i18nConfirmText"
+			:show-today="showToday"
+			:today-text="resolvedTodayText"
+			:columns="staticColumns"
+			:picked-indexes="pickedIndexes"
+			:wheel-value="wheelValue"
+			:disabled-flags="disabledFlags"
+			:item-height="itemHeight"
+			:visible-item-count="effectiveVisibleCount"
+			:rolling="rolling"
+			@pick-start="onPickStart"
+			@pick-end="onPickEnd"
+			@pick-change="onPickChange"
+			@cancel="onCancel"
+			@confirm="onConfirm"
+			@today="goToday"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-picker-date-root {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-picker-date__trigger {
+		width: 100%;
+		flex-direction: column;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-date__trigger--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+</style>

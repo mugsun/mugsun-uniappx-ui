@@ -1,0 +1,567 @@
+#!/usr/bin/env node
+/**
+ * systemic-audit.mjs 负样本自测套件（Base-Fail → Head-Pass）：
+ * 每条子规则独立拆分为原子夹具并断言精确错误特征串与修复指引，绝不聚合掩盖退化；
+ * 测试结束后自动清理仓外临时目录。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+
+const AUDIT_SCRIPT = path.resolve('scripts/systemic-audit.mjs')
+
+function writeFixture(root, rel, content) {
+	const full = path.join(root, rel)
+	fs.mkdirSync(path.dirname(full), { recursive: true })
+	fs.writeFileSync(full, content, 'utf8')
+}
+
+function runAudit(root, extraArgs = []) {
+	return spawnSync('node', [AUDIT_SCRIPT, root, ...extraArgs], { encoding: 'utf8' })
+}
+
+const cases = [
+	{
+		name: 'UndefinedScssVar catches nonexistent $ms-font-ghost even with @import tokens.scss',
+		rule: 'UndefinedScssVar',
+		mustMatch: '$ms-font-ghost',
+		files: {
+			'uni_modules/ms-ui/styles/tokens.scss': '$ms-font-md: 14px;\n',
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">\n@import '../../styles/tokens.scss';\n.a { font-size: var(--ms-font-2xl, #{$ms-font-ghost}); }\n</style>\n`,
+		},
+	},
+	{
+		name: 'UndefinedScssVar catches missing @import tokens.scss',
+		rule: 'UndefinedScssVar',
+		mustMatch: '$ms-font-2xl',
+		files: {
+			'uni_modules/ms-ui/styles/tokens.scss': '$ms-font-2xl: 20px;\n',
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">.a { font-size: var(--ms-font-2xl, #{$ms-font-2xl}); }</style>\n`,
+		},
+	},
+	{
+		name: 'MissingImport catches #ifdef-trapped useMsConfig import',
+		rule: 'MissingImport',
+		mustMatch: '未被其 import 条件',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\n// #ifdef WEB\nimport { useMsConfig } from '../../common/config-context'\n// #endif\nconst cfg = useMsConfig()\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'MissingImport catches cross-platform #ifdef WEB import called inside #ifdef APP-IOS',
+		rule: 'MissingImport',
+		mustMatch: 'ifdef:APP-IOS',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\n// #ifdef WEB\nimport { useMsConfig } from '../../common/config-context'\n// #endif\n// #ifdef APP-IOS\nconst cfg = useMsConfig()\n// #endif\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'MissingImport catches missing msT import',
+		rule: 'MissingImport',
+		mustMatch: '调用了 msT() 但未导入',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst label = msT('ok', '确定')\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'FlattenRedline catches v-if + flatten AFTER nested </template>',
+		rule: 'FlattenRedline',
+		mustMatch: 'v-if',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst a = 'hi'\n</script>\n<template><view><template #header><text>h</text></template><text v-if="a.length > 0" flatten>{{ a }}</text></view></template>\n`,
+		},
+	},
+	{
+		name: 'FlattenRedline catches dynamic :flatten',
+		rule: 'FlattenRedline',
+		mustMatch: '动态 :flatten',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst f = true\n</script>\n<template><view :flatten="f" /></template>\n`,
+		},
+	},
+	{
+		name: 'LongElseIf catches 8 contiguous v-else-if branches even with inner v-if',
+		rule: 'LongElseIf',
+		mustMatch: '8 个连续 v-else-if',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst k = 1\n</script>\n<template><view><view v-if="k == 0"><text v-if="k == 0">a</text></view>${Array.from({ length: 8 }, (_, i) => `<view v-else-if="k == ${i + 1}"><text v-if="k > 0">${i}</text></view>`).join('')}</view></template>\n`,
+		},
+	},
+	{
+		name: 'VaporRedline catches === without whitespace (including in non-setup <script>)',
+		rule: 'VaporRedline',
+		mustMatch: '严格相等运算符 "==="',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script lang="ts">\nconst bad = 1===1\n</script>\n<script setup lang="ts">\nconst ok = 1 == 1\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'VaporRedline catches uppercase @keyframes',
+		rule: 'VaporRedline',
+		mustMatch: 'SpinBad',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">@keyframes SpinBad { 0% { opacity: 0; } }</style>\n`,
+		},
+	},
+	{
+		name: 'VaporRedline catches word-break: break-word inside partial /* #ifndef APP-ANDROID */',
+		rule: 'VaporRedline',
+		mustMatch: 'word-break: break-word',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">/* #ifndef APP-ANDROID */\n.x { word-break: break-word; }\n/* #endif */</style>\n`,
+		},
+	},
+	{
+		name: 'I18n catches duplicate keys in i18n.ts',
+		rule: 'I18n',
+		mustMatch: '词典存在重复键',
+		files: {
+			'uni_modules/ms-ui/common/i18n.ts': `const zhMessages = new Map([['ok', '确定'], ['ok', '好']])\nconst enMessages = new Map([['ok', 'OK']])\n`,
+		},
+	},
+	{
+		name: 'I18n catches mismatched zh/en keys in i18n.ts',
+		rule: 'I18n',
+		mustMatch: 'missEn=[onlyZh]',
+		files: {
+			'uni_modules/ms-ui/common/i18n.ts': `const zhMessages = new Map([['ok', '确定'], ['onlyZh', '仅中文']])\nconst enMessages = new Map([['ok', 'OK']])\n`,
+		},
+	},
+	{
+		name: 'I18n catches hardcoded Chinese in <template> text node & interpolation',
+		rule: 'I18n',
+		mustMatch: '静态文本节点硬编码中文',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst ok = true\n</script>\n<template><view><text>确认提交</text><text>{{ ok ? '成功' : '' }}</text></view></template>\n`,
+		},
+	},
+	{
+		name: 'Privacy catches raw uni.getDeviceInfo outside whitelist',
+		rule: 'Privacy',
+		mustMatch: 'uni.getDeviceInfo()',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst d = uni.getDeviceInfo()\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'NoRawHaptic catches direct msHaptic() bypassing useMsConfig()',
+		rule: 'NoRawHaptic',
+		mustMatch: 'msHaptic()',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nimport { msHaptic } from '../../common/haptic'\nfunction tap() { msHaptic('light') }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'OnPrimaryMisuse catches tone-inverse consuming --ms-color-on-primary with SCSS interpolation (default-enabled)',
+		rule: 'OnPrimaryMisuse',
+		mustMatch: 'tone-inverse',
+		files: {
+			'uni_modules/ms-ui/components/ms-icon/ms-icon.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">\n@import '../../styles/tokens.scss';\n.ms-icon--tone-inverse { color: var(--ms-color-on-primary, #{$ms-color-on-primary}); }\n</style>\n`,
+		},
+	},
+	{
+		name: 'ScriptAndA11yI18n catches ConditionalExpression Chinese aria-label (default-enabled)',
+		rule: 'ScriptAndA11yI18n',
+		mustMatch: '对话框',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst t = ''\nconst a = { 'aria-label': t.length > 0 ? t : '对话框' }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'ScriptAndA11yI18n catches hardcoded Chinese in aria-valuetext & setAttribute (default-enabled)',
+		rule: 'ScriptAndA11yI18n',
+		mustMatch: '验证码输入',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst el: any = null\nel.setAttribute('aria-label', '验证码输入')\nconst b = { 'aria-valuetext': '加载中' }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'ScriptAndA11yI18n catches hardcoded Chinese in DEFAULT_PERMISSION_GUIDES (default-enabled)',
+		rule: 'ScriptAndA11yI18n',
+		mustMatch: 'DEFAULT_PERMISSION_GUIDES',
+		files: {
+			'uni_modules/ms-kits/index.ts': `export const DEFAULT_PERMISSION_GUIDES = { camera: { title: '相机权限', desc: '用于拍照' } }\n`,
+		},
+	},
+	{
+		name: 'ListenerLeak catches window.addEventListener without removeEventListener',
+		rule: 'ListenerLeak',
+		mustMatch: 'window.removeEventListener',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nwindow.addEventListener('keydown', () => {})\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'AiAssetsSync catches missing llms-index.json (default-enabled)',
+		rule: 'AiAssetsSync',
+		mustMatch: 'llms-index.json',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'MpToastIconLength catches feedback.ts missing MP >7 CJK char downgrade guard',
+		rule: 'MpToastIconLength',
+		mustMatch: '自动降级',
+		files: {
+			'uni_modules/ms-ui/common/feedback.ts': `export function msToast(m: string) { uni.showToast({ title: m, icon: 'success' }) }\n`,
+		},
+	},
+	{
+		name: 'MpToastIconLength catches direct uni.showToast with >7 CJK chars and icon="success"',
+		rule: 'MpToastIconLength',
+		mustMatch: '海报已保存到相册',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nuni.showToast({ title: '海报已保存到相册', icon: 'success' })\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'HoverStartTimeZero catches hover-class without :hover-start-time="0"',
+		rule: 'HoverStartTimeZero',
+		mustMatch: 'hover-start-time',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view hover-class="ms-demo--pressed" /></template>\n`,
+		},
+	},
+	{
+		name: 'MpExternalClasses catches public ms-* component missing externalClasses',
+		rule: 'MpExternalClasses',
+		mustMatch: 'externalClasses',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\ndefineOptions({ name: 'MsDemo', styleIsolation: 'isolated' })\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'PopupDoublePadding catches composite component wrapping <ms-popup> without :body-padding="false"',
+		rule: 'PopupDoublePadding',
+		mustMatch: 'body-padding="false"',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst open = ref(false)\n</script>\n<template><ms-popup :visible="open"><view /></ms-popup></template>\n`,
+		},
+	},
+	{
+		name: 'RawNativeA11yAttr catches static role and dynamic :aria-disabled on native <view>',
+		rule: 'RawNativeA11yAttr',
+		mustMatch: 'syncMsA11y',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst disabled = ref(true)\n</script>\n<template><view role="button" :aria-disabled="disabled" /></template>\n`,
+		},
+	},
+	{
+		name: 'RawNativeA11yAttr catches tabindex on native <text>',
+		rule: 'RawNativeA11yAttr',
+		mustMatch: 'tabindex',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><text tabindex="0">Hi</text></template>\n`,
+		},
+	},
+	{
+		name: 'TransparentBgTransition catches background-color transition without solid base background',
+		rule: 'TransparentBgTransition',
+		mustMatch: '.ms-demo__item',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">\n.ms-demo__item { transition-property: background-color, opacity; transition-duration: 120ms; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'TransparentBgTransition catches explicit transparent background with transition: all',
+		rule: 'TransparentBgTransition',
+		mustMatch: '.ms-demo__btn',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst x = 1\n</script>\n<template><view /></template>\n<style lang="scss">\n.ms-demo__btn { background-color: transparent; transition: all 120ms ease-out; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'UncapturedAnimate catches bare el.animate() call without handle capture',
+		rule: 'UncapturedAnimate',
+		mustMatch: 'UniAnimation',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nfunction pulse(el: any) { el.animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 150 }) }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'UndefinedTemplateBinding: template references undeclared identifier isCard',
+		rule: 'UndefinedTemplateBinding',
+		mustMatch: 'isCard',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst props = defineProps<{ isLast: boolean }>()\n</script>\n<template><view v-if="!isCard && !isLast" /></template>\n`,
+		},
+	},
+	{
+		name: 'DynamicVForKey catches state-mutated ternary :key on v-for',
+		rule: 'DynamicVForKey',
+		mustMatch: 'item.isActive',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst items = [{ key: 'p1', isActive: false }]\n</script>\n<template><view v-for="item in items" :key="item.key + (item.isActive ? '-on' : '')" /></template>\n`,
+		},
+	},
+	{
+		name: 'UnsafeAnimatorLifecycle catches synchronous cancel() inside onfinish',
+		rule: 'UnsafeAnimatorLifecycle',
+		mustMatch: 'onfinish',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nlet anim: any = null\nfunction cancelAnim() { anim?.cancel() }\nfunction play(el: any) { anim = el.animate([], {}); anim.onfinish = () => { cancelAnim() } }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'UnsafeAnimatorLifecycle catches un-isolated overshoot cubic-bezier(y>1)',
+		rule: 'UnsafeAnimatorLifecycle',
+		mustMatch: '1.15',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst easing = 'cubic-bezier(0.34, 1.15, 0.64, 1)'\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'StateBorderWidthShift catches active state changing border-width from 1px to 2px',
+		rule: 'StateBorderWidthShift',
+		mustMatch: 'ms-code-input__cell--active',
+		files: {
+			'uni_modules/ms-ui/components/ms-code-input/ms-code-input.uvue': `<script setup lang="ts">\n</script>\n<template><view /></template>\n<style lang="scss">\n.ms-code-input__cell--outline { border-width: 1px; }\n.ms-code-input__cell--active { border-width: 2px; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'NoRealCompanyOrMockLeak catches real logistics/company brand in demo page',
+		rule: 'NoRealCompanyOrMockLeak',
+		mustMatch: '顺丰',
+		files: {
+			'pages/demo/display/timeline.uvue': `<script setup lang="ts">\nconst desc = '顺丰速运已揽件'\n</script>\n<template><text>{{ desc }}</text></template>\n`,
+		},
+	},
+	{
+		name: 'SceneComponentFirst catches >=3 auto-play ms-animation and hand-rolled st-card',
+		rule: 'SceneComponentFirst',
+		mustMatch: 'auto-play',
+		files: {
+			'pages/scene/settings.uvue': `<script setup lang="ts">\n</script>\n<template><view><ms-animation :auto-play="true" /><ms-animation :auto-play="true" /><ms-animation :auto-play="true" /><view class="st-card" /></view></template>\n`,
+		},
+	},
+	{
+		name: 'CellArrowOpticalScale catches undersized md right arrow in ms-cell',
+		rule: 'CellArrowOpticalScale',
+		mustMatch: 'chevron-forward',
+		files: {
+			'uni_modules/ms-ui/components/ms-cell/ms-cell.uvue': `<script setup lang="ts">\n</script>\n<template><view><ms-icon name="chevron-forward" size="md" /></view></template>\n`,
+		},
+	},
+	{
+		name: 'CrossAxisMinSizeWithPadding catches flex-row min-height combined with vertical padding',
+		rule: 'CrossAxisMinSizeWithPadding',
+		mustMatch: 'ms-collapse__header',
+		files: {
+			'uni_modules/ms-ui/components/ms-collapse/collapse-panel.uvue': `<script setup lang="ts">\n</script>\n<template><view class="ms-collapse__header" /></template>\n<style lang="scss">\n.ms-collapse__header { flex-direction: row; min-height: 52px; padding-top: 12px; padding-bottom: 12px; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'NoCalcOrPctMaxWidthInAppStyle catches unguarded calc() and max-width: 100%',
+		rule: 'NoCalcOrPctMaxWidthInAppStyle',
+		mustMatch: 'max-width: 100%',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\n</script>\n<template><view class="ms-demo" /></template>\n<style lang="scss">\n.ms-demo { max-width: 100%; height: calc(100% - 10px); }\n</style>\n`,
+		},
+	},
+	{
+		name: 'VForSingleLetterWithChild catches single-letter v-for var wrapping ms-tag',
+		rule: 'VForSingleLetterWithChild',
+		mustMatch: '"n"',
+		files: {
+			'pages/demo/feedback/popup.uvue': `<script setup lang="ts">\n</script>\n<template><view v-for="n in 3" :key="n"><ms-tag>ok</ms-tag></view></template>\n`,
+		},
+	},
+	{
+		name: 'PageScrollNeedsDisableScroll catches root scroll-view page missing disableScroll in pages.json',
+		rule: 'PageScrollNeedsDisableScroll',
+		mustMatch: 'pages/scene/app-shell',
+		files: {
+			'pages.json': JSON.stringify({ pages: [{ path: 'pages/scene/app-shell', style: { navigationStyle: 'custom' } }] }),
+			'pages/scene/app-shell.uvue': `<template><view><scroll-view class="wb-scroll" direction="vertical"><view /></scroll-view></view></template>\n`,
+		},
+	},
+	{
+		name: 'NonModalToastNoDialogPage catches unconditional openDialogWithFallback in msToast()',
+		rule: 'NonModalToastNoDialogPage',
+		mustMatch: 'openDialogPage',
+		files: {
+			'uni_modules/ms-ui/common/feedback.ts': `export function msToast(input: string): void {\n  openDialogWithFallback({ id: '1', kind: 'toast' }, () => {})\n}\n`,
+		},
+	},
+	{
+		name: 'NoDecorativeSvg catches decorative .svg image in non-ms-svg component',
+		rule: 'NoDecorativeSvg',
+		mustMatch: 'data:image/svg+xml',
+		files: {
+			'uni_modules/ms-ui/components/ms-empty/ms-empty.uvue': `<script setup lang="ts">\nconst src = 'data:image/svg+xml,<svg/>'\n</script>\n<template><image :src="src" /></template>\n`,
+		},
+	},
+	{
+		name: 'PageScrollViewExplicitBounces catches non-refresher page <scroll-view> missing :bounces="false"',
+		rule: 'PageScrollViewExplicitBounces',
+		mustMatch: ':bounces="false"',
+		files: {
+			'pages/demo/basic/sample.uvue': `<template><scroll-view direction="vertical" :show-scrollbar="false"><view /></scroll-view></template>\n<script setup lang="ts"></script>\n`,
+		},
+	},
+	{
+		name: 'PageScrollViewExplicitBounces catches :bounces="true" with :refresher-enabled="false"',
+		rule: 'PageScrollViewExplicitBounces',
+		mustMatch: ':bounces="false"',
+		files: {
+			'pages/demo/basic/sample2.uvue': `<template><scroll-view direction="vertical" :refresher-enabled="false" :bounces="true"><view /></scroll-view></template>\n<script setup lang="ts"></script>\n`,
+		},
+	},
+	{
+		name: 'FormControlDoubleDisabledFade catches useMsFormField control with $ms-opacity-disabled lacking formItemDisabled guard',
+		rule: 'FormControlDoubleDisabledFade',
+		mustMatch: 'formItemDisabled',
+		files: {
+			'uni_modules/ms-ui/components/ms-sample-input/ms-sample-input.uvue': `<script setup lang="ts">\nimport { useMsFormField } from '../../common/form-field'\nconst formField = useMsFormField()\n</script>\n<template><view class="ms-sample--disabled" /></template>\n<style lang="scss">\n.ms-sample--disabled { opacity: $ms-opacity-disabled; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'FormControlDoubleDisabledFade catches inline restOpacity() writing 0.45 without formItemDisabled guard',
+		rule: 'FormControlDoubleDisabledFade',
+		mustMatch: 'restOpacity',
+		files: {
+			'uni_modules/ms-ui/components/ms-sample-board/ms-sample-board.uvue': `<script setup lang="ts">\nimport { useMsFormField } from '../../common/form-field'\nconst formField = useMsFormField()\nconst effectiveDisabled = ref(false)\nfunction restOpacity(): string { return effectiveDisabled.value ? '0.45' : '1' }\n</script>\n<template><view :class="effectiveDisabled && !formField.formItemDisabled.value ? 'a' : ''" /></template>\n`,
+		},
+	},
+	{
+		name: 'OffThemeChangeNumericId catches passing callback function to uni.offOsThemeChange / offAppThemeChange',
+		rule: 'OffThemeChangeNumericId',
+		mustMatch: 'offOsThemeChange',
+		files: {
+			'uni_modules/ms-ui/components/ms-sample-theme/ms-sample-theme.uvue': `<script setup lang="ts">\nlet cb: ((res: any) => void) | null = null\ncb = () => {}\nuni.offOsThemeChange(cb)\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'ListenerLeak catches unpaired uni.onOsThemeChange and MutationObserver without disconnect',
+		rule: 'ListenerLeak',
+		mustMatch: 'offOsThemeChange',
+		files: {
+			'uni_modules/ms-ui/components/ms-sample-obs/ms-sample-obs.uvue': `<script setup lang="ts">\nuni.onOsThemeChange(() => {})\nconst obs = new MutationObserver(() => {})\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'MotionStaticCascadeOrder catches --reduced-motion declared before later non-zero modifier',
+		rule: 'MotionStaticCascadeOrder',
+		mustMatch: '.ms-demo--reduced-motion',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts"></script>\n<template><view /></template>\n<style lang="scss">\n.ms-demo--reduced-motion { transition-duration: 0ms; }\n.ms-demo--clickable { transition-duration: 150ms; }\n</style>\n`,
+		},
+	},
+	{
+		name: 'MpEventMethodGuard catches unguarded preventDefault() reachable in MP-WEIXIN',
+		rule: 'MpEventMethodGuard',
+		mustMatch: '.preventDefault()',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nfunction onMove(evt: any) { evt.preventDefault() }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'MpGlobalThisAccess catches bare globalThis.wx inside #ifdef MP-WEIXIN',
+		rule: 'MpGlobalThisAccess',
+		mustMatch: 'globalThis.wx',
+		files: {
+			'uni_modules/ms-ui/common/sample.ts': `// #ifdef MP-WEIXIN\nconst w = (globalThis as any).wx\n// #endif\n`,
+		},
+	},
+	{
+		name: 'MpUsingComponentsSync catches cross-dir non-easycom .uvue import missing in pages.json',
+		rule: 'MpUsingComponentsSync',
+		mustMatch: 'sub-part.uvue',
+		files: {
+			'pages.json': JSON.stringify({ globalStyle: { 'mp-weixin': { usingComponents: {} } } }),
+			'uni_modules/ms-ui/components/ms-a/sub-part.uvue': `<template><view /></template>\n`,
+			'uni_modules/ms-ui/components/ms-b/ms-b.uvue': `<script setup lang="ts">\nimport SubPart from '../ms-a/sub-part.uvue'\n</script>\n<template><SubPart /></template>\n`,
+		},
+	},
+	{
+		name: 'TimerMapKeyParity catches suffixed Map timer missing suffixed delete',
+		rule: 'TimerMapKeyParity',
+		mustMatch: '-done',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst timers = new Map<string, number>()\nfunction arm(id: string) { timers.set(id + '-done', setTimeout(() => {}, 10)) }\nfunction clearOne(id: string) { timers.delete(id) }\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'AnimateFastPathCancel catches reducedMotion early return before clearing active animation',
+		rule: 'AnimateFastPathCancel',
+		mustMatch: '早退分支',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nlet anim: any = null\nfunction clearAnim() { if (anim != null) { anim.cancel(); anim = null } }\nfunction play(el: any, msConfig: any) {\n  if (msConfig.reducedMotion.value) return\n  clearAnim()\n  anim = el.animate([{ opacity: '0' }, { opacity: '1' }], { duration: 180 })\n}\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'NoMpGlobalNextTick catches bare nextTick() inside #ifdef MP-WEIXIN',
+		rule: 'NoMpGlobalNextTick',
+		mustMatch: 'msNextTick',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\n// #ifdef MP-WEIXIN\nnextTick(() => {})\n// #endif\n</script>\n<template><view /></template>\n`,
+		},
+	},
+	{
+		name: 'FlattenDynamicStyle catches flatten paired with dynamic :style',
+		rule: 'FlattenDynamicStyle',
+		mustMatch: '动态 :style',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst st = { opacity: 1 }\n</script>\n<template><view :style="st" flatten /></template>\n`,
+		},
+	},
+	{
+		name: 'NoReflowTransition catches transition-property animating width/height',
+		rule: 'NoReflowTransition',
+		mustMatch: '"height"',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts"></script>\n<template><view /></template>\n<style lang="scss">\n.ms-demo { transition-property: height, opacity; }\n</style>\n`,
+		},
+	},
+]
+
+let passed = 0
+let failed = 0
+const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-ui-audit-test-'))
+
+try {
+	for (const tc of cases) {
+		const dir = fs.mkdtempSync(path.join(tmpBase, 'case-'))
+		for (const [rel, content] of Object.entries(tc.files)) {
+			writeFixture(dir, rel, content)
+		}
+		const args = ['--only', tc.rule, ...(tc.extraArgs ?? [])]
+		const res = runAudit(dir, args)
+		const combined = `${res.stdout}\n${res.stderr}`
+		const hitRule = combined.includes(`[${tc.rule}]`)
+		const hitDetail = !tc.mustMatch || combined.includes(tc.mustMatch)
+		const hitFix = combined.includes('修复：')
+		if (res.status !== 0 && hitRule && hitDetail && hitFix) {
+			passed++
+			console.log(`PASS [Base-Fail] ${tc.name}`)
+		} else {
+			failed++
+			console.error(
+				`FAIL [Base-Fail] ${tc.name} (exit=${res.status}, hitRule=${hitRule}, hitDetail=${hitDetail}, hitFix=${hitFix})`,
+			)
+			console.error(combined.trim())
+		}
+	}
+
+	// Head-Pass: real repo must exit 0
+	const realRes = runAudit(process.cwd())
+	if (realRes.status === 0 && realRes.stdout.includes('SYSTEMIC_AUDIT_PASS')) {
+		passed++
+		console.log('PASS [Head-Pass] Real repository passes AST systemic-audit')
+	} else {
+		failed++
+		console.error('FAIL [Head-Pass] Real repository failed AST systemic-audit:')
+		console.error(realRes.stdout)
+		console.error(realRes.stderr)
+	}
+} finally {
+	fs.rmSync(tmpBase, { recursive: true, force: true })
+}
+
+if (failed > 0) {
+	console.error(`TEST_SYSTEMIC_AUDIT_FAILED: ${failed} failed, ${passed} passed`)
+	process.exit(1)
+}
+console.log(`TEST_SYSTEMIC_AUDIT_PASS: ${passed}/${cases.length + 1} atomic negative+positive fixtures verified`)

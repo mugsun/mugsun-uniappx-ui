@@ -1,0 +1,1002 @@
+<script setup lang="ts">
+	/**
+	 * 证件与号牌输入组件：
+	 * - phone：手机号 3-4-4 分段（自动清洗 +86 粘贴前缀，小程序原生 number 数字键盘）
+	 * - idcard：18 位居民身份证真实公历日期 + GB 11643-1999 校验 + 6-8-4 分段 + 脱敏切换 + 懒挂载专用键盘
+	 * - plate：普通 7 位蓝牌/特种牌 / 8 位新能源绿牌（带 · 分隔与激活槽位光标）+ 懒挂载专用车牌键盘
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { msPlaceholderStyle } from '../../../ms-ui/common/brand'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { useMsFormField } from '../../../ms-ui/common/form-field'
+	import {
+		cleanChinaPhone,
+		formatChinaIdCard,
+		formatChinaPhone,
+		validateChinaIdCard,
+		validateChinaPhone,
+		validateChinaPlate,
+	} from '../../index'
+
+	defineOptions({
+		name: 'MsChinaInput',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Mode = 'phone' | 'idcard' | 'plate'
+	type ValidateTrigger = 'blur' | 'change'
+
+	type Props = {
+		/** 绑定原始值（不含空格，支持 v-model） */
+		modelValue?: string
+		/** 输入模式：phone 手机号 / idcard 身份证 / plate 车牌号 */
+		mode?: Mode
+		/** 标签 */
+		label?: string
+		/** 是否必填（显示星号标记） */
+		required?: boolean
+		/** 占位提示 */
+		placeholder?: string
+		/** 是否启用隐私脱敏展示开关（phone >= 7 位 / idcard >= 14 位生效） */
+		maskable?: boolean
+		/** 是否显示一键清空按钮 */
+		clearable?: boolean
+		/** 校验报错时机：blur 失焦或满位后报红（默认）/ change 实时报红 */
+		validateTrigger?: ValidateTrigger
+		/** 外部强制错误态 */
+		error?: boolean
+		/** 外部自定义错误提示 */
+		errorMessage?: string
+		/** 微信小程序手机号模式是否提供原生一键获取手机号按钮 */
+		openTypeGetPhone?: boolean
+		/** 一键获取手机号按钮文案 */
+		getPhoneText?: string
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 键盘弹起时是否自动上推页面 */
+		adjustPosition?: boolean
+		/** 光标与键盘的距离（px） */
+		cursorSpacing?: number
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		mode: 'phone',
+		label: '',
+		required: false,
+		placeholder: '',
+		maskable: true,
+		clearable: true,
+		validateTrigger: 'blur',
+		error: false,
+		errorMessage: '',
+		openTypeGetPhone: false,
+		getPhoneText: '快捷填入',
+		disabled: false,
+		adjustPosition: true,
+		cursorSpacing: 16,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'valid', 'blur', 'focus', 'clear', 'getphonenumber'])
+	const msConfig = useMsConfig()
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+	const _i18nGetPhoneText = computed((): string => msConfig.tDefault(props.getPhoneText, '快捷填入', 'chinaQuickFill'))
+	const phonePlaceholderStyle = computed((): string => msPlaceholderStyle(14))
+
+	const rootRef = ref<UniElement | null>(null)
+	const rawVal = ref(props.modelValue)
+	const masked = ref(false)
+	const focused = ref(false)
+	const inputFocus = ref(false)
+	const touched = ref(false)
+	const kbOpen = ref(false)
+	const kbMounted = ref(false)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-china-input']
+		if (effectiveDisabled.value && !formField.formItemDisabled.value) {
+			parts.push('ms-china-input--disabled')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const resolvedLabel = computed((): string => {
+		if (props.label.length > 0) {
+			return props.label
+		}
+		if (props.mode == 'idcard') {
+			return msConfig.t('chinaIdcardLabel', '身份证号')
+		}
+		if (props.mode == 'plate') {
+			return msConfig.t('chinaPlateLabel', '车牌号码')
+		}
+		return msConfig.t('chinaPhoneLabel', '手机号码')
+	})
+
+	const resolvedPlaceholder = computed((): string => {
+		if (props.placeholder.length > 0) {
+			return props.placeholder
+		}
+		if (props.mode == 'idcard') {
+			return msConfig.t('chinaIdcardPlaceholder', '点击输入 18 位身份证号')
+		}
+		if (props.mode == 'plate') {
+			return msConfig.t('chinaPlatePlaceholder', '点击输入车牌号（支持 8 位新能源）')
+		}
+		return msConfig.t('chinaPhonePlaceholder', '请输入 11 位手机号')
+	})
+
+	const isValid = computed((): boolean => {
+		const v = rawVal.value
+		if (v.length == 0) {
+			return false
+		}
+		if (props.mode == 'idcard') {
+			return validateChinaIdCard(v)
+		}
+		if (props.mode == 'plate') {
+			return validateChinaPlate(v)
+		}
+		return validateChinaPhone(v)
+	})
+
+	const isFullLength = computed((): boolean => {
+		const len = rawVal.value.length
+		if (props.mode == 'phone') {
+			return len >= 11
+		}
+		if (props.mode == 'idcard') {
+			return len >= 18
+		}
+		return len >= 7
+	})
+
+	const canToggleMask = computed((): boolean => {
+		if (!props.maskable || props.mode == 'plate') {
+			return false
+		}
+		if (props.mode == 'phone') {
+			return rawVal.value.length >= 7
+		}
+		return rawVal.value.length >= 14
+	})
+
+	const isNevPlate = computed((): boolean => {
+		return props.mode == 'plate' && rawVal.value.length >= 8
+	})
+
+	const activePlateIndex = computed((): number => {
+		if (!kbOpen.value || props.mode != 'plate') {
+			return -1
+		}
+		const len = rawVal.value.length
+		return len < 8 ? len : 7
+	})
+
+	const displayText = computed((): string => {
+		const v = rawVal.value
+		if (v.length == 0) {
+			return ''
+		}
+		if (props.mode == 'phone') {
+			if (masked.value && v.length >= 7) {
+				return v.slice(0, 3) + ' **** ' + v.slice(7)
+			}
+			// 聚焦编辑原生输入框时不强制插空格，避免中间编辑光标跳末尾；失焦后优雅展示 3-4-4 分段
+			return focused.value ? v : formatChinaPhone(v)
+		}
+		if (props.mode == 'idcard') {
+			if (masked.value && v.length >= 14) {
+				return v.slice(0, 6) + ' ******** ' + v.slice(14)
+			}
+			return formatChinaIdCard(v)
+		}
+		return v
+	})
+
+	const platePrefixSlots = computed((): string[] => {
+		const v = rawVal.value.toUpperCase()
+		return [v.length > 0 ? v.charAt(0) : '', v.length > 1 ? v.charAt(1) : '']
+	})
+
+	const plateTailSlots = computed((): string[] => {
+		const out: string[] = [] as string[]
+		const v = rawVal.value.toUpperCase()
+		for (let i = 2; i < 8; i++) {
+			out.push(i < v.length ? v.charAt(i) : '')
+		}
+		return out
+	})
+
+	const shouldShowError = computed((): boolean => {
+		if (props.error || props.errorMessage.length > 0 || formField.formStatus.value == 'error') {
+			return true
+		}
+		if (rawVal.value.length == 0 || isValid.value) {
+			return false
+		}
+		if (props.validateTrigger == 'change') {
+			return true
+		}
+		return touched.value || isFullLength.value
+	})
+
+	const statusTip = computed((): string => {
+		if (props.errorMessage.length > 0) {
+			return props.errorMessage
+		}
+		if (rawVal.value.length == 0) {
+			return ''
+		}
+		if (isValid.value) {
+			if (props.error || formField.formStatus.value == 'error') {
+				return ''
+			}
+			if (props.mode == 'plate') {
+				return isNevPlate.value
+					? msConfig.t('chinaNewEnergyPlateValid', '新能源车牌格式有效')
+					: msConfig.t('chinaFuelPlateValid', '燃油车牌格式有效')
+			}
+			return msConfig.t('chinaValid', '格式校验通过')
+		}
+		if (!shouldShowError.value) {
+			return ''
+		}
+		if (props.mode == 'phone') {
+			return msConfig.t('chinaPhoneInvalid', '请输入正确的 11 位大陆手机号')
+		}
+		if (props.mode == 'idcard') {
+			return msConfig.t('chinaIdcardInvalid', '18 位身份证号或校验位有误')
+		}
+		return msConfig.t('chinaPlateInvalid', '请输入完整有效的 7 位或 8 位车牌号')
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-china-input__box']
+		if (props.mode == 'idcard' && !effectiveDisabled.value) {
+			parts.push('ms-china-input__box--tap')
+		}
+		if (focused.value || kbOpen.value) {
+			parts.push('ms-china-input__box--focus')
+		}
+		if (shouldShowError.value) {
+			parts.push('ms-china-input__box--error')
+		}
+		return parts.join(' ')
+	})
+
+	const maskBtnClass = computed((): string => {
+		return effectiveDisabled.value
+			? 'ms-china-input__mask-btn ms-china-input__mask-btn--disabled'
+			: 'ms-china-input__mask-btn ms-china-input__mask-btn--interactive'
+	})
+
+	const plateRowClass = computed((): string => {
+		return effectiveDisabled.value
+			? 'ms-china-input__plate-row ms-china-input__plate-row--disabled'
+			: 'ms-china-input__plate-row ms-china-input__plate-row--interactive'
+	})
+
+	function plateCellClass(slotIdx: number, ch: string): string {
+		const parts: string[] = ['ms-china-input__plate-cell']
+		if (slotIdx == 7) {
+			parts.push(ch.length > 0 ? 'ms-china-input__plate-cell--nev-on' : 'ms-china-input__plate-cell--nev')
+		}
+		if (activePlateIndex.value == slotIdx) {
+			parts.push('ms-china-input__plate-cell--active')
+		}
+		if (shouldShowError.value) {
+			parts.push('ms-china-input__plate-cell--err')
+		}
+		return parts.join(' ')
+	}
+
+	function commit(next: string): void {
+		let clean = next
+		if (props.mode == 'phone') {
+			clean = cleanChinaPhone(next)
+		} else if (props.mode == 'idcard') {
+			clean = next.toUpperCase().replace(/[^0-9X]/g, '').slice(0, 18)
+		} else {
+			clean = next.toUpperCase().replace(/[\s·•.-]+/g, '').slice(0, 8)
+		}
+		rawVal.value = clean
+		if (!canToggleMask.value && masked.value) {
+			masked.value = false
+		}
+		emit('update:modelValue', clean)
+		emit('change', clean)
+		emit('valid', isValid.value)
+		formField.notifyChange()
+	}
+
+	const phoneInputVal = ref(displayText.value)
+	watch(
+		(): string => displayText.value,
+		(next: string) => {
+			if (phoneInputVal.value != next) {
+				phoneInputVal.value = next
+			}
+		},
+	)
+
+	function onPhoneInput(evt: UniInputEvent): string | void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		const typed = evt.detail.value
+		commit(typed)
+		const synced = displayText.value
+		if (typed != synced) {
+			phoneInputVal.value = typed
+			nextTick(() => {
+				phoneInputVal.value = displayText.value
+			})
+		} else {
+			phoneInputVal.value = synced
+		}
+		// #ifdef MP-WEIXIN
+		return synced
+		// #endif
+	}
+
+	function onPhoneFocus(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		focused.value = true
+		inputFocus.value = true
+		emit('focus')
+	}
+
+	function onPhoneBlur(): void {
+		focused.value = false
+		inputFocus.value = false
+		if (rawVal.value.length > 0) {
+			touched.value = true
+		}
+		formField.notifyBlur()
+		emit('blur')
+	}
+
+	function onMaskedPhoneTap(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		masked.value = false
+		nextTick(() => {
+			inputFocus.value = true
+		})
+	}
+
+	// #ifdef MP-WEIXIN
+	let mpKbTimer = -1
+	let destroyed = false
+	// #endif
+
+	function openKeyboard(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		if (masked.value) {
+			masked.value = false
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const needMount = !kbMounted.value
+		kbMounted.value = true
+		// #ifdef MP-WEIXIN
+		if (mpKbTimer != -1) {
+			clearTimeout(mpKbTimer)
+			mpKbTimer = -1
+		}
+		if (needMount) {
+			mpKbTimer = setTimeout(() => {
+				mpKbTimer = -1
+				if (!destroyed) kbOpen.value = true
+			}, 24) as number
+		} else {
+			kbOpen.value = true
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		kbOpen.value = true
+		// #endif
+		emit('focus')
+	}
+
+	function onKbVisibleChange(vis: boolean): void {
+		// #ifdef MP-WEIXIN
+		if (!vis && mpKbTimer != -1) {
+			clearTimeout(mpKbTimer)
+			mpKbTimer = -1
+		}
+		// #endif
+		kbOpen.value = vis
+		if (!vis) {
+			if (rawVal.value.length > 0) {
+				touched.value = true
+			}
+			formField.notifyBlur()
+			emit('blur')
+		}
+	}
+
+	function onKbUpdate(val: string): void {
+		commit(val)
+	}
+
+	function toggleMask(): void {
+		if (effectiveDisabled.value || !canToggleMask.value) {
+			return
+		}
+		masked.value = !masked.value
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function clearInput(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		masked.value = false
+		touched.value = false
+		commit('')
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('clear')
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		if (effectiveDisabled.value) return
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		fn()
+	}
+
+	function onMpGetPhoneNumber(evt: any): void {
+		emit('getphonenumber', evt)
+	}
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next != rawVal.value) {
+				rawVal.value = next
+				if (!canToggleMask.value && masked.value) {
+					masked.value = false
+				}
+			}
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, {
+			role: 'group',
+			'aria-label': resolvedLabel.value,
+		})
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef MP-WEIXIN
+		destroyed = true
+		if (mpKbTimer != -1) {
+			clearTimeout(mpKbTimer)
+			mpKbTimer = -1
+		}
+		// #endif
+	})
+
+	defineExpose({
+		isValid: (): boolean => isValid.value,
+		openKeyboard,
+		clear: clearInput,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view class="ms-china-input__head">
+			<view class="ms-china-input__label-row">
+				<text v-if="required" class="ms-china-input__req">*</text>
+				<text class="ms-china-input__label" flatten>{{ resolvedLabel }}</text>
+			</view>
+			<view class="ms-china-input__head-ops">
+				<view
+					v-if="canToggleMask"
+					:class="maskBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: effectiveDisabled ? -1 : 0, role: 'button', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': masked ? msConfig.t('showPlain', '显示明文') : msConfig.t('maskDisplay', '脱敏显示') })"
+					:hover-class="effectiveDisabled ? 'none' : 'ms-china-input__press'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="toggleMask"
+					@keydown="(e: any) => onKeyAction(e, toggleMask)"
+				>
+					<ms-icon :name="masked ? 'eye-off-line' : 'eye-line'" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-china-input__mask-text" flatten>{{ masked ? msConfig.t('showPlain', '显示明文') : msConfig.t('maskDisplay', '脱敏显示') }}</text>
+				</view>
+				<view
+					v-if="clearable && !effectiveDisabled && rawVal.length > 0"
+					class="ms-china-input__clear-btn"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('clear', '清空') })"
+					hover-class="ms-china-input__press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click.stop="clearInput"
+					@keydown.stop="(e: any) => onKeyAction(e, clearInput)"
+				>
+					<ms-icon name="close-circle-fill" size="xs" tone="tertiary" :pressable="false" />
+				</view>
+				<slot name="action"></slot>
+			</view>
+		</view>
+
+		<!-- 手机号模式：按端选择数字键盘（MP-WEIXIN 用 number，避免 tel 退化为全字母键盘） -->
+		<view v-if="mode == 'phone'" :class="boxClass">
+			<text class="ms-china-input__prefix" flatten>+86</text>
+			<!-- #ifdef MP-WEIXIN -->
+			<input
+				v-if="!masked"
+				class="ms-china-input__native"
+				type="number"
+				:focus="inputFocus"
+				:value="phoneInputVal"
+				:placeholder="resolvedPlaceholder"
+				:placeholder-style="phonePlaceholderStyle"
+				placeholder-class="ms-china-input__ph"
+				:disabled="effectiveDisabled"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="cursorSpacing > 0 ? cursorSpacing : 0"
+				:maxlength="18"
+				@focus="onPhoneFocus"
+				@blur="onPhoneBlur"
+				@input="onPhoneInput"
+			/>
+			<!-- #endif -->
+			<!-- #ifndef MP-WEIXIN -->
+			<input
+				v-if="!masked"
+				class="ms-china-input__native"
+				type="tel"
+				:focus="inputFocus"
+				:value="phoneInputVal"
+				:placeholder="resolvedPlaceholder"
+				:placeholder-style="phonePlaceholderStyle"
+				placeholder-class="ms-china-input__ph"
+				:disabled="effectiveDisabled"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="cursorSpacing > 0 ? cursorSpacing : 0"
+				:maxlength="18"
+				@focus="onPhoneFocus"
+				@blur="onPhoneBlur"
+				@input="onPhoneInput"
+			/>
+			<!-- #endif -->
+			<view
+				v-else
+				class="ms-china-input__masked-hit"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: effectiveDisabled ? -1 : 0, role: 'button', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': msConfig.t('showPlain', '显示明文') })"
+				:hover-class="effectiveDisabled ? 'none' : 'ms-china-input__press'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onMaskedPhoneTap"
+				@keydown="(e: any) => onKeyAction(e, onMaskedPhoneTap)"
+			>
+				<text class="ms-china-input__masked-val" flatten>{{ displayText }}</text>
+			</view>
+			<!-- #ifdef MP-WEIXIN -->
+			<button
+				v-if="openTypeGetPhone && !effectiveDisabled"
+				class="ms-china-input__mp-phone"
+				hover-class="ms-china-input__press"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				open-type="getPhoneNumber"
+				@getphonenumber="onMpGetPhoneNumber"
+			>
+				<text class="ms-china-input__mp-phone-text" flatten>{{ _i18nGetPhoneText }}</text>
+			</button>
+			<!-- #endif -->
+		</view>
+
+		<!-- 身份证号模式：6-8-4 分段展示 + 激活态聚焦边框 + 懒挂载安全键盘 -->
+		<view
+			v-else-if="mode == 'idcard'"
+			:class="boxClass"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: effectiveDisabled ? -1 : 0, role: 'button', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': resolvedLabel })"
+			:hover-class="effectiveDisabled ? 'none' : 'ms-china-input__press'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="openKeyboard"
+			@keydown="(e: any) => onKeyAction(e, openKeyboard)"
+		>
+			<text :class="displayText.length > 0 ? 'ms-china-input__val' : 'ms-china-input__ph'" flatten>
+				{{ displayText.length > 0 ? displayText : resolvedPlaceholder }}
+			</text>
+			<view v-if="kbOpen" class="ms-china-input__caret" />
+		</view>
+
+		<!-- 车牌模式：2 位省市区 · 5+1 新能源绿牌槽位 + 激活槽位边框 + 懒挂载车牌键盘 -->
+		<view
+			v-else
+			:class="plateRowClass"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: effectiveDisabled ? -1 : 0, role: 'button', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': resolvedLabel })"
+			:hover-class="effectiveDisabled ? 'none' : 'ms-china-input__press'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="openKeyboard"
+			@keydown="(e: any) => onKeyAction(e, openKeyboard)"
+		>
+			<view
+				v-for="(ch, idx) in platePrefixSlots"
+				:key="'p-' + idx"
+				:class="plateCellClass(idx, ch)"
+			>
+				<text class="ms-china-input__plate-char" flatten>{{ ch }}</text>
+			</view>
+			<view class="ms-china-input__plate-dot" flatten />
+			<view
+				v-for="(ch, ti) in plateTailSlots"
+				:key="'t-' + ti"
+				:class="plateCellClass(ti + 2, ch)"
+			>
+				<text
+					:class="ti == 5 && ch.length == 0 ? 'ms-china-input__nev-tip' : 'ms-china-input__plate-char'"
+					flatten
+				>{{ ch.length > 0 ? ch : (ti == 5 ? msConfig.t('evPlateShort', '新') : '') }}</text>
+			</view>
+		</view>
+
+		<view v-if="statusTip.length > 0" class="ms-china-input__tip-row">
+			<ms-icon
+				:name="shouldShowError ? 'alert-circle' : 'checkmark-circle'"
+				size="xs"
+				:tone="shouldShowError ? 'danger' : 'success'"
+				:pressable="false"
+			/>
+			<text
+				:class="shouldShowError ? 'ms-china-input__tip ms-china-input__tip--err' : 'ms-china-input__tip ms-china-input__tip--ok'"
+				flatten
+			>{{ statusTip }}</text>
+		</view>
+
+		<ms-keyboard
+			v-if="(mode == 'idcard' || mode == 'plate') && kbMounted"
+			:visible="kbOpen"
+			:model-value="rawVal"
+			:type="mode == 'idcard' ? 'idcard' : 'car'"
+			:max-len="mode == 'idcard' ? 18 : 8"
+			:title="mode == 'idcard' ? msConfig.t('idCardKeyboard', '身份证安全键盘') : msConfig.t('plateKeyboard', '车牌号专用键盘')"
+			@update:visible="onKbVisibleChange"
+			@update:model-value="onKbUpdate"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-china-input {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-china-input--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-china-input__head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 36px;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-china-input__label-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-china-input__req {
+		margin-right: 3px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-china-input__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-china-input__head-ops {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-china-input__mask-btn {
+		flex-direction: row;
+		align-items: center;
+		min-height: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-china-input__mask-btn--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-china-input__mask-btn--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-china-input__mask-text {
+		margin-left: 4px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-china-input__clear-btn {
+		width: 36px;
+		height: 36px;
+		margin-right: -8px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-china-input__mask-btn--interactive:hover,
+	.ms-china-input__clear-btn:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-china-input__mask-btn--interactive:focus-visible,
+	.ms-china-input__clear-btn:focus-visible,
+	.ms-china-input__masked-hit:focus-visible,
+	.ms-china-input__box--tap:focus-visible,
+	.ms-china-input__plate-row--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-china-input__press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-china-input__box {
+		height: 44px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		box-sizing: border-box;
+		flex-direction: row;
+		align-items: center;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-china-input__box--focus {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-china-input__box--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-china-input__box--tap {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-china-input__prefix {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-right: $ms-space-2;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-china-input__native {
+		flex: 1;
+		height: 42px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-china-input__masked-hit {
+		flex: 1;
+		height: 42px;
+		border-radius: $ms-radius-sm;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-china-input__mp-phone {
+		display: flex;
+		min-height: 36px;
+		height: 36px;
+		line-height: normal;
+		padding: 0 10px;
+		margin: 0;
+		margin-left: 6px;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-radius: $ms-radius-sm;
+		border-width: 0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-china-input__mp-phone::after {
+		border-width: 0;
+	}
+
+	.ms-china-input__mp-phone-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	/* #endif */
+
+	.ms-china-input__val,
+	.ms-china-input__masked-val {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-china-input__ph {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-china-input__caret {
+		width: 2px;
+		height: 18px;
+		margin-left: 2px;
+		border-radius: 1px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-china-input__plate-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-china-input__plate-row--interactive {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-china-input__plate-row--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-china-input__plate-dot {
+		width: 4px;
+		height: 4px;
+		border-radius: 2px;
+		margin-left: 2px;
+		margin-right: 2px;
+		background-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-china-input__plate-cell {
+		flex: 1;
+		min-width: 0;
+		height: 42px;
+		margin-left: 1px;
+		margin-right: 1px;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-china-input__plate-cell--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-china-input__plate-cell--nev {
+		border-style: dashed;
+		border-color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-china-input__plate-cell--nev-on {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-china-input__plate-cell--err {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-china-input__plate-char {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-china-input__nev-tip {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-china-input__tip-row {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-china-input__tip {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+	}
+
+	.ms-china-input__tip--ok {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-china-input__tip--err {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

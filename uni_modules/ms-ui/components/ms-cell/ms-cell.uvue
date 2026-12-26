@@ -1,0 +1,569 @@
+<script setup lang="ts">
+	defineOptions({
+		name: 'MsCell',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	type Align = 'top' | 'middle' | 'bottom'
+	type IconTheme = '' | 'primary' | 'success' | 'warning' | 'danger'
+	type DividerAlign = '' | 'inset' | 'title' | 'full'
+	type NavigateMode = 'navigateTo' | 'redirectTo' | 'switchTab' | 'reLaunch'
+
+	type Props = {
+		/** 主标题 */
+		title?: string
+		/** 下方描述 */
+		description?: string
+		/** description 别名：下方描述 */
+		desc?: string
+		/** 右侧备注 */
+		note?: string
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 行首图标底色块主题；传值时渲染圆角彩色底图标块（设置页风格），空串为默认裸图标 */
+		iconTheme?: IconTheme
+		/** 左侧图片（优先于 icon） */
+		image?: string
+		/** 是否显示箭头 */
+		arrow?: boolean
+		/** 是否开启按压反馈（带 arrow 或 url 时自动开启） */
+		clickable?: boolean
+		/** 是否显示底部分隔线 */
+		bordered?: boolean
+		/** 底部分隔线对齐方式：空串继承 ms-cell-group（默认 inset 双侧 16px 对称内缩）/ title 对齐标题左缘 / full 通栏 */
+		dividerAlign?: DividerAlign
+		/** 是否显示必填星号 */
+		required?: boolean
+		/** 点击跳转地址 */
+		url?: string
+		/** 页面跳转方式（默认 navigateTo，失败回退 switchTab） */
+		navigateMode?: NavigateMode
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 行内各块的垂直对齐 */
+		align?: Align
+		/** 可点击单元格按下是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		description: '',
+		desc: '',
+		note: '',
+		icon: '',
+		iconTheme: '',
+		image: '',
+		arrow: false,
+		clickable: false,
+		bordered: true,
+		dividerAlign: '',
+		required: false,
+		url: '',
+		navigateMode: 'navigateTo',
+		disabled: false,
+		align: 'middle',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+	const groupDividerAlign = inject<ComputedRef<string> | null>('msCellDividerAlign', null)
+
+	const resolvedDividerAlign = computed((): 'inset' | 'title' | 'full' => {
+		const raw = props.dividerAlign.length > 0 ? props.dividerAlign : (groupDividerAlign != null ? groupDividerAlign.value : 'inset')
+		if (raw == 'title' || raw == 'full') {
+			return raw
+		}
+		return 'inset'
+	})
+
+	const slots = useSlots()
+
+	const isInteractiveIntent = computed((): boolean => {
+		return props.clickable || props.arrow || props.url.length > 0
+	})
+
+	const isClickable = computed((): boolean => {
+		return !props.disabled && isInteractiveIntent.value
+	})
+
+	const hasIconTile = computed((): boolean => {
+		return props.iconTheme.length > 0
+	})
+
+	const iconTileClass = computed((): string => {
+		return 'ms-cell__icon-tile ms-cell__icon-tile--' + props.iconTheme
+	})
+
+	const iconTileTone = computed((): string => {
+		return 'on-' + props.iconTheme
+	})
+
+	/** 传了 icon 插槽：行首画插槽内容，image、icon 两个属性不再画 */
+	const hasIconSlot = computed((): boolean => {
+		return slots['icon'] != null
+	})
+
+	const showImage = computed((): boolean => {
+		return !hasIconSlot.value && props.image.length > 0
+	})
+
+	const showIcon = computed((): boolean => {
+		return !hasIconSlot.value && !showImage.value && props.icon.length > 0
+	})
+
+	const hasTitleSlot = computed((): boolean => {
+		return slots['title'] != null
+	})
+
+	const hasDescSlot = computed((): boolean => {
+		return slots['description'] != null
+	})
+	const resolvedDesc = computed((): string => (props.description.length > 0 ? props.description : props.desc))
+
+	const noteUnits = computed((): number => {
+		const s = props.note
+		let units = 0
+		for (let i = 0; i < s.length; i++) {
+			units = units + (s.charCodeAt(i) > 255 ? 2 : 1)
+		}
+		return units
+	})
+
+	const noteLong = computed((): boolean => {
+		return noteUnits.value > 22
+	})
+
+	const noteTextClass = computed((): string => {
+		return noteLong.value ? 'ms-cell__note ms-cell__note--long' : 'ms-cell__note'
+	})
+
+	const noteTextStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		if (props.note.length > 0 && !noteLong.value && props.note.indexOf(' ') >= 0) {
+			const minW = Math.min(200, Math.ceil(noteUnits.value * 7.8) + 10)
+			style['min-width'] = minW.toString() + 'px'
+		}
+		// #endif
+		return style
+	})
+
+	const hasNote = computed((): boolean => {
+		return props.note.length > 0 || slots['note'] != null || slots['right'] != null
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-cell',
+			'ms-cell--align-' + props.align,
+			'custom-class',
+		]
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		if (props.arrow) {
+			parts.push('ms-cell--arrow')
+		}
+		if (isClickable.value) {
+			parts.push('ms-cell--clickable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-cell--static')
+		}
+		if (props.bordered) {
+			parts.push('ms-cell--bordered')
+		}
+		if (props.required) {
+			parts.push('ms-cell--required')
+		}
+		if (props.disabled) {
+			parts.push('ms-cell--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	const mainClass = computed((): string => {
+		return 'ms-cell__main ms-cell__main--align-' + props.align
+	})
+
+	const _formField = useMsFormField()
+
+	/** 禁用时只让行内的内容变淡，接在各块的类名后面。不写在根上：底色和分隔线要和相邻的行一样，不跟着变淡；外层 ms-form-item 已统一淡化时不再二次叠乘 */
+	const partState = computed((): string => {
+		return props.disabled && !_formField.formItemDisabled.value ? ' ms-cell__part--disabled' : ''
+	})
+
+	const hoverClass = computed((): string => {
+		return isClickable.value ? 'ms-cell--hover' : 'none'
+	})
+
+	function onClick(): void {
+		if (props.disabled) {
+			return
+		}
+		if (isClickable.value && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+		if (props.url.length > 0) {
+			if (props.navigateMode == 'redirectTo') {
+				uni.redirectTo({ url: props.url, fail: () => {} })
+			} else if (props.navigateMode == 'switchTab') {
+				uni.switchTab({ url: props.url, fail: () => {} })
+			} else if (props.navigateMode == 'reLaunch') {
+				uni.reLaunch({ url: props.url, fail: () => {} })
+			} else {
+				uni.navigateTo({
+					url: props.url,
+					fail: () => {
+						uni.switchTab({
+							url: props.url,
+							fail: () => {},
+						})
+					},
+				})
+			}
+		}
+	}
+	function onKeyActivate(): void {
+		if (!isClickable.value) {
+			return
+		}
+		onClick()
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: isInteractiveIntent.value ? 'button' : undefined,
+			'aria-disabled': props.disabled ? 'true' : undefined,
+		})
+	}
+
+	watch(
+		(): string => (isInteractiveIntent.value ? '1' : '0') + '|' + (props.disabled ? '1' : '0'),
+		() => applyA11y(),
+	)
+
+	onMounted(() => {
+		applyA11y()
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: isInteractiveIntent ? 'button' : undefined, tabindex: isClickable ? 0 : undefined, 'aria-disabled': disabled ? 'true' : undefined }) }"
+		:class="rootClass"
+		:hover-class="hoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="100"
+		@click="onClick"
+		@keydown.enter.prevent="onKeyActivate"
+		@keydown.space.prevent="onKeyActivate"
+	>
+		<view v-if="hasIconSlot" :class="'ms-cell__icon-wrap' + partState">
+			<slot name="icon"></slot>
+		</view>
+		<view v-else-if="showImage" :class="'ms-cell__image-wrap' + partState">
+			<image class="ms-cell__image" :src="image" mode="aspectFill" flatten />
+		</view>
+		<view v-else-if="showIcon" :class="'ms-cell__icon-wrap' + partState">
+			<view v-if="hasIconTile" :class="iconTileClass">
+				<ms-icon :name="icon" size="md" :tone="iconTileTone" :pressable="false" />
+			</view>
+			<ms-icon v-else :name="icon" size="24" tone="primary" :pressable="false" />
+		</view>
+		<view :class="mainClass">
+			<view :class="'ms-cell__body' + partState">
+				<view class="ms-cell__title-row">
+					<slot v-if="hasTitleSlot" name="title"></slot>
+					<text v-else class="ms-cell__title" :max-lines="2">{{ title }}</text>
+					<text v-if="required" class="ms-cell__required">*</text>
+				</view>
+				<view v-if="hasDescSlot" class="ms-cell__desc-slot">
+					<slot name="description"></slot>
+				</view>
+				<text v-else-if="resolvedDesc.length > 0" class="ms-cell__desc">{{ resolvedDesc }}</text>
+			</view>
+			<view v-if="hasNote" :class="'ms-cell__note-wrap' + partState">
+				<slot name="right">
+					<slot name="note">
+						<text v-if="note.length > 0" :class="noteTextClass" :style="noteTextStyle" :max-lines="1">{{ note }}</text>
+					</slot>
+				</slot>
+			</view>
+			<view v-if="arrow" :class="'ms-cell__arrow-wrap' + partState">
+				<ms-icon name="chevron-forward" size="lg" tone="tertiary" :pressable="false" />
+			</view>
+			<view v-if="bordered && resolvedDividerAlign == 'title'" class="ms-cell__border ms-cell__border--title"></view>
+		</view>
+		<view
+			v-if="bordered && resolvedDividerAlign != 'title'"
+			:class="resolvedDividerAlign == 'full' ? 'ms-cell__border ms-cell__border--full' : 'ms-cell__border ms-cell__border--inset'"
+		></view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-cell {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		min-height: $ms-cell-min-height;
+		padding-left: $ms-cell-padding-h;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	/* 标题、备注、箭头和分隔线都在这一层里：线的左端就是标题的起始处，行首内容多宽都不用算偏移。
+	 * stretch 让它和整行一样高，线才贴在行底；再写一份和根相同的最小高度，单行时不依赖拉伸 */
+	.ms-cell__main {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		align-self: stretch;
+		min-width: 0;
+		min-height: $ms-cell-min-height;
+		padding-right: $ms-cell-padding-h;
+		position: relative;
+	}
+
+	/* 上下留白写在行内各块上，不写成容器的内边距：
+	 * App 端横向容器的 min-height 不含自己的上下内边距，写在容器上会比 Web、小程序高出两份留白 */
+	.ms-cell__image-wrap,
+	.ms-cell__icon-wrap,
+	.ms-cell__body,
+	.ms-cell__note-wrap,
+	.ms-cell__arrow-wrap {
+		margin-top: $ms-cell-padding-v;
+		margin-bottom: $ms-cell-padding-v;
+	}
+
+	.ms-cell--align-top,
+	.ms-cell__main--align-top {
+		align-items: flex-start;
+	}
+
+	.ms-cell--align-middle,
+	.ms-cell__main--align-middle {
+		align-items: center;
+	}
+
+	.ms-cell--align-bottom,
+	.ms-cell__main--align-bottom {
+		align-items: flex-end;
+	}
+
+	.ms-cell__image-wrap {
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.ms-cell__image {
+		width: 48px;
+		height: 48px;
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-cell--hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-cell--clickable {
+		transition-property: background-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-cell--clickable:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-cell--clickable:active {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-cell--clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -3px;
+	}
+
+	.ms-cell--disabled {
+		cursor: not-allowed;
+	}
+	/* #endif */
+
+	.ms-cell--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-cell__part--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-cell__icon-wrap {
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.ms-cell__icon-tile {
+		width: 29px;
+		height: 29px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-cell__icon-tile--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cell__icon-tile--success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-cell__icon-tile--warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-cell__icon-tile--danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	/* 标题区占掉备注、箭头之外的宽度，并保底四个字宽：行窄、备注又长的时候由备注收缩，标题不会被挤没 */
+	.ms-cell__body {
+		flex: 1;
+		flex-direction: column;
+		justify-content: center;
+		min-width: $ms-cell-title-min-width;
+	}
+
+	.ms-cell__title-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-cell__title {
+		flex-shrink: 1;
+		font-size: var(--ms-font-lg, #{$ms-cell-title-size});
+		line-height: 1.32;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* 最多两行：App 靠模板里的 max-lines，其余端靠下面的 line-clamp */
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* #ifndef APP */
+	.ms-cell__title {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		word-break: break-all;
+	}
+	/* #endif */
+
+	.ms-cell__required {
+		font-size: var(--ms-font-lg, #{$ms-cell-title-size});
+		line-height: 1.32;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		margin-left: 4px;
+	}
+
+	.ms-cell__desc {
+		font-size: var(--ms-font-sm, #{$ms-cell-desc-size});
+		/* 相对字号行高：标准与适老化大字模式均保持舒适行距不裁字 */
+		line-height: 1.38;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: $ms-cell-desc-gap;
+	}
+
+	.ms-cell__desc-slot {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		min-width: 0;
+		margin-top: $ms-cell-desc-gap;
+	}
+
+	.ms-cell__note-wrap {
+		flex-grow: 0;
+		flex-shrink: 1;
+		flex-basis: auto;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		min-width: 0;
+		max-width: $ms-cell-note-max-width;
+		/* #ifdef WEB */
+		max-width: min(72%, #{$ms-cell-note-max-width});
+		/* #endif */
+		margin-left: $ms-space-2;
+	}
+
+	.ms-cell__note {
+		flex-shrink: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.38;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		text-align: right;
+	}
+
+	/* #ifdef APP-HARMONY */
+	.ms-cell__note--long {
+		text-align: left;
+	}
+	/* #endif */
+
+	/* 箭头盒和一行标题同高、图形在里面居中：靠上、靠下对齐时，箭头仍然对着第一行或最后一行文字的中线 */
+	.ms-cell__arrow-wrap {
+		flex-shrink: 0;
+		min-height: $ms-cell-title-line;
+		/* #ifdef WEB */
+		height: calc(var(--ms-font-lg, #{$ms-cell-title-size}) * 1.32);
+		/* #endif */
+		align-items: center;
+		justify-content: center;
+		margin-left: $ms-cell-arrow-gap;
+	}
+
+	.ms-cell__border {
+		position: absolute;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		pointer-events: none;
+	}
+
+	.ms-cell__border--inset {
+		left: $ms-cell-padding-h;
+		right: $ms-cell-padding-h;
+	}
+
+	.ms-cell__border--title {
+		left: 0;
+		right: $ms-cell-padding-h;
+	}
+
+	.ms-cell__border--full {
+		left: 0;
+		right: 0;
+	}
+</style>

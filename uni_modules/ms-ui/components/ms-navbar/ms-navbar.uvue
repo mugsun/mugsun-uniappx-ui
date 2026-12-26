@@ -1,0 +1,757 @@
+<script setup lang="ts">
+	/**
+	 * 顶部导航栏：返回、首页、标题、右侧操作。
+	 *
+	 * - 底色和底边线画在单独一层（ms-navbar__fill），内容行叠在它上面。`transparent` 只改这一层的不透明度，
+	 *   靠样式里的过渡淡入淡出，标题和按钮不跟着变；页面滚动期间组件自己不写任何样式。
+	 * - 状态栏留白写在样式里（--status-bar-height），不在脚本里量，第一帧就在最终位置。
+	 * - 微信小程序右上角有胶囊按钮：留白改成让内容行和胶囊上下居中对齐，右侧让出胶囊的位置；
+	 *   标题居中时左侧留同样宽，标题仍在屏幕正中。
+	 * - 按压反馈用 hover-class 改不透明度，不用缩放。
+	 */
+	import { getMsConfig } from '../../common/config'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsNavbar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'light' | 'brand'
+	type TitleAlign = 'center' | 'left'
+
+	type Props = {
+		/** 标题 */
+		title?: string
+		/** 标题对齐：center / left */
+		titleAlign?: TitleAlign
+		/** 标题最大字数，超出用 … 收尾；0 表示不截断 */
+		titleMaxLength?: number
+		/** 是否显示左侧返回箭头 */
+		leftArrow?: boolean
+		/** 自动判断页面栈深度并内置返回/回首页跳转，业务无需重复写 @go-back */
+		autoBack?: boolean
+		/** 返回前拦截钩子（支持同步 boolean 或 Promise<boolean>，返回 false 阻止返回，适合表单未保存提示） */
+		beforeBack?: (() => boolean | Promise<boolean>) | null
+		/** 首页路径（autoBack=true 且页面栈仅 1 页时点击首页按钮跳转） */
+		homeUrl?: string
+		/** 左侧返回文案；空串只显示箭头 */
+		leftText?: string
+		/** 返回旁再放一个首页入口 */
+		homeIcon?: boolean
+		/** 主题色 */
+		theme?: Theme
+		/** 浅色主题是否显示底部分割线 */
+		border?: boolean
+		/** border 别名：浅色主题是否显示底部分割线 */
+		bordered?: boolean | null
+		/** 隐藏底色和底边线，只留标题和按钮；在真假之间切换时底色淡入淡出 */
+		transparent?: boolean
+		/** 页面滚动距离（px）：传入 >= 0 时底色随滚动由透明渐显（0 → fadeThreshold） */
+		scrollTop?: number
+		/** 滚动渐显完全不透明的阈值（px，默认 80） */
+		fadeThreshold?: number
+		/** 开启毛玻璃半透明背景 */
+		blur?: boolean
+		/** 是否固定定位 */
+		fixed?: boolean
+		/** fixed 时是否在文档流里占位，避免内容被压住 */
+		placeholder?: boolean
+		/** 是否预留顶部安全区 */
+		safeAreaInsetTop?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 点击返回/首页按钮时是否触发轻触觉 */
+		haptic?: boolean
+		/** 宿主追加样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		titleAlign: 'center',
+		titleMaxLength: 0,
+		leftArrow: false,
+		autoBack: false,
+		beforeBack: null,
+		homeUrl: '',
+		leftText: '',
+		homeIcon: false,
+		theme: 'light',
+		border: true,
+		bordered: null,
+		transparent: false,
+		scrollTop: -1,
+		fadeThreshold: 80,
+		blur: false,
+		fixed: true,
+		placeholder: true,
+		safeAreaInsetTop: true,
+		zIndex: 500,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['go-back', 'go-home', 'ready'])
+	const msConfig = useMsConfig()
+
+	/** 内容行的高度，和样式里的 $ms-navbar-height 是同一个数 */
+	const BAR_HEIGHT = 50
+	/** 内容行左右的内边距，和样式里的 $ms-space-2 是同一个数 */
+	const BAR_GUTTER = 8
+
+	/**
+	 * 量微信小程序右上角的胶囊按钮，返回 [顶部留白, 右侧要让出的宽度]。
+	 * 留白取让内容行和胶囊上下居中对齐的值；右侧让出的是胶囊左边缘到屏幕右边缘，再加一个内边距。
+	 * 量不到胶囊时留白用状态栏高度、右侧不让。
+	 * 其他端返回 [-1, 0]：留白用样式里的状态栏高度，右侧不用让。
+	 */
+	function measureCapsule(): number[] {
+		// #ifdef MP-WEIXIN
+		try {
+			const info = uni.getWindowInfo()
+			const capsule = uni.getMenuButtonBoundingClientRect()
+			if (capsule != null && capsule.height > 0 && capsule.left > 0) {
+				const top = capsule.top + capsule.height / 2 - BAR_HEIGHT / 2
+				return [top < 0 ? 0 : top, info.windowWidth - capsule.left + BAR_GUTTER]
+			}
+			return [info.statusBarHeight != null && info.statusBarHeight > 0 ? info.statusBarHeight : 0, 0]
+		} catch (_e) {
+			return [0, 0]
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return [-1, 0]
+		// #endif
+	}
+
+	const initCapsule = measureCapsule()
+	const capsuleTop = ref(initCapsule[0])
+	const capsuleSide = ref(initCapsule[1])
+
+	const onWindowResize = (): void => {
+		const next = measureCapsule()
+		capsuleTop.value = next[0]
+		capsuleSide.value = next[1]
+	}
+
+	const showLine = computed((): boolean => {
+		const useBorder = props.bordered != null ? props.bordered! : props.border
+		return props.theme == 'light' && useBorder
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-navbar', 'ms-navbar--' + props.theme]
+		if (showLine.value) {
+			parts.push('ms-navbar--line')
+		}
+		if (props.fixed) {
+			parts.push('ms-navbar--fixed')
+		}
+		if (props.safeAreaInsetTop) {
+			parts.push('ms-navbar--inset')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref<boolean>(false)
+	let hmTimer = -1
+	function clearHmTimer(): void {
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+	}
+	// #endif
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.safeAreaInsetTop && capsuleTop.value >= 0) {
+			style['padding-top'] = capsuleTop.value.toString() + 'px'
+		}
+		if (props.fixed) {
+			style['z-index'] = props.zIndex.toString()
+			// #ifdef APP-HARMONY
+			style['top'] = hmLayoutReady.value ? '0px' : '1px'
+			// #endif
+		}
+		return style
+	})
+
+	const effectiveBlur = computed((): boolean => props.blur && msConfig.allowGlass.value)
+
+	const fillStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.scrollTop >= 0) {
+			const limit = props.fadeThreshold > 0 ? props.fadeThreshold : 80
+			const ratio = Math.min(1, Math.max(0, props.scrollTop / limit))
+			const baseOpacity = effectiveBlur.value && props.theme == 'brand' ? 0.86 : 1
+			style['opacity'] = (ratio * baseOpacity).toFixed(3)
+			style['transition-duration'] = '0ms'
+		}
+		return style
+	})
+
+	const fillClass = computed((): string => {
+		const parts: string[] = ['ms-navbar__fill', 'ms-navbar__fill--' + props.theme]
+		if (showLine.value) {
+			parts.push('ms-navbar__fill--line')
+		}
+		if (effectiveBlur.value) {
+			parts.push('ms-navbar__fill--blur')
+			if (props.theme == 'light') {
+				parts.push('ms-navbar__fill--blur-light')
+			} else if (props.theme == 'brand') {
+				parts.push('ms-navbar__fill--blur-brand')
+			}
+		}
+		if (props.transparent && props.scrollTop < 0) {
+			parts.push('ms-navbar__fill--clear')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-navbar__fill--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const navBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-navbar__btn ms-navbar__btn--no-motion' : 'ms-navbar__btn'
+	})
+
+	const contentStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.safeAreaInsetTop && capsuleSide.value > 0) {
+			style['padding-right'] = capsuleSide.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const leftStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.titleAlign == 'left') {
+			style['min-width'] = '0px'
+			return style
+		}
+		// 右侧让给了胶囊。标题居中时左侧留同样宽，标题才在屏幕正中
+		if (props.safeAreaInsetTop && capsuleSide.value > 0) {
+			style['min-width'] = (capsuleSide.value - BAR_GUTTER).toString() + 'px'
+			return style
+		}
+		style['min-width'] = '56px'
+		return style
+	})
+
+	const rightStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// 让出的宽度已经算在内容行的右内边距里，右侧区不再占最小宽度
+		if (props.safeAreaInsetTop && capsuleSide.value > 0) {
+			style['min-width'] = '0px'
+			return style
+		}
+		if (props.titleAlign == 'left') {
+			style['min-width'] = '0px'
+			return style
+		}
+		// 居中标题在左侧双按钮或较长返回文案时镜像右侧对称宽，避免标题偏离屏幕中线
+		if (effectiveLeftArrow.value && effectiveHomeIcon.value) {
+			style['min-width'] = '88px'
+		} else if (effectiveLeftArrow.value && props.leftText.length > 0) {
+			const estLeft = 28 + props.leftText.length * 14
+			style['min-width'] = (estLeft > 56 ? estLeft : 56).toString() + 'px'
+		} else {
+			style['min-width'] = '56px'
+		}
+		return style
+	})
+
+	const placeholderClass = computed((): string => {
+		const parts: string[] = ['ms-navbar__placeholder']
+		if (showLine.value) {
+			parts.push('ms-navbar__placeholder--line')
+		}
+		if (props.safeAreaInsetTop) {
+			parts.push('ms-navbar__placeholder--inset')
+		}
+		return parts.join(' ')
+	})
+
+	const placeholderStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.safeAreaInsetTop && capsuleTop.value >= 0) {
+			style['padding-top'] = capsuleTop.value.toString() + 'px'
+		}
+		// #ifdef APP
+		style['height'] = getHeight().toString() + 'px'
+		// #endif
+		return style
+	})
+
+	const centerClass = computed((): string => {
+		return 'ms-navbar__center ms-navbar__center--' + props.titleAlign
+	})
+
+	const titleClass = computed((): string => {
+		return 'ms-navbar__title ms-navbar__title--' + props.theme
+	})
+
+	const iconTone = computed((): string => {
+		return props.theme == 'brand' ? 'on-primary' : 'inherit'
+	})
+
+	const btnTextClass = computed((): string => {
+		return 'ms-navbar__btn-text ms-navbar__btn-text--' + props.theme
+	})
+
+	/** 超长标题在 script 里截断，不依赖各端 ellipsis 表现差异 */
+	const showTitle = computed((): string => {
+		if (props.titleMaxLength <= 0 || props.title.length <= props.titleMaxLength) {
+			return props.title
+		}
+		return props.title.substring(0, props.titleMaxLength) + '…'
+	})
+
+	const canGoBack = computed((): boolean => {
+		const pages = getCurrentPages()
+		return pages.length > 1
+	})
+
+	const effectiveLeftArrow = computed((): boolean => {
+		if (props.autoBack) {
+			return canGoBack.value
+		}
+		return props.leftArrow
+	})
+
+	const effectiveHomeIcon = computed((): boolean => {
+		if (props.autoBack && !canGoBack.value) {
+			return true
+		}
+		return props.homeIcon
+	})
+
+	function getHeight(): number {
+		let topInset = 0
+		if (props.safeAreaInsetTop) {
+			if (capsuleTop.value >= 0) {
+				topInset = capsuleTop.value
+			} else {
+				const info = uni.getWindowInfo()
+				topInset = info.statusBarHeight != null && info.statusBarHeight > 0 ? info.statusBarHeight : 0
+			}
+		}
+		return topInset + BAR_HEIGHT + (showLine.value ? 1 : 0)
+	}
+
+	const resolvedHomeUrl = computed((): string => {
+		return props.homeUrl.length > 0 ? props.homeUrl : getMsConfig().homeUrl
+	})
+
+	let backPending = false
+	let isDestroyed = false
+
+	function performBackNavigation(): void {
+		const targetHome = resolvedHomeUrl.value
+		if (canGoBack.value) {
+			uni.navigateBack({
+				fail: () => {
+					if (targetHome.length > 0) {
+						uni.reLaunch({ url: targetHome })
+					}
+				},
+			})
+		} else if (targetHome.length > 0) {
+			uni.reLaunch({ url: targetHome })
+		}
+	}
+
+	function runWithBeforeBack(proceed: () => void): void {
+		if (backPending) {
+			return
+		}
+		if (props.beforeBack == null) {
+			proceed()
+			return
+		}
+		backPending = true
+		let res: boolean | Promise<boolean>
+		try {
+			res = props.beforeBack()
+		} catch (_e) {
+			backPending = false
+			return
+		}
+		Promise.resolve(res)
+			.then((allow: boolean) => {
+				backPending = false
+				if (isDestroyed || allow == false) {
+					return
+				}
+				proceed()
+			})
+			.catch(() => {
+				backPending = false
+			})
+	}
+
+	function onBack(): void {
+		if (backPending) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		runWithBeforeBack(() => {
+			emit('go-back')
+			if (props.autoBack) {
+				performBackNavigation()
+			}
+		})
+	}
+
+	function onHome(): void {
+		if (backPending) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const targetHome = resolvedHomeUrl.value
+		const proceed = (): void => {
+			emit('go-home')
+			if (props.autoBack && targetHome.length > 0) {
+				uni.reLaunch({ url: targetHome })
+			}
+		}
+		if (props.autoBack && !canGoBack.value && props.beforeBack != null) {
+			runWithBeforeBack(proceed)
+			return
+		}
+		proceed()
+	}
+
+	const navRef = ref<UniElement | null>(null)
+	const backAriaLabel = computed((): string => (props.leftText.length > 0 ? props.leftText : msConfig.t('back', '返回')))
+	const homeAriaLabel = computed((): string => msConfig.t('home', '首页'))
+
+	function syncNavA11y(): void {
+		syncMsA11y(navRef.value, {
+			role: 'navigation',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yNavbar', '导航栏'),
+		})
+	}
+
+	watch(
+		() => [props.title, msConfig.locale.value],
+		() => {
+			syncNavA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncNavA11y()
+		// #ifdef APP-HARMONY
+		if (props.fixed) {
+			clearHmTimer()
+			hmTimer = setTimeout(() => {
+				hmTimer = -1
+				if (!isDestroyed) {
+					hmLayoutReady.value = true
+				}
+			}, 32)
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		uni.onWindowResize(onWindowResize)
+		// #endif
+		emit('ready', getHeight())
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		// #ifdef APP-HARMONY
+		clearHmTimer()
+		// #endif
+		// #ifdef MP-WEIXIN
+		uni.offWindowResize(onWindowResize)
+		// #endif
+	})
+
+	defineExpose({
+		getHeight,
+	})
+</script>
+
+<template>
+	<view>
+		<view ref="navRef" :class="rootClass + ' custom-class'" :style="rootStyle">
+			<!-- 底色层：铺满整条导航（含状态栏留白），底边线画在它的最下面 -->
+			<view :class="fillClass" :style="fillStyle" />
+
+			<view class="ms-navbar__content" :style="contentStyle">
+				<view class="ms-navbar__left" :style="leftStyle">
+					<view
+						v-if="effectiveLeftArrow"
+						:class="navBtnClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': backAriaLabel })"
+						hover-class="ms-navbar__btn--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onBack"
+						@keydown.enter.prevent="onBack"
+						@keydown.space.prevent="onBack"
+					>
+						<ms-icon name="arrow-left-s-line" size="lg" :tone="iconTone" :pressable="false" />
+						<text v-if="leftText.length > 0" :class="btnTextClass">{{ leftText }}</text>
+					</view>
+					<view
+						v-if="effectiveHomeIcon"
+						:class="navBtnClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': homeAriaLabel })"
+						hover-class="ms-navbar__btn--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onHome"
+						@keydown.enter.prevent="onHome"
+						@keydown.space.prevent="onHome"
+					>
+						<ms-icon name="home-3-line" size="md" :tone="iconTone" :pressable="false" />
+					</view>
+					<slot name="left" />
+				</view>
+
+				<view :class="centerClass">
+					<slot name="title">
+						<text v-if="showTitle.length > 0" :class="titleClass">{{ showTitle }}</text>
+					</slot>
+				</view>
+
+				<view class="ms-navbar__right" :style="rightStyle">
+					<slot name="right" />
+				</view>
+			</view>
+		</view>
+
+		<!-- fixed 时的文档流占位，和导航条等高：顶部留白 + 导航高 + 底边线 -->
+		<view v-if="fixed && placeholder" :class="placeholderClass" :style="placeholderStyle" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-navbar {
+		position: relative;
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-navbar--fixed {
+		position: fixed;
+		left: 0;
+		right: 0;
+		top: 0;
+	}
+
+	/* 状态栏留白。微信小程序里换成内联样式写的值（和胶囊对齐） */
+	.ms-navbar--inset {
+		padding-top: var(--status-bar-height, 0px);
+	}
+
+	/* light 主题且开启 border 时底下有 1px 的线。线画在底色层里，这里只留出它的位置 */
+	.ms-navbar--line {
+		padding-bottom: 1px;
+	}
+
+	.ms-navbar__fill {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-navbar__fill--light {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-navbar__fill--line {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-navbar__fill--brand {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-navbar__fill--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-navbar__fill--blur {
+		/* #ifdef WEB || MP-WEIXIN */
+		backdrop-filter: blur(18px);
+		-webkit-backdrop-filter: blur(18px);
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		backdrop-filter: blur(18px);
+		/* #endif */
+	}
+
+	.ms-navbar__fill--blur-light {
+		background-color: var(--ms-color-mask-surface, #{$ms-mask-surface});
+	}
+
+	.ms-navbar__fill--blur-brand {
+		opacity: 0.86;
+	}
+
+	.ms-navbar__fill--clear {
+		opacity: 0;
+	}
+
+	/* 底色层是绝对定位的，内容行要自己也定位，才会画在它上面 */
+	.ms-navbar__content {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		height: $ms-navbar-height;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-navbar__left {
+		flex-direction: row;
+		align-items: center;
+		min-width: $ms-navbar-side-width;
+	}
+
+	.ms-navbar__right {
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		min-width: $ms-navbar-side-width;
+	}
+
+	/** 触达区 ≥44px；按压用 opacity（禁 transform） */
+	.ms-navbar__btn {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		height: $ms-navbar-btn;
+		min-width: $ms-navbar-btn;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-navbar__btn:hover {
+		opacity: 0.78;
+	}
+
+	.ms-navbar__btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-navbar__btn--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-navbar__btn--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-navbar__btn-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		padding-left: $ms-space-1;
+	}
+
+	.ms-navbar__btn-text--light {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-navbar__btn-text--brand {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-navbar__center {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-navbar__center--center {
+		justify-content: center;
+	}
+
+	.ms-navbar__center--left {
+		justify-content: flex-start;
+		padding-left: $ms-space-2;
+	}
+
+	.ms-navbar__title {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		flex-shrink: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-navbar__title--light {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-navbar__title--brand {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	/* 顶部留白是内边距。uvue 默认 border-box，固定的 height 会把内边距算在里面，
+	   占位就比导航条矮一截；这里改成 content-box，高度 = 留白 + 导航高 */
+	.ms-navbar__placeholder {
+		box-sizing: content-box;
+		width: 100%;
+		height: $ms-navbar-height;
+		flex-shrink: 0;
+	}
+
+	.ms-navbar__placeholder--inset {
+		padding-top: var(--status-bar-height, 0px);
+	}
+
+	.ms-navbar__placeholder--line {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: transparent;
+	}
+</style>

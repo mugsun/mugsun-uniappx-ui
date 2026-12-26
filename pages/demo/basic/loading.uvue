@@ -1,0 +1,345 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">加载</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-loading</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于表示数据加载中或操作正在处理。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<view class="demo-loading-grid demo-loading-grid--even">
+					<view class="demo-loading-cell demo-loading-cell--stage">
+						<view class="demo-loading-stage">
+							<ms-loading />
+						</view>
+						<text class="demo-control-caption">默认</text>
+					</view>
+					<view class="demo-loading-cell demo-loading-cell--stage">
+						<view class="demo-loading-stage">
+							<ms-loading text="" />
+						</view>
+						<text class="demo-control-caption">仅图标</text>
+					</view>
+					<view class="demo-loading-cell demo-loading-cell--stage">
+						<view class="demo-loading-stage">
+							<ms-loading layout="horizontal" text="加载中…" />
+						</view>
+						<text class="demo-control-caption">横向</text>
+					</view>
+					<view class="demo-loading-cell demo-loading-cell--stage">
+						<view class="demo-loading-stage">
+							<ms-loading :indicator="false" text="加载中…" />
+						</view>
+						<text class="demo-control-caption">纯文字</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-loading-grid demo-loading-grid--end">
+					<view class="demo-loading-cell demo-loading-cell--third">
+						<ms-loading size="sm" text="小号" />
+					</view>
+					<view class="demo-loading-cell demo-loading-cell--third">
+						<ms-loading size="md" text="中号" />
+					</view>
+					<view class="demo-loading-cell demo-loading-cell--third">
+						<ms-loading size="lg" text="大号" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">颜色与状态</text>
+			</view>
+			<ms-sheet id="demo-section-tone" radius="lg" padding="md" class="demo-section">
+				<view class="demo-loading-tones">
+					<view class="demo-loading-tone-item">
+						<ms-loading tone="primary" layout="horizontal" text="主色加载" />
+					</view>
+					<view class="demo-loading-inverse">
+						<ms-loading tone="inverse" layout="horizontal" text="反色加载" />
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view
+						id="probe-pause-loading"
+						class="demo-loading-toggle"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="demo-loading-toggle--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="togglePaused"
+						@keydown.enter.prevent="togglePaused"
+						@keydown.space.prevent="togglePaused"
+					>
+						<ms-loading :paused="paused" layout="horizontal" :text="paused ? '已暂停（点击恢复）' : '运行中（点击暂停）'" @click="togglePaused" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">防闪屏延迟显示</text>
+			</view>
+			<ms-sheet id="demo-section-delay" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">请求小于 400ms 时不展示加载态，避免短暂闪烁。</text>
+				<view class="demo-wrap demo-delay-actions">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-delay-start" size="sm" @click="triggerSlowRequest">慢请求 (400ms)</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-delay-fast" size="sm" variant="outline" @click="triggerFastRequest">快请求 (150ms)</ms-button>
+					</view>
+				</view>
+				<view class="demo-delay-stage">
+					<ms-loading
+						v-if="delayActive"
+						:key="delayRunKey"
+						:delay="400"
+						layout="horizontal"
+						tone="primary"
+						text="数据加载中…"
+					/>
+					<text id="demo-delay-status" class="demo-delay-note">{{ delayStatus }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-paused-state" class="demo-probe-line">{{ paused ? 'paused' : 'running' }}</text>
+			<text id="demo-delay-state" class="demo-probe-line">{{ delayState }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { bindMsA11y } from '@/uni_modules/ms-ui/common/a11y'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const paused = ref(false)
+	const delayActive = ref(false)
+	const delayRunKey = ref(0)
+	const delayState = ref('idle')
+	const delayStatus = ref('点击上方按钮体验延迟防闪屏')
+	/** 外层格与 ms-loading 根双绑定：安卓认组件根透传、iOS 认外层 view，防双发抖动 */
+	let lastToggleAt = 0
+	let delayDemoTimer = -1
+
+	function clearDelayDemoTimer(): void {
+		if (delayDemoTimer != -1) {
+			clearTimeout(delayDemoTimer)
+			delayDemoTimer = -1
+		}
+	}
+
+	function triggerSlowRequest(): void {
+		clearDelayDemoTimer()
+		delayRunKey.value = delayRunKey.value + 1
+		delayActive.value = true
+		delayState.value = 'slow-waiting'
+		delayStatus.value = '请求进行中（400ms 后显示加载态）'
+		delayDemoTimer = setTimeout(() => {
+			delayDemoTimer = -1
+			delayState.value = 'slow-shown'
+			delayStatus.value = '已超过 400ms，加载态正常呈现'
+		}, 460) as number
+	}
+
+	function triggerFastRequest(): void {
+		clearDelayDemoTimer()
+		delayRunKey.value = delayRunKey.value + 1
+		delayActive.value = true
+		delayState.value = 'fast-running'
+		delayStatus.value = '快速请求中…'
+		delayDemoTimer = setTimeout(() => {
+			delayDemoTimer = -1
+			delayActive.value = false
+			delayState.value = 'fast-done'
+			delayStatus.value = '150ms 内已完成，全程未闪出加载圈'
+		}, 150) as number
+	}
+
+	function togglePaused(): void {
+		const now = Date.now()
+		if (now - lastToggleAt < 120) {
+			return
+		}
+		lastToggleAt = now
+		paused.value = !paused.value
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getPausedState: (): string => (paused.value ? 'paused' : 'running'),
+			getDelayState: (): string => delayState.value,
+			togglePaused,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		clearDelayDemoTimer()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-loading-grid {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-bottom: -$ms-space-3;
+	}
+
+	.demo-loading-grid--end {
+		align-items: flex-end;
+	}
+
+	.demo-loading-grid--even {
+		justify-content: flex-start;
+		margin-bottom: -$ms-space-4;
+	}
+
+	.demo-loading-cell {
+		align-items: center;
+		margin-right: $ms-space-5;
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-loading-cell--stage {
+		width: 50%;
+		margin-right: 0;
+		margin-bottom: $ms-space-4;
+	}
+
+	.demo-loading-cell--third {
+		width: 33.33%;
+		margin-right: 0;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-loading-tones {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.demo-loading-tone-item {
+		align-items: center;
+		margin-right: $ms-space-4;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-loading-toggle {
+		align-self: flex-start;
+		min-height: 40px;
+		justify-content: center;
+		padding: $ms-space-2 $ms-space-3;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		transition-property: opacity, background-color, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-loading-toggle--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.demo-loading-toggle:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.demo-loading-toggle:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.demo-loading-stage {
+		min-height: 52px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-loading-inverse {
+		padding: $ms-space-2 $ms-space-3;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-delay-actions {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-delay-stage {
+		margin-top: $ms-space-3;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		min-height: 44px;
+		flex-direction: column;
+		align-items: flex-start;
+		justify-content: center;
+	}
+
+	.demo-delay-note {
+		width: 100%;
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

@@ -1,0 +1,961 @@
+<template>
+	<view :class="pageClass">
+		<ms-page
+			title="性能压测实验室"
+			surface="page"
+			:left-arrow="true"
+			:auto-back="true"
+			:scrollable="false"
+			:safe-area-inset-bottom="false"
+		>
+			<view class="perf-lab__head">
+				<view class="perf-lab__metrics">
+					<view class="perf-lab__metric">
+						<text id="perf-active-tier" class="perf-lab__metric-val" flatten>{{ activeTierLabel }}</text>
+						<text class="perf-lab__metric-key" flatten>{{ tierSourceLabel }}</text>
+					</view>
+					<view class="perf-lab__metric">
+						<text class="perf-lab__metric-val" flatten>{{ activeCountLabel }}</text>
+						<text class="perf-lab__metric-key" flatten>{{ secondMetricKey }}</text>
+					</view>
+					<view class="perf-lab__metric">
+						<text id="perf-fps-val" class="perf-lab__metric-val" flatten>{{ thirdMetricVal }}</text>
+						<text class="perf-lab__metric-key" flatten>{{ thirdMetricKey }}</text>
+					</view>
+				</view>
+
+				<view class="perf-lab__tier-bar">
+					<view class="perf-lab__tier-head">
+						<text class="perf-lab__tier-label" flatten>性能分级</text>
+						<view class="perf-lab__cap-tags">
+							<ms-tag id="perf-cap-glass" size="sm" :theme="activeCaps.allowGlass ? 'success' : 'neutral'">
+								{{ activeCaps.allowGlass ? (activeCaps.blurCapPx <= 10 ? '毛玻璃≤10' : '毛玻璃') : '去毛玻璃' }}
+							</ms-tag>
+							<view class="perf-lab__cap-gap" />
+							<ms-tag id="perf-cap-shadow" size="sm" :theme="activeCaps.allowHeavyShadow ? 'success' : 'neutral'">
+								{{ activeCaps.allowHeavyShadow ? '阴影' : '去阴影' }}
+							</ms-tag>
+							<view class="perf-lab__cap-gap" />
+							<ms-tag id="perf-cap-ambient" size="sm" :theme="activeCaps.allowAmbientMotion ? 'success' : 'neutral'">
+								{{ activeCaps.allowAmbientMotion ? '微动效' : '静默态' }}
+							</ms-tag>
+						</view>
+					</view>
+					<ms-segmented
+						id="perf-tier-switch"
+						:model-value="tierModeIdx"
+						:block="true"
+						size="sm"
+						:options="['自动', '高配', '均衡', '低配']"
+						@change="onTierModeChange"
+					/>
+				</view>
+
+				<view class="perf-lab__tabs">
+					<ms-segmented
+						id="perf-lab-tabs"
+						:model-value="tab"
+						:block="true"
+						size="sm"
+						:options="['视效降级', '4K列表', '瀑布流', '长文档', '跟手拖']"
+						@change="onTabChange"
+					/>
+				</view>
+			</view>
+
+			<!-- 0. 实时低端机重效降级预览台 -->
+			<scroll-view v-if="tab == 0" class="perf-lab__stage" direction="vertical" :show-scrollbar="false" :bounces="false">
+				<view class="perf-lab__degrade-wrap">
+					<!-- 毛玻璃 / 液态玻璃实时降级对照 -->
+					<view class="perf-lab__degrade-block">
+						<text class="perf-lab__sec-title" flatten>1. 毛玻璃 / 液态玻璃自适应（ms-blur）</text>
+						<view class="perf-lab__blur-stage">
+							<view class="perf-lab__blur-orb perf-lab__blur-orb--a" flatten />
+							<view class="perf-lab__blur-orb perf-lab__blur-orb--b" flatten />
+							<ms-blur id="perf-preview-blur" :glass="true" :blur="20" :radius="14" :padding="14">
+								<text class="perf-lab__blur-title" flatten>高配模糊 20px · 均衡封顶 10px · 低配不透明抬升底</text>
+								<text class="perf-lab__blur-sub" flatten>当前档位：{{ activeTierLabel }}（blurCap={{ activeCaps.blurCapPx }}px）</text>
+							</ms-blur>
+						</view>
+					</view>
+
+					<!-- 阴影与玻璃 FAB 实时降级对照 -->
+					<view class="perf-lab__degrade-block">
+						<text class="perf-lab__sec-title" flatten>2. 重阴影卡片与玻璃悬浮按钮（ms-card + ms-fab）</text>
+						<ms-card
+							id="perf-preview-card"
+							title="自适应阴影容器"
+							subtitle="低配档自动移除 box-shadow 仅留 1px 光学描边"
+							content="开启高配或均衡档保留柔和阴影；切至低配档零离屏合成开销。"
+							:shadow="true"
+						/>
+						<view class="perf-lab__fab-stage">
+							<view class="perf-lab__fab-copy" flatten>
+								<text class="perf-lab__fab-title" flatten>玻璃悬浮按钮（ms-fab）</text>
+								<text class="perf-lab__fab-sub" flatten>高配保留毛玻璃与重投影，低配自动转不透明静默表面</text>
+							</view>
+							<ms-fab
+								id="perf-preview-fab"
+								:local="true"
+								:glass="true"
+								position="bottom-right"
+								inset="sm"
+								icon="add-line"
+							/>
+						</view>
+					</view>
+
+					<!-- 骨架屏扫光三级降级 -->
+					<view class="perf-lab__degrade-block">
+						<text class="perf-lab__sec-title" flatten>3. 骨架屏三级降级（高配扫光 / 均衡呼吸 / 低配静态）</text>
+						<ms-sheet padding="md" radius="lg" :bordered="true">
+							<ms-skeleton id="perf-preview-skeleton" theme="card" animation="gradient" :loading="true" />
+						</ms-sheet>
+					</view>
+
+					<!-- 空态插画常驻悬浮动效降级 -->
+					<view class="perf-lab__degrade-block">
+						<text class="perf-lab__sec-title" flatten>4. 矢量插画常驻悬浮动效（ms-empty）</text>
+						<ms-sheet padding="sm" radius="lg" :bordered="true">
+							<ms-empty
+								id="perf-preview-empty"
+								title="自适应常驻动效"
+								description="低配档自动冻结循环悬浮与扫光，保留静态矢量清晰度"
+							/>
+						</ms-sheet>
+					</view>
+
+					<!-- 局部 ms-config-provider 隔离验证 -->
+					<view class="perf-lab__degrade-block">
+						<text class="perf-lab__sec-title" flatten>5. 局部 perf-tier=&quot;low&quot; 子树隔离（ms-config-provider）</text>
+						<ms-config-provider id="perf-local-low-box" perf-tier="low">
+							<view class="perf-lab__blur-stage perf-lab__blur-stage--compact">
+								<view class="perf-lab__blur-orb perf-lab__blur-orb--a" flatten />
+								<ms-blur id="perf-local-low-blur" :glass="true" :blur="20" :radius="12" :padding="12">
+									<text class="perf-lab__blur-title" flatten>即便整页为高配，本子树仍强制低配不透明无模糊</text>
+								</ms-blur>
+							</view>
+						</ms-config-provider>
+					</view>
+				</view>
+			</scroll-view>
+
+			<!-- 1. 4,000 行原生 list-view 压测 -->
+			<view v-else-if="tab == 1" class="perf-lab__stage perf-lab__wf-stage">
+				<view class="perf-lab__wf-bar">
+					<text class="perf-lab__wf-tip" flatten>已挂载 {{ listRows.length }} / 4000 行（App 蒸汽走原生 list-view 回收）</text>
+					<ms-button id="perf-list-full" size="sm" variant="outline" @click="toggleListFull">
+						{{ listFull ? '切回 200 轻量档' : '满载 4000 行' }}
+					</ms-button>
+				</view>
+				<view class="perf-lab__list-wrap">
+					<ms-list-page
+						:data="visibleListRows"
+						:auto-load="false"
+						:refresher-enabled="false"
+						:scrollbar-draggable="true"
+					>
+						<template #item="{ item, index }">
+							<view class="perf-lab__row">
+								<view class="perf-lab__row-idx" flatten>
+									<text class="perf-lab__row-idx-text" flatten>{{ index + 1 }}</text>
+								</view>
+								<view class="perf-lab__row-body" flatten>
+									<text class="perf-lab__row-title" flatten>{{ item.title }}</text>
+									<text class="perf-lab__row-sub" flatten>{{ item.meta }}</text>
+								</view>
+								<ms-tag size="sm" :theme="index % 3 == 0 ? 'primary' : index % 3 == 1 ? 'success' : 'warning'">
+									{{ item.badge }}
+								</ms-tag>
+							</view>
+						</template>
+					</ms-list-page>
+				</view>
+			</view>
+
+			<!-- 2. 1,000 卡片瀑布流压测（App 端直通原生 waterflow，传入高度 > 0 激活回收） -->
+			<view v-else-if="tab == 2" class="perf-lab__stage perf-lab__wf-stage">
+				<view class="perf-lab__wf-bar">
+					<text class="perf-lab__wf-tip" flatten>已挂载 {{ waterfallItems.length }} / 1000 卡（App 蒸汽自动走原生 waterflow）</text>
+					<ms-button id="perf-wf-full" size="sm" variant="outline" @click="toggleWaterfallFull">
+						{{ waterfallFull ? '切回 120 轻量档' : '满载 1000 卡片' }}
+					</ms-button>
+				</view>
+				<!-- #ifdef APP -->
+				<view class="perf-lab__wf-pad">
+					<ms-waterfall :items="waterfallItems" :column="2" :gutter="10" :height="waterfallHeight" />
+				</view>
+				<!-- #endif -->
+				<!-- #ifndef APP -->
+				<scroll-view class="perf-lab__wf-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+					<view class="perf-lab__wf-pad">
+						<ms-waterfall :items="waterfallItems" :column="2" :gutter="10" />
+					</view>
+				</scroll-view>
+				<!-- #endif -->
+			</view>
+
+			<!-- 3. 50,000 字长文档 C 引擎压测 -->
+			<scroll-view v-else-if="tab == 3" class="perf-lab__stage" direction="vertical" :show-scrollbar="false" :bounces="false">
+				<view class="perf-lab__doc-bar">
+					<ms-button
+						size="sm"
+						:variant="docEngine == 'html' ? 'solid' : 'outline'"
+						@click="switchDoc('html')"
+					>ms-html (native)</ms-button>
+					<view class="perf-lab__doc-gap" />
+					<ms-button
+						size="sm"
+						:variant="docEngine == 'markdown' ? 'solid' : 'outline'"
+						@click="switchDoc('markdown')"
+					>ms-markdown (fastMode)</ms-button>
+				</view>
+				<view class="perf-lab__doc-card">
+					<ms-html v-if="docEngine == 'html'" :content="longHtml" />
+					<ms-markdown v-else :value="longMarkdown" :fast-mode="true" />
+				</view>
+			</scroll-view>
+
+			<!-- 4. 120Hz 零 Vue Diff 拖拽压测场 -->
+			<view v-else class="perf-lab__stage perf-lab__drag-arena">
+				<view class="perf-lab__drag-card">
+					<text class="perf-lab__drag-title" flatten>ms-swipe-cell 直写 transform 跟手左滑</text>
+					<view class="perf-lab__drag-list">
+						<ms-swipe-cell v-for="rowIdx in [1, 2, 3]" :key="rowIdx">
+							<view class="perf-lab__swipe-row">
+								<text class="perf-lab__row-title" flatten>120Hz 零 Diff 测试条目 #{{ rowIdx }}</text>
+								<text class="perf-lab__row-sub" flatten>拖动过程直写 UniElement.style，零 Vue 重绘</text>
+							</view>
+							<template #actions>
+								<view class="perf-lab__swipe-del">
+									<text class="perf-lab__swipe-del-text" flatten>归档</text>
+								</view>
+							</template>
+						</ms-swipe-cell>
+					</view>
+				</view>
+
+				<ms-floating-panel
+					v-model:anchor-index="fpAnchor"
+					:anchors="[110, 260, 420]"
+					:content-draggable="true"
+				>
+					<view class="perf-lab__fp-body">
+						<text class="perf-lab__row-title" flatten>浮动面板直写 translateY（当前档位 {{ fpAnchor + 1 }}）</text>
+						<text class="perf-lab__row-sub" flatten>上下拖拽手柄体验 120Hz 跟手位移与松手吸档。</text>
+					</view>
+				</ms-floating-panel>
+			</view>
+		</ms-page>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import {
+		getMsPerfTier,
+		msLiveFps,
+		msPerfCapabilities,
+		msPerfTier,
+		msPerfTierMode,
+		msPerfTierSource,
+		msThemeClass,
+		setMsPerfTier,
+		startMsFpsMonitor,
+		syncMsNavBar,
+		useWindowSize,
+		type MsPerfTierMode,
+	} from '@/uni_modules/ms-ui'
+
+	const pageClass = computed((): string => msThemeClass('perf-lab'))
+	const { height: winHeight } = useWindowSize()
+	const waterfallHeight = computed((): number => {
+		const h = winHeight.value - 320
+		return h > 280 ? h : 280
+	})
+	const tab = ref(0)
+	const buildCostMs = ref(0)
+	const mountCostMs = ref(0)
+	const listFull = ref(false)
+	const waterfallFull = ref(false)
+	const docEngine = ref<'html' | 'markdown'>('html')
+	const fpAnchor = ref(0)
+
+	const TIER_MODES: MsPerfTierMode[] = ['auto', 'high', 'balanced', 'low']
+
+	const tierModeIdx = computed((): number => {
+		const idx = TIER_MODES.indexOf(msPerfTierMode.value)
+		return idx >= 0 ? idx : 0
+	})
+
+	const activeCaps = computed(() => {
+		getMsPerfTier()
+		return msPerfCapabilities.value
+	})
+
+	const activeTierLabel = computed((): string => {
+		getMsPerfTier()
+		if (msPerfTier.value == 'low') return '低配'
+		if (msPerfTier.value == 'balanced') return '均衡'
+		return '高配'
+	})
+
+	const tierSourceLabel = computed((): string => {
+		const src = msPerfTierSource.value
+		if (src == 'fps') return 'FPS 动态降级'
+		if (src == 'manual') return '手动锁定档位'
+		if (src == 'pending-consent') return '待授权默认'
+		return '硬件自动评分'
+	})
+
+	function onTierModeChange(idx: number): void {
+		const next = idx >= 0 && idx < TIER_MODES.length ? TIER_MODES[idx] : 'auto'
+		setMsPerfTier(next)
+	}
+
+	const listRows = ref<Record<string, any>[]>([] as Record<string, any>[])
+	/** Web/MP 非原生回收容器下分窗展示前 200 行保流畅，App 端 <list-view> 原生回收分帧渐进挂载全部 4,000 行 */
+	const visibleListRows = computed((): Record<string, any>[] => {
+		// #ifdef APP
+		return listRows.value
+		// #endif
+		// #ifndef APP
+		return listRows.value.slice(0, 200)
+		// #endif
+	})
+	const waterfallItems = ref<Record<string, any>[]>([] as Record<string, any>[])
+	const longHtml = ref('')
+	const longMarkdown = ref('')
+
+	let stopFps: (() => void) | null = null
+	let destroyed = false
+	let mountSeq = 0
+	let listChunkTimer = -1
+	let listBuildSeq = 0
+	let wfChunkTimer = -1
+	let wfBuildSeq = 0
+	let tabSwitchSeq = 0
+
+	function clearListChunkTimer(): void {
+		if (listChunkTimer != -1) {
+			clearTimeout(listChunkTimer)
+			listChunkTimer = -1
+		}
+	}
+
+	function clearWfChunkTimer(): void {
+		if (wfChunkTimer != -1) {
+			clearTimeout(wfChunkTimer)
+			wfChunkTimer = -1
+		}
+	}
+
+	function measureMountDone(startMs: number): void {
+		const seq = ++mountSeq
+		nextTick(() => {
+			if (!destroyed && seq == mountSeq) {
+				mountCostMs.value = Math.max(1, Date.now() - startMs)
+			}
+		})
+	}
+
+	const secondMetricKey = computed((): string => {
+		if (tab.value == 0) return '动效上限'
+		return '压测规模'
+	})
+
+	const activeCountLabel = computed((): string => {
+		if (tab.value == 0) {
+			if (msPerfTier.value == 'low') return '180ms'
+			if (msPerfTier.value == 'balanced') return '240ms'
+			return '300ms'
+		}
+		if (tab.value == 1) {
+			return listRows.value.length.toString() + ' 行'
+		}
+		if (tab.value == 2) {
+			return waterfallItems.value.length.toString() + ' 卡'
+		}
+		if (tab.value == 3) {
+			const len = docEngine.value == 'html' ? longHtml.value.length : longMarkdown.value.length
+			return Math.round(len / 1000).toString() + 'K 字'
+		}
+		return '直写样式'
+	})
+
+	/** 严禁在无全局 rAF 的小程序端伪造 FPS：Web 与 App 展示真实 rAF 帧率，小程序展示真实挂载耗时 */
+	const thirdMetricKey = computed((): string => {
+		// #ifndef MP
+		return '实时帧率'
+		// #endif
+		// #ifdef MP
+		return '渲染挂载'
+		// #endif
+	})
+
+	const thirdMetricVal = computed((): string => {
+		// #ifndef MP
+		return msLiveFps.value > 0 ? msLiveFps.value.toString() + ' FPS' : '采样中'
+		// #endif
+		// #ifdef MP
+		return mountCostMs.value.toString() + 'ms'
+		// #endif
+	})
+
+	function buildListRows(count: number): void {
+		clearListChunkTimer()
+		const seq = ++listBuildSeq
+		const t0 = Date.now()
+		const allRows: Record<string, any>[] = [] as Record<string, any>[]
+		const badges = ['蒸汽复用', '零差量', '已拍平']
+		for (let i = 0; i < count; i++) {
+			allRows.push({
+				id: 'r-' + i.toString(),
+				title: '高性能列表节点 #' + (i + 1).toString(),
+				meta: 'list-view 回收渲染 · scroll-anchoring · flatten',
+				badge: badges[i % 3],
+			})
+		}
+		buildCostMs.value = Date.now() - t0
+		const chunkSize = 250
+		// #ifndef APP
+		// Web/MP 直接整批交付，消除 16×16ms 定时器人为等待与 O(N^2) concat 数组拷贝
+		listRows.value = allRows
+		measureMountDone(t0)
+		return
+		// #endif
+		// #ifdef APP
+		if (count <= 400) {
+			listRows.value = allRows
+			measureMountDone(t0)
+			return
+		}
+		let cursor = chunkSize
+		listRows.value = allRows.slice(0, cursor)
+		const step = (): void => {
+			listChunkTimer = -1
+			if (destroyed || seq != listBuildSeq) return
+			const nextCursor = Math.min(allRows.length, cursor + chunkSize)
+			listRows.value = allRows.slice(0, nextCursor)
+			cursor = nextCursor
+			if (cursor < allRows.length) {
+				listChunkTimer = setTimeout(step, 16)
+			} else {
+				measureMountDone(t0)
+			}
+		}
+		listChunkTimer = setTimeout(step, 16)
+		// #endif
+	}
+
+	function toggleListFull(): void {
+		listFull.value = !listFull.value
+		buildListRows(listFull.value ? 4000 : 200)
+	}
+
+	function buildWaterfall(count: number): void {
+		clearWfChunkTimer()
+		const seq = ++wfBuildSeq
+		const t0 = Date.now()
+		const allItems: Record<string, any>[] = [] as Record<string, any>[]
+		const heights = [84, 136, 98, 152, 74, 120]
+		for (let i = 0; i < count; i++) {
+			const coverH = heights[i % heights.length]
+			allItems.push({
+				id: 'wf-' + i.toString(),
+				title: '瀑布流卡片 #' + (i + 1).toString(),
+				desc: '封面高 ' + coverH.toString() + 'px · waterflow 回收',
+				image: i % 2 == 0 ? '/static/demo-cover-coast.jpg' : '/static/demo-cover-arch.jpg',
+				coverHeight: coverH,
+				height: coverH + 68,
+			})
+		}
+		buildCostMs.value = Date.now() - t0
+		const chunkSize = 200
+		// #ifndef APP
+		// Web/MP 一次交付全部 1000 张卡片，消除 5 次全量 columns 重排与 4×16ms 人为分帧延迟
+		waterfallItems.value = allItems
+		measureMountDone(t0)
+		return
+		// #endif
+		// #ifdef APP
+		if (count <= 240) {
+			waterfallItems.value = allItems
+			measureMountDone(t0)
+			return
+		}
+		let cursor = chunkSize
+		waterfallItems.value = allItems.slice(0, cursor)
+		const step = (): void => {
+			wfChunkTimer = -1
+			if (destroyed || seq != wfBuildSeq) return
+			const nextCursor = Math.min(allItems.length, cursor + chunkSize)
+			waterfallItems.value = allItems.slice(0, nextCursor)
+			cursor = nextCursor
+			if (cursor < allItems.length) {
+				wfChunkTimer = setTimeout(step, 16)
+			} else {
+				measureMountDone(t0)
+			}
+		}
+		wfChunkTimer = setTimeout(step, 16)
+		// #endif
+	}
+
+	function buildLongDocs(): void {
+		const t0 = Date.now()
+		const para =
+			'ms-ui 2.0 面向 HBuilderX 5.39 蒸汽模式深度优化，通过原生 list-view 回收、waterflow 瀑布流、C 语言 rich-text native 引擎与自适应性能分级，在多端实现低内存与高帧率表现。'
+		const htmlParts: string[] = ['<h2>50,000 字蒸汽 C 引擎压测文档</h2>']
+		const mdParts: string[] = ['## 50,000 字 Markdown fastMode 压测文档\n']
+		for (let i = 0; i < 620; i++) {
+			const idx = (i + 1).toString()
+			htmlParts.push('<p><strong>[第 ' + idx + ' 段]</strong> ' + para + '</p>')
+			mdParts.push('**[第 ' + idx + ' 段]** ' + para + '\n')
+		}
+		longHtml.value = htmlParts.join('')
+		longMarkdown.value = mdParts.join('\n')
+		buildCostMs.value = Date.now() - t0
+		measureMountDone(t0)
+	}
+
+	function onTabChange(idx: number): void {
+		if (idx == tab.value) {
+			return
+		}
+		const switchSeq = ++tabSwitchSeq
+		clearListChunkTimer()
+		listBuildSeq = listBuildSeq + 1
+		clearWfChunkTimer()
+		wfBuildSeq = wfBuildSeq + 1
+		// 离开满载 1,000 卡 <waterflow> 前先清空数组再卸载，避免 HarmonyOS UNIAPP_DOM 同时回收千级 flow-item 竞态
+		if (tab.value == 2 && idx != 2 && waterfallItems.value.length > 0) {
+			waterfallItems.value = [] as Record<string, any>[]
+			waterfallFull.value = false
+			nextTick(() => {
+				if (!destroyed && switchSeq == tabSwitchSeq) {
+					applyTabSwitch(idx)
+				}
+			})
+			return
+		}
+		applyTabSwitch(idx)
+	}
+
+	function applyTabSwitch(idx: number): void {
+		tab.value = idx
+		const t0 = Date.now()
+		if (idx == 1) {
+			const expected = listFull.value ? 4000 : 200
+			if (listRows.value.length != expected) {
+				buildListRows(expected)
+			} else {
+				measureMountDone(t0)
+			}
+		} else if (idx == 2) {
+			const expected = waterfallFull.value ? 1000 : 120
+			if (waterfallItems.value.length != expected) {
+				buildWaterfall(expected)
+			} else {
+				measureMountDone(t0)
+			}
+		} else if (idx == 3 && longHtml.value.length == 0) {
+			buildLongDocs()
+		} else {
+			measureMountDone(t0)
+		}
+	}
+
+	function toggleWaterfallFull(): void {
+		waterfallFull.value = !waterfallFull.value
+		buildWaterfall(waterfallFull.value ? 1000 : 120)
+	}
+
+	function switchDoc(engine: 'html' | 'markdown'): void {
+		const t0 = Date.now()
+		docEngine.value = engine
+		buildCostMs.value = Date.now() - t0
+		measureMountDone(t0)
+	}
+
+	onMounted(() => {
+		const t0 = Date.now()
+		getMsPerfTier()
+		stopFps = startMsFpsMonitor()
+		measureMountDone(t0)
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		tabSwitchSeq = tabSwitchSeq + 1
+		listBuildSeq = listBuildSeq + 1
+		wfBuildSeq = wfBuildSeq + 1
+		clearListChunkTimer()
+		clearWfChunkTimer()
+		if (stopFps != null) {
+			stopFps()
+			stopFps = null
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	.perf-lab {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.perf-lab__head {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		flex-direction: column;
+	}
+
+	.perf-lab__metrics {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-3;
+	}
+
+	.perf-lab__metric {
+		flex: 1;
+		margin-left: 4px;
+		margin-right: 4px;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		flex-direction: column;
+	}
+
+	.perf-lab__metric-val {
+		font-size: $ms-font-lg;
+		font-weight: 700;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.perf-lab__metric-key {
+		margin-top: 2px;
+		font-size: 11px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.perf-lab__tier-bar {
+		flex-direction: column;
+		margin-bottom: $ms-space-3;
+	}
+
+	.perf-lab__tier-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.perf-lab__tier-label {
+		font-size: $ms-font-sm;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.perf-lab__cap-tags {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.perf-lab__cap-gap {
+		width: 6px;
+	}
+
+	.perf-lab__tabs {
+		width: 100%;
+	}
+
+	.perf-lab__stage {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
+	}
+
+	.perf-lab__degrade-wrap {
+		padding: $ms-space-4;
+		padding-bottom: $ms-space-5;
+		flex-direction: column;
+	}
+
+	.perf-lab__degrade-block {
+		flex-direction: column;
+		margin-bottom: $ms-space-4;
+	}
+
+	.perf-lab__sec-title {
+		font-size: $ms-font-sm;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+
+	.perf-lab__blur-stage {
+		position: relative;
+		padding: $ms-space-4;
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.perf-lab__blur-stage--compact {
+		padding: $ms-space-3;
+	}
+
+	.perf-lab__blur-orb {
+		position: absolute;
+		border-radius: $ms-radius-pill;
+		opacity: 0.72;
+	}
+
+	.perf-lab__blur-orb--a {
+		width: 112px;
+		height: 112px;
+		left: -12px;
+		top: -24px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.perf-lab__blur-orb--b {
+		width: 96px;
+		height: 96px;
+		right: -8px;
+		bottom: -20px;
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.perf-lab__blur-title {
+		font-size: $ms-font-md;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.perf-lab__blur-sub {
+		margin-top: $ms-space-1;
+		font-size: $ms-font-sm;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.perf-lab__fab-stage {
+		position: relative;
+		margin-top: $ms-space-3;
+		min-height: 80px;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: 84px;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		justify-content: center;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.perf-lab__fab-copy {
+		flex-direction: column;
+	}
+
+	.perf-lab__fab-title {
+		font-size: $ms-font-md;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.perf-lab__fab-sub {
+		margin-top: $ms-space-1;
+		font-size: $ms-font-sm;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.perf-lab__row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.perf-lab__row-idx {
+		width: 40px;
+		height: 28px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.perf-lab__row-idx-text {
+		font-size: $ms-font-sm;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.perf-lab__row-body {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		margin-right: $ms-space-2;
+	}
+
+	.perf-lab__row-title {
+		font-size: $ms-font-md;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.perf-lab__row-sub {
+		margin-top: 2px;
+		font-size: $ms-font-sm;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.perf-lab__wf-stage {
+		flex-direction: column;
+	}
+
+	.perf-lab__list-wrap {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
+	}
+
+	.perf-lab__wf-scroll {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
+	}
+
+	.perf-lab__wf-bar {
+		padding: $ms-space-4;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.perf-lab__wf-tip {
+		flex: 1;
+		margin-right: $ms-space-2;
+		font-size: $ms-font-sm;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.perf-lab__wf-pad {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-5;
+	}
+
+	.perf-lab__doc-bar {
+		padding: $ms-space-4;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.perf-lab__doc-gap {
+		width: $ms-space-2;
+	}
+
+	.perf-lab__doc-card {
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		margin-bottom: $ms-space-5;
+		padding: $ms-space-4;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.perf-lab__drag-arena {
+		padding: $ms-space-4;
+		flex-direction: column;
+	}
+
+	.perf-lab__drag-card {
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		padding: $ms-space-4;
+		flex-direction: column;
+	}
+
+	.perf-lab__drag-title {
+		font-size: $ms-font-md;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-3;
+	}
+
+	.perf-lab__drag-list {
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.perf-lab__swipe-row {
+		padding: $ms-space-3;
+		flex-direction: column;
+	}
+
+	.perf-lab__swipe-del {
+		width: 72px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.perf-lab__swipe-del-text {
+		font-size: $ms-font-sm;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.perf-lab__fp-body {
+		padding: $ms-space-4;
+		flex-direction: column;
+	}
+</style>

@@ -1,0 +1,292 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">树形选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tree-select</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">多列分级分类选择，支持单选、多选与三级联动。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-ts-head">
+				<text class="demo-part-title">两列单选与禁用项</text>
+			</view>
+			<ms-tree-select
+				id="probe-tree-select"
+				v-model:value="baseValue"
+				:options="goodsOptions"
+				@change="onBaseChange"
+			/>
+			<text id="demo-ts-base-note" class="demo-ts-note">已选分类：{{ formatPathLabels(goodsOptions, baseValue) }}</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-ts-head demo-ts-head-row">
+				<text class="demo-part-title">末级多选（最多 2 项）</text>
+				<ms-button id="probe-ts-clear" size="xs" variant="outline" @click="clearMulti">清空已选</ms-button>
+			</view>
+			<ms-tree-select
+				id="probe-tree-select-multi"
+				ref="multiRef"
+				v-model:value="multiPath"
+				v-model:leaf-values="multiLeaves"
+				:options="teamOptions"
+				multiple
+				:max="2"
+				@update:leafValues="onMultiLeaves"
+				@over-limit="onMultiOverLimit"
+			/>
+			<text id="demo-ts-multi-note" class="demo-ts-note">当前部门：{{ formatPathLabels(teamOptions, multiPath) }} · 已选方向：{{ formatLeafLabels(teamOptions, multiLeaves) }}</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-ts-head">
+				<text class="demo-part-title">三级地区联动</text>
+			</view>
+			<ms-tree-select
+				id="probe-tree-select-area"
+				v-model:value="areaValue"
+				:options="areaOptions"
+				@change="onAreaChange"
+			/>
+			<text id="demo-ts-area-note" class="demo-ts-note">已选地区：{{ formatPathLabels(areaOptions, areaValue) }}</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head demo-ts-head demo-ts-head-row">
+				<text class="demo-part-title">空状态与多语言</text>
+				<ms-button id="probe-ts-locale" size="xs" variant="outline" @click="toggleTsLocale">{{ tsLocale == 'zh-CN' ? '中文' : 'EN' }}</ms-button>
+			</view>
+			<ms-config-provider :locale="tsLocale">
+				<ms-tree-select id="probe-tree-select-empty" :options="emptyOptions" :height="140" />
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const goodsOptions = [
+		{
+			label: '数码',
+			value: 'digital',
+			children: [
+				{ label: '手机', value: 'phone' } as Record<string, any>,
+				{ label: '平板', value: 'pad' } as Record<string, any>,
+				{ label: '耳机', value: 'earphone' } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+		{
+			label: '家电',
+			value: 'home',
+			children: [
+				{ label: '冰箱', value: 'fridge' } as Record<string, any>,
+				{ label: '空调', value: 'ac' } as Record<string, any>,
+				{ label: '洗衣机（缺货）', value: 'washer', disabled: true } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+		{
+			label: '服饰',
+			value: 'cloth',
+			children: [
+				{ label: '外套', value: 'coat' } as Record<string, any>,
+				{ label: '鞋靴', value: 'shoes' } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+	] as Record<string, any>[]
+
+	const teamOptions = [
+		{
+			label: '前端',
+			value: 'fe',
+			children: [
+				{ label: '组件库', value: 'fe-ui' } as Record<string, any>,
+				{ label: '构建工具', value: 'fe-build' } as Record<string, any>,
+				{ label: '可视化', value: 'fe-chart' } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+		{
+			label: '后端',
+			value: 'be',
+			children: [
+				{ label: '网关', value: 'be-gw' } as Record<string, any>,
+				{ label: '存储', value: 'be-store' } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+		{
+			label: '设计',
+			value: 'ui',
+			children: [
+				{ label: '规范', value: 'ui-spec' } as Record<string, any>,
+				{ label: '插画', value: 'ui-art', disabled: true } as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+	] as Record<string, any>[]
+
+	const areaOptions = [
+		{
+			label: '北京市',
+			value: '110000',
+			children: [
+				{
+					label: '北京市',
+					value: '110100',
+					children: [
+						{ label: '东城区', value: '110101' } as Record<string, any>,
+						{ label: '西城区', value: '110102' } as Record<string, any>,
+						{ label: '朝阳区', value: '110105' } as Record<string, any>,
+					] as Record<string, any>[],
+				} as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+		{
+			label: '广东省',
+			value: '440000',
+			children: [
+				{
+					label: '广州市',
+					value: '440100',
+					children: [
+						{ label: '越秀区', value: '440104' } as Record<string, any>,
+						{ label: '天河区', value: '440106' } as Record<string, any>,
+					] as Record<string, any>[],
+				} as Record<string, any>,
+				{
+					label: '深圳市',
+					value: '440300',
+					children: [
+						{ label: '福田区', value: '440304' } as Record<string, any>,
+						{ label: '南山区', value: '440305' } as Record<string, any>,
+						{ label: '盐田区', value: '440308', disabled: true } as Record<string, any>,
+					] as Record<string, any>[],
+				} as Record<string, any>,
+			] as Record<string, any>[],
+		} as Record<string, any>,
+	] as Record<string, any>[]
+
+	const baseValue = ref(['digital', 'pad'] as string[])
+	const multiPath = ref(['fe'] as string[])
+	const multiLeaves = ref(['fe-ui'] as string[])
+	const areaValue = ref(['440000', '440300', '440305'] as string[])
+	const emptyOptions = [] as Record<string, any>[]
+	const tsLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const multiRef = ref<any>(null)
+	const lastClick = ref('none')
+
+	function formatPathLabels(options: Record<string, any>[], path: string[]): string {
+		if (path.length == 0) return '未选择'
+		const labels: string[] = []
+		let cur = options
+		for (let i = 0; i < path.length; i++) {
+			const hit = cur.find((item) => item['value'] == path[i])
+			if (hit != null) {
+				labels.push(String(hit['label']))
+				cur = Array.isArray(hit['children']) ? (hit['children'] as Record<string, any>[]) : []
+			} else {
+				labels.push(path[i])
+				cur = []
+			}
+		}
+		return labels.join(' / ')
+	}
+
+	function formatLeafLabels(options: Record<string, any>[], leaves: string[]): string {
+		if (leaves.length == 0) return '暂未选择'
+		const map = new Map<string, string>()
+		const walk = (nodes: Record<string, any>[]): void => {
+			for (let i = 0; i < nodes.length; i++) {
+				const n = nodes[i]
+				map.set(String(n['value']), String(n['label']))
+				if (Array.isArray(n['children'])) walk(n['children'] as Record<string, any>[])
+			}
+		}
+		walk(options)
+		return leaves.map((v) => map.get(v) ?? v).join('、')
+	}
+
+	function clearMulti(): void {
+		multiRef.value?.clear()
+		lastClick.value = 'tree-select-clear'
+	}
+
+	function onMultiOverLimit(max: number): void {
+		lastClick.value = 'tree-select-limit-' + max.toString()
+		showMsToast('最多可选 ' + max.toString() + ' 项')
+	}
+
+	function toggleTsLocale(): void {
+		tsLocale.value = tsLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + tsLocale.value
+	}
+
+	function onBaseChange(next: string[]): void {
+		lastClick.value = 'tree-select-base ' + next.length.toString()
+	}
+
+	function onMultiLeaves(next: string[]): void {
+		lastClick.value = 'tree-select-multi ' + next.length.toString()
+	}
+
+	function onAreaChange(next: string[]): void {
+		lastClick.value = 'tree-select-area ' + next.length.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			treeSelectTap(): void {
+				lastClick.value = 'tree-select-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-ts-head {
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-ts-head-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-ts-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

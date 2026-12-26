@@ -1,0 +1,391 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import {
+		activateMsFeedbackHost,
+		registerMsFeedbackHost,
+		unregisterMsFeedbackHost,
+		type MsActionSheetOptions,
+		type MsFeedbackHost,
+		type MsModalOptions,
+		type MsToastOptions,
+	} from '../../common/feedback'
+
+	/**
+	 * 独立命令式全局反馈宿主（msToast / msModal / msActionSheet）：
+	 * - 从 <ms-page> 解耦后按需挂载（推荐放在 <ms-page #overlay> 内），普通页面不再静态拉入 13 个弹层组件；
+	 * - App / Web 已配置 dialogPage 时优先走顶层 openDialogPage，小程序或无 dialogPage 场景由本组件承接统一视觉轻提示与弹窗；
+	 * - 首次调用才懒挂载子节点（空闲态 0 节点），暴露 activateFeedbackHost() 供多 TabBar 页在 onPageShow 置顶激活。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsFeedbackHost',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 是否启用并自动注册为当前页反馈宿主 */
+		active?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		active: true,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-feedback-host', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const toastMounted = ref(false)
+	const toastVisible = ref(false)
+	const toastSeq = ref(0)
+	const toastMessage = ref('')
+	const toastTheme = ref('default' as 'default' | 'success' | 'warning' | 'error' | 'loading')
+	const toastDuration = ref(2000)
+	const toastOverlay = ref(false)
+
+	const modalMounted = ref(false)
+	const modalVisible = ref(false)
+	const modalTitle = ref('')
+	const modalContent = ref('')
+	const modalConfirmText = ref('')
+	const modalCancelText = ref('')
+	const modalShowCancel = ref(true)
+	const modalButtonLayout = ref('horizontal' as 'horizontal' | 'vertical')
+	const modalTheme = ref('default' as 'default' | 'danger')
+	const modalOverlayClose = ref(false)
+	let modalResolver: ((ok: boolean) => void) | null = null
+
+	const sheetMounted = ref(false)
+	const sheetVisible = ref(false)
+	const sheetTitle = ref('')
+	const sheetDescription = ref('')
+	const sheetItems = ref<Record<string, any>[]>([] as Record<string, any>[])
+	const sheetCancelText = ref('')
+	const sheetShowCancel = ref(true)
+	let sheetResolver: ((idx: number) => void) | null = null
+
+	let registered = false
+	// #ifdef MP-WEIXIN
+	let mpToastTimer = -1
+	let mpModalTimer = -1
+	let mpSheetTimer = -1
+	let destroyed = false
+	function clearMpToastTimer(): void {
+		if (mpToastTimer != -1) {
+			clearTimeout(mpToastTimer)
+			mpToastTimer = -1
+		}
+	}
+	function clearMpModalTimer(): void {
+		if (mpModalTimer != -1) {
+			clearTimeout(mpModalTimer)
+			mpModalTimer = -1
+		}
+	}
+	function clearMpSheetTimer(): void {
+		if (mpSheetTimer != -1) {
+			clearTimeout(mpSheetTimer)
+			mpSheetTimer = -1
+		}
+	}
+	// #endif
+	const registerWithParentPage = inject<((activator: () => void) => () => void) | null>(
+		'ms-page-register-feedback-host',
+		null,
+	)
+	let unregisterParentBridge: (() => void) | null = null
+
+	function showToast(opts: MsToastOptions): void {
+		const needMount = !toastMounted.value
+		toastMounted.value = true
+		toastMessage.value = opts.message
+		toastTheme.value =
+			opts.type == 'success' || opts.type == 'warning' || opts.type == 'error' || opts.type == 'loading'
+				? opts.type
+				: 'default'
+		toastDuration.value = opts.duration != null ? opts.duration! : 2000
+		toastOverlay.value = opts.mask == true
+		toastSeq.value = toastSeq.value + 1
+		// #ifdef MP-WEIXIN
+		clearMpToastTimer()
+		if (needMount) {
+			mpToastTimer = setTimeout(() => {
+				mpToastTimer = -1
+				if (!destroyed) toastVisible.value = true
+			}, 24) as number
+		} else {
+			toastVisible.value = true
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		toastVisible.value = true
+		// #endif
+	}
+
+	function hideToast(): void {
+		// #ifdef MP-WEIXIN
+		clearMpToastTimer()
+		// #endif
+		toastVisible.value = false
+	}
+
+	function showLoading(message: string = ''): void {
+		showToast({
+			message: message.length > 0 ? message : msConfig.t('loading', '加载中…'),
+			type: 'loading',
+			duration: 0,
+			mask: true,
+		} as MsToastOptions)
+	}
+
+	function hideLoading(): void {
+		hideToast()
+	}
+
+	function showModal(opts: MsModalOptions): Promise<boolean> {
+		const needMount = !modalMounted.value
+		modalMounted.value = true
+		if (modalResolver != null) {
+			modalResolver!(false)
+			modalResolver = null
+		}
+		modalTitle.value = opts.title != null ? opts.title! : msConfig.t('tip', '提示')
+		modalContent.value = opts.content
+		modalConfirmText.value = opts.confirmText != null ? opts.confirmText! : msConfig.t('confirm', '确定')
+		modalCancelText.value = opts.cancelText != null ? opts.cancelText! : msConfig.t('cancel', '取消')
+		modalShowCancel.value = opts.showCancel != false
+		modalButtonLayout.value = opts.buttonLayout == 'vertical' ? 'vertical' : 'horizontal'
+		modalTheme.value = opts.confirmDanger == true ? 'danger' : 'default'
+		modalOverlayClose.value = opts.closeOnOverlayClick == true
+		// #ifdef MP-WEIXIN
+		clearMpModalTimer()
+		if (needMount) {
+			mpModalTimer = setTimeout(() => {
+				mpModalTimer = -1
+				if (!destroyed) modalVisible.value = true
+			}, 24) as number
+		} else {
+			modalVisible.value = true
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		modalVisible.value = true
+		// #endif
+		return new Promise<boolean>((resolve) => {
+			modalResolver = resolve
+		})
+	}
+
+	function showActionSheet(opts: MsActionSheetOptions): Promise<number> {
+		const needMount = !sheetMounted.value
+		sheetMounted.value = true
+		if (sheetResolver != null) {
+			sheetResolver!(-1)
+			sheetResolver = null
+		}
+		sheetTitle.value = opts.title != null ? opts.title! : ''
+		sheetDescription.value = opts.description != null ? opts.description! : ''
+		const mapped: Record<string, any>[] = []
+		for (let i = 0; i < opts.actions.length; i++) {
+			const it = opts.actions[i]
+			mapped.push({
+				label: it.label,
+				description: it.description != null ? it.description! : '',
+				tone: it.danger == true ? 'danger' : 'default',
+				disabled: it.disabled == true,
+			} as Record<string, any>)
+		}
+		sheetItems.value = mapped
+		sheetCancelText.value = opts.cancelText != null ? opts.cancelText! : msConfig.t('cancel', '取消')
+		sheetShowCancel.value = opts.showCancel != false
+		// #ifdef MP-WEIXIN
+		clearMpSheetTimer()
+		if (needMount) {
+			mpSheetTimer = setTimeout(() => {
+				mpSheetTimer = -1
+				if (!destroyed) sheetVisible.value = true
+			}, 24) as number
+		} else {
+			sheetVisible.value = true
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		sheetVisible.value = true
+		// #endif
+		return new Promise<number>((resolve) => {
+			sheetResolver = resolve
+		})
+	}
+
+	const hostImpl: MsFeedbackHost = {
+		showToast,
+		hideToast,
+		showModal,
+		showActionSheet,
+	}
+
+	/** 置顶激活本宿主（多 TabBar 页请在 onPageShow 调用，确保 showMsToast 渲染在当前可见页） */
+	function activateFeedbackHost(): void {
+		activateMsFeedbackHost(hostImpl)
+		registered = true
+	}
+
+	function deactivateFeedbackHost(): void {
+		if (registered) {
+			unregisterMsFeedbackHost(hostImpl)
+			registered = false
+		}
+	}
+
+	function onModalConfirm(): void {
+		const cb = modalResolver
+		modalResolver = null
+		if (cb != null) {
+			cb(true)
+		}
+	}
+
+	function onModalCancel(): void {
+		const cb = modalResolver
+		modalResolver = null
+		if (cb != null) {
+			cb(false)
+		}
+	}
+
+	function onSheetSelect(index: number): void {
+		const cb = sheetResolver
+		sheetResolver = null
+		if (cb != null) {
+			cb(index)
+		}
+	}
+
+	function onSheetCancel(): void {
+		const cb = sheetResolver
+		sheetResolver = null
+		if (cb != null) {
+			cb(-1)
+		}
+	}
+
+	watch(
+		(): boolean => props.active,
+		(next: boolean) => {
+			if (next) {
+				activateFeedbackHost()
+			} else {
+				deactivateFeedbackHost()
+			}
+		},
+	)
+
+	onMounted(() => {
+		if (props.active) {
+			registerMsFeedbackHost(hostImpl)
+			registered = true
+		}
+		if (registerWithParentPage != null) {
+			unregisterParentBridge = registerWithParentPage(() => {
+				if (props.active) {
+					activateFeedbackHost()
+				}
+			})
+		}
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef MP-WEIXIN
+		destroyed = true
+		clearMpToastTimer()
+		clearMpModalTimer()
+		clearMpSheetTimer()
+		// #endif
+		if (unregisterParentBridge != null) {
+			unregisterParentBridge()
+			unregisterParentBridge = null
+		}
+		deactivateFeedbackHost()
+		if (modalResolver != null) {
+			modalResolver!(false)
+			modalResolver = null
+		}
+		if (sheetResolver != null) {
+			sheetResolver!(-1)
+			sheetResolver = null
+		}
+	})
+
+	defineExpose({
+		activateFeedbackHost,
+		deactivateFeedbackHost,
+		showToast,
+		hideToast,
+		showLoading,
+		hideLoading,
+		showModal,
+		showActionSheet,
+	})
+</script>
+
+<template>
+	<view v-if="toastMounted || modalMounted || sheetMounted" :class="rootClass">
+		<ms-toast
+			v-if="toastMounted"
+			v-model:visible="toastVisible"
+			:trigger-key="toastSeq"
+			:message="toastMessage"
+			:theme="toastTheme"
+			:duration="toastDuration"
+			:show-overlay="toastOverlay"
+		/>
+		<ms-modal
+			v-if="modalMounted"
+			v-model:visible="modalVisible"
+			:title="modalTitle"
+			:content="modalContent"
+			:confirm-text="modalConfirmText"
+			:cancel-text="modalCancelText"
+			:show-cancel="modalShowCancel"
+			:button-layout="modalButtonLayout"
+			:theme="modalTheme"
+			:close-on-overlay-click="modalOverlayClose"
+			@confirm="onModalConfirm"
+			@cancel="onModalCancel"
+			@close="onModalCancel"
+		/>
+		<ms-action-sheet
+			v-if="sheetMounted"
+			v-model:visible="sheetVisible"
+			:title="sheetTitle"
+			:description="sheetDescription"
+			:items="sheetItems"
+			:cancel-text="sheetCancelText"
+			:show-cancel="sheetShowCancel"
+			@select="onSheetSelect"
+			@cancel="onSheetCancel"
+			@close="onSheetCancel"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	.ms-feedback-host {
+		position: fixed;
+		left: 0;
+		top: 0;
+		width: 0;
+		height: 0;
+		overflow: visible;
+	}
+</style>

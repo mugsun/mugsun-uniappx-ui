@@ -1,0 +1,740 @@
+<script setup lang="ts">
+	/**
+	 * AI 来源引用与溯源弹层：展示行内 [1][2] 引用角标与来源汇总条，点击弹出底部溯源面板并自动滚动定位到对应来源，支持一键复制与外链打开。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { showMsToast } from '../../common/feedback'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsCitation',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type CitationSource = {
+		id?: string
+		title: string
+		domain?: string
+		url?: string
+		snippet?: string
+		icon?: string
+	}
+
+	type Props = {
+		/** 引用来源列表（默认空数组，无来源时自动隐藏） */
+		sources?: CitationSource[]
+		/** sources 的别名（兼容通用列表属性约定） */
+		items?: CitationSource[]
+		/** 汇总栏标题模板（默认「已引用 N 篇来源」） */
+		title?: string
+		/** 弹层标题 */
+		sheetTitle?: string
+		/** 行内最多直接展示的角标数量，超出折叠为 +N 胶囊 */
+		maxChips?: number
+		/** 点击来源卡片时是否尝试直接打开外链（App/Web）；false 时仅复制链接并派发 select */
+		openLink?: boolean
+		/** 弹层层级 */
+		zIndex?: number
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		sources: (): CitationSource[] => [] as CitationSource[],
+		items: (): CitationSource[] => [] as CitationSource[],
+		title: '',
+		sheetTitle: '引用来源',
+		maxChips: 6,
+		openLink: false,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['open', 'close', 'select', 'open-link', 'copy-fail'])
+	const msConfig = useMsConfig()
+	const _i18nSheetTitle = computed((): string => msConfig.tDefault(props.sheetTitle, '引用来源', 'citationSheetTitle'))
+
+	const rootRef = ref<UniElement | null>(null)
+	const summaryBtnRef = ref<UniElement | null>(null)
+	const closeBtnRef = ref<UniElement | null>(null)
+	const sheetOpen = ref(false)
+	const highlightIndex = ref(-1)
+	const scrollTargetId = ref('')
+	const copiedIdx = ref(-1)
+	const winSize = useWindowSize()
+	const idPrefix = 'mscit-' + Math.floor(Math.random() * 100000000).toString()
+
+	let sheetWasOpen = false
+	let copyTimer = -1
+	let scrollTimer = -1
+	let destroyed = false
+
+	const list = computed((): CitationSource[] => {
+		return props.sources.length > 0 ? props.sources : props.items
+	})
+
+	const visibleChips = computed((): CitationSource[] => {
+		const limit = props.maxChips > 0 ? props.maxChips : list.value.length
+		return list.value.slice(0, limit)
+	})
+
+	const overflowCount = computed((): number => {
+		const limit = props.maxChips > 0 ? props.maxChips : list.value.length
+		return list.value.length > limit ? list.value.length - limit : 0
+	})
+
+	const summaryText = computed((): string => {
+		if (props.title.length > 0) {
+			return props.title
+		}
+		return msConfig.t('citationCount', '已引用 {n} 篇来源').replace('{n}', list.value.length.toString())
+	})
+	const _i18nDefaultDomain = computed((): string => msConfig.t('sourceCitations', '参考来源'))
+	const _i18nCopiedLink = computed((): string => msConfig.t('copiedLink', '已复制链接'))
+	const _i18nCopyLink = computed((): string => msConfig.t('copyLink', '复制链接'))
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-citation', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	/** App 蒸汽与微信小程序 scroll-view 需显式定高，同时按视口高度自适应避免单条长摘要被矮框截断 */
+	const sheetListStyle = computed((): Record<string, string | number> => {
+		const vh = winSize.height.value > 0 ? winSize.height.value : 667
+		const cap = Math.min(Math.max(260, Math.round(vh * 0.56)), 480)
+		const estimated = Math.max(240, list.value.length * 144 + 12)
+		const h = Math.min(cap, estimated)
+		return {
+			height: h.toString() + 'px',
+		}
+	})
+
+	function itemKey(src: CitationSource, idx: number): string {
+		if (src.id != null && src.id.length > 0) return src.id
+		return (src.url != null && src.url.length > 0 ? src.url : src.title) + '-' + idx.toString()
+	}
+
+	function itemAnchorId(idx: number): string {
+		return idPrefix + '-item-' + idx.toString()
+	}
+
+	function clearScrollTimer(): void {
+		if (scrollTimer != -1) {
+			clearTimeout(scrollTimer)
+			scrollTimer = -1
+		}
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function openSource(idx: number): void {
+		highlightIndex.value = idx
+		sheetOpen.value = true
+		sheetWasOpen = true
+		scrollTargetId.value = ''
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('open', idx)
+		if (idx >= 0 && idx < list.value.length) {
+			clearScrollTimer()
+			scrollTimer = setTimeout(() => {
+				scrollTimer = -1
+				if (!destroyed && sheetOpen.value) {
+					scrollTargetId.value = itemAnchorId(idx)
+				}
+			}, 90)
+		}
+	}
+
+	function finalizeClose(): void {
+		sheetOpen.value = false
+		scrollTargetId.value = ''
+		clearScrollTimer()
+		if (sheetWasOpen) {
+			sheetWasOpen = false
+			emit('close')
+		}
+	}
+
+	function closeSheet(): void {
+		finalizeClose()
+	}
+
+	function onPopupVisible(next: boolean): void {
+		sheetOpen.value = next
+		if (!next) {
+			finalizeClose()
+		}
+	}
+
+	function onPopupClose(): void {
+		finalizeClose()
+	}
+
+	function isSafeHttpUrl(url: string): boolean {
+		const trimmed = url.trim()
+		return trimmed.startsWith('http://') || trimmed.startsWith('https://')
+	}
+
+	function tryOpenExternal(url: string, idx: number): void {
+		const trimmed = url.trim()
+		if (!isSafeHttpUrl(trimmed)) {
+			return
+		}
+		// #ifdef WEB
+		try {
+			window.open(trimmed, '_blank', 'noopener,noreferrer')
+			return
+		} catch (_) {}
+		// #endif
+		// 非 Web 端无统一浏览器直开 API：优雅降级为复制链接，仅在复制成功回调里轻提示
+		copyUrl(trimmed, idx, msConfig.t('citationCopied', '已复制来源链接'))
+	}
+
+	function copyUrl(url: string, idx: number, toastTitle: string = ''): void {
+		uni.setClipboardData({
+			data: url,
+			showToast: false,
+			success: () => {
+				if (destroyed) return
+				copiedIdx.value = idx
+				clearCopyTimer()
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					if (!destroyed) {
+						copiedIdx.value = -1
+					}
+				}, 1600)
+				if (toastTitle.length > 0) {
+					showMsToast(toastTitle)
+				}
+			},
+			fail: (err) => {
+				if (!destroyed) {
+					emit('copy-fail', err)
+				}
+			},
+		})
+	}
+
+	function onSourceTap(src: CitationSource, idx: number): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('select', src, idx)
+		if (src.url != null && src.url.length > 0) {
+			if (props.openLink && isSafeHttpUrl(src.url)) {
+				emit('open-link', src, idx)
+				tryOpenExternal(src.url, idx)
+				return
+			}
+			copyUrl(src.url, idx)
+		}
+	}
+
+	function onCopyTap(src: CitationSource, idx: number): void {
+		if (src.url == null || src.url.length == 0) return
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		copyUrl(src.url, idx)
+	}
+
+	function syncCitationA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': summaryText.value })
+		syncMsA11y(summaryBtnRef.value, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('expand', '展开') + summaryText.value })
+		syncMsA11y(closeBtnRef.value, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('a11yCitationClose', '关闭引用来源面板') })
+	}
+
+	watch(
+		(): string => list.value.length.toString() + '|' + props.title + '|' + (sheetOpen.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			if (list.value.length > 0) {
+				nextTick(() => {
+					if (!destroyed) syncCitationA11y()
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		syncCitationA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearCopyTimer()
+		clearScrollTimer()
+	})
+
+	defineExpose({ open: openSource, close: closeSheet })
+</script>
+
+<template>
+	<view v-if="list.length > 0" ref="rootRef" :class="rootClass">
+		<view class="ms-citation__bar">
+			<view
+				:ref="(el: any) => { summaryBtnRef = el; bindMsA11y(el, { role: 'button', tabindex: '0' }) }"
+				class="ms-citation__summary"
+				hover-class="ms-citation__chip--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="openSource(-1)"
+				@keydown.enter.prevent="openSource(-1)"
+				@keydown.space.prevent="openSource(-1)"
+			>
+				<slot name="summary" :count="list.length" :text="summaryText">
+					<ms-icon name="link" size="xs" tone="primary" :pressable="false" />
+					<text class="ms-citation__summary-text">{{ summaryText }}</text>
+				</slot>
+			</view>
+			<view class="ms-citation__chips">
+				<view
+					v-for="(src, idx) in visibleChips"
+					:key="itemKey(src, idx)"
+					class="ms-citation__chip"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': src.title })"
+					hover-class="ms-citation__chip--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="openSource(idx)"
+					@keydown.enter.prevent="openSource(idx)"
+					@keydown.space.prevent="openSource(idx)"
+				>
+					<text class="ms-citation__chip-num">{{ idx + 1 }}</text>
+				</view>
+				<view
+					v-if="overflowCount > 0"
+					class="ms-citation__chip ms-citation__chip--more"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': summaryText })"
+					hover-class="ms-citation__chip--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="openSource(-1)"
+					@keydown.enter.prevent="openSource(-1)"
+					@keydown.space.prevent="openSource(-1)"
+				>
+					<text class="ms-citation__chip-num">+{{ overflowCount }}</text>
+				</view>
+			</view>
+		</view>
+
+		<ms-popup
+			:visible="sheetOpen"
+			placement="bottom"
+			:body-padding="false"
+			:show-handle="true"
+			:round="true"
+			:body-swipe-to-close="false"
+			:z-index="zIndex"
+			@update:visible="onPopupVisible"
+			@close="onPopupClose"
+		>
+			<view class="ms-citation__sheet">
+				<view class="ms-citation__sheet-head">
+					<text class="ms-citation__sheet-title">{{ _i18nSheetTitle }} ({{ list.length }})</text>
+					<view
+						:ref="(el: any) => { closeBtnRef = el; bindMsA11y(el, { role: 'button', tabindex: '0' }) }"
+						class="ms-citation__sheet-close"
+						hover-class="ms-citation__chip--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="closeSheet"
+						@keydown.enter.prevent="closeSheet"
+						@keydown.space.prevent="closeSheet"
+					>
+						<ms-icon name="close" size="sm" tone="secondary" :pressable="false" />
+					</view>
+				</view>
+				<scroll-view
+					class="ms-citation__sheet-list"
+					:style="sheetListStyle"
+					direction="vertical"
+					:show-scrollbar="false"
+					:scroll-into-view="scrollTargetId"
+				>
+					<view class="ms-citation__sheet-inner">
+						<view
+							v-for="(src, idx) in list"
+							:id="itemAnchorId(idx)"
+							:key="itemKey(src, idx)"
+							class="ms-citation__item-slot"
+						>
+							<view
+								:class="highlightIndex == idx ? 'ms-citation__item ms-citation__item--active' : 'ms-citation__item'"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+								hover-class="ms-citation__chip--pressed"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onSourceTap(src, idx)"
+								@keydown.enter.prevent="onSourceTap(src, idx)"
+								@keydown.space.prevent="onSourceTap(src, idx)"
+							>
+								<slot name="item" :source="src" :index="idx" :active="highlightIndex == idx">
+									<view class="ms-citation__item-head">
+										<view class="ms-citation__item-badge">
+											<text class="ms-citation__item-badge-text">{{ idx + 1 }}</text>
+										</view>
+										<ms-icon
+											v-if="src.icon != null && src.icon.length > 0"
+											:name="src.icon"
+											size="xs"
+											tone="secondary"
+											:pressable="false"
+											class="ms-citation__item-icon"
+										/>
+										<text class="ms-citation__item-title">{{ src.title }}</text>
+									</view>
+									<text
+										v-if="src.snippet != null && src.snippet.length > 0"
+										:class="highlightIndex == idx ? 'ms-citation__item-snippet ms-citation__item-snippet--active' : 'ms-citation__item-snippet'"
+									>
+										{{ src.snippet }}
+									</text>
+									<view class="ms-citation__item-foot">
+										<text
+											:class="highlightIndex == idx ? 'ms-citation__item-domain ms-citation__item-domain--active' : 'ms-citation__item-domain'"
+											:max-lines="1"
+										>{{ src.domain ?? src.url ?? _i18nDefaultDomain }}</text>
+										<view
+											v-if="src.url != null && src.url.length > 0"
+											class="ms-citation__item-copy-btn"
+											:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+											hover-class="ms-citation__chip--pressed"
+											:hover-start-time="0"
+											:hover-stay-time="70"
+											@click.stop="onCopyTap(src, idx)"
+											@keydown.enter.stop.prevent="onCopyTap(src, idx)"
+											@keydown.space.stop.prevent="onCopyTap(src, idx)"
+										>
+											<text class="ms-citation__item-copy">
+												{{ copiedIdx == idx ? _i18nCopiedLink : _i18nCopyLink }}
+											</text>
+										</view>
+									</view>
+								</slot>
+							</view>
+						</view>
+						<view class="ms-citation__sheet-pad" flatten />
+					</view>
+				</scroll-view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-citation {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-citation__bar {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.ms-citation__summary {
+		flex-direction: row;
+		align-items: center;
+		height: 36px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-citation__summary-text {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-citation__chips {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.ms-citation__chip {
+		width: 36px;
+		height: 36px;
+		margin-right: $ms-space-1;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-citation__summary:hover,
+	.ms-citation__chip:hover,
+	.ms-citation__item:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-citation__sheet-close:hover,
+	.ms-citation__item-copy-btn:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-citation__summary:focus-visible,
+	.ms-citation__chip:focus-visible,
+	.ms-citation__sheet-close:focus-visible,
+	.ms-citation__item:focus-visible,
+	.ms-citation__item-copy-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-citation__chip--more {
+		width: auto;
+		min-width: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-citation__chip--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-citation__chip-num {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-citation__sheet {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-citation__sheet-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: 50px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-citation__sheet-title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-citation__sheet-close {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-citation__sheet-list {
+		width: 100%;
+	}
+
+	.ms-citation__sheet-inner {
+		width: 100%;
+		flex-direction: column;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		box-sizing: border-box;
+	}
+
+	.ms-citation__item-slot {
+		width: 100%;
+		padding-top: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-citation__sheet-pad {
+		height: $ms-space-3;
+	}
+
+	.ms-citation__item {
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		flex-direction: column;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-citation__item--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-citation__item-head {
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	.ms-citation__item-badge {
+		width: 22px;
+		height: 22px;
+		margin-top: 1px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-citation__item-badge-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-citation__item-icon {
+		margin-top: 3px;
+		margin-right: $ms-space-1;
+		flex-shrink: 0;
+	}
+
+	.ms-citation__item-title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef APP */
+		word-break: break-all;
+		/* #endif */
+		/* #ifndef APP */
+		overflow-wrap: anywhere;
+		word-break: normal;
+		/* #endif */
+	}
+
+	.ms-citation__item-snippet {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef APP */
+		word-break: break-all;
+		/* #endif */
+		/* #ifndef APP */
+		overflow-wrap: anywhere;
+		word-break: normal;
+		/* #endif */
+	}
+
+	.ms-citation__item-snippet--active {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-citation__item-foot {
+		margin-top: $ms-space-1;
+		min-height: 36px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-citation__item-domain {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-citation__item-domain--active {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-citation__item-copy-btn {
+		flex-shrink: 0;
+		padding-left: $ms-space-3;
+		padding-right: 0;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-citation__item-copy {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

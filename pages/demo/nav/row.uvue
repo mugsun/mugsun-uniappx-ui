@@ -1,0 +1,253 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">栅格行</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-row</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">24 栏栅格行容器，控制列距、行距与对齐方式。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">等分与列间距</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<ms-row>
+					<ms-col :span="8">
+						<view class="demo-row-block demo-row-block--a">
+							<text class="demo-row-block-text">8</text>
+						</view>
+					</ms-col>
+					<ms-col :span="8">
+						<view class="demo-row-block demo-row-block--b">
+							<text class="demo-row-block-text demo-row-block-text--on-light">8</text>
+						</view>
+					</ms-col>
+					<ms-col :span="8">
+						<view class="demo-row-block demo-row-block--a">
+							<text class="demo-row-block-text">8</text>
+						</view>
+					</ms-col>
+				</ms-row>
+				<view class="demo-grid-gap">
+					<ms-row :gutter="16">
+						<ms-col :span="6">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">6</text>
+							</view>
+						</ms-col>
+						<ms-col :span="12">
+							<view class="demo-row-block demo-row-block--b">
+								<text class="demo-row-block-text demo-row-block-text--on-light">12</text>
+							</view>
+						</ms-col>
+						<ms-col :span="6">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">6</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<view class="demo-grid-gap">
+					<ms-row :gutter="24">
+						<ms-col :span="12">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">12 · 大间距</text>
+							</view>
+						</ms-col>
+						<ms-col :span="12">
+							<view class="demo-row-block demo-row-block--b">
+								<text class="demo-row-block-text demo-row-block-text--on-light">12 · 大间距</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">动态列间距与多行换行</text>
+			</view>
+			<ms-sheet id="demo-section-dynamic" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-gutter-0" size="sm" :variant="dynGutter == 0 ? 'solid' : 'outline'" @click="setGutter(0)">间距 0</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-gutter-12" size="sm" :variant="dynGutter == 12 ? 'solid' : 'outline'" @click="setGutter(12)">间距 12</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-gutter-20" size="sm" :variant="dynGutter == 20 ? 'solid' : 'outline'" @click="setGutter(20)">间距 20</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-gutter-y" size="sm" :variant="dynGutterY > 0 ? 'solid' : 'outline'" @click="toggleGutterY">行距 {{ dynGutterY }}px</ms-button>
+					</view>
+				</view>
+				<view class="demo-grid-gap">
+					<ms-row id="probe-dyn-row" :gutter="dynGutter" :gutter-y="dynGutterY">
+						<ms-col v-for="idx in 6" :key="idx" :span="8">
+							<view :class="idx % 2 == 1 ? 'demo-row-block demo-row-block--a' : 'demo-row-block demo-row-block--b'">
+								<text :class="idx % 2 == 1 ? 'demo-row-block-text' : 'demo-row-block-text demo-row-block-text--on-light'">列 {{ idx }}</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<text id="demo-row-state" class="demo-result">列距 {{ dynGutter }}px · 行距 {{ dynGutterY }}px</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">对齐与不换行</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-row justify="space-between">
+					<ms-col :span="6">
+						<view class="demo-row-block demo-row-block--a">
+							<text class="demo-row-block-text">两端左</text>
+						</view>
+					</ms-col>
+					<ms-col :span="6">
+						<view class="demo-row-block demo-row-block--b">
+							<text class="demo-row-block-text demo-row-block-text--on-light">两端右</text>
+						</view>
+					</ms-col>
+				</ms-row>
+				<view class="demo-grid-gap">
+					<ms-row justify="space-evenly">
+						<ms-col :span="6">
+							<view class="demo-row-block demo-row-block--b">
+								<text class="demo-row-block-text demo-row-block-text--on-light">均分 A</text>
+							</view>
+						</ms-col>
+						<ms-col :span="6">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">均分 B</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<view class="demo-grid-gap demo-row-depth-box">
+					<ms-row justify="center" align="end" :gutter="8">
+						<ms-col :span="8">
+							<view class="demo-row-block demo-row-block--a demo-row-block--tall">
+								<text class="demo-row-block-text">高列</text>
+							</view>
+						</ms-col>
+						<ms-col :span="8">
+							<view class="demo-row-block demo-row-block--b">
+								<text class="demo-row-block-text demo-row-block-text--on-light">底对齐</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<view class="demo-grid-gap">
+					<ms-row :wrap="false" :gutter="8">
+						<ms-col :span="8">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">单行 1</text>
+							</view>
+						</ms-col>
+						<ms-col :span="8">
+							<view class="demo-row-block demo-row-block--b">
+								<text class="demo-row-block-text demo-row-block-text--on-light">单行 2</text>
+							</view>
+						</ms-col>
+						<ms-col :span="8">
+							<view class="demo-row-block demo-row-block--a">
+								<text class="demo-row-block-text">单行 3</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const dynGutter = ref(12)
+	const dynGutterY = ref(12)
+
+	function setGutter(val: number): void {
+		dynGutter.value = val
+	}
+
+	function toggleGutterY(): void {
+		dynGutterY.value = dynGutterY.value > 0 ? 0 : 12
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => '',
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-grid-gap {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-row-depth-box {
+		padding: $ms-space-2;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.demo-row-block {
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+	}
+
+	.demo-row-block--a {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-row-block--b {
+		background-color: var(--ms-color-primary-light, #{$ms-color-primary-light});
+	}
+
+	.demo-row-block--tall {
+		height: 60px;
+	}
+
+	.demo-row-block-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.demo-row-block-text--on-light {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

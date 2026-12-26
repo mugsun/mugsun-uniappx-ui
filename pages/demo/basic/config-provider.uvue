@@ -1,0 +1,329 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">全局配置</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-config-provider</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">为子树局部覆盖主题变量、切换品牌色或独立开启暗色模式。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">换品牌色</text>
+			</view>
+			<ms-sheet id="demo-section-brand" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider>
+					<ms-text variant="secondary" size="sm">默认透传容器，继承当前页面主题</ms-text>
+				</ms-config-provider>
+				<view class="demo-subsection">
+					<ms-segmented id="probe-config-provider" v-model:value="brandIndex" :options="brands" block @change="onBrandPick" />
+				</view>
+				<view class="demo-brand-body">
+					<ms-config-provider :theme-vars="brandVars" @change="onChange">
+						<ms-button block>主要按钮</ms-button>
+						<view class="demo-row demo-brand-row">
+							<view class="demo-row-gap">
+								<ms-button theme="light" size="sm">浅色按钮</ms-button>
+							</view>
+							<view class="demo-row-gap">
+								<ms-button variant="outline" size="sm">描边按钮</ms-button>
+							</view>
+							<view class="demo-row-gap">
+								<ms-button size="sm" disabled>禁用</ms-button>
+							</view>
+						</view>
+						<view class="demo-row demo-brand-row">
+							<view class="demo-row-gap">
+								<ms-tag theme="primary" variant="solid">实心标签</ms-tag>
+							</view>
+							<view class="demo-row-gap">
+								<ms-tag theme="primary">浅色标签</ms-tag>
+							</view>
+							<view class="demo-row-gap">
+								<ms-tag theme="primary" variant="outline">描边标签</ms-tag>
+							</view>
+						</view>
+						<view class="demo-brand-row">
+							<ms-alert :closable="false">提示条与按钮同步响应局部品牌色</ms-alert>
+						</view>
+					</ms-config-provider>
+				</view>
+				<text id="demo-change-state" class="demo-result">{{ stateText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">覆盖单个变量与嵌套</text>
+			</view>
+			<ms-sheet id="demo-section-vars" radius="lg" padding="md" class="demo-section">
+				<view class="demo-hero">
+					<ms-config-provider :theme-vars="heroVars">
+						<ms-text bold size="lg">MS-UI</ms-text>
+						<ms-text variant="secondary" size="sm">仅覆盖文字变量，适配深色背景块</ms-text>
+					</ms-config-provider>
+				</view>
+				<view class="demo-subsection">
+					<ms-config-provider :theme-vars="outerVars">
+						<view class="demo-stack-gap">
+							<ms-button block>外层品牌色</ms-button>
+						</view>
+						<ms-config-provider :theme-vars="innerVars">
+							<ms-button block>内层覆盖外层</ms-button>
+						</ms-config-provider>
+					</ms-config-provider>
+				</view>
+				<view class="demo-subsection">
+					<ms-space align="center" size="sm">
+						<ms-text>一行换品牌色</ms-text>
+						<ms-config-provider id="probe-quick-primary" primary="#0f766e" :block="false">
+							<ms-tag theme="primary" variant="solid">青绿主色</ms-tag>
+						</ms-config-provider>
+					</ms-space>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">局部暗色</text>
+			</view>
+			<ms-sheet id="demo-section-dark" radius="lg" padding="md" class="demo-section">
+				<view class="demo-dark-wrap">
+					<ms-config-provider theme="dark" :theme-vars="darkBrandVars">
+						<view class="demo-dark-body">
+							<ms-text bold size="lg">局部暗色卡片</ms-text>
+							<ms-text variant="secondary" size="sm">独立于页面亮暗模式，子组件自动切换暗色</ms-text>
+							<view class="demo-dark-gap">
+								<ms-input v-model="keyword" placeholder="暗色输入框" clearable />
+							</view>
+							<view class="demo-dark-gap">
+								<ms-button block>确定</ms-button>
+							</view>
+						</view>
+					</ms-config-provider>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">上下文透传（语言、字号与减弱动效）</text>
+			</view>
+			<ms-sheet id="demo-section-context" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="xs" :variant="ctxLocale == 'en-US' ? 'solid' : 'outline'" theme="primary" @click="toggleCtxLocale">
+							{{ ctxLocale == 'en-US' ? '语言：EN' : '语言：中文' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="xs" :variant="ctxScale == 'lg' ? 'solid' : 'outline'" theme="primary" @click="toggleCtxScale">
+							{{ ctxScale == 'lg' ? '适老大字' : '标准字号' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="xs" :variant="ctxReduced ? 'solid' : 'outline'" theme="primary" @click="toggleCtxReduced">
+							{{ ctxReduced ? '减弱动效：开' : '减弱动效：关' }}
+						</ms-button>
+					</view>
+				</view>
+				<view class="demo-ctx-stage">
+					<ms-config-provider
+						id="probe-context-provider"
+						:locale="ctxLocale"
+						:scale="ctxScale"
+						:reduced-motion="ctxReduced"
+						@change="onCtxChange"
+					>
+						<view class="demo-ctx-row">
+							<ms-text bold>{{ ctxLocale == 'en-US' ? 'Scoped Settings' : '局部配置预览' }}</ms-text>
+							<ms-switch v-model="ctxSwitch" />
+						</view>
+						<ms-empty
+							:title="ctxLocale == 'en-US' ? 'No pending alerts' : '暂无待处理提醒'"
+							:action-text="ctxLocale == 'en-US' ? 'Reload' : '刷新'"
+							size="sm"
+						/>
+					</ms-config-provider>
+				</view>
+				<text id="demo-ctx-state" class="demo-result">{{ ctxStateText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msBrandVars } from '@/uni_modules/ms-ui/common/brand'
+	import { msThemeClass, msThemeDark, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type BrandOption = {
+		label: string
+		light: string
+		dark: string
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const brands: BrandOption[] = [
+		{ label: '默认蓝', light: '#006ee6', dark: '#3b9eff' },
+		{ label: '靛蓝', light: '#5856d6', dark: '#7c7aff' },
+		{ label: '粉红', light: '#d61f45', dark: '#fb4d6e' },
+		{ label: '青绿', light: '#0f766e', dark: '#2dd4bf' },
+	]
+	const brandIndex = ref(0)
+
+	function brandOf(light: string, dark: string): Record<string, any> {
+		return msThemeDark.value ? msBrandVars({ primary: dark }, true) : msBrandVars({ primary: light })
+	}
+
+	const brandVars = computed((): Record<string, any> => {
+		const brand = brands[brandIndex.value]
+		return brandOf(brand.light, brand.dark)
+	})
+	const outerVars = computed((): Record<string, any> => brandOf('#5856d6', '#5e5ce6'))
+	const innerVars = computed((): Record<string, any> => brandOf('#d61f45', '#d61f45'))
+	const darkBrandVars: Record<string, any> = msBrandVars({ primary: '#5e5ce6' }, true)
+	const heroVars: Record<string, any> = { 'color-text': '#ffffff', 'color-text-secondary': '#ffffff' }
+
+	const keyword = ref('')
+	const lastClick = ref('none')
+	const stateText = ref('已生效 5 项变量（切换色卡实时更新）')
+	let changeTimes = 0
+
+	const ctxLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const ctxScale = ref<'' | 'lg'>('')
+	const ctxReduced = ref(false)
+	const ctxSwitch = ref(true)
+	const ctxChanges = ref(0)
+	const ctxStateText = computed((): string => {
+		const loc = ctxLocale.value == 'en-US' ? 'EN' : '中文'
+		const sc = ctxScale.value == 'lg' ? '大字' : '标准'
+		const rm = ctxReduced.value ? '减弱动效' : '常规动效'
+		return '当前上下文：' + loc + ' · ' + sc + ' · ' + rm + '（变更 ' + ctxChanges.value.toString() + ' 次）'
+	})
+
+	function toggleCtxLocale(): void {
+		ctxLocale.value = ctxLocale.value == 'en-US' ? 'zh-CN' : 'en-US'
+	}
+
+	function toggleCtxScale(): void {
+		ctxScale.value = ctxScale.value == 'lg' ? '' : 'lg'
+	}
+
+	function toggleCtxReduced(): void {
+		ctxReduced.value = !ctxReduced.value
+	}
+
+	function onCtxChange(): void {
+		ctxChanges.value = ctxChanges.value + 1
+	}
+
+	function onBrandPick(index: number): void {
+		lastClick.value = 'ms-config-provider brand ' + brands[index].label
+	}
+
+	function onChange(payload: Record<string, any>): void {
+		changeTimes++
+		stateText.value =
+			'已生效 ' +
+			(payload['count'] as number).toString() +
+			' 项变量（第 ' +
+			changeTimes.toString() +
+			' 次）'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getStateText(): string {
+				return stateText.value
+			},
+			getBrandVars(): string {
+				return JSON.stringify(brandVars.value)
+			},
+			configProviderTap(): void {
+				brandIndex.value = (brandIndex.value + 1) % brands.length
+				onBrandPick(brandIndex.value)
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-brand-body {
+		margin-top: $ms-space-4;
+	}
+
+	.demo-brand-row {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-hero {
+		padding: $ms-space-4;
+		border-radius: $ms-radius-md;
+		background-color: $ms-popover-dark-bg;
+	}
+
+	.demo-dark-wrap {
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.demo-dark-body {
+		padding: $ms-space-4;
+	}
+
+	.demo-dark-gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-ctx-stage {
+		margin-top: $ms-space-3;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.demo-ctx-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+</style>

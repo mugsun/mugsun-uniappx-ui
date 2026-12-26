@@ -1,0 +1,437 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * 24 栏栅格列：清理死样式（预设 gutter 0/8/12/16/24 走纯 CSS 零行内对象），
+	 * 接入 useWindowSize() 支持 xs/sm/md/lg/xl 折叠屏与平板响应式断点、flex/order/push/pull、
+	 * 微信小程序 virtualHost 显式声明、事件透传与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+
+	defineOptions({
+		name: 'MsCol',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+		virtualHost: true,
+	})
+
+	type Props = {
+		/** 栅格跨度（1–24） */
+		span?: number
+		/** 左侧偏移栏数（0–23） */
+		offset?: number
+		/** 极窄屏（<=360px）跨度，不传沿用 span */
+		xs?: number
+		/** 常规手机（>360px 且 <600px）跨度，不传沿用 span */
+		sm?: number
+		/** 折叠屏/横屏（>=600px，向上承接 lg/xl 未指定时）跨度 */
+		md?: number
+		/** 平板（>=768px，向上承接 xl 未指定时）跨度 */
+		lg?: number
+		/** 大屏（>=960px）跨度 */
+		xl?: number
+		/** 弹性填充比例（如 1 或 '0 0 120px'；设置后覆盖百分比 span 宽） */
+		flex?: string | number
+		/** flex 排序权重 */
+		order?: number
+		/** 向右推移栏数（0–23） */
+		push?: number
+		/** 向左拉回栏数（0–23） */
+		pull?: number
+		/** 是否作为可点击交互列（开启按压态、键盘触发与轻触觉） */
+		clickable?: boolean
+		/** 可点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		span: 24,
+		offset: 0,
+		xs: -1,
+		sm: -1,
+		md: -1,
+		lg: -1,
+		xl: -1,
+		flex: '',
+		order: 0,
+		push: 0,
+		pull: 0,
+		clickable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+
+	const gutterRef = inject('msRowGutter', computed((): number => 0))
+	const gutterYRef = inject('msRowGutterY', computed((): number => 0))
+
+	const hasResponsiveProp = computed((): boolean => {
+		return props.xs > 0 || props.sm > 0 || props.md > 0 || props.lg > 0 || props.xl > 0
+	})
+
+	const winSize = useWindowSize()
+
+	const activeSpan = computed((): number => {
+		let target = props.span
+		if (hasResponsiveProp.value) {
+			const w = winSize.width.value
+			if (w >= 960) {
+				if (props.xl > 0) target = props.xl
+				else if (props.lg > 0) target = props.lg
+				else if (props.md > 0) target = props.md
+				else if (props.sm > 0) target = props.sm
+			} else if (w >= 768) {
+				if (props.lg > 0) target = props.lg
+				else if (props.md > 0) target = props.md
+				else if (props.sm > 0) target = props.sm
+			} else if (w >= 600) {
+				if (props.md > 0) target = props.md
+				else if (props.sm > 0) target = props.sm
+			} else if (w > 360) {
+				if (props.sm > 0) target = props.sm
+			} else if (props.xs > 0) {
+				target = props.xs
+			}
+		}
+		let s = Math.round(target)
+		if (s < 1) s = 1
+		if (s > 24) s = 24
+		return s
+	})
+
+	const hasFlexOverride = computed((): boolean => {
+		if (typeof props.flex == 'number') return Number.isFinite(props.flex) && props.flex > 0
+		return props.flex.trim().length > 0
+	})
+
+	const isPresetGutter = computed((): boolean => {
+		const g = gutterRef.value
+		return g <= 0 || g == 8 || g == 12 || g == 16 || g == 24
+	})
+
+	const rootClass = computed((): string => {
+		let offset = Math.round(props.offset)
+		if (offset < 0) offset = 0
+		if (offset > 23) offset = 23
+
+		const g = gutterRef.value
+		let gutterClass = ''
+		if (g <= 0) gutterClass = 'ms-col--gutter-0'
+		else if (g == 8) gutterClass = 'ms-col--gutter-8'
+		else if (g == 12) gutterClass = 'ms-col--gutter-12'
+		else if (g == 16) gutterClass = 'ms-col--gutter-16'
+		else if (g == 24) gutterClass = 'ms-col--gutter-24'
+
+		const parts: string[] = ['ms-col', 'custom-class']
+		if (!hasFlexOverride.value) {
+			parts.push('ms-col--span-' + activeSpan.value.toString())
+		}
+		if (offset > 0) {
+			parts.push('ms-col--offset-' + offset.toString())
+		}
+		if (gutterClass.length > 0) {
+			parts.push(gutterClass)
+		}
+		if (props.push > 0 || props.pull > 0) {
+			parts.push('ms-col--positioned')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const clickableInnerClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-col__clickable ms-col__clickable--no-motion'
+			: 'ms-col__clickable'
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const g = gutterRef.value > 0 ? gutterRef.value : 0
+		if (!isPresetGutter.value && g > 0) {
+			const half = (g / 2).toString() + 'px'
+			style['padding-left'] = half
+			style['padding-right'] = half
+		}
+		const gy = gutterYRef.value > 0 ? gutterYRef.value : 0
+		if (gy > 0) {
+			style['padding-bottom'] = gy.toString() + 'px'
+		}
+		if (hasFlexOverride.value) {
+			style['flex'] = typeof props.flex == 'number' ? props.flex.toString() : props.flex.trim()
+			style['min-width'] = '0px'
+		}
+		if (props.order != 0) {
+			style['order'] = Math.round(props.order)
+		}
+		if (props.push > 0) {
+			const p = Math.min(23, Math.round(props.push))
+			style['left'] = ((p * 100) / 24).toFixed(4) + '%'
+		}
+		if (props.pull > 0) {
+			const p = Math.min(23, Math.round(props.pull))
+			style['right'] = ((p * 100) / 24).toFixed(4) + '%'
+		}
+		return style
+	})
+
+	function onTap(evt: any): void {
+		if (props.clickable && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click', evt)
+	}
+
+	function onKeydown(e: any): void {
+		if (!props.clickable) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onTap(e)
+		}
+	}
+</script>
+
+<template>
+	<view v-if="clickable" :class="rootClass" :style="rootStyle">
+		<view
+			:class="clickableInnerClass"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+			hover-class="ms-col__clickable--pressed"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTap"
+			@keydown="onKeydown"
+		>
+			<slot />
+		</view>
+	</view>
+	<view v-else :class="rootClass" :style="rootStyle" @click="onTap">
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-col {
+		flex-direction: column;
+		min-width: 0;
+		overflow: visible;
+		box-sizing: border-box;
+	}
+
+	.ms-col__clickable {
+		width: 100%;
+		flex-direction: column;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-col__clickable:hover {
+		opacity: 0.88;
+	}
+
+	.ms-col__clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-col__clickable--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-col__clickable--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-col--positioned {
+		position: relative;
+	}
+
+	.ms-col--gutter-0 {
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-col--gutter-8 {
+		padding-left: 4px;
+		padding-right: 4px;
+	}
+
+	.ms-col--gutter-12 {
+		padding-left: 6px;
+		padding-right: 6px;
+	}
+
+	.ms-col--gutter-16 {
+		padding-left: 8px;
+		padding-right: 8px;
+	}
+
+	.ms-col--gutter-24 {
+		padding-left: 12px;
+		padding-right: 12px;
+	}
+
+	.ms-col--span-1 {
+		width: 4.166666%;
+	}
+	.ms-col--span-2 {
+		width: 8.333333%;
+	}
+	.ms-col--span-3 {
+		width: 12.5%;
+	}
+	.ms-col--span-4 {
+		width: 16.666666%;
+	}
+	.ms-col--span-5 {
+		width: 20.833333%;
+	}
+	.ms-col--span-6 {
+		width: 25%;
+	}
+	.ms-col--span-7 {
+		width: 29.166666%;
+	}
+	.ms-col--span-8 {
+		width: 33.333333%;
+	}
+	.ms-col--span-9 {
+		width: 37.5%;
+	}
+	.ms-col--span-10 {
+		width: 41.666666%;
+	}
+	.ms-col--span-11 {
+		width: 45.833333%;
+	}
+	.ms-col--span-12 {
+		width: 50%;
+	}
+	.ms-col--span-13 {
+		width: 54.166666%;
+	}
+	.ms-col--span-14 {
+		width: 58.333333%;
+	}
+	.ms-col--span-15 {
+		width: 62.5%;
+	}
+	.ms-col--span-16 {
+		width: 66.666666%;
+	}
+	.ms-col--span-17 {
+		width: 70.833333%;
+	}
+	.ms-col--span-18 {
+		width: 75%;
+	}
+	.ms-col--span-19 {
+		width: 79.166666%;
+	}
+	.ms-col--span-20 {
+		width: 83.333333%;
+	}
+	.ms-col--span-21 {
+		width: 87.5%;
+	}
+	.ms-col--span-22 {
+		width: 91.666666%;
+	}
+	.ms-col--span-23 {
+		width: 95.833333%;
+	}
+	.ms-col--span-24 {
+		width: 100%;
+	}
+
+	.ms-col--offset-1 {
+		margin-left: 4.166666%;
+	}
+	.ms-col--offset-2 {
+		margin-left: 8.333333%;
+	}
+	.ms-col--offset-3 {
+		margin-left: 12.5%;
+	}
+	.ms-col--offset-4 {
+		margin-left: 16.666666%;
+	}
+	.ms-col--offset-5 {
+		margin-left: 20.833333%;
+	}
+	.ms-col--offset-6 {
+		margin-left: 25%;
+	}
+	.ms-col--offset-7 {
+		margin-left: 29.166666%;
+	}
+	.ms-col--offset-8 {
+		margin-left: 33.333333%;
+	}
+	.ms-col--offset-9 {
+		margin-left: 37.5%;
+	}
+	.ms-col--offset-10 {
+		margin-left: 41.666666%;
+	}
+	.ms-col--offset-11 {
+		margin-left: 45.833333%;
+	}
+	.ms-col--offset-12 {
+		margin-left: 50%;
+	}
+	.ms-col--offset-13 {
+		margin-left: 54.166666%;
+	}
+	.ms-col--offset-14 {
+		margin-left: 58.333333%;
+	}
+	.ms-col--offset-15 {
+		margin-left: 62.5%;
+	}
+	.ms-col--offset-16 {
+		margin-left: 66.666666%;
+	}
+	.ms-col--offset-17 {
+		margin-left: 70.833333%;
+	}
+	.ms-col--offset-18 {
+		margin-left: 75%;
+	}
+	.ms-col--offset-19 {
+		margin-left: 79.166666%;
+	}
+	.ms-col--offset-20 {
+		margin-left: 83.333333%;
+	}
+	.ms-col--offset-21 {
+		margin-left: 87.5%;
+	}
+	.ms-col--offset-22 {
+		margin-left: 91.666666%;
+	}
+	.ms-col--offset-23 {
+		margin-left: 95.833333%;
+	}
+</style>

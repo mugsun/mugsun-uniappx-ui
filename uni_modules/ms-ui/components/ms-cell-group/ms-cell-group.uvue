@@ -1,0 +1,184 @@
+<script setup lang="ts">
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsCellGroup',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'card'
+	type DividerAlign = 'inset' | 'title' | 'full'
+
+	type Props = {
+		/** 主题色 */
+		theme?: Theme
+		/** 组头文字 */
+		title?: string
+		/** 组尾说明文字 */
+		footer?: string
+		/** 是否显示外框线 */
+		border?: boolean
+		/** border 别名：是否显示外框线 */
+		bordered?: boolean | null
+		/** 组内单元格分隔线对齐方式：inset 双侧对称内缩（默认）/ title 对齐标题左缘 / full 通栏 */
+		dividerAlign?: DividerAlign
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'default',
+		title: '',
+		footer: '',
+		border: false,
+		bordered: null,
+		dividerAlign: 'inset',
+		customClass: '',
+	})
+
+	const slots = useSlots()
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const titleSlotId = 'mscg-' + (instance != null ? instance.uid.toString() : '0') + '-title'
+	const hasTitleSlot = computed((): boolean => slots['title'] != null)
+	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
+
+	/** 组里的 ms-form-item 读这个标记：自己带上和列表行一样的左右留白，里面的输入框收起边框 */
+	provide('msCellGroupInset', computed((): boolean => true))
+	/** 组里的 ms-cell 继承统一的分隔线对齐方式，确保整张卡片的横线在同一竖轴对齐 */
+	provide('msCellDividerAlign', computed((): string => props.dividerAlign))
+
+	const rootClass = computed((): string => {
+		const base = 'ms-cell-group ms-cell-group--' + props.theme + ' custom-class'
+		return props.customClass.length > 0 ? base + ' ' + props.customClass : base
+	})
+	const bodyClass = computed((): string => {
+		const parts: string[] = ['ms-cell-group__body']
+		if (props.theme == 'card') {
+			parts.push('ms-cell-group__body--card')
+		}
+		if (props.bordered != null ? props.bordered! : props.border) {
+			parts.push(props.theme == 'card' ? 'ms-cell-group__body--border' : 'ms-cell-group__body--border-y')
+		}
+		return parts.join(' ')
+	})
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'group',
+			'aria-label': !hasTitleSlot.value && props.title.length > 0 ? props.title : undefined,
+			'aria-labelledby': hasTitleSlot.value ? titleSlotId : undefined,
+		})
+	}
+
+	watch(
+		(): string => props.title,
+		() => applyA11y(),
+	)
+
+	onMounted(() => {
+		applyA11y()
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'group', 'aria-label': !hasTitleSlot && title.length > 0 ? title : undefined, 'aria-labelledby': hasTitleSlot ? titleSlotId : undefined }) }"
+		:class="rootClass"
+	>
+		<view v-if="hasTitleSlot" :id="titleSlotId" class="ms-cell-group__title-slot">
+			<slot name="title" />
+		</view>
+		<text v-else-if="title.length > 0" class="ms-cell-group__title">{{ title }}</text>
+		<view :class="bodyClass">
+			<view class="ms-cell-group__list">
+				<slot />
+			</view>
+		</view>
+		<view v-if="hasFooterSlot" class="ms-cell-group__footer-slot">
+			<slot name="footer" />
+		</view>
+		<text v-else-if="footer.length > 0" class="ms-cell-group__footer">{{ footer }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-cell-group {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-cell-group__title,
+	.ms-cell-group__footer {
+		font-size: var(--ms-font-sm, #{$ms-cell-desc-size});
+		line-height: 1.38;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-left: $ms-cell-padding-h;
+		padding-right: $ms-cell-padding-h;
+	}
+
+	.ms-cell-group__title {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-cell-group__title-slot {
+		padding-left: $ms-cell-padding-h;
+		padding-right: $ms-cell-padding-h;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-cell-group__footer {
+		padding-top: $ms-space-2;
+	}
+
+	.ms-cell-group__footer-slot {
+		padding-left: $ms-cell-padding-h;
+		padding-right: $ms-cell-padding-h;
+		padding-top: $ms-space-2;
+	}
+
+	/* 最后一行不画分隔线：列表层的下外边距取负的线粗，内容区就比列表矮一条线，最底下那条线被裁掉。
+	 * App 上没有 :last-child，这样写不用脚本，行增删以后仍然成立 */
+	.ms-cell-group__body {
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-cell-group__list {
+		flex-direction: column;
+		margin-bottom: -$ms-divider-width;
+	}
+
+	/* width:100% + 左右 margin 会撑出父级，右侧贴边/溢出；card 用 auto 让 stretch 吃掉 margin */
+	.ms-cell-group--card {
+		width: auto;
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		align-self: stretch;
+	}
+
+	.ms-cell-group__body--card {
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-cell-group__body--border {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-cell-group__body--border-y {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+</style>

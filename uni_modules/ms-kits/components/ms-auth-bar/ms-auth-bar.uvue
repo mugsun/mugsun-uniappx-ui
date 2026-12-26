@@ -1,0 +1,669 @@
+<script setup lang="ts">
+	/**
+	 * App & 微信小程序登录合规容器：一键登录 / 微信授权登录 + 独立协议勾选联动，
+	 * 透传 ms-button 原生 openType（getPhoneNumber / getRealtimePhoneNumber 等），
+	 * 未勾选时先轻震提醒并弹出二次「同意并继续」确认框，支持 loading/disabled 防连点与扩展登录插槽。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+
+	defineOptions({
+		name: 'MsAuthBar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type AuthAgreementItem = {
+		key: string
+		label: string
+	}
+
+	type OpenType =
+		| ''
+		| 'share'
+		| 'contact'
+		| 'getPhoneNumber'
+		| 'getRealtimePhoneNumber'
+		| 'chooseAvatar'
+		| 'openSetting'
+		| 'feedback'
+		| 'launchApp'
+		| 'agreePrivacyAuthorization'
+
+	type Props = {
+		/** 主登录按钮文案 */
+		primaryText?: string
+		/** 主登录按钮图标名 */
+		primaryIcon?: string
+		/** 主登录按钮微信小程序开放能力（已勾选协议时生效） */
+		primaryOpenType?: OpenType
+		/** 次登录按钮文案（空字符串隐藏） */
+		secondaryText?: string
+		/** 次登录按钮图标名 */
+		secondaryIcon?: string
+		/** 次登录按钮微信小程序开放能力（已勾选协议时生效） */
+		secondaryOpenType?: OpenType
+		/** 是否已勾选协议（支持 v-model:agreed） */
+		agreed?: boolean
+		/** 可独立点击的协议列表（优先于旧 agreementText） */
+		agreements?: AuthAgreementItem[] | null
+		/** 兼容旧版单一协议文案 */
+		agreementText?: string
+		/** 二次确认弹窗主按钮文案 */
+		confirmText?: string
+		/** 整体加载态（防连点） */
+		loading?: boolean
+		/** 主按钮独立加载态 */
+		primaryLoading?: boolean
+		/** 次按钮独立加载态 */
+		secondaryLoading?: boolean
+		/** 整体禁用 */
+		disabled?: boolean
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 二次确认弹窗层级 */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		primaryText: '本机号码一键登录',
+		primaryIcon: '',
+		primaryOpenType: '',
+		secondaryText: '微信授权登录',
+		secondaryIcon: '',
+		secondaryOpenType: '',
+		agreed: false,
+		agreements: null,
+		agreementText: '',
+		confirmText: '同意并登录',
+		loading: false,
+		primaryLoading: false,
+		secondaryLoading: false,
+		disabled: false,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:agreed',
+		'primary',
+		'secondary',
+		'agreement',
+		'getphonenumber',
+		'getrealtimephonenumber',
+		'error',
+	])
+	const msConfig = useMsConfig()
+	const winSize = useWindowSize()
+
+	const defaultAgreements = computed((): AuthAgreementItem[] => [
+		{ key: 'terms', label: msConfig.t('authUserAgreement', '《用户协议》') },
+		{ key: 'privacy', label: msConfig.t('authPrivacyPolicy', '《隐私政策》') },
+	])
+
+	const _i18nPrimaryText = computed((): string => msConfig.tDefault(props.primaryText, '本机号码一键登录', 'authOneTapLogin'))
+	const _i18nSecondaryText = computed((): string => msConfig.tDefault(props.secondaryText, '微信授权登录', 'authWechatLogin'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '同意并登录', 'agreeAndLogin'))
+
+	const stackModalBtns = computed((): boolean => {
+		return winSize.width.value < 352 || _i18nConfirmText.value.length > 6
+	})
+
+	const agreeRowRef = ref<UniElement | null>(null)
+	const modalRef = ref<UniElement | null>(null)
+	const isAgreed = ref(props.agreed)
+	const remindModal = ref(false)
+	const shakePhase = ref(0)
+	const pendingAction = ref('')
+	let shakeTimer1 = -1
+	let shakeTimer2 = -1
+	let modalTimer = -1
+	let destroyed = false
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-auth-bar custom-class ' + props.customClass : 'ms-auth-bar custom-class'
+	})
+
+	const agreementList = computed((): AuthAgreementItem[] => {
+		if (props.agreements != null && props.agreements.length > 0) {
+			return props.agreements
+		}
+		if (props.agreementText.length > 0) {
+			return [{ key: 'default', label: props.agreementText }]
+		}
+		return defaultAgreements.value
+	})
+
+	const agreementSep = computed((): string => msConfig.t('listSep', '、'))
+
+	function needsSep(idx: number): boolean {
+		const list = agreementList.value
+		if (idx < 0 || idx >= list.length - 1) {
+			return false
+		}
+		if (agreementSep.value == '、') {
+			const cur = list[idx].label
+			const next = list[idx + 1].label
+			if (cur.endsWith('》') && next.startsWith('《')) {
+				return false
+			}
+		}
+		return true
+	}
+
+	const agreementFullLabel = computed((): string => {
+		const list = agreementList.value
+		let out = ''
+		for (let i = 0; i < list.length; i++) {
+			out += list[i].label
+			if (needsSep(i)) {
+				out += agreementSep.value
+			}
+		}
+		return out
+	})
+
+	const isBusy = computed((): boolean => props.loading || props.primaryLoading || props.secondaryLoading)
+
+	const modalOpenType = computed((): OpenType => {
+		if (pendingAction.value == 'primary') {
+			return props.primaryOpenType
+		}
+		if (pendingAction.value == 'secondary') {
+			return props.secondaryOpenType
+		}
+		return ''
+	})
+
+	const agreeTextClass = computed((): string => {
+		const first = agreementList.value.length > 0 ? agreementList.value[0].label : ''
+		return first.startsWith('《') ? 'ms-auth-bar__agree-text' : 'ms-auth-bar__agree-text ms-auth-bar__agree-text--spaced'
+	})
+
+	const agreeSepClass = computed((): string => {
+		return agreementSep.value.endsWith(' ') ? 'ms-auth-bar__agree-sep ms-auth-bar__agree-sep--spaced' : 'ms-auth-bar__agree-sep'
+	})
+
+	const agreeRowClass = computed((): string => {
+		const parts: string[] = ['ms-auth-bar__agree']
+		if (props.disabled) {
+			parts.push('ms-auth-bar__agree--disabled')
+		}
+		if (shakePhase.value == 1) {
+			parts.push('ms-auth-bar__agree--left')
+		} else if (shakePhase.value == 2) {
+			parts.push('ms-auth-bar__agree--right')
+		}
+		return parts.join(' ')
+	})
+
+	function clearTimers(): void {
+		if (shakeTimer1 != -1) {
+			clearTimeout(shakeTimer1)
+			shakeTimer1 = -1
+		}
+		if (shakeTimer2 != -1) {
+			clearTimeout(shakeTimer2)
+			shakeTimer2 = -1
+		}
+		if (modalTimer != -1) {
+			clearTimeout(modalTimer)
+			modalTimer = -1
+		}
+	}
+
+	function toggleAgree(): void {
+		if (props.disabled) {
+			return
+		}
+		isAgreed.value = !isAgreed.value
+		emit('update:agreed', isAgreed.value)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function onAgreementTap(item: AuthAgreementItem): void {
+		if (props.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('agreement', item)
+	}
+
+	function triggerAction(kind: string): void {
+		if (props.disabled || isBusy.value) {
+			return
+		}
+		if (!isAgreed.value) {
+			pendingAction.value = kind
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			clearTimers()
+			if (msConfig.reducedMotion.value) {
+				shakePhase.value = 0
+				remindModal.value = true
+				return
+			}
+			shakePhase.value = 1
+			shakeTimer1 = setTimeout(() => {
+				shakeTimer1 = -1
+				if (!destroyed) {
+					shakePhase.value = 2
+				}
+			}, 70)
+			shakeTimer2 = setTimeout(() => {
+				shakeTimer2 = -1
+				if (!destroyed) {
+					shakePhase.value = 0
+				}
+			}, 150)
+			modalTimer = setTimeout(() => {
+				modalTimer = -1
+				if (!destroyed && !isAgreed.value) {
+					remindModal.value = true
+				}
+			}, 180)
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit(kind == 'primary' ? 'primary' : 'secondary')
+	}
+
+	function closeModal(): void {
+		remindModal.value = false
+		pendingAction.value = ''
+	}
+
+	function onModalAgree(): void {
+		isAgreed.value = true
+		emit('update:agreed', true)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		// #ifdef MP-WEIXIN
+		// 微信手机号原生授权按钮由原生弹层异步回传，不能在 @click 立即关窗销毁按钮
+		if (modalOpenType.value == 'getPhoneNumber' || modalOpenType.value == 'getRealtimePhoneNumber') {
+			return
+		}
+		// #endif
+		const act = pendingAction.value
+		remindModal.value = false
+		pendingAction.value = ''
+		if (act.length > 0) {
+			emit(act == 'primary' ? 'primary' : 'secondary')
+		}
+	}
+
+	function onGetPhoneNumber(e: any): void {
+		isAgreed.value = true
+		emit('update:agreed', true)
+		const act = pendingAction.value
+		remindModal.value = false
+		pendingAction.value = ''
+		emit('getphonenumber', e)
+		if (act.length > 0) {
+			emit(act == 'primary' ? 'primary' : 'secondary')
+		}
+	}
+
+	function onGetRealtimePhoneNumber(e: any): void {
+		isAgreed.value = true
+		emit('update:agreed', true)
+		const act = pendingAction.value
+		remindModal.value = false
+		pendingAction.value = ''
+		emit('getrealtimephonenumber', e)
+		if (act.length > 0) {
+			emit(act == 'primary' ? 'primary' : 'secondary')
+		}
+	}
+
+	function onButtonError(e: any): void {
+		remindModal.value = false
+		pendingAction.value = ''
+		emit('error', e)
+	}
+
+	watch(
+		(): boolean => props.agreed,
+		(next: boolean) => {
+			if (next != isAgreed.value) {
+				isAgreed.value = next
+			}
+		},
+	)
+
+	function syncAgreeA11y(): void {
+		syncMsA11y(agreeRowRef.value, {
+			role: 'checkbox',
+			'aria-checked': isAgreed.value ? 'true' : 'false',
+			'aria-disabled': props.disabled ? 'true' : 'false',
+			'aria-label': msConfig.t('a11yAgree', '同意') + agreementFullLabel.value,
+		})
+	}
+
+	watch(
+		() => [isAgreed.value, props.disabled, agreementFullLabel.value, msConfig.locale.value],
+		() => {
+			nextTick(() => {
+				syncAgreeA11y()
+			})
+		},
+	)
+
+	watch(
+		(): boolean => remindModal.value,
+		(open: boolean) => {
+			if (!open) {
+				pendingAction.value = ''
+			} else {
+				nextTick(() => {
+					syncMsA11y(modalRef.value, {
+						role: 'dialog',
+						'aria-modal': 'true',
+						'aria-label': msConfig.t('a11yAgreeRequired', '请先同意协议'),
+					})
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		nextTick(() => {
+			syncAgreeA11y()
+		})
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearTimers()
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<ms-button
+			variant="solid"
+			theme="primary"
+			:block="true"
+			:icon="primaryIcon"
+			:loading="loading || primaryLoading"
+			:disabled="disabled || secondaryLoading"
+			:open-type="isAgreed ? primaryOpenType : ''"
+			@click="triggerAction('primary')"
+			@getphonenumber="onGetPhoneNumber"
+			@getrealtimephonenumber="onGetRealtimePhoneNumber"
+			@error="onButtonError"
+		>
+			{{ _i18nPrimaryText }}
+		</ms-button>
+
+		<view v-if="secondaryText.length > 0" class="ms-auth-bar__sec">
+			<ms-button
+				variant="outline"
+				theme="primary"
+				:block="true"
+				:icon="secondaryIcon"
+				:loading="secondaryLoading"
+				:disabled="disabled || loading || primaryLoading"
+				:open-type="isAgreed ? secondaryOpenType : ''"
+				@click="triggerAction('secondary')"
+				@getphonenumber="onGetPhoneNumber"
+				@getrealtimephonenumber="onGetRealtimePhoneNumber"
+				@error="onButtonError"
+			>
+				{{ _i18nSecondaryText }}
+			</ms-button>
+		</view>
+
+		<slot name="extra" />
+
+		<view
+			:ref="(el: any) => { agreeRowRef = el; bindMsA11y(el, { tabindex: disabled ? -1 : 0 }) }"
+			:class="agreeRowClass"
+			:hover-class="disabled ? 'none' : 'ms-auth-bar__agree--pressed'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="toggleAgree"
+			@keydown.enter.prevent="toggleAgree"
+			@keydown.space.prevent="toggleAgree"
+		>
+			<ms-icon
+				:name="isAgreed ? 'checkmark-circle-fill' : 'radio-off'"
+				size="sm"
+				:tone="isAgreed ? 'primary' : 'tertiary'"
+				:pressable="false"
+			/>
+			<text :class="agreeTextClass" flatten>{{ msConfig.t('authReadAgree', '我已阅读并同意') }}</text>
+			<view
+				v-for="(item, idx) in agreementList"
+				:key="item.key"
+				class="ms-auth-bar__agree-item"
+			>
+				<view
+					class="ms-auth-bar__agree-chip"
+					:ref="(el: any) => bindMsA11y(el, { role: 'link', tabindex: disabled ? -1 : 0 })"
+					:hover-class="disabled ? 'none' : 'ms-auth-bar__agree--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click.stop="onAgreementTap(item)"
+					@keydown.enter.stop.prevent="onAgreementTap(item)"
+					@keydown.space.stop.prevent="onAgreementTap(item)"
+				>
+					<text class="ms-auth-bar__agree-link" flatten>{{ item.label }}</text>
+				</view>
+				<text v-if="needsSep(idx)" :class="agreeSepClass">{{ agreementSep }}</text>
+			</view>
+		</view>
+
+		<ms-popup v-model:visible="remindModal" placement="center" :body-padding="false" :round="true" :z-index="zIndex" :destroy-on-close="false" @close="closeModal">
+			<view ref="modalRef" class="ms-auth-bar__modal">
+				<text class="ms-auth-bar__modal-title" flatten>{{ msConfig.t('authAgreeTitle', '请先同意协议') }}</text>
+				<scroll-view v-if="agreementFullLabel.length > 48" class="ms-auth-bar__modal-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+					<text class="ms-auth-bar__modal-desc" flatten>{{ msConfig.t('authAgreePrefix', '继续操作即表示您已阅读并同意') }}{{ agreementFullLabel }}</text>
+				</scroll-view>
+				<text v-else class="ms-auth-bar__modal-desc">{{ msConfig.t('authAgreePrefix', '继续操作即表示您已阅读并同意') }}{{ agreementFullLabel }}</text>
+				<view :class="stackModalBtns ? 'ms-auth-bar__modal-btns ms-auth-bar__modal-btns--vertical' : 'ms-auth-bar__modal-btns'">
+					<view :class="stackModalBtns ? 'ms-auth-bar__modal-btn-block ms-auth-bar__modal-btn-block--gap' : 'ms-auth-bar__modal-btn-col ms-auth-bar__modal-btn-right'">
+						<ms-button
+							variant="solid"
+							theme="primary"
+							size="md"
+							:block="true"
+							:open-type="modalOpenType"
+							@click="onModalAgree"
+							@getphonenumber="onGetPhoneNumber"
+							@getrealtimephonenumber="onGetRealtimePhoneNumber"
+							@error="onButtonError"
+						>{{ _i18nConfirmText }}</ms-button>
+					</view>
+					<view :class="stackModalBtns ? 'ms-auth-bar__modal-btn-block' : 'ms-auth-bar__modal-btn-col'">
+						<ms-button variant="outline" theme="default" size="md" :block="true" @click="closeModal">{{ msConfig.t('cancel', '取消') }}</ms-button>
+					</view>
+				</view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-auth-bar {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-auth-bar__sec {
+		margin-top: $ms-space-3;
+	}
+
+	.ms-auth-bar__agree {
+		margin-top: $ms-space-2;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		border-radius: $ms-radius-sm;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		transition-property: transform, opacity;
+		transition-duration: 70ms;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-auth-bar__agree:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-auth-bar__agree--left {
+		transform: translateX(-6px);
+	}
+
+	.ms-auth-bar__agree--right {
+		transform: translateX(6px);
+	}
+
+	.ms-auth-bar__agree--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-auth-bar__agree--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-auth-bar__agree-text {
+		margin-left: 6px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-auth-bar__agree-text--spaced {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-auth-bar__agree-item {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-auth-bar__agree-sep {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-auth-bar__agree-sep--spaced {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-auth-bar__agree-chip {
+		padding-left: 0;
+		padding-right: 0;
+		padding-top: 6px;
+		padding-bottom: 6px;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: 120ms;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-auth-bar__agree-chip:hover {
+		opacity: 0.78;
+	}
+
+	.ms-auth-bar__agree-chip:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-auth-bar__agree-link {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-auth-bar__modal {
+		width: 100%;
+		box-sizing: border-box;
+		padding-top: 24px;
+		padding-right: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		padding-left: $ms-space-5;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-auth-bar__modal-title {
+		width: 100%;
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.ms-auth-bar__modal-scroll {
+		width: 100%;
+		max-height: 160px;
+	}
+
+	.ms-auth-bar__modal-desc {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.55;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-auth-bar__modal-btns {
+		width: 100%;
+		margin-top: $ms-space-5;
+		flex-direction: row-reverse;
+		align-items: center;
+	}
+
+	.ms-auth-bar__modal-btns--vertical {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-auth-bar__modal-btn-col {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-auth-bar__modal-btn-right {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-auth-bar__modal-btn-block {
+		width: 100%;
+	}
+
+	.ms-auth-bar__modal-btn-block--gap {
+		margin-bottom: $ms-space-2;
+	}
+</style>

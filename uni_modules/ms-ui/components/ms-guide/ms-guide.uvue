@@ -1,0 +1,926 @@
+<script setup lang="ts">
+	/**
+	 * 引导层：按需挂载（闲置零节点）、支持目标作用域透传（微信小程序自定义组件 Shadow DOM）、
+	 * 目标出屏自动 uni.pageScrollTo 滚入视口、实测卡片真实高度防遮挡溢出、测量失败自动降级居中遮罩、
+	 * 四边完整钳位防负尺寸、监听窗口尺寸与 steps 变化重测、插槽与国际化文案全覆盖。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { useMsBackStack } from '../../common/back-stack'
+	import { msNextTick } from '../../common/next-tick'
+
+	defineOptions({
+		name: 'MsGuide',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Mode = 'popover' | 'dialog'
+
+	type Rect = {
+		left: number
+		top: number
+		width: number
+		height: number
+	}
+
+	type Props = {
+		/** 引导步骤（title/content/targetId 等） */
+		steps?: Record<string, any>[]
+		/** 当前步索引；-1 表示未开始（兼容 v-model:current） */
+		current?: number
+		/** 当前步索引（兼容 v-model） */
+		modelValue?: number | null
+		/** 模式 */
+		mode?: Mode
+		/** 是否显示遮罩 */
+		showOverlay?: boolean
+		/** 高亮框相对目标的内边距（px） */
+		highlightPadding?: number
+		/** 是否隐藏「跳过」 */
+		hideSkip?: boolean
+		/** 是否隐藏步数计数 */
+		hideCounter?: boolean
+		/** 是否隐藏「上一步」 */
+		hideBack?: boolean
+		/** 点击遮罩是否跳过结束引导 */
+		closeOnMaskClick?: boolean
+		/** 目标不在视口内时自动滚动页面将其滚入视口 */
+		autoScroll?: boolean
+		/** 微信小程序跨自定义组件查询目标时的组件作用域（instance.proxy） */
+		targetScope?: any
+		/** 跳过按钮文案 */
+		skipText?: string
+		/** 上一步按钮文案 */
+		prevText?: string
+		/** 下一步按钮文案 */
+		nextText?: string
+		/** 完成按钮文案 */
+		finishText?: string
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		steps: (): Record<string, any>[] => [] as Record<string, any>[],
+		current: -1,
+		modelValue: null,
+		mode: 'popover',
+		showOverlay: true,
+		highlightPadding: 8,
+		hideSkip: false,
+		hideCounter: false,
+		hideBack: false,
+		closeOnMaskClick: false,
+		autoScroll: true,
+		targetScope: null,
+		skipText: '跳过',
+		prevText: '上一步',
+		nextText: '下一步',
+		finishText: '完成',
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'skip', 'finish', 'update:current', 'update:modelValue'])
+	const msConfig = useMsConfig()
+
+	const _i18nSkipText = computed((): string => msConfig.tDefault(props.skipText, '跳过', 'skip'))
+	const _i18nPrevText = computed((): string => msConfig.tDefault(props.prevText, '上一步', 'prevStep'))
+	const _i18nNextText = computed((): string => msConfig.tDefault(props.nextText, '下一步', 'nextStep'))
+	const _i18nFinishText = computed((): string => msConfig.tDefault(props.finishText, '完成', 'done'))
+
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const cardRef = ref<UniElement | null>(null)
+
+	const hasTitleSlot = computed((): boolean => slots['title'] != null)
+	const hasContentSlot = computed((): boolean => slots['content'] != null)
+	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
+
+	const externalCurrent = computed((): number => {
+		return props.modelValue != null ? props.modelValue : props.current
+	})
+
+	const step = ref<number>(externalCurrent.value)
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => step.value >= 0 && step.value < props.steps.length,
+	)
+	const ringLeft = ref<number>(0)
+	const ringTop = ref<number>(0)
+	const ringWidth = ref<number>(0)
+	const ringHeight = ref<number>(0)
+	const measured = ref<boolean>(false)
+	const measureDone = ref<boolean>(false)
+	const layerW = ref<number>(winSize.width.value)
+	const layerH = ref<number>(winSize.height.value)
+	const measuredCardH = ref<number>(176)
+
+	let isDestroy = false
+	let measureSeq = 0
+	let retryTimer = -1
+	let scrollTimer = -1
+	let scrolledStep = -1
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref(false)
+	let hmTimer = -1
+	// #endif
+	// #ifdef WEB
+	let escAttached = false
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-guide', 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {
+			'z-index': effectiveZIndex.value.toString(),
+		}
+		// #ifdef APP-HARMONY
+		style['top'] = hmLayoutReady.value ? '0px' : '1px'
+		// #endif
+		return style
+	})
+
+	function clearTimers(): void {
+		if (retryTimer != -1) {
+			clearTimeout(retryTimer)
+			retryTimer = -1
+		}
+		if (scrollTimer != -1) {
+			clearTimeout(scrollTimer)
+			scrollTimer = -1
+		}
+		// #ifdef APP-HARMONY
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+		// #endif
+	}
+
+	function readStr(row: Record<string, any>, key: string): string {
+		const v = row[key]
+		if (v == null) return ''
+		return typeof v == 'string' ? v : v.toString()
+	}
+
+	const total = computed((): number => props.steps.length)
+	const visible = computed((): boolean => step.value >= 0 && step.value < total.value)
+	const isDialog = computed((): boolean => props.mode == 'dialog')
+	const contentReady = computed((): boolean => isDialog.value || measureDone.value)
+	const innerReady = computed((): boolean => {
+		// #ifdef APP-ANDROID
+		return true
+		// #endif
+		// #ifndef APP-ANDROID
+		return contentReady.value
+		// #endif
+	})
+	const renderVisible = computed((): boolean => {
+		// #ifdef APP-ANDROID
+		return visible.value && contentReady.value
+		// #endif
+		// #ifndef APP-ANDROID
+		return visible.value
+		// #endif
+	})
+
+	const activeRow = computed((): Record<string, any> => {
+		if (!visible.value) return {} as Record<string, string | number>
+		return props.steps[step.value]
+	})
+
+	const title = computed((): string => (visible.value ? readStr(activeRow.value, 'title') : ''))
+	const content = computed((): string => (visible.value ? readStr(activeRow.value, 'content') : ''))
+	const counterText = computed((): string => (step.value + 1).toString() + '/' + total.value.toString())
+	const isFirst = computed((): boolean => step.value <= 0)
+	const isLast = computed((): boolean => step.value >= total.value - 1)
+
+	/** 目标为空或测量失败时优雅降级为居中卡片+全屏遮罩，绝不消失遮罩或停留在上一步残留位置 */
+	const useCenteredFallback = computed((): boolean => isDialog.value || !measured.value)
+
+	const cardWidthPx = computed((): number => {
+		const vw = layerW.value > 0 ? layerW.value : winSize.width.value
+		const limit = Math.max(220, vw - 24)
+		const target = useCenteredFallback.value ? 300 : 312
+		return Math.min(target, limit)
+	})
+
+	const ringStyle = computed((): Record<string, string | number> => ({
+		left: ringLeft.value.toString() + 'px',
+		top: ringTop.value.toString() + 'px',
+		width: ringWidth.value.toString() + 'px',
+		height: ringHeight.value.toString() + 'px',
+	}))
+
+	const maskTopStyle = computed((): Record<string, string | number> => ({
+		left: '0px',
+		top: '0px',
+		width: Math.max(1, layerW.value).toString() + 'px',
+		height: Math.max(0, ringTop.value).toString() + 'px',
+	}))
+
+	const maskBottomStyle = computed((): Record<string, string | number> => {
+		const bottomTop = Math.max(0, ringTop.value + ringHeight.value)
+		return {
+			left: '0px',
+			top: bottomTop.toString() + 'px',
+			width: Math.max(1, layerW.value).toString() + 'px',
+			height: Math.max(0, layerH.value - bottomTop).toString() + 'px',
+		}
+	})
+
+	const maskLeftStyle = computed((): Record<string, string | number> => ({
+		left: '0px',
+		top: Math.max(0, ringTop.value).toString() + 'px',
+		width: Math.max(0, ringLeft.value).toString() + 'px',
+		height: Math.max(0, ringHeight.value).toString() + 'px',
+	}))
+
+	const maskRightStyle = computed((): Record<string, string | number> => {
+		const rightLeft = Math.max(0, ringLeft.value + ringWidth.value)
+		return {
+			left: rightLeft.toString() + 'px',
+			top: Math.max(0, ringTop.value).toString() + 'px',
+			width: Math.max(0, layerW.value - rightLeft).toString() + 'px',
+			height: Math.max(0, ringHeight.value).toString() + 'px',
+		}
+	})
+
+	const cardPlacement = computed((): { top: number; left: number; placeAbove: boolean } => {
+		const vw = layerW.value > 0 ? layerW.value : winSize.width.value
+		const vh = layerH.value > 0 ? layerH.value : winSize.height.value
+		const cw = cardWidthPx.value
+		const ch = measuredCardH.value > 60 ? measuredCardH.value : 176
+		const targetCx = ringLeft.value + ringWidth.value / 2
+		let left = Math.round(targetCx - cw / 2)
+		if (left < 12) left = 12
+		if (left + cw > vw - 12) left = Math.max(12, vw - 12 - cw)
+		const belowTop = ringTop.value + ringHeight.value + 12
+		const aboveTop = ringTop.value - ch - 12
+		let top = belowTop
+		let placeAbove = false
+		if (belowTop + ch > vh - 12 && aboveTop >= 12) {
+			top = aboveTop
+			placeAbove = true
+		} else if (belowTop + ch > vh - 12) {
+			top = Math.max(12, vh - 12 - ch)
+		}
+		return { top, left, placeAbove }
+	})
+
+	const cardWrapStyle = computed((): Record<string, string | number> => {
+		if (useCenteredFallback.value) return {}
+		return {
+			top: cardPlacement.value.top.toString() + 'px',
+			left: cardPlacement.value.left.toString() + 'px',
+		}
+	})
+
+	const cardBoxStyle = computed((): Record<string, string | number> => ({
+		width: cardWidthPx.value.toString() + 'px',
+		'transition-duration': msConfig.reducedMotion.value ? '0ms' : '180ms',
+	}))
+
+	const pointerStyle = computed((): Record<string, string | number> => {
+		const targetCx = ringLeft.value + ringWidth.value / 2
+		const cw = cardWidthPx.value
+		let offset = Math.round(targetCx - cardPlacement.value.left - 6)
+		if (offset < 18) offset = 18
+		if (offset > cw - 30) offset = cw - 30
+		return { left: offset.toString() + 'px' }
+	})
+
+	/** 四边完整钳位：越界时同步收紧宽高，绝不产生负宽高或四向遮罩错位 */
+	function applyRect(rect: Rect): void {
+		const pad = props.highlightPadding >= 0 ? props.highlightPadding : 0
+		const vw = layerW.value > 0 ? layerW.value : winSize.width.value
+		const vh = layerH.value > 0 ? layerH.value : winSize.height.value
+		const rawL = rect.left - pad
+		const rawT = rect.top - pad
+		const rawR = rect.left + rect.width + pad
+		const rawB = rect.top + rect.height + pad
+		const l = Math.max(0, Math.min(vw, rawL))
+		const t = Math.max(0, Math.min(vh, rawT))
+		const r = Math.max(l, Math.min(vw, rawR))
+		const b = Math.max(t, Math.min(vh, rawB))
+		ringLeft.value = Math.floor(l)
+		ringTop.value = Math.floor(t)
+		ringWidth.value = Math.max(0, Math.floor(r - l))
+		ringHeight.value = Math.max(0, Math.floor(b - t))
+		measured.value = ringWidth.value > 0 && ringHeight.value > 0
+		measureDone.value = true
+	}
+
+	function measureCardHeight(seq: number): void {
+		msNextTick(() => {
+			if (isDestroy || seq != measureSeq || !visible.value) return
+			// #ifndef MP-WEIXIN
+			const cEl = cardRef.value
+			if (cEl != null) {
+				cEl.getBoundingClientRectAsync()
+					.then((r: DOMRect) => {
+						if (!isDestroy && seq == measureSeq && r.height > 40) {
+							measuredCardH.value = Math.ceil(r.height)
+						}
+					})
+					.catch(() => {})
+				return
+			}
+			// #endif
+			if (instance == null || instance.proxy == null) return
+			uni.createSelectorQuery()
+				.in(instance.proxy)
+				.select('.ms-guide__card')
+				.boundingClientRect()
+				.exec((ret: any) => {
+					if (!isDestroy && seq == measureSeq && Array.isArray(ret) && ret[0] != null && ret[0].height > 40) {
+						measuredCardH.value = Math.ceil(ret[0].height)
+					}
+				})
+		}, instance)
+	}
+
+	function syncWindowSize(): void {
+		layerW.value = winSize.width.value
+		layerH.value = winSize.height.value
+	}
+
+	function measureStep(index: number, attempt: number = 0): void {
+		if (attempt == 0) {
+			clearTimers()
+			measureSeq = measureSeq + 1
+			measured.value = false
+		}
+		const seq = measureSeq
+		syncWindowSize()
+		if (index < 0 || index >= total.value) {
+			measured.value = false
+			measureDone.value = false
+			return
+		}
+		if (isDialog.value) {
+			measured.value = false
+			measureDone.value = true
+			measureCardHeight(seq)
+			return
+		}
+		const targetId = readStr(props.steps[index], 'targetId')
+		if (targetId.length == 0) {
+			measured.value = false
+			measureDone.value = true
+			measureCardHeight(seq)
+			return
+		}
+		msNextTick(() => {
+			if (isDestroy || seq != measureSeq || instance == null || instance.proxy == null) return
+			let offsetL = 0
+			let offsetT = 0
+			// #ifdef APP-ANDROID
+			try {
+				const winInfo = uni.getWindowInfo()
+				if (winInfo != null) {
+					if (typeof winInfo.windowTop == 'number' && winInfo.windowTop > 0) {
+						offsetT = -winInfo.windowTop
+					}
+					const w = typeof winInfo.windowWidth == 'number' && winInfo.windowWidth > 0 ? winInfo.windowWidth : winInfo.screenWidth
+					if (typeof w == 'number' && w > 0) {
+						layerW.value = Math.floor(w)
+					}
+					if (typeof winInfo.windowHeight == 'number' && winInfo.windowHeight > 0) {
+						layerH.value = Math.floor(winInfo.windowHeight + (winInfo.windowTop ?? 0))
+					}
+				}
+			} catch (_) {}
+			// #endif
+			const runTargetQuery = (): void => {
+				const targetQuery = props.targetScope != null
+					? uni.createSelectorQuery().in(props.targetScope)
+					: uni.createSelectorQuery()
+				targetQuery.select('#' + targetId).boundingClientRect()
+				targetQuery.selectViewport().scrollOffset()
+				targetQuery.exec((ret: any) => {
+					if (isDestroy || seq != measureSeq) return
+					const box = Array.isArray(ret) && ret[0] != null ? (ret[0] as NodeInfo) : null
+					const scrollInfo = Array.isArray(ret) && ret[1] != null ? (ret[1] as any) : null
+					if (box == null || box.width == null || box.height == null || box.width <= 0 || box.height <= 0) {
+						if (attempt < 5) {
+							clearTimers()
+							retryTimer = setTimeout(() => {
+								retryTimer = -1
+								if (!isDestroy && seq == measureSeq) measureStep(index, attempt + 1)
+							}, 36)
+							return
+						}
+						measured.value = false
+						measureDone.value = true
+						measureCardHeight(seq)
+						return
+					}
+					const relTop = (box.top ?? 0) - offsetT
+					const relBottom = relTop + box.height
+					const vh = layerH.value > 0 ? layerH.value : winSize.height.value
+					// 目标不在可视区域时自动调用 uni.pageScrollTo 滚入视口再重测
+					if (props.autoScroll && scrolledStep != index && (relTop < 24 || relBottom > vh - 24)) {
+						scrolledStep = index
+						const curScrollTop = scrollInfo != null && typeof scrollInfo.scrollTop == 'number' ? scrollInfo.scrollTop : 0
+						const targetScrollTop = Math.max(0, Math.round(curScrollTop + relTop - vh * 0.32))
+						try {
+							uni.pageScrollTo({ scrollTop: targetScrollTop, duration: 220 })
+						} catch (_) {}
+						clearTimers()
+						scrollTimer = setTimeout(() => {
+							scrollTimer = -1
+							if (!isDestroy && seq == measureSeq) measureStep(index, attempt + 1)
+						}, 260)
+						return
+					}
+					applyRect({
+						left: (box.left ?? 0) - offsetL,
+						top: relTop,
+						width: box.width,
+						height: box.height,
+					})
+					measureCardHeight(seq)
+				})
+			}
+			// #ifdef APP-ANDROID
+			runTargetQuery()
+			// #endif
+			// #ifndef APP-ANDROID
+			uni.createSelectorQuery()
+				.in(instance.proxy)
+				.select('.ms-guide')
+				.boundingClientRect()
+				.exec((selfRet: any) => {
+					if (isDestroy || seq != measureSeq) return
+					if (Array.isArray(selfRet) && selfRet[0] != null) {
+						const selfBox = selfRet[0] as NodeInfo
+						offsetL = selfBox.left ?? 0
+						offsetT = selfBox.top ?? 0
+						if (selfBox.width != null && selfBox.width > 0) layerW.value = Math.floor(selfBox.width)
+						if (selfBox.height != null && selfBox.height > 0) layerH.value = Math.floor(selfBox.height)
+					}
+					runTargetQuery()
+				})
+			// #endif
+		}, instance)
+	}
+
+	function emitCurrent(next: number): void {
+		emit('update:current', next)
+		emit('update:modelValue', next)
+	}
+
+	function setStep(next: number): void {
+		scrolledStep = -1
+		step.value = next
+		emitCurrent(next)
+		emit('change', next)
+		measureStep(next, 0)
+	}
+
+	function onNext(): void {
+		if (isLast.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		setStep(step.value + 1)
+	}
+
+	function onPrev(): void {
+		if (isFirst.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		setStep(step.value - 1)
+	}
+
+	function onSkip(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		clearTimers()
+		const at = step.value
+		step.value = -1
+		measured.value = false
+		measureDone.value = false
+		emitCurrent(-1)
+		emit('skip', at)
+	}
+
+	function onFinish(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		clearTimers()
+		step.value = -1
+		measured.value = false
+		measureDone.value = false
+		emitCurrent(-1)
+		emit('finish')
+	}
+
+	function onMaskTap(): void {
+		if (props.closeOnMaskClick) {
+			onSkip()
+		}
+	}
+
+	useMsBackStack(visible, () => {
+		if (!props.hideSkip) {
+			onSkip()
+		} else if (!isFirst.value && !props.hideBack) {
+			onPrev()
+		}
+	})
+
+	function onMaskTouchMove(): void {}
+
+	// #ifdef WEB
+	function onKeyDown(evt: KeyboardEvent): void {
+		if (!visible.value) return
+		if (evt.key == 'Escape' && !props.hideSkip) {
+			evt.preventDefault()
+			onSkip()
+		} else if (evt.key == 'ArrowRight') {
+			evt.preventDefault()
+			if (isLast.value) onFinish()
+			else onNext()
+		} else if (evt.key == 'ArrowLeft' && !props.hideBack && !isFirst.value) {
+			evt.preventDefault()
+			onPrev()
+		}
+	}
+
+	function syncKeyListener(active: boolean): void {
+		if (active && !escAttached) {
+			window.addEventListener('keydown', onKeyDown)
+			escAttached = true
+		} else if (!active && escAttached) {
+			window.removeEventListener('keydown', onKeyDown)
+			escAttached = false
+		}
+	}
+	// #endif
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-label': title.value.length > 0 ? title.value : msConfig.t('a11yGuide', '操作引导'),
+		})
+	}
+
+	watch(
+		(): number => externalCurrent.value,
+		(n: number) => {
+			if (n == step.value) return
+			scrolledStep = -1
+			step.value = n
+			if (n >= 0) {
+				measureStep(n, 0)
+			} else {
+				measured.value = false
+				measureDone.value = false
+			}
+		},
+	)
+
+	watch(
+		(): string => (visible.value ? '1' : '0') + '|' + (renderVisible.value ? '1' : '0') + '|' + title.value + '|' + msConfig.locale.value,
+		() => {
+			// #ifdef WEB
+			syncKeyListener(visible.value)
+			// #endif
+			if (renderVisible.value) {
+				// #ifdef APP-HARMONY
+				hmLayoutReady.value = false
+				if (hmTimer != -1) {
+					clearTimeout(hmTimer)
+					hmTimer = -1
+				}
+				hmTimer = setTimeout(() => {
+					hmTimer = -1
+					if (!isDestroy && renderVisible.value) {
+						hmLayoutReady.value = true
+					}
+				}, 32)
+				// #endif
+				nextTick(() => syncA11y())
+			}
+		},
+	)
+
+	const stepsSig = computed((): string => {
+		const parts: string[] = []
+		for (let i = 0; i < props.steps.length; i++) {
+			parts.push(readStr(props.steps[i], 'targetId') + '|' + readStr(props.steps[i], 'title'))
+		}
+		return parts.join(';')
+	})
+
+	watch(
+		(): string => stepsSig.value + ':' + props.mode + ':' + winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (visible.value) {
+				measureStep(step.value, 0)
+			}
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		syncWindowSize()
+		step.value = externalCurrent.value
+		if (visible.value) {
+			// #ifdef WEB
+			syncKeyListener(true)
+			// #endif
+			nextTick(() => syncA11y())
+			measureStep(step.value, 0)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		measureSeq = measureSeq + 1
+		clearTimers()
+		// #ifdef WEB
+		syncKeyListener(false)
+		// #endif
+	})
+
+	defineExpose({
+		next: onNext,
+		prev: onPrev,
+		skip: onSkip,
+		finish: onFinish,
+		refresh(): void {
+			if (visible.value) measureStep(step.value, 0)
+		},
+	})
+</script>
+
+<template>
+	<view v-if="renderVisible" ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view v-if="innerReady && showOverlay && !useCenteredFallback" class="ms-guide__mask" @click="onMaskTap" @touchmove.stop.prevent="onMaskTouchMove">
+			<view class="ms-guide__mask-part" :style="maskTopStyle" />
+			<view class="ms-guide__mask-part" :style="maskBottomStyle" />
+			<view class="ms-guide__mask-part" :style="maskLeftStyle" />
+			<view class="ms-guide__mask-part" :style="maskRightStyle" />
+		</view>
+		<view v-if="innerReady && showOverlay && useCenteredFallback" class="ms-guide__mask-full" @click="onMaskTap" @touchmove.stop.prevent="onMaskTouchMove" />
+		<view v-if="innerReady && !useCenteredFallback" class="ms-guide__ring" :style="ringStyle" />
+
+		<view
+			v-if="innerReady"
+			:class="useCenteredFallback ? 'ms-guide__card-wrap ms-guide__card-wrap--dialog' : 'ms-guide__card-wrap'"
+			:style="cardWrapStyle"
+		>
+			<view ref="cardRef" class="ms-guide__card" :style="cardBoxStyle">
+				<view
+					v-if="!useCenteredFallback"
+					:class="cardPlacement.placeAbove ? 'ms-guide__pointer ms-guide__pointer--bottom' : 'ms-guide__pointer ms-guide__pointer--top'"
+					:style="pointerStyle"
+				/>
+				<slot v-if="hasTitleSlot" name="title" :step="activeRow" :index="step" :total="total" />
+				<text v-else-if="title.length > 0" class="ms-guide__title">{{ title }}</text>
+				<slot v-if="hasContentSlot" name="content" :step="activeRow" :index="step" :total="total" />
+				<text v-else-if="content.length > 0" class="ms-guide__content">{{ content }}</text>
+				<slot
+					v-if="hasFooterSlot"
+					name="footer"
+					:step="activeRow"
+					:index="step"
+					:total="total"
+					:isFirst="isFirst"
+					:isLast="isLast"
+					:next="onNext"
+					:prev="onPrev"
+					:skip="onSkip"
+					:finish="onFinish"
+				/>
+				<view v-else class="ms-guide__footer">
+					<view class="ms-guide__footer-left">
+						<view
+							v-if="!hideSkip"
+							class="ms-guide__skip"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nSkipText })"
+							hover-class="ms-guide__skip--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onSkip"
+							@keydown.enter.prevent="onSkip"
+							@keydown.space.prevent="onSkip"
+						>
+							<text class="ms-guide__skip-text">{{ _i18nSkipText }}</text>
+						</view>
+						<text v-if="!hideCounter" class="ms-guide__counter">{{ counterText }}</text>
+					</view>
+					<view class="ms-guide__actions">
+						<view v-if="!hideBack && !isFirst" class="ms-guide__action">
+							<ms-button size="sm" variant="outline" @click="onPrev">{{ _i18nPrevText }}</ms-button>
+						</view>
+						<view v-if="!isLast" class="ms-guide__action ms-guide__action--last">
+							<ms-button size="sm" theme="primary" @click="onNext">{{ _i18nNextText }}</ms-button>
+						</view>
+						<view v-if="isLast" class="ms-guide__action ms-guide__action--last">
+							<ms-button size="sm" theme="primary" @click="onFinish">{{ _i18nFinishText }}</ms-button>
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-guide {
+		position: fixed;
+		left: 0;
+		top: 0;
+		/* #ifdef WEB */
+		top: var(--window-top, 0px);
+		/* #endif */
+		right: 0;
+		bottom: 0;
+		z-index: 950;
+	}
+
+	.ms-guide__mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+	}
+
+	.ms-guide__mask-part {
+		position: absolute;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+	}
+
+	.ms-guide__mask-full {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+	}
+
+	.ms-guide__ring {
+		position: absolute;
+		border-width: 2px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: 0;
+		pointer-events: none;
+	}
+
+	.ms-guide__card-wrap {
+		position: absolute;
+		flex-direction: row;
+		overflow: visible;
+	}
+
+	.ms-guide__card-wrap--dialog {
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-guide__card {
+		position: relative;
+		padding: 16px;
+		border-radius: $ms-guide-radius;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		box-shadow: $ms-shadow-lg;
+		overflow: visible;
+		transition-property: opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-guide__pointer {
+		position: absolute;
+		width: 10px;
+		height: 10px;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: rotate(45deg);
+	}
+
+	.ms-guide__pointer--top {
+		top: -6px;
+		border-left-width: 1px;
+		border-top-width: 1px;
+		border-left-style: solid;
+		border-top-style: solid;
+	}
+
+	.ms-guide__pointer--bottom {
+		bottom: -6px;
+		border-right-width: 1px;
+		border-bottom-width: 1px;
+		border-right-style: solid;
+		border-bottom-style: solid;
+	}
+
+	.ms-guide__title {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-lg, #{$ms-guide-title-fs});
+		font-weight: 600;
+		line-height: 1.4;
+		margin-bottom: 6px;
+	}
+
+	.ms-guide__content {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-size: var(--ms-font-sm, #{$ms-guide-content-fs});
+		line-height: 1.5;
+	}
+
+	.ms-guide__footer {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: 16px;
+	}
+
+	.ms-guide__footer-left {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-guide__skip {
+		min-width: 44px;
+		min-height: 40px;
+		padding-left: 0;
+		padding-right: $ms-space-2;
+		margin-right: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		align-items: flex-start;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-guide__skip:hover {
+		opacity: 0.78;
+	}
+
+	.ms-guide__skip:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-guide__skip--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-guide__skip-text {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-size: var(--ms-font-sm, #{$ms-guide-counter-fs});
+		line-height: 1.4;
+	}
+
+	.ms-guide__counter {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-sm, #{$ms-guide-counter-fs});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-guide__actions {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-guide__action {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-guide__action--last {
+		margin-right: 0;
+	}
+</style>

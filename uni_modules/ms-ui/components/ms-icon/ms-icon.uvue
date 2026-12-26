@@ -1,0 +1,596 @@
+<script setup lang="ts">
+	import { ensureMsIconFontLoaded } from '../../common/config'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		getCustomIconChar,
+		getIconChar,
+		hexToIconChar,
+		isIconUrl,
+		parseIconRef,
+	} from './icons'
+
+	defineOptions({
+		name: 'MsIcon',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type IconSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '20' | '24' | '32'
+	type IconTone =
+		| 'inherit'
+		| 'primary'
+		| 'secondary'
+		| 'tertiary'
+		| 'danger'
+		| 'success'
+		| 'warning'
+		| 'inverse'
+		| 'on-primary'
+		| 'on-danger'
+		| 'on-success'
+		| 'on-warning'
+		| 'on-surface'
+
+	type Props = {
+		/** 图标名（默认线性，加 -fill 为实心；支持 "自定义字体名:图标名" 前缀，也支持图片地址） */
+		name?: string
+		/** 自定义图标字体名（如第三方 iconfont 的 font-family）；留空使用内置 ms-icons */
+		fontFamily?: string
+		/** 自定义字体码点（如 "e601" 或单字符）；传入时优先于 name，常配 fontFamily 使用 */
+		code?: string
+		/** 尺寸：xs 12、sm 14、md 16、lg 18、xl 48；数字档 20 / 24 / 32 就是边长（px），给图标块、宫格入口这类要更大字形的地方用 */
+		size?: IconSize
+		/** 色调（inherit / primary / secondary / tertiary / danger…）；tertiary 比 secondary 再淡一档，给行尾箭头这类辅助图形用 */
+		tone?: IconTone
+		/** 旋转加载：App/Web 用 UniElement.animate；微信小程序用 text CSS animation */
+		spin?: boolean
+		/** 一圈时长 ms（默认 1500） */
+		spinDuration?: number
+		/** 静态旋转角度（与 spin 互斥，spin 优先） */
+		rotate?: number
+		/** 是否自带按压态；嵌在 button 内时应为 false，避免双层 hover */
+		pressable?: boolean
+		/** 可点击图标点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述（传入时对屏幕阅读器朗读） */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		name: '',
+		fontFamily: '',
+		code: '',
+		size: 'md',
+		tone: 'inherit',
+		spin: false,
+		spinDuration: 1500,
+		rotate: 0,
+		pressable: true,
+		haptic: false,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+	const instance = getCurrentInstance()
+	const hasClickListener = computed((): boolean => {
+		const vp = instance?.vnode?.props
+		return vp != null && vp['onClick'] != null
+	})
+	const isClickable = computed((): boolean => props.pressable && hasClickListener.value)
+	const effectiveSpin = computed((): boolean => props.spin && !msConfig.reducedMotion.value)
+
+	/** 旋转挂在宿主 view（App/Web animate）；微信 spin/rotate 挂 text */
+	const hostRef = ref(null as UniElement | null)
+	let spinAnim: UniAnimation | null = null
+	let destroyed = false
+
+	const useImage = computed((): boolean => {
+		return props.code.length == 0 && isIconUrl(props.name)
+	})
+
+	const parsedRef = computed((): string[] => {
+		return parseIconRef(props.name, props.fontFamily)
+	})
+
+	const resolvedFamily = computed((): string => {
+		return parsedRef.value[0]
+	})
+
+	const resolvedName = computed((): string => {
+		return parsedRef.value[1]
+	})
+
+	const iconChar = computed((): string => {
+		if (useImage.value) {
+			return ''
+		}
+		if (props.code.length > 0) {
+			return hexToIconChar(props.code)
+		}
+		const fam = resolvedFamily.value
+		if (fam.length > 0 && fam != 'ms-icons') {
+			return getCustomIconChar(fam, resolvedName.value)
+		}
+		return getIconChar(resolvedName.value)
+	})
+
+	const glyphClass = computed((): string => {
+		const parts: string[] = ['ms-icon', 'ms-icon--' + props.size, 'ms-icon--tone-' + props.tone]
+		if (!effectiveSpin.value) {
+			parts.push('ms-icon--rotatable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-icon--static')
+		}
+		// #ifdef MP-WEIXIN
+		/* spin class 挂 text/image，勿挂宿主 view（MP view 上 animation 无效） */
+		if (effectiveSpin.value) {
+			parts.push('ms-icon--spin')
+		}
+		// #endif
+		return parts.join(' ')
+	})
+
+	const isStaticText = computed((): boolean => {
+		return !useImage.value && !isClickable.value && !props.spin && props.ariaLabel.length == 0
+	})
+
+	const hostClass = computed((): string => {
+		const parts: string[] = ['ms-icon-host', 'ms-icon-host--' + props.size, 'custom-class']
+		if (isClickable.value) {
+			parts.push('ms-icon-host--clickable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-icon-host--static')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const imageSizePx = computed((): number => {
+		if (props.size == 'xs') {
+			return 12
+		}
+		if (props.size == 'sm') {
+			return 14
+		}
+		if (props.size == 'lg') {
+			return 18
+		}
+		if (props.size == 'xl') {
+			return 48
+		}
+		if (props.size == '20') {
+			return 20
+		}
+		if (props.size == '24') {
+			return 24
+		}
+		if (props.size == '32') {
+			return 32
+		}
+		return 16
+	})
+
+	const spinMs = computed((): number => {
+		return props.spinDuration > 0 ? props.spinDuration : 1500
+	})
+
+	/**
+	 * 字形样式：微信 spin 用完整 animation 简写；静态 rotate 挂 text
+	 * App/Web spin 仍走宿主 UniElement.animate
+	 * cite: unielement.md#animate Tips
+	 */
+	const glyphStyle = computed((): string => {
+		const parts: string[] = []
+		if (useImage.value) {
+			parts.push('width:' + imageSizePx.value.toString() + 'px')
+			parts.push('height:' + imageSizePx.value.toString() + 'px')
+		} else if (resolvedFamily.value.length > 0 && resolvedFamily.value != 'ms-icons') {
+			parts.push('font-family:' + resolvedFamily.value)
+		}
+		// #ifdef MP-WEIXIN
+		if (effectiveSpin.value) {
+			parts.push('animation:ms-icon-spin-kf ' + spinMs.value.toString() + 'ms linear infinite')
+		} else {
+			parts.push('transform:rotate(' + props.rotate.toString() + 'deg)')
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		if (effectiveSpin.value) {
+			parts.push('transform:rotate(0deg)')
+		} else {
+			parts.push('transform:rotate(' + props.rotate.toString() + 'deg)')
+		}
+		// #endif
+		return parts.join(';')
+	})
+
+	function stopSpin(): void {
+		if (spinAnim != null) {
+			try {
+				spinAnim!.cancel()
+			} catch (e) {
+				/* ignore */
+			}
+			spinAnim = null
+		}
+	}
+
+	function playSpin(): void {
+		if (destroyed || !effectiveSpin.value) {
+			stopSpin()
+			return
+		}
+		// #ifdef MP-WEIXIN
+		/* 微信：CSS animation 在 text（见 .ms-icon--spin），此处不 animate */
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = hostRef.value
+		if (el == null) {
+			return
+		}
+		stopSpin()
+		const anim = el.animate(
+			[
+				{ transform: 'rotate(0deg)' },
+				{ transform: 'rotate(360deg)' },
+			] as UniAnimationKeyframe[],
+			{
+				duration: spinMs.value,
+				iterations: Infinity,
+				easing: 'linear',
+			} as UniAnimationOption,
+		)
+		spinAnim = anim
+		// #endif
+	}
+
+	function onClick(): void {
+		if (isClickable.value && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function onKeydown(evt: any): void {
+		// #ifdef WEB
+		if (!isClickable.value) return
+		const k = evt != null ? evt.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			onClick()
+		}
+		// #endif
+	}
+
+	function syncA11y(): void {
+		if (hostRef.value == null) return
+		syncMsA11y(hostRef.value, {
+			role: isClickable.value ? 'button' : props.ariaLabel.length > 0 ? 'img' : null,
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : null,
+			tabindex: isClickable.value ? '0' : null,
+		})
+	}
+
+	watch(
+		(): boolean => effectiveSpin.value,
+		(v: boolean) => {
+			if (v) {
+				nextTick(() => {
+					playSpin()
+				})
+			} else {
+				stopSpin()
+			}
+		},
+	)
+
+	watch(
+		(): number => props.spinDuration,
+		() => {
+			if (effectiveSpin.value) {
+				nextTick(() => {
+					playSpin()
+				})
+			}
+		},
+	)
+
+	watch(
+		(): string => (isClickable.value ? '1' : '0') + '|' + props.ariaLabel,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		ensureMsIconFontLoaded()
+		syncA11y()
+		if (effectiveSpin.value) {
+			nextTick(() => {
+				playSpin()
+			})
+		}
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		stopSpin()
+	})
+</script>
+
+<template>
+	<text
+		v-if="isStaticText"
+		:class="glyphClass + ' custom-class ' + customClass"
+		:style="glyphStyle"
+	>{{ iconChar }}</text>
+	<view
+		v-else
+		:ref="(el: any) => { hostRef = el; bindMsA11y(el, { role: isClickable ? 'button' : (ariaLabel.length > 0 ? 'img' : undefined), tabindex: isClickable ? 0 : undefined, 'aria-label': ariaLabel.length > 0 ? ariaLabel : undefined }) }"
+		:class="hostClass"
+		:hover-class="isClickable ? 'ms-icon-host--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown="onKeydown"
+	>
+		<image
+			v-if="useImage"
+			:class="glyphClass"
+			:src="name"
+			mode="aspectFit"
+			:style="glyphStyle"
+		/>
+		<text v-else :class="glyphClass" :style="glyphStyle">{{ iconChar }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	/* 小程序：@font-face 挂在 App.uvue（ms-icons-mp-face.scss 内嵌字体的 base64），此处勿重复引入 */
+
+	/* App / Web：字体只由 App.uvue 的 uni.loadFontFace 加载（App 用 static/app 下的 ttf，Web 用 static/web 下的 woff2），此处不再重复 @font-face */
+
+	.ms-icon-host {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		overflow: hidden;
+	}
+
+	.ms-icon-host--xs {
+		width: 12px;
+		height: 12px;
+	}
+
+	.ms-icon-host--sm {
+		width: 14px;
+		height: 14px;
+	}
+
+	.ms-icon-host--md {
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-icon-host--lg {
+		width: 18px;
+		height: 18px;
+	}
+
+	.ms-icon-host--xl {
+		width: 48px;
+		height: 48px;
+	}
+
+	.ms-icon-host--20 {
+		width: 20px;
+		height: 20px;
+	}
+
+	.ms-icon-host--24 {
+		width: 24px;
+		height: 24px;
+	}
+
+	.ms-icon-host--32 {
+		width: 32px;
+		height: 32px;
+	}
+
+	.ms-icon-host--clickable {
+		min-width: 36px;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-icon-host--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-icon-host--clickable:hover {
+		opacity: 0.8;
+	}
+
+	.ms-icon-host--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-icon-host--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-icon {
+		font-family: ms-icons;
+		text-align: center;
+		line-height: 1;
+		flex-shrink: 0;
+		overflow: hidden;
+		/* #ifdef MP-WEIXIN */
+		/* .face：给 transform / animation 落点 */
+		transform: rotate(0deg);
+		/* #endif */
+	}
+
+	.ms-icon--rotatable {
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/*
+	 * 微信：animation 挂在 text/image，勿挂宿主 view。
+	 * App 蒸汽禁 @keyframes，spin 走 UniElement.animate。
+	 */
+	/* #ifdef MP-WEIXIN */
+	.ms-icon--spin {
+		animation: ms-icon-spin-kf 1500ms linear infinite;
+	}
+
+	@keyframes ms-icon-spin-kf {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	/* #endif */
+
+	.ms-icon--static {
+		transition-duration: 0ms;
+		animation: none;
+	}
+
+	.ms-icon--xs {
+		font-size: 12px;
+		width: 12px;
+		height: 12px;
+		line-height: 12px;
+	}
+
+	.ms-icon--sm {
+		font-size: 14px;
+		width: 14px;
+		height: 14px;
+		line-height: 14px;
+	}
+
+	.ms-icon--md {
+		font-size: 16px;
+		width: 16px;
+		height: 16px;
+		line-height: 16px;
+	}
+
+	.ms-icon--lg {
+		font-size: 18px;
+		width: 18px;
+		height: 18px;
+		line-height: 18px;
+	}
+
+	.ms-icon--xl {
+		font-size: 48px;
+		width: 48px;
+		height: 48px;
+		line-height: 48px;
+	}
+
+	.ms-icon--20 {
+		font-size: 20px;
+		width: 20px;
+		height: 20px;
+		line-height: 20px;
+	}
+
+	.ms-icon--24 {
+		font-size: 24px;
+		width: 24px;
+		height: 24px;
+		line-height: 24px;
+	}
+
+	.ms-icon--32 {
+		font-size: 32px;
+		width: 32px;
+		height: 32px;
+		line-height: 32px;
+	}
+
+	.ms-icon--tone-inherit {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-icon--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-icon--tone-secondary {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-icon--tone-tertiary {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-icon--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-icon--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-icon--tone-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-icon--tone-inverse {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-icon--tone-on-primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-icon--tone-on-danger {
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-icon--tone-on-success {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-icon--tone-on-warning {
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-icon--tone-on-surface {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

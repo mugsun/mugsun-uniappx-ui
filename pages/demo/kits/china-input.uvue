@@ -1,0 +1,113 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">证件与号牌</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-china-input</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">内置手机号 3-4-4 分段、18 位身份证国标校验与 7/8 位新能源车牌专用键盘。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-china-input />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手机号 · 身份证 · 新能源车牌</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-china-input id="probe-china-phone" v-model="phone" mode="phone" required />
+					<view class="demo-gap-t">
+						<ms-china-input id="probe-china-idcard" v-model="idcard" mode="idcard" />
+					</view>
+					<view class="demo-gap-t">
+						<ms-china-input id="probe-china-plate" v-model="plate" mode="plate" />
+					</view>
+				</ms-config-provider>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-china-fill" size="sm" variant="outline" @click="fillValid">填入有效样例</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-china-clear" size="sm" variant="outline" @click="clearAll">全部清空</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-china-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '切英文 EN' : '切中文' }}</ms-button>
+					</view>
+				</view>
+				<text id="demo-china-summary" class="demo-result">
+					当前值：{{ phone || '—' }} · {{ idcard || '—' }} · {{ plate || '—' }}
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">燃油车牌、校验失败与禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-states" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-china-input id="probe-china-fuel" v-model="fuelPlate" mode="plate" />
+					<view class="demo-gap-t">
+						<ms-china-input id="probe-china-bad" v-model="badPhone" mode="phone" validate-trigger="change" />
+					</view>
+					<view class="demo-gap-t">
+						<ms-china-input id="probe-china-disabled" v-model="disabledPhone" mode="phone" disabled />
+					</view>
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const phone = ref('13800138000')
+	const idcard = ref('11010519491231002X')
+	const plate = ref('京AD12345')
+	const fuelPlate = ref('京A88888')
+	const badPhone = ref('13800')
+	const disabledPhone = ref('13600001111')
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function fillValid(): void {
+		phone.value = '13912345678'
+		idcard.value = '11010519491231002X'
+		plate.value = '沪AD88888'
+	}
+
+	function clearAll(): void {
+		phone.value = ''
+		idcard.value = ''
+		plate.value = ''
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

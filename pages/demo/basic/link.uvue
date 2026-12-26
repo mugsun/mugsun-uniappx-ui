@@ -1,0 +1,223 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">链接</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-link</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">文字跳转链接，支持主题色、下划线与图标。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">链接类型</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-row--lg">
+					<ms-link id="probe-default-link" class="demo-row-gap-lg" @click="onTap('主要')">主要</ms-link>
+					<ms-link class="demo-row-gap-lg" theme="default" @click="onTap('默认')">默认</ms-link>
+					<ms-link class="demo-row-gap-lg" theme="success" @click="onTap('成功')">成功</ms-link>
+					<ms-link class="demo-row-gap-lg" theme="warning" @click="onTap('警告')">警告</ms-link>
+					<ms-link class="demo-row-gap-lg" theme="danger" @click="onTap('危险')">危险</ms-link>
+				</view>
+				<text id="demo-link-feedback" class="demo-result">{{ clickFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与下划线</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-row--end demo-row--lg">
+					<ms-link class="demo-row-gap-lg" size="sm" underline>小号链接</ms-link>
+					<ms-link class="demo-row-gap-lg" size="md" underline>中号链接</ms-link>
+					<ms-link class="demo-row-gap-lg" size="lg" underline>大号链接</ms-link>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标与禁用</text>
+			</view>
+			<ms-sheet id="demo-section-icon" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-row--lg">
+					<ms-link id="probe-icon-link" class="demo-row-gap-lg" icon="information-circle" @click="onTap('帮助说明')">帮助说明</ms-link>
+					<ms-link class="demo-row-gap-lg" suffix-icon="chevron-forward" @click="onTap('查看更多')">查看更多</ms-link>
+					<ms-link id="probe-disabled-link" class="demo-row-gap-lg" disabled @click="onTap('不应触发')">禁用链接</ms-link>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">页面跳转</text>
+			</view>
+			<ms-sheet id="demo-section-nav" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row demo-row--lg">
+					<ms-link
+						id="probe-nav-link"
+						class="demo-row-gap-lg"
+						href="/pages/demo/basic/button"
+						suffix-icon="chevron-forward"
+					>按钮页</ms-link>
+					<ms-link
+						class="demo-row-gap-lg"
+						href="https://docs.mugsun.com"
+						underline
+					>官方文档</ms-link>
+					<ms-link
+						id="probe-mailto-link"
+						class="demo-row-gap-lg"
+						href="mailto:hi@mugsun.com"
+						icon="mail-outline"
+						@click="onTap('mailto:hi@mugsun.com')"
+					>联系邮箱</ms-link>
+					<ms-link
+						id="probe-tel-link"
+						class="demo-row-gap-lg"
+						href="tel:4008008820"
+						icon="call-outline"
+						@click="onTap('tel:4008008820')"
+					>客服热线</ms-link>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row demo-row--lg">
+						<ms-link
+							id="probe-back-link"
+							class="demo-row-gap-lg"
+							open-type="navigateBack"
+							icon="chevron-back"
+							@click="onTap('返回上一页')"
+						>返回上一页</ms-link>
+						<ms-link
+							class="demo-row-gap-lg"
+							open-type="navigateBack"
+							:delta="2"
+							@click="onTap('返回两层')"
+						>返回 2 层</ms-link>
+						<ms-link
+							class="demo-row-gap-lg"
+							open-type="navigateBack"
+							disabled
+							@click="onTap('禁用返回')"
+						>禁用返回</ms-link>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">超长省略与跳转拦截</text>
+			</view>
+			<ms-sheet id="demo-section-guard" radius="lg" padding="md" class="demo-section">
+				<view class="demo-link-ellipsis-box">
+					<ms-link
+						ellipsis
+						suffix-icon="chevron-forward"
+						@click="onTap('超长协议说明')"
+					>这是一段很长的服务协议与隐私保护说明链接，超出一行时自动省略</ms-link>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap demo-link-guard-row">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-link-guard-toggle" size="sm" variant="outline" @click="toggleGuard">
+								拦截开关：{{ blockNav ? '已拦截' : '放行' }}
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-link
+								id="probe-guard-link"
+								href="/pages/demo/basic/button"
+								:before-navigate="beforeNavCheck"
+								suffix-icon="chevron-forward"
+							>受保护的跳转链接</ms-link>
+						</view>
+					</view>
+					<text id="demo-link-guard-state" class="demo-result">{{ guardFeedback }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const clickFeedback = ref('点击任意链接查看实时反馈')
+	const blockNav = ref(true)
+	const guardFeedback = ref('当前开启跳转前拦截，点击右侧链接将留在当前页')
+
+	function onTap(label: string): void {
+		lastClick.value = label
+		clickFeedback.value = '已点击：' + label
+	}
+
+	function toggleGuard(): void {
+		blockNav.value = !blockNav.value
+		guardFeedback.value = blockNav.value
+			? '当前开启跳转前拦截，点击右侧链接将留在当前页'
+			: '当前放行跳转，点击右侧链接将前往目标页'
+	}
+
+	function beforeNavCheck(): boolean {
+		if (blockNav.value) {
+			guardFeedback.value = '已拦截本次跳转（未离开当前页）'
+			lastClick.value = 'guard:blocked'
+			return false
+		}
+		guardFeedback.value = '校验通过，正在跳转'
+		return true
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-link-ellipsis-box {
+		width: 100%;
+		max-width: 240px;
+	}
+
+	.demo-link-guard-row {
+		align-items: center;
+	}
+</style>

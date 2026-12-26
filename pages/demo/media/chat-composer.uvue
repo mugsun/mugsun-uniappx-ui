@@ -1,0 +1,241 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">AI 对话输入栏</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-chat-composer</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">多行自增高、自动键盘避让，发送与停止生成一键切换。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">真实对话体验</text>
+				</view>
+				<ms-sheet radius="lg" padding="md" class="demo-section">
+					<ms-chat :messages="messages" :height="220" />
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">快捷填入问题</text>
+				</view>
+				<view class="demo-stage">
+					<ms-prompts layout="wrap" :items="quickPrompts" @select="onQuickPrompt" />
+				</view>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">默认态、扩展工具栏与禁用态</text>
+				</view>
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-config-provider :locale="demoLocale">
+						<ms-chat-composer
+							id="probe-composer-default"
+							:safe-area-inset-bottom="false"
+							:keyboard-avoid="false"
+							:bordered="false"
+							@send="onSend"
+						/>
+					</ms-config-provider>
+					<ms-chat-composer
+						id="probe-composer-count"
+						v-model="previewDraft"
+						:safe-area-inset-bottom="false"
+						:keyboard-avoid="false"
+						show-count
+						:maxlength="200"
+						@send="onPreviewSend"
+					>
+						<template #toolbar>
+							<ms-tag id="probe-composer-think" :theme="deepThink ? 'primary' : 'default'" size="sm" checkable :checked="deepThink" @click="toggleDeepThink">深度思考</ms-tag>
+						</template>
+					</ms-chat-composer>
+					<ms-chat-composer
+						model-value=""
+						placeholder="当前会话已归档，暂不可输入"
+						:disabled="true"
+						:safe-area-inset-bottom="false"
+						:keyboard-avoid="false"
+					/>
+				</ms-sheet>
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-composer-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '英文 EN' : '中文' }}</ms-button>
+					</view>
+				</view>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-chat-composer
+			id="probe-composer"
+			v-model="draft"
+			:streaming="streaming"
+			@send="onSend"
+			@stop="onStop"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const deepThink = ref(true)
+	const draft = ref('')
+	const previewDraft = ref('帮我整理本周发布清单与回归要点')
+	const streaming = ref(false)
+	const lastClick = ref('none')
+	let replyTimer = -1
+	let isDestroyed = false
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function toggleDeepThink(): void {
+		deepThink.value = !deepThink.value
+	}
+
+	function onPreviewSend(text: string): void {
+		previewDraft.value = ''
+		onSend(text)
+	}
+
+	const quickPrompts = ['如何开启暗色主题？', '帮我把这段周报改得更简洁', '写一个按钮倒计时']
+
+	const messages = ref<Record<string, any>[]>([
+		{
+			id: 'm1',
+			role: 'assistant',
+			format: 'markdown',
+			text: '你好，试试在下方输入问题，或点一条快捷提问体验实时发送与停止生成。',
+		} as Record<string, any>,
+	])
+
+	function clearReplyTimer(): void {
+		if (replyTimer != -1) {
+			clearTimeout(replyTimer)
+			replyTimer = -1
+		}
+	}
+
+	function onSend(text: string): void {
+		draft.value = ''
+		lastClick.value = 'send:' + text
+		const replyId = 'a-' + Date.now().toString()
+		const next = messages.value.slice(0)
+		next.push({ id: 'u-' + Date.now().toString(), role: 'user', text: text } as Record<string, any>)
+		next.push({
+			id: replyId,
+			role: 'assistant',
+			format: 'markdown',
+			status: 'streaming',
+			text: '正在整理回答…',
+		} as Record<string, any>)
+		messages.value = next
+		streaming.value = true
+		clearReplyTimer()
+		const chunks: string[] = [
+			'已收到你的问题：**' + text + '**。\n\n正在生成示例…',
+			'已收到你的问题：**' + text + '**。\n\n```ts\nconst ready = true\n```',
+		]
+		let step = 0
+		const tick = (): void => {
+			replyTimer = setTimeout(() => {
+				replyTimer = -1
+				if (isDestroyed || !streaming.value) {
+					return
+				}
+				const copy = messages.value.slice(0)
+				const done = step >= chunks.length - 1
+				if (copy.length > 0) {
+					copy[copy.length - 1] = {
+						id: replyId,
+						role: 'assistant',
+						format: 'markdown',
+						status: done ? 'done' : 'streaming',
+						text: chunks[step],
+					} as Record<string, any>
+					messages.value = copy
+				}
+				if (done) {
+					streaming.value = false
+					lastClick.value = 'reply-done'
+				} else {
+					step = step + 1
+					tick()
+				}
+			}, 1100)
+		}
+		tick()
+	}
+
+	function onStop(): void {
+		clearReplyTimer()
+		streaming.value = false
+		const copy = messages.value.slice(0)
+		if (copy.length > 0) {
+			copy[copy.length - 1] = {
+				id: copy[copy.length - 1]['id'],
+				role: 'assistant',
+				format: 'text',
+				status: 'done',
+				text: '已停止生成。',
+			} as Record<string, any>
+			messages.value = copy
+		}
+		lastClick.value = 'stop'
+	}
+
+	function onQuickPrompt(payload: Record<string, any>): void {
+		const label = payload['label'] as string
+		onSend(label)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getStreaming: (): boolean => streaming.value,
+			getMessageCount: (): number => messages.value.length,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearReplyTimer()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

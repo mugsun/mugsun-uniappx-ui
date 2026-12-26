@@ -1,0 +1,270 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">数字滚动</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-rolling-number</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">数值变化时平滑过渡，支持千分位、前后缀、语义色与播放控制。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础滚动</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-rolling-number :value="decimalVal" />
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-rolling-number" size="sm" theme="primary" @click="addDecimal">
+								增加 +12.5
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="resetDecimal">重置</ms-button>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">千分位、语义色与尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-rolling-number :value="moneyVal" grouping prefix="¥" :decimals="2" size="lg" tone="primary" />
+				<view class="demo-subsection">
+					<view class="demo-wrap demo-rn-align">
+						<view class="demo-wrap-cell">
+							<ms-rolling-number :value="suffixVal" suffix="%" :decimals="1" size="md" tone="success" />
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-rolling-number :value="-128.4" prefix="¥" :decimals="1" size="sm" tone="danger" />
+						</view>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="addMoney">金额 +1000</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="addSuffix">进度 +6.5%</ms-button>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手动控制与关闭动画</text>
+			</view>
+			<ms-sheet id="demo-section-control" radius="lg" padding="md" class="demo-section">
+				<view class="demo-rn-ctrl-head">
+					<ms-rolling-number
+						ref="ctrlRef"
+						:value="ctrlTarget"
+						:start="0"
+						:duration="1600"
+						grouping
+						size="md"
+						tone="primary"
+						@complete="onCtrlComplete"
+					/>
+					<text class="demo-rn-status">{{ ctrlStatus }}</text>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" theme="primary" @click="onCtrlPlay">重播</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onCtrlPause">暂停</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onCtrlResume">继续</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="onCtrlReset">归零</ms-button>
+						</view>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<ms-rolling-number :value="staticVal" :animated="false" :decimals="0" size="sm" />
+					<view class="demo-rn-static-btn">
+						<ms-button size="sm" variant="outline" @click="addStatic">瞬时 +50</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">逐位滚筒模式</text>
+			</view>
+			<ms-sheet id="demo-section-roll" radius="lg" padding="md" class="demo-section">
+				<ms-rolling-number
+					id="probe-rolling-drum"
+					mode="roll"
+					:value="rollVal"
+					:start="88"
+					:duration="650"
+					grouping
+					prefix="¥"
+					size="md"
+					tone="primary"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-roll-add" size="sm" theme="primary" @click="addRoll">进位 +137</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="resetRoll">恢复 99</ms-button>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const decimalVal = ref(2023.2)
+	const moneyVal = ref(12880.5)
+	const suffixVal = ref(68.5)
+	const staticVal = ref(100)
+	const rollVal = ref(99)
+	const ctrlTarget = ref(9860)
+	const ctrlStatus = ref('滚动中')
+	const ctrlRef = ref<MsRollingNumberComponentPublicInstance | null>(null)
+
+	function addDecimal(): void {
+		decimalVal.value = decimalVal.value + 12.5
+		lastClick.value = 'ms-rolling-number ready'
+	}
+
+	function resetDecimal(): void {
+		decimalVal.value = 2023.2
+	}
+
+	function addMoney(): void {
+		moneyVal.value = moneyVal.value + 1000
+		lastClick.value = 'ms-rolling-number money'
+	}
+
+	function addSuffix(): void {
+		suffixVal.value = suffixVal.value + 6.5
+		lastClick.value = 'ms-rolling-number suffix'
+	}
+
+	function addStatic(): void {
+		staticVal.value = staticVal.value + 50
+		lastClick.value = 'ms-rolling-number static'
+	}
+
+	function addRoll(): void {
+		rollVal.value = rollVal.value + 137
+		lastClick.value = 'ms-rolling-number roll ' + rollVal.value.toString()
+	}
+
+	function resetRoll(): void {
+		rollVal.value = 99
+		lastClick.value = 'ms-rolling-number roll-reset'
+	}
+
+	function onCtrlPlay(): void {
+		ctrlStatus.value = '滚动中'
+		ctrlRef.value?.play()
+		lastClick.value = 'ms-rolling-number play'
+	}
+
+	function onCtrlPause(): void {
+		ctrlRef.value?.pause()
+		ctrlStatus.value = '已暂停'
+		lastClick.value = 'ms-rolling-number pause'
+	}
+
+	function onCtrlResume(): void {
+		ctrlStatus.value = '滚动中'
+		ctrlRef.value?.resume()
+		lastClick.value = 'ms-rolling-number resume'
+	}
+
+	function onCtrlReset(): void {
+		ctrlRef.value?.reset()
+		ctrlStatus.value = '已归零'
+		lastClick.value = 'ms-rolling-number reset'
+	}
+
+	function onCtrlComplete(): void {
+		ctrlStatus.value = '已落定'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			rollingNumberTap(): void {
+				decimalVal.value = decimalVal.value + 12
+				lastClick.value = 'ms-rolling-number ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-rn-align {
+		align-items: flex-end;
+	}
+
+	.demo-rn-ctrl-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-rn-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-rn-static-btn {
+		margin-top: $ms-space-2;
+		flex-direction: row;
+	}
+</style>

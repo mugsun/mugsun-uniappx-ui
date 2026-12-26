@@ -1,0 +1,434 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">时间区间</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-between-time</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">六级精度起止时间选择，内置快捷范围与起止自动校正。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础弹层与自动校正</text>
+					<ms-button id="probe-bt-locale" size="xs" variant="outline" @click="toggleBtLocale">
+						{{ btLocale == 'en-US' ? 'EN' : '中文' }}
+					</ms-button>
+				</view>
+				<text class="demo-part-desc">默认呈现起止选择栏，开始晚于结束时确认会自动互换顺序。</text>
+				<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+					<ms-config-provider :locale="btLocale">
+						<ms-between-time
+							id="probe-between-time-base"
+							v-model="baseRange"
+							@confirm="onBaseConfirm"
+							@cancel="onBaseCancel"
+							@clear="onBaseClear"
+						/>
+					</ms-config-provider>
+					<view class="demo-wrap demo-action-row">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" theme="primary" @click="applyInvertedSample">
+								测试倒挂自动校正
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="resetBaseRange">清空</ms-button>
+						</view>
+					</view>
+					<text class="demo-result">{{ baseResult }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">快捷范围预设</text>
+				</view>
+				<text class="demo-part-desc">支持今日、本周、本月等内置预设与自定义近 7 天或固定档期。</text>
+				<ms-sheet id="demo-section-shortcuts" radius="lg" padding="md" class="demo-section">
+					<ms-between-time
+						id="probe-between-time-shortcuts"
+						v-model="shortcutRange"
+						start="2025-01-01"
+						end="2026-12-31"
+						:shortcuts="customShortcuts"
+						title="选择统计周期"
+						@change="onShortcutChange"
+						@confirm="onShortcutConfirm"
+					/>
+					<text class="demo-result">{{ shortcutResult }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">多级精度与范围限制</text>
+				</view>
+				<text class="demo-part-desc">支持按月、按日、按分与按秒切换，并自动钳入可选边界。</text>
+				<ms-sheet id="demo-section-precision" radius="lg" padding="md" class="demo-section">
+					<view class="demo-wrap demo-gap-b">
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="precisionMode == 'month' ? 'primary' : 'default'"
+								:variant="precisionMode == 'month' ? 'solid' : 'outline'"
+								@click="switchMode('month')"
+							>
+								按月
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="precisionMode == 'date' ? 'primary' : 'default'"
+								:variant="precisionMode == 'date' ? 'solid' : 'outline'"
+								@click="switchMode('date')"
+							>
+								按日
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="precisionMode == 'minute' ? 'primary' : 'default'"
+								:variant="precisionMode == 'minute' ? 'solid' : 'outline'"
+								@click="switchMode('minute')"
+							>
+								按分
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="precisionMode == 'second' ? 'primary' : 'default'"
+								:variant="precisionMode == 'second' ? 'solid' : 'outline'"
+								@click="switchMode('second')"
+							>
+								按秒
+							</ms-button>
+						</view>
+					</view>
+					<ms-between-time
+						v-model="precisionRange"
+						:mode="precisionMode"
+						start="2025-01-01 00:00:00"
+						end="2026-12-31 23:59:59"
+						title="多级精度区间"
+						@confirm="onPrecisionConfirm"
+					/>
+					<text class="demo-result">当前精度：{{ precisionModeLabel }} · 已选：{{ precisionSummary }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">内联面板与自定义触发</text>
+				</view>
+				<ms-sheet id="demo-section-inline" radius="lg" padding="md" class="demo-section">
+					<text class="demo-subtitle">自定义触发样式与快捷操作</text>
+					<ms-between-time
+						ref="cmdPickerRef"
+						v-model="cmdRange"
+						start="2025-01-01"
+						end="2026-12-31"
+						@confirm="onCmdConfirm"
+					>
+						<template #default="slotProps">
+							<view class="demo-custom-trigger">
+								<ms-icon name="time" size="md" tone="primary" :pressable="false" />
+								<text class="demo-custom-trigger-text">
+									{{ slotProps.text.length > 0 ? slotProps.text : '点击选取活动时间区间' }}
+								</text>
+								<ms-tag size="sm" theme="primary" variant="light">打开</ms-tag>
+							</view>
+						</template>
+					</ms-between-time>
+					<view class="demo-wrap demo-action-row">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" theme="primary" @click="openCmdPicker">
+								打开面板
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="clearCmdPicker">清空区间</ms-button>
+						</view>
+					</view>
+
+					<view class="demo-subsection">
+						<text class="demo-subtitle">内联嵌入模式</text>
+						<ms-between-time
+							id="probe-between-time-inline"
+							v-model="inlineRange"
+							:use-popup="false"
+							start="2025-01-01"
+							end="2026-12-31"
+							title="账单日期范围"
+							@confirm="onInlineConfirm"
+						/>
+						<text class="demo-result">内联确认：{{ inlineSummary }}</text>
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">边界状态</text>
+				</view>
+				<ms-sheet id="demo-section-status" radius="lg" padding="md" class="demo-section">
+					<text class="demo-subtitle">禁用状态</text>
+					<ms-between-time v-model="disabledRange" disabled start="2025-01-01" end="2026-12-31" />
+
+					<view class="demo-subsection">
+						<text class="demo-subtitle">隐藏快捷栏且不可清空</text>
+						<ms-between-time
+							v-model="minimalRange"
+							:show-shortcuts="false"
+							:clearable="false"
+							start="2025-01-01"
+							end="2026-12-31"
+							title="精简时间区间"
+						/>
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">暗色内联面板与多快捷项</text>
+				</view>
+				<ms-sheet id="demo-section-depth" radius="lg" padding="none" class="demo-section">
+					<ms-config-provider theme="dark">
+						<view class="demo-dark-box">
+							<ms-between-time
+								v-model="darkRange"
+								:use-popup="false"
+								start="2025-01-01"
+								end="2026-12-31"
+								:shortcuts="darkShortcuts"
+								title="暗色账单筛选"
+							/>
+						</view>
+					</ms-config-provider>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import {
+		MsBetweenTimeMode,
+		MsBetweenTimeShortcut,
+	} from '@/uni_modules/ms-ui/components/ms-between-time/between-time-util'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const btLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const baseRange = ref<string[]>(['2026-03-01', '2026-03-15'])
+	const baseResult = ref<string>('已选：2026-03-01 至 2026-03-15')
+
+	function toggleBtLocale(): void {
+		btLocale.value = btLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'bt-locale:' + btLocale.value
+	}
+
+	const shortcutRange = ref<string[]>(['2026-03-01', '2026-03-15'])
+	const shortcutResult = ref<string>('等待选择快捷范围')
+	const customShortcuts: MsBetweenTimeShortcut[] = [
+		'today',
+		'week',
+		'month',
+		'year',
+		{ label: '近 7 天', days: 7 },
+		{ label: '近 30 天', days: 30 },
+		{ label: '春季活动档', range: ['2026-03-01', '2026-03-20'] },
+	]
+
+	const precisionMode = ref<MsBetweenTimeMode>('date')
+	const precisionRange = ref<string[]>(['2026-03-01', '2026-03-15'])
+
+	const cmdPickerRef = ref<any>(null)
+	const cmdRange = ref<string[]>(['2026-02-01', '2026-02-28'])
+
+	const inlineRange = ref<string[]>(['2026-03-05', '2026-03-18'])
+	const disabledRange = ref<string[]>(['2026-01-10', '2026-01-20'])
+	const minimalRange = ref<string[]>(['2026-02-10', '2026-02-20'])
+	const darkRange = ref<string[]>(['2026-03-01', '2026-03-15'])
+	const darkShortcuts: MsBetweenTimeShortcut[] = [
+		'today',
+		'week',
+		'month',
+		'quarter',
+		'year',
+		{ label: '近 14 天', days: 14 },
+		{ label: 'Q1 结算周期', range: ['2026-01-01', '2026-03-31'] },
+	]
+
+	const lastClick = ref<string>('none')
+
+	const precisionModeLabel = computed((): string => {
+		if (precisionMode.value == 'month') return '按月'
+		if (precisionMode.value == 'minute') return '按分'
+		if (precisionMode.value == 'second') return '按秒'
+		return '按日'
+	})
+
+	const precisionSummary = computed((): string => {
+		return precisionRange.value.length >= 2 ? precisionRange.value[0] + ' 至 ' + precisionRange.value[1] : '未选'
+	})
+
+	const inlineSummary = computed((): string => {
+		return inlineRange.value.length >= 2 ? inlineRange.value[0] + ' 至 ' + inlineRange.value[1] : '未选'
+	})
+
+	function onBaseConfirm(range: string[], detail: Record<string, any>): void {
+		const corrected = detail['corrected'] == true
+		baseResult.value =
+			'确认：' + range[0] + ' 至 ' + range[1] + (corrected ? '（已自动调整起止顺序）' : '')
+		lastClick.value = 'base-confirm:' + range.join('~')
+	}
+
+	function onBaseCancel(): void {
+		baseResult.value = '已取消，保留原区间'
+		lastClick.value = 'base-cancel'
+	}
+
+	function onBaseClear(): void {
+		baseResult.value = '已清空区间'
+		lastClick.value = 'base-clear'
+	}
+
+	function applyInvertedSample(): void {
+		baseRange.value = ['2026-06-20', '2026-06-05']
+		baseResult.value = '输入 2026-06-20 至 2026-06-05 → 组件已自动校正为 2026-06-05 至 2026-06-20'
+		lastClick.value = 'auto-corrected:2026-06-05~2026-06-20'
+	}
+
+	function resetBaseRange(): void {
+		baseRange.value = []
+		baseResult.value = '已清空区间'
+		lastClick.value = 'base-reset'
+	}
+
+	function onShortcutChange(range: string[]): void {
+		shortcutResult.value = '草稿变更：' + range[0] + ' 至 ' + range[1]
+		lastClick.value = 'shortcut-change:' + range.join('~')
+	}
+
+	function onShortcutConfirm(range: string[]): void {
+		shortcutResult.value = '已确认：' + range[0] + ' 至 ' + range[1]
+		lastClick.value = 'shortcut-confirm:' + range.join('~')
+	}
+
+	function switchMode(next: MsBetweenTimeMode): void {
+		precisionMode.value = next
+		if (next == 'month') {
+			precisionRange.value = ['2026-01', '2026-06']
+		} else if (next == 'minute') {
+			precisionRange.value = ['2026-03-01 09:00', '2026-03-15 18:30']
+		} else if (next == 'second') {
+			precisionRange.value = ['2026-03-01 09:00:00', '2026-03-15 18:30:45']
+		} else {
+			precisionRange.value = ['2026-03-01', '2026-03-15']
+		}
+		lastClick.value = 'mode:' + next
+	}
+
+	function onPrecisionConfirm(range: string[]): void {
+		lastClick.value = 'precision-confirm:' + range.join('~')
+	}
+
+	function onCmdConfirm(range: string[]): void {
+		lastClick.value = 'cmd-confirm:' + range.join('~')
+	}
+
+	function openCmdPicker(): void {
+		if (cmdPickerRef.value != null) {
+			cmdPickerRef.value.open()
+			lastClick.value = 'cmd-open'
+		}
+	}
+
+	function clearCmdPicker(): void {
+		if (cmdPickerRef.value != null) {
+			cmdPickerRef.value.clear()
+			lastClick.value = 'cmd-clear'
+		}
+	}
+
+	function onInlineConfirm(range: string[]): void {
+		lastClick.value = 'inline-confirm:' + range.join('~')
+		showMsToast(range[0] + ' ~ ' + range[1])
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			triggerAutoCorrect(): void {
+				applyInvertedSample()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-custom-trigger {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.demo-custom-trigger-text {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-dark-box {
+		padding: $ms-space-4;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+</style>

@@ -1,0 +1,641 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { normalizeMsTone } from '../../common/semantic'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	/**
+	 * 对话框：复用 ms-popup center；支持异步 beforeConfirm、超时兜底、确认禁用态、
+	 * 长正文定高滚动防裁切按钮、原生轻触觉、折叠屏自适应与无障碍语义。
+	 * cite: unielement.md#animate
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsModal',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type ButtonLayout = 'horizontal' | 'vertical'
+	type Theme = 'default' | 'danger' | 'error'
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 标题 */
+		title?: string
+		/** 正文文案；也可插槽覆盖 */
+		content?: string
+		/** 确认按钮文案 */
+		confirmText?: string
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 是否显示取消按钮 */
+		showCancel?: boolean
+		/** 按钮排布：horizontal / vertical */
+		buttonLayout?: ButtonLayout
+		/** 主题色 */
+		theme?: Theme
+		/** 是否显示关闭按钮 */
+		closeBtn?: boolean
+		/** 点击遮罩是否关闭 */
+		closeOnOverlayClick?: boolean
+		/** closeOnOverlayClick 别名：点击遮罩是否关闭 */
+		closeOnClickOverlay?: boolean | null
+		/** 点确认后是否关闭 */
+		closeOnConfirm?: boolean
+		/** 确认按钮是否加载中 */
+		confirmLoading?: boolean
+		/** 确认按钮是否禁用 */
+		confirmDisabled?: boolean
+		/** 是否开启内置 Prompt 输入模式 */
+		editable?: boolean
+		/** Prompt 输入框占位文案 */
+		inputPlaceholder?: string
+		/** Prompt 输入框绑定值（支持 v-model:inputValue） */
+		inputValue?: string
+		/** Prompt 输入框最大字数 */
+		inputMaxlength?: number
+		/** Prompt 输入框类型 */
+		inputType?: 'text' | 'number' | 'digit' | 'idcard' | 'password'
+		/** 确认前异步/同步钩子：自动展示加载态，返回 true 后自动关闭；editable=true 时入参为当前输入值 */
+		beforeConfirm?: ((value?: string) => Promise<boolean> | boolean) | null
+		/** beforeConfirm 异步超时兜底毫秒数（默认 15000，0 表示不限），防止异常挂起永久锁死弹窗 */
+		beforeConfirmTimeout?: number
+		/** 正文区是否强制启用滚动容器（超过 160 字也会自动启用以防按钮出屏） */
+		scrollable?: boolean
+		/** 滚动正文区最大高度（px） */
+		maxContentHeight?: number
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 按系统返回键时是否允许关闭（异步确认加载期间自动锁定禁止误关） */
+		closeOnBack?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		title: '',
+		content: '',
+		confirmText: '',
+		cancelText: '',
+		showCancel: false,
+		buttonLayout: 'horizontal',
+		theme: 'default',
+		closeBtn: false,
+		closeOnOverlayClick: false,
+		closeOnClickOverlay: null,
+		closeOnConfirm: true,
+		confirmLoading: false,
+		confirmDisabled: false,
+		editable: false,
+		inputPlaceholder: '',
+		inputValue: '',
+		inputMaxlength: -1,
+		inputType: 'text',
+		beforeConfirm: null,
+		beforeConfirmTimeout: 15000,
+		scrollable: false,
+		maxContentHeight: 240,
+		haptic: true,
+		closeOnBack: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'update:inputValue', 'confirm', 'cancel', 'close'])
+	const slots = useSlots()
+	const { height: winHeight } = useWindowSize()
+	const modalRef = ref<UniElement | null>(null)
+	const innerLoading = ref<boolean>(false)
+	const draftInput = ref<string>(props.inputValue)
+	let isDestroy = false
+	let confirmSeq = 0
+	let confirmTimeoutTimer = -1
+
+	function clearConfirmTimeout(): void {
+		if (confirmTimeoutTimer != -1) {
+			clearTimeout(confirmTimeoutTimer)
+			confirmTimeoutTimer = -1
+		}
+	}
+
+	const msConfig = useMsConfig()
+	const isOpen = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue! : props.visible
+	})
+
+	const resolvedInputPlaceholder = computed((): string => {
+		return props.inputPlaceholder.length > 0 ? props.inputPlaceholder : msConfig.t('inputPlaceholder', '请输入内容')
+	})
+
+	function onPromptInput(val: string): void {
+		draftInput.value = val
+		emit('update:inputValue', val)
+	}
+
+	const resolvedConfirmText = computed((): string => {
+		return props.confirmText.length > 0
+			? msConfig.tDefault(props.confirmText, '确定', 'confirm')
+			: msConfig.t('confirm', '确定')
+	})
+
+	const resolvedCancelText = computed((): string => {
+		return props.cancelText.length > 0
+			? msConfig.tDefault(props.cancelText, '取消', 'cancel')
+			: msConfig.t('cancel', '取消')
+	})
+
+	const isConfirmLoading = computed((): boolean => {
+		return props.confirmLoading || innerLoading.value
+	})
+
+	const useScroll = computed((): boolean => {
+		return props.scrollable || props.content.length > 160
+	})
+
+	const scrollStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const cap = Math.max(140, Math.round(winHeight.value * 0.45))
+		const h = props.maxContentHeight > 0 && props.maxContentHeight < cap ? props.maxContentHeight : cap
+		// Android 蒸汽 scroll-view 需显式 height 才能内部滚动且严格裁切
+		style['height'] = h.toString() + 'px'
+		return style
+	})
+
+	const modalRootClass = computed((): string => {
+		const parts: string[] = ['ms-modal', 'custom-class']
+		if (props.closeBtn && props.title.length == 0) {
+			parts.push('ms-modal--no-title-closable')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const titleClass = computed((): string => {
+		return props.closeBtn ? 'ms-modal__title ms-modal__title--closable' : 'ms-modal__title'
+	})
+
+	const hasDefaultSlot = computed((): boolean => {
+		return slots['default'] != null
+	})
+
+	const slotClass = computed((): string => {
+		if (props.title.length > 0 || props.content.length > 0) {
+			return 'ms-modal__slot ms-modal__slot--spaced'
+		}
+		return 'ms-modal__slot'
+	})
+
+	const footerClass = computed((): string => {
+		return props.buttonLayout == 'vertical'
+			? 'ms-modal__footer ms-modal__footer--vertical'
+			: 'ms-modal__footer'
+	})
+
+	const confirmActionClass = computed((): string => {
+		if (props.buttonLayout == 'vertical') {
+			return props.showCancel
+				? 'ms-modal__action-block ms-modal__action-block--gap'
+				: 'ms-modal__action-block'
+		}
+		return props.showCancel
+			? 'ms-modal__action ms-modal__action--right'
+			: 'ms-modal__action'
+	})
+
+	const cancelActionClass = computed((): string => {
+		return props.buttonLayout == 'vertical' ? 'ms-modal__action-block' : 'ms-modal__action'
+	})
+
+	const closeBtnClass = computed((): string => {
+		const parts: string[] = ['ms-modal__close']
+		if (props.title.length > 0) {
+			parts.push('ms-modal__close--aligned')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-modal__close--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const closeHoverClass = computed((): string => {
+		if (isConfirmLoading.value) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-modal__close--pressed-static' : 'ms-modal__close--pressed'
+	})
+
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+
+	const confirmTheme = computed((): string => {
+		return normalizeMsTone(props.theme, 'default') == 'danger' ? 'danger' : 'primary'
+	})
+
+	function close(): void {
+		clearConfirmTimeout()
+		confirmSeq = confirmSeq + 1
+		innerLoading.value = false
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function onCloseBtnTap(): void {
+		if (!isOpen.value || isConfirmLoading.value) {
+			return
+		}
+		msConfig.triggerHaptic('light', props.haptic)
+		close()
+	}
+
+	function onConfirm(): void {
+		if (!isOpen.value || isConfirmLoading.value || props.confirmDisabled) {
+			return
+		}
+		msConfig.triggerHaptic(confirmTheme.value == 'danger' ? 'medium' : 'light', props.haptic)
+		if (props.beforeConfirm != null) {
+			confirmSeq = confirmSeq + 1
+			const seq = confirmSeq
+			let res: Promise<boolean> | boolean = true
+			const currentInput = draftInput.value
+			try {
+				res = props.editable ? props.beforeConfirm!(currentInput) : props.beforeConfirm!()
+			} catch (e) {
+				innerLoading.value = false
+				return
+			}
+			if (typeof res == 'boolean') {
+				if (res as boolean) {
+					if (props.editable) {
+						emit('confirm', currentInput)
+					} else {
+						emit('confirm')
+					}
+					if (props.closeOnConfirm) {
+						close()
+					}
+				}
+				return
+			}
+			innerLoading.value = true
+			clearConfirmTimeout()
+			if (props.beforeConfirmTimeout > 0) {
+				confirmTimeoutTimer = setTimeout(() => {
+					confirmTimeoutTimer = -1
+					if (isDestroy || seq != confirmSeq) {
+						return
+					}
+					confirmSeq = confirmSeq + 1
+					innerLoading.value = false
+				}, props.beforeConfirmTimeout)
+			}
+			Promise.resolve(res as Promise<boolean>)
+				.then((ok: boolean) => {
+					if (isDestroy || seq != confirmSeq || !isOpen.value) {
+						return
+					}
+					clearConfirmTimeout()
+					innerLoading.value = false
+					if (ok) {
+						if (props.editable) {
+							emit('confirm', currentInput)
+						} else {
+							emit('confirm')
+						}
+						if (props.closeOnConfirm) {
+							close()
+						}
+					}
+				})
+				.catch(() => {
+					if (isDestroy || seq != confirmSeq) {
+						return
+					}
+					clearConfirmTimeout()
+					innerLoading.value = false
+				})
+			return
+		}
+		if (props.editable) {
+			emit('confirm', draftInput.value)
+		} else {
+			emit('confirm')
+		}
+		if (props.closeOnConfirm) {
+			close()
+		}
+	}
+
+	function onCancel(): void {
+		if (!isOpen.value || isConfirmLoading.value) {
+			return
+		}
+		msConfig.triggerHaptic('light', props.haptic)
+		emit('cancel')
+		close()
+	}
+
+	function onPopupVisible(value: boolean): void {
+		if (!value) {
+			clearConfirmTimeout()
+			confirmSeq = confirmSeq + 1
+			innerLoading.value = false
+		}
+		emit('update:visible', value)
+		emit('update:modelValue', value)
+		if (!value) {
+			emit('close')
+		}
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(modalRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yModal', '对话框'),
+		})
+	}
+
+	watch(
+		(): string => props.inputValue,
+		(val: string) => {
+			if (val != draftInput.value) {
+				draftInput.value = val
+			}
+		},
+	)
+
+	watch(
+		(): boolean => isOpen.value,
+		(next: boolean, prev: boolean) => {
+			if (next && !prev) {
+				clearConfirmTimeout()
+				confirmSeq = confirmSeq + 1
+				innerLoading.value = false
+				draftInput.value = props.inputValue
+			} else if (!next && prev) {
+				clearConfirmTimeout()
+				confirmSeq = confirmSeq + 1
+				innerLoading.value = false
+			}
+		},
+	)
+
+	watch(
+		(): string => isOpen.value.toString() + '|' + props.title + '|' + msConfig.locale.value,
+		() => {
+			if (isOpen.value) {
+				nextTick(() => {
+					syncA11y()
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		if (isOpen.value) {
+			syncA11y()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearConfirmTimeout()
+		confirmSeq = confirmSeq + 1
+	})
+</script>
+
+<template>
+	<ms-popup
+		:visible="isOpen"
+		placement="center"
+		:body-padding="false"
+		:close-on-overlay-click="(closeOnClickOverlay != null ? closeOnClickOverlay : closeOnOverlayClick) && !isConfirmLoading"
+		:close-on-back="closeOnBack && !isConfirmLoading"
+		:close-on-esc="!isConfirmLoading && ((closeOnClickOverlay != null ? closeOnClickOverlay : closeOnOverlayClick) || closeBtn)"
+		:z-index="zIndex"
+		@update:visible="onPopupVisible"
+	>
+		<view ref="modalRef" :class="modalRootClass">
+			<view
+				v-if="closeBtn"
+				:class="closeBtnClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: isConfirmLoading ? -1 : 0, 'aria-label': closeAriaLabel })"
+				:hover-class="closeHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCloseBtnTap"
+				@keydown.enter.prevent="onCloseBtnTap"
+				@keydown.space.prevent="onCloseBtnTap"
+			>
+				<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+			</view>
+			<text v-if="title.length > 0" :class="titleClass">{{ title }}</text>
+			<scroll-view v-if="useScroll" class="ms-modal__scroll" direction="vertical" :show-scrollbar="false" :style="scrollStyle">
+				<text v-if="content.length > 0" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
+				<view v-if="editable" class="ms-modal__prompt">
+					<ms-input
+						:model-value="draftInput"
+						:type="inputType"
+						:placeholder="resolvedInputPlaceholder"
+						:maxlength="inputMaxlength"
+						clearable
+						@update:model-value="onPromptInput"
+					/>
+				</view>
+				<view v-if="hasDefaultSlot" :class="slotClass">
+					<slot />
+				</view>
+			</scroll-view>
+			<view v-else class="ms-modal__body">
+				<text v-if="content.length > 0" class="ms-modal__content">{{ content }}</text>
+				<view v-if="editable" class="ms-modal__prompt">
+					<ms-input
+						:model-value="draftInput"
+						:type="inputType"
+						:placeholder="resolvedInputPlaceholder"
+						:maxlength="inputMaxlength"
+						clearable
+						@update:model-value="onPromptInput"
+					/>
+				</view>
+				<view v-if="hasDefaultSlot" :class="slotClass">
+					<slot />
+				</view>
+			</view>
+			<!-- 主操作写在前：横排靠 row-reverse 落到右侧，竖排天然在上 -->
+			<view :class="footerClass">
+				<view :class="confirmActionClass">
+					<ms-button
+						size="md"
+						:theme="confirmTheme"
+						:loading="isConfirmLoading"
+						:disabled="confirmDisabled"
+						:haptic="false"
+						block
+						@click="onConfirm"
+					>
+						{{ resolvedConfirmText }}
+					</ms-button>
+				</view>
+				<view v-if="showCancel" :class="cancelActionClass">
+					<ms-button size="md" theme="default" variant="outline" :disabled="isConfirmLoading" :haptic="false" block @click="onCancel">
+						{{ resolvedCancelText }}
+					</ms-button>
+				</view>
+			</view>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-modal {
+		position: relative;
+		width: 100%;
+		box-sizing: border-box;
+		padding-top: 24px;
+		padding-right: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		padding-left: $ms-space-5;
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-modal--no-title-closable {
+		padding-top: 46px;
+	}
+
+	.ms-modal__close {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		z-index: 2;
+		width: 40px;
+		height: 40px;
+		border-radius: 999px;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-modal__close--aligned {
+		top: 16px;
+		right: 10px;
+	}
+
+	.ms-modal__close--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-modal__close:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-modal__close:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-modal__close--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-modal__close--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-modal__title {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-modal__title--closable {
+		padding-left: 28px;
+		padding-right: 28px;
+	}
+
+	.ms-modal__scroll {
+		width: 100%;
+	}
+
+	.ms-modal__body {
+		flex-direction: column;
+	}
+
+	.ms-modal__content {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		line-height: 1.55;
+	}
+
+	.ms-modal__content--left {
+		text-align: left;
+	}
+
+	.ms-modal__slot {
+		flex-direction: column;
+	}
+
+	.ms-modal__prompt {
+		flex-direction: column;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-modal__slot--spaced {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-modal__footer {
+		flex-direction: row-reverse;
+		align-items: center;
+		margin-top: $ms-space-5;
+	}
+
+	.ms-modal__footer--vertical {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-modal__action {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-modal__action--right {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-modal__action-block {
+		width: 100%;
+	}
+
+	.ms-modal__action-block--gap {
+		margin-bottom: $ms-space-2;
+	}
+</style>

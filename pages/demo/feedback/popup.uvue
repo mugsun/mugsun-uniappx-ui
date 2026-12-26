@@ -1,0 +1,468 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">弹出层</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-popup</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">从触发边滑入并原路退出的空间连续容器。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">真实交互场景</text>
+				</view>
+				<ms-sheet id="demo-section-placement" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell
+							id="probe-popup-filter"
+							title="条件筛选面板"
+							:note="selectedFilter"
+							arrow
+							@click="openFilterSheet"
+						/>
+						<ms-cell id="probe-popup-export" title="导出数据格式" arrow @click="openExportSheet" />
+						<ms-cell id="probe-popup-agreement" title="服务协议确认" arrow @click="openAgreementModal" />
+						<ms-cell title="左侧菜单抽屉" arrow @click="openPlacement('left', '工作台菜单', '切换当前空间或查看历史归档。')" />
+						<ms-cell title="右侧详情面板" arrow @click="openPlacement('right', '任务详情', '查看成员分工与截止时间。')" />
+						<ms-cell title="顶部通知横幅" arrow :bordered="false" @click="openPlacement('top', '同步完成', '全部配置已同步至云端。')" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">遮罩与边角选项</text>
+				</view>
+				<ms-sheet id="demo-section-header" radius="lg" padding="none" class="demo-section">
+					<ms-cell-group>
+						<ms-cell title="必须主动确认" note="点遮罩不关" arrow @click="openLocked" />
+						<ms-cell id="probe-popup-guard" title="下拉关闭与离开拦截" :note="draftNote.length > 0 ? '有草稿' : '可下拉'" arrow @click="openGuardedSheet" />
+						<ms-cell id="probe-popup-scroll" title="更新日志滚动" note="固定底栏" arrow @click="openScrollSheet" />
+						<ms-cell id="probe-popup-keep" title="保留内部状态" :note="'已点 ' + keepCount.toString() + ' 次'" arrow @click="openKeepAliveSheet" />
+						<ms-cell title="无遮罩轻浮层" arrow @click="openNoOverlay" />
+						<ms-cell title="直角边缘弹层" arrow :bordered="false" @click="openSquare" />
+					</ms-cell-group>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<!-- 零属性默认形态留作探针基线 -->
+		<ms-popup v-model:visible="defaultVisible" />
+
+		<ms-popup
+			id="probe-popup"
+			:visible="visible"
+			:placement="placement"
+			:title="popupTitle"
+			:close-btn="closeBtn"
+			:round="round"
+			:show-handle="showHandle"
+			:show-overlay="showOverlay"
+			:close-on-overlay-click="closeOnOverlayClick"
+			:before-close="activeBeforeClose"
+			@update:visible="onVisibleChange"
+			@open="onOpen"
+			@close="onClose"
+			@overlay-click="onOverlayClick"
+		>
+			<view v-if="scene == 'filter'" class="demo-popup-body">
+				<ms-space size="xs" wrap>
+					<ms-tag
+						v-for="opt in filterOptions"
+						:key="opt"
+						theme="primary"
+						checkable
+						:checked="selectedFilter == opt"
+						@change="pickFilter(opt)"
+					>{{ opt }}</ms-tag>
+				</ms-space>
+				<view class="demo-popup-actions">
+					<ms-button block @click="closePopup">应用筛选</ms-button>
+				</view>
+			</view>
+			<view v-else-if="scene == 'export'" class="demo-popup-body">
+				<view class="demo-export-grid">
+					<view
+						v-for="fmt in exportFormats"
+						:key="fmt.label"
+						class="demo-export-item"
+						hover-class="demo-export-item--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onExport(fmt.label)"
+					>
+						<view class="demo-export-icon">
+							<ms-icon :name="fmt.icon" size="lg" tone="primary" :pressable="false" />
+						</view>
+						<text class="demo-export-label">{{ fmt.label }}</text>
+					</view>
+				</view>
+				<view class="demo-popup-actions">
+					<ms-button block variant="soft" theme="default" @click="closePopup">取消</ms-button>
+				</view>
+			</view>
+			<view v-else-if="scene == 'guard'" class="demo-popup-body">
+				<text class="demo-popup-text">拖动顶部灰色把手向下即可跟手关闭；输入内容后关闭将触发异步确认拦截。</text>
+				<view class="demo-popup-input">
+					<ms-input id="probe-guard-input" v-model="draftNote" placeholder="输入内容后尝试关闭查看拦截" clearable />
+				</view>
+				<view class="demo-popup-actions">
+					<ms-button id="probe-guard-save" block @click="saveGuardDraft">保存并关闭</ms-button>
+				</view>
+			</view>
+			<view v-else class="demo-popup-body">
+				<text class="demo-popup-text">{{ popupDesc }}</text>
+				<view class="demo-popup-actions">
+					<ms-button block @click="closePopup">知道了</ms-button>
+				</view>
+			</view>
+		</ms-popup>
+
+		<ms-popup
+			id="probe-popup-scroll-sheet"
+			v-model:visible="scrollVisible"
+			placement="bottom"
+			title="版本更新日志"
+			:close-btn="true"
+			:max-height="232"
+		>
+			<view class="demo-popup-body">
+				<text v-for="n in 10" :key="n" class="demo-popup-log">· 第 {{ n }} 条更新：优化底部弹层跟手下拉、内置滚区与固定底栏安全区衔接。</text>
+			</view>
+			<template #footer>
+				<ms-button id="probe-scroll-ok" block @click="scrollVisible = false">我知道了</ms-button>
+			</template>
+		</ms-popup>
+
+		<ms-popup
+			id="probe-popup-keep-sheet"
+			v-model:visible="keepVisible"
+			placement="bottom"
+			title="保留输入计数"
+			:close-btn="true"
+			:show-handle="true"
+			:destroy-on-close="false"
+		>
+			<view class="demo-popup-body">
+				<text class="demo-popup-text">当前计数：{{ keepCount }}（关闭再打开后节点不销毁，状态保持不变）</text>
+				<view class="demo-popup-actions">
+					<ms-button id="probe-keep-inc" block @click="incKeepCount">计数 +1（{{ keepCount }}）</ms-button>
+				</view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msModal, showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+
+	type Placement = 'top' | 'bottom' | 'left' | 'right' | 'center'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const defaultVisible = ref(false)
+	const visible = ref(false)
+	const placement = ref<Placement>('bottom')
+	const scene = ref('text')
+	const popupTitle = ref('')
+	const popupDesc = ref('')
+	const closeBtn = ref(false)
+	const round = ref(true)
+	const showHandle = ref(false)
+	const showOverlay = ref(true)
+	const closeOnOverlayClick = ref(true)
+	const filterOptions = ['全部状态', '进行中', '已完成', '已归档']
+	const selectedFilter = ref('全部状态')
+	const exportFormats = [
+		{ icon: 'document', label: 'PDF 报告' },
+		{ icon: 'grid-outline', label: '表格文档' },
+		{ icon: 'code-slash-outline', label: 'JSON 数据' },
+		{ icon: 'image-line', label: '高清长图' },
+	]
+	const draftNote = ref('')
+	const scrollVisible = ref(false)
+	const keepVisible = ref(false)
+	const keepCount = ref(0)
+	const lastClick = ref('none')
+
+	const activeBeforeClose = computed((): (() => Promise<boolean>) | null => {
+		if (scene.value != 'guard' || draftNote.value.trim().length == 0) {
+			return null
+		}
+		return (): Promise<boolean> => {
+			return msModal({
+				title: '放弃未保存内容？',
+				content: '当前草稿尚未保存，关闭后将丢失。',
+				confirmText: '放弃',
+				cancelText: '继续编辑',
+				confirmDanger: true,
+			})
+		}
+	})
+
+	function openScrollSheet(): void {
+		scrollVisible.value = true
+		lastClick.value = 'open:scroll'
+	}
+
+	function openKeepAliveSheet(): void {
+		keepVisible.value = true
+		lastClick.value = 'open:keep-alive'
+	}
+
+	function incKeepCount(): void {
+		keepCount.value = keepCount.value + 1
+		lastClick.value = 'keep-count:' + keepCount.value.toString()
+	}
+
+	function openFilterSheet(): void {
+		scene.value = 'filter'
+		placement.value = 'bottom'
+		popupTitle.value = '筛选条件'
+		closeBtn.value = true
+		round.value = true
+		showHandle.value = true
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:filter'
+	}
+
+	function openExportSheet(): void {
+		scene.value = 'export'
+		placement.value = 'bottom'
+		popupTitle.value = '选择导出格式'
+		closeBtn.value = false
+		round.value = true
+		showHandle.value = true
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:export'
+	}
+
+	function openAgreementModal(): void {
+		scene.value = 'text'
+		placement.value = 'center'
+		popupTitle.value = '服务协议更新'
+		popupDesc.value = '我们优化了本地数据存储说明，继续使用即表示同意最新版服务条款。'
+		closeBtn.value = true
+		round.value = true
+		showHandle.value = false
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:agreement'
+	}
+
+	function openPlacement(pos: Placement, title: string, desc: string): void {
+		scene.value = 'text'
+		placement.value = pos
+		popupTitle.value = title
+		popupDesc.value = desc
+		closeBtn.value = true
+		round.value = true
+		showHandle.value = pos == 'bottom'
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:' + pos
+	}
+
+	function openLocked(): void {
+		scene.value = 'text'
+		placement.value = 'center'
+		popupTitle.value = '重要提示'
+		popupDesc.value = '此弹层禁用遮罩关闭，请点击下方按钮确认。'
+		closeBtn.value = false
+		round.value = true
+		showHandle.value = false
+		showOverlay.value = true
+		closeOnOverlayClick.value = false
+		visible.value = true
+		lastClick.value = 'open:locked'
+	}
+
+	function openNoOverlay(): void {
+		scene.value = 'text'
+		placement.value = 'bottom'
+		popupTitle.value = '无遮罩提示'
+		popupDesc.value = '适用于不打断主页面阅读的轻量浮层。'
+		closeBtn.value = true
+		round.value = true
+		showHandle.value = true
+		showOverlay.value = false
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:no-overlay'
+	}
+
+	function openSquare(): void {
+		scene.value = 'text'
+		placement.value = 'bottom'
+		popupTitle.value = '直角弹层'
+		popupDesc.value = '适用于铺满底部的沉浸式操作面板。'
+		closeBtn.value = true
+		round.value = false
+		showHandle.value = false
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:square'
+	}
+
+	function openGuardedSheet(): void {
+		scene.value = 'guard'
+		placement.value = 'bottom'
+		popupTitle.value = '编辑备注'
+		closeBtn.value = true
+		round.value = true
+		showHandle.value = true
+		showOverlay.value = true
+		closeOnOverlayClick.value = true
+		visible.value = true
+		lastClick.value = 'open:guard'
+	}
+
+	function saveGuardDraft(): void {
+		lastClick.value = 'saved:' + draftNote.value
+		draftNote.value = ''
+		visible.value = false
+		showMsToast('已保存')
+	}
+
+	function pickFilter(opt: string): void {
+		selectedFilter.value = opt
+		lastClick.value = 'filter:' + opt
+	}
+
+	function onExport(fmt: string): void {
+		lastClick.value = 'export:' + fmt
+		showMsToast('已选择：' + fmt)
+		visible.value = false
+	}
+
+	function closePopup(): void {
+		visible.value = false
+	}
+
+	function onVisibleChange(next: boolean): void {
+		visible.value = next
+	}
+
+	function onOpen(): void {
+		lastClick.value = 'event:open'
+	}
+
+	function onClose(): void {
+		lastClick.value = 'event:close'
+	}
+
+	function onOverlayClick(): void {
+		lastClick.value = 'event:overlay'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getVisible: (): boolean => visible.value,
+			getSelectedFilter: (): string => selectedFilter.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-popup-body {
+		flex-direction: column;
+	}
+
+	.demo-popup-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-popup-log {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-popup-actions {
+		margin-top: $ms-space-4;
+	}
+
+	.demo-popup-input {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-export-grid {
+		flex-direction: row;
+		justify-content: space-between;
+	}
+
+	.demo-export-item {
+		flex: 1;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.demo-export-item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.demo-export-icon {
+		width: 48px;
+		height: 48px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-export-label {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+</style>

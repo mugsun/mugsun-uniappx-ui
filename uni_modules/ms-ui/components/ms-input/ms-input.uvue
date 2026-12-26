@@ -1,0 +1,932 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
+	import { useMsFormField } from '../../common/form-field'
+	import { msT } from '../../common/i18n'
+
+	defineOptions({
+		name: 'MsInput',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Align = 'left' | 'center' | 'right'
+	type Status = 'default' | 'error' | 'success' | 'warning'
+	type InputType = 'text' | 'number' | 'digit' | 'password' | 'tel' | 'idcard'
+	type ConfirmType = 'send' | 'search' | 'next' | 'go' | 'done'
+	type InputMode = 'none' | 'text' | 'decimal' | 'numeric' | 'tel' | 'search' | 'email' | 'url'
+	type Variant = 'outline' | 'filled'
+	type ClearTrigger = 'focus' | 'always'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string
+		/** 标签文案 */
+		label?: string
+		/** 占位文案 */
+		placeholder?: string
+		/** 输入类型：text / number / digit / password / tel / idcard */
+		type?: InputType
+		/** 是否为密码输入（与 type="password" 等价，兼容原生 input 写法） */
+		password?: boolean
+		/** 外观风格：outline（描边白底）/ filled（轻填充） */
+		variant?: Variant
+		/** 输入区对齐：left / center / right */
+		align?: Align
+		/** 状态：default / success / warning / error */
+		status?: Status
+		/** 底部提示文案 */
+		tips?: string
+		/** 前缀图标名 */
+		prefixIcon?: string
+		/** 后缀图标名 */
+		suffixIcon?: string
+		/** 是否可清空 */
+		clearable?: boolean
+		/** 清空按钮显示时机：focus 聚焦时显示（默认，消除满屏 × 噪音）/ always 有值常驻 */
+		clearTrigger?: ClearTrigger
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 最大输入长度；-1 不限 */
+		maxlength?: number
+		/** 显示字数统计（需 maxlength ≥ 0） */
+		showCount?: boolean
+		/** 是否显示底边框 */
+		bordered?: boolean
+		/** 是否聚焦（边沿触发；收起键盘后以原生真实焦点为准） */
+		focus?: boolean
+		/** 键盘右下角按钮文字（仅 type="text" 生效） */
+		confirmType?: ConfirmType
+		/** 虚拟键盘模式提示（Web / 支持端生效） */
+		inputmode?: InputMode | ''
+		/** 指定光标与键盘的距离（px） */
+		cursorSpacing?: number
+		/** 键盘弹起时是否自动上推页面（Web 端无效） */
+		adjustPosition?: boolean
+		/** 点击键盘右下角确认按钮时是否保持键盘不收起 */
+		confirmHold?: boolean
+		/** 聚焦时点击页面或滚动是否不收起键盘 */
+		holdKeyboard?: boolean
+		/** 指定聚焦时的光标位置；小于 0 时不指定 */
+		cursor?: number
+		/** 光标起始位置，聚焦时与 selectionEnd 搭配生效 */
+		selectionStart?: number
+		/** 光标结束位置，聚焦时与 selectionStart 搭配生效 */
+		selectionEnd?: number
+		/** 原生输入光标颜色；留空使用平台默认光标色 */
+		cursorColor?: string
+		/** 是否仅在失焦时自动去除首尾空白（输入过程不干涉） */
+		trim?: boolean
+		/** 是否启用轻触觉反馈（清空、密码显隐） */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		label: '',
+		placeholder: '',
+		type: 'text',
+		password: false,
+		variant: 'outline',
+		align: 'left',
+		status: 'default',
+		tips: '',
+		prefixIcon: '',
+		suffixIcon: '',
+		clearable: false,
+		clearTrigger: 'focus',
+		disabled: false,
+		readonly: false,
+		maxlength: -1,
+		showCount: false,
+		bordered: true,
+		focus: false,
+		confirmType: 'done',
+		inputmode: '',
+		cursorSpacing: 16,
+		adjustPosition: true,
+		confirmHold: false,
+		holdKeyboard: false,
+		cursor: -1,
+		selectionStart: -1,
+		selectionEnd: -1,
+		cursorColor: '',
+		trim: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'input',
+		'focus',
+		'blur',
+		'clear',
+		'confirm',
+		'click',
+		'click-prefix',
+		'click-suffix',
+		'keyboardheightchange',
+	])
+	const msConfig = useMsConfig()
+
+	const innerValue = ref(props.modelValue)
+	const isFocused = ref(false)
+	const focused = ref(false)
+	const clearKeepAlive = ref(false)
+	const showPassword = ref(false)
+	let clearBlurTimer = -1
+	let isDestroy = false
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value)
+	const effectiveReadonly = computed((): boolean => props.readonly || formField.formReadonly.value)
+
+	const isPasswordField = computed((): boolean => {
+		return props.type == 'password' || props.password
+	})
+
+	const nativeInputType = computed((): string => {
+		if (isPasswordField.value) {
+			return 'text'
+		}
+		return props.type
+	})
+
+	const nativePassword = computed((): boolean => {
+		return isPasswordField.value && !showPassword.value
+	})
+
+	// #ifdef APP-IOS
+	// iOS 26 蒸汽 UITextField 在失焦且 isSecureTextEntry=true 时不绘制预填掩码圆点；
+	// 失焦且有密文时用同字号、穿透点击的圆点层兜底展示，聚焦或切明文瞬间无感让回原生输入框
+	const iosUnfocusedPwdMask = computed((): boolean => {
+		return nativePassword.value && !isFocused.value && innerValue.value.length > 0
+	})
+	const iosMaskedDots = computed((): string => {
+		return '•'.repeat(innerValue.value.length)
+	})
+	// #endif
+
+	const displayBindValue = computed((): string => {
+		return innerValue.value
+	})
+
+	/** 放在表单项里、表单项说了不要框（标签在左右，或者在分组卡片里）：边框收起来，文字和标签列对齐 */
+	const fieldPlain = inject('msFormItemPlain', computed((): boolean => false))
+	const effectiveStatus = computed((): string => {
+		return props.status != 'default' ? props.status : formField.formStatus.value
+	})
+	const boxed = computed((): boolean => props.bordered && !fieldPlain.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-input']
+		const st = effectiveStatus.value
+		if (boxed.value) {
+			if (props.variant == 'filled') {
+				parts.push('ms-input--filled')
+			} else {
+				parts.push('ms-input--bordered')
+			}
+			if (isFocused.value && st == 'default') {
+				parts.push('ms-input--focused-border')
+			}
+			if (st != 'default') {
+				parts.push('ms-input--status-' + st + '-border')
+			}
+		} else {
+			parts.push('ms-input--plain')
+		}
+		if (effectiveDisabled.value) {
+			parts.push('ms-input--disabled')
+			// 外层 ms-form-item 已统一降不透明度时（无论行内或顶标带框）不再二次叠乘 0.45*0.45=0.20
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-input--disabled-fade')
+			}
+			// 灰底只给有框输入；行内字段禁用只靠透明度，否则灰块贴着文字左缘
+			if (boxed.value) {
+				parts.push('ms-input--disabled-box')
+			}
+		}
+		if (effectiveReadonly.value) {
+			parts.push('ms-input--readonly')
+			if (boxed.value && !effectiveDisabled.value) {
+				parts.push('ms-input--readonly-box')
+			}
+		}
+		if (isFocused.value) {
+			parts.push('ms-input--focused')
+		}
+		if (st != 'default') {
+			parts.push('ms-input--status-' + st)
+		}
+		return parts.join(' ')
+	})
+
+	const controlClass = computed((): string => {
+		const base = 'ms-input__control ms-input__control--align-' + props.align
+		// #ifdef APP-IOS
+		if (iosUnfocusedPwdMask.value) {
+			return base + ' ms-input__control--ios-masked'
+		}
+		// #endif
+		return base
+	})
+
+	const tipsClass = computed((): string => {
+		if (effectiveStatus.value == 'default') {
+			return 'ms-input__tips'
+		}
+		return 'ms-input__tips ms-input__tips--' + effectiveStatus.value
+	})
+
+	/* 仅字数时靠右（与常见计数位一致）；有提示则提示左、计数右 */
+	const metaClass = computed((): string => {
+		if (props.tips.length > 0) {
+			return 'ms-input__meta'
+		}
+		return 'ms-input__meta ms-input__meta--end'
+	})
+
+	const showClear = computed((): boolean => {
+		if (!props.clearable || effectiveDisabled.value || effectiveReadonly.value || innerValue.value.length == 0) {
+			return false
+		}
+		if (props.clearTrigger == 'always') {
+			return true
+		}
+		return isFocused.value || clearKeepAlive.value
+	})
+
+	const showPrefixIcon = computed((): boolean => {
+		return props.prefixIcon.length > 0
+	})
+
+	const showSuffixIcon = computed((): boolean => {
+		return props.suffixIcon.length > 0 && !showClear.value && !isPasswordField.value
+	})
+
+	const passwordToggleDisabled = computed((): boolean => {
+		return effectiveDisabled.value || effectiveReadonly.value
+	})
+
+	const passwordBtnClass = computed((): string => {
+		return passwordToggleDisabled.value
+			? 'ms-input__affix ms-input__password ms-input__password--disabled'
+			: 'ms-input__affix ms-input__password ms-input__password--interactive'
+	})
+
+	const placeholderStyle = computed((): string => {
+		return msPlaceholderStyle(16, props.align, 0, msConfig.isDark.value)
+	})
+
+	const nativeInputmode = computed((): string | undefined => {
+		return props.inputmode.length > 0 ? props.inputmode : undefined
+	})
+
+	const showCountLabel = computed((): boolean => {
+		return props.showCount && props.maxlength >= 0
+	})
+
+	const countText = computed((): string => {
+		return innerValue.value.length.toString() + '/' + props.maxlength.toString()
+	})
+
+	function clearBlurKeepTimer(): void {
+		if (clearBlurTimer != -1) {
+			clearTimeout(clearBlurTimer)
+			clearBlurTimer = -1
+		}
+	}
+
+	function onInput(evt: UniInputEvent): void {
+		const value = evt.detail.value
+		innerValue.value = value
+		emit('input', value)
+		emit('update:modelValue', value)
+		formField.notifyChange()
+	}
+
+	function onFocus(evt: UniInputFocusEvent): void {
+		clearBlurKeepTimer()
+		clearKeepAlive.value = false
+		isFocused.value = true
+		focused.value = true
+		emit('focus', evt)
+	}
+
+	const safeCursorSpacing = computed((): number => {
+		return props.cursorSpacing > 0 ? props.cursorSpacing : 0
+	})
+
+	const nativeCursorColor = computed((): string | undefined => {
+		return props.cursorColor.length > 0 ? props.cursorColor : undefined
+	})
+
+	function onBlur(evt: UniInputBlurEvent): void {
+		isFocused.value = false
+		focused.value = false
+		if (props.clearable && props.clearTrigger == 'focus' && innerValue.value.length > 0) {
+			clearKeepAlive.value = true
+			clearBlurKeepTimer()
+			clearBlurTimer = setTimeout(() => {
+				clearBlurTimer = -1
+				if (!isDestroy) {
+					clearKeepAlive.value = false
+				}
+			}, 120)
+		}
+		let didTrim = false
+		if (props.trim) {
+			const trimmed = innerValue.value.trim()
+			if (trimmed != innerValue.value) {
+				didTrim = true
+				innerValue.value = trimmed
+				emit('update:modelValue', trimmed)
+				emit('input', trimmed)
+				formField.notifyChange()
+			}
+		}
+		if (didTrim) {
+			nextTick(() => {
+				formField.notifyBlur()
+			})
+		} else {
+			formField.notifyBlur()
+		}
+		emit('blur', evt)
+	}
+
+	function onBoxClick(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		emit('click')
+	}
+
+	function onPrefixClick(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		emit('click-prefix')
+	}
+
+	function onSuffixClick(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		emit('click-suffix')
+	}
+
+	function onConfirm(evt: UniInputConfirmEvent): void {
+		emit('confirm', evt.detail.value)
+	}
+
+	function onKeyboardHeightChange(evt: UniInputKeyboardHeightChangeEvent): void {
+		emit('keyboardheightchange', evt)
+	}
+
+	function onClearTouchStart(): void {
+		clearBlurKeepTimer()
+		clearKeepAlive.value = true
+		clearBlurTimer = setTimeout(() => {
+			clearBlurTimer = -1
+			if (!isFocused.value) {
+				clearKeepAlive.value = false
+			}
+		}, 400) as number
+	}
+
+	function onClearTouchCancel(): void {
+		clearBlurKeepTimer()
+		if (!isFocused.value) {
+			clearKeepAlive.value = false
+		}
+	}
+
+	function onClear(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) {
+			return
+		}
+		clearBlurKeepTimer()
+		clearKeepAlive.value = false
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		innerValue.value = ''
+		emit('update:modelValue', '')
+		emit('input', '')
+		emit('clear')
+		formField.notifyChange()
+		// 清空后保持聚焦，便于用户紧接着输入新内容
+		focused.value = true
+	}
+
+	function focus(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) {
+			return
+		}
+		focused.value = true
+	}
+
+	function blur(): void {
+		const wasFocused = focused.value || isFocused.value
+		clearBlurKeepTimer()
+		clearKeepAlive.value = false
+		focused.value = false
+		isFocused.value = false
+		if (wasFocused) {
+			// #ifndef WEB
+			uni.hideKeyboard()
+			// #endif
+		}
+	}
+
+	function clear(): void {
+		onClear()
+	}
+
+	defineExpose({
+		focus,
+		blur,
+		clear,
+	})
+
+	function onTogglePassword(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		showPassword.value = !showPassword.value
+	}
+
+	watch(
+		(): boolean => effectiveDisabled.value || effectiveReadonly.value,
+		(blocked: boolean) => {
+			if (blocked) {
+				blur()
+			}
+		},
+	)
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next != innerValue.value) {
+				innerValue.value = next
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.focus,
+		(next: boolean) => {
+			if (next) {
+				focus()
+			} else {
+				blur()
+			}
+		},
+	)
+
+	function isActivateKey(evt: any): boolean {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		return key == 'Enter' || key == ' ' || key == 'Spacebar'
+	}
+
+	function onClearKeydown(evt: any): void {
+		if (!isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onClear()
+	}
+
+	function onPasswordKeydown(evt: any): void {
+		if (!isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onTogglePassword()
+	}
+
+	onMounted(() => {
+		isDestroy = false
+		innerValue.value = props.modelValue
+		if (props.focus) {
+			focus()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearBlurKeepTimer()
+	})
+</script>
+
+<template>
+	<view :class="customClass.length > 0 ? 'ms-input-root custom-class ' + customClass : 'ms-input-root custom-class'">
+		<slot name="label">
+			<view v-if="label.length > 0" class="ms-input__label-wrap">
+				<text class="ms-input__label">{{ label }}</text>
+			</view>
+		</slot>
+		<view class="ms-input__main">
+			<view :class="rootClass" @click="onBoxClick">
+				<slot name="prefix">
+					<view v-if="showPrefixIcon" class="ms-input__affix ms-input__affix--prefix" @click.stop="onPrefixClick">
+						<ms-icon :name="prefixIcon" size="sm" tone="secondary" :pressable="false" />
+					</view>
+				</slot>
+				<text
+					v-if="effectiveReadonly && !effectiveDisabled"
+					:class="innerValue.length > 0 ? 'ms-input__readonly-val ms-input__control--align-' + align : 'ms-input__readonly-val ms-input__readonly-val--placeholder ms-input__control--align-' + align"
+					:max-lines="1"
+				>{{ innerValue.length > 0 ? (nativePassword ? '•'.repeat(innerValue.length) : innerValue) : placeholder }}</text>
+				<!-- #ifdef APP-IOS -->
+				<view v-else class="ms-input__ios-wrap">
+					<input
+						:class="controlClass"
+						:type="nativeInputType"
+						:inputmode="nativeInputmode"
+						:password="nativePassword"
+						:value="displayBindValue"
+						:focus="focused"
+						:confirm-type="props.type == 'text' || isPasswordField ? confirmType : 'done'"
+						:confirm-hold="confirmHold"
+						:hold-keyboard="holdKeyboard"
+						:cursor="cursor"
+						:selection-start="selectionStart"
+						:selection-end="selectionEnd"
+						:cursor-color="nativeCursorColor"
+						:cursor-spacing="safeCursorSpacing"
+						:adjust-position="adjustPosition"
+						:placeholder="placeholder"
+						:placeholder-style="placeholderStyle"
+						:disabled="effectiveDisabled"
+						:maxlength="maxlength"
+						@input="onInput"
+						@focus="onFocus"
+						@blur="onBlur"
+						@confirm="onConfirm"
+						@keyboardheightchange="onKeyboardHeightChange"
+					/>
+					<text
+						v-if="iosUnfocusedPwdMask"
+						:class="'ms-input__ios-mask ms-input__control--align-' + align"
+						:max-lines="1"
+					>{{ iosMaskedDots }}</text>
+				</view>
+				<!-- #endif -->
+				<!-- #ifndef APP-IOS -->
+				<input
+					v-else
+					:class="controlClass"
+					:type="nativeInputType"
+					:inputmode="nativeInputmode"
+					:password="nativePassword"
+					:value="displayBindValue"
+					:focus="focused"
+					:confirm-type="props.type == 'text' || isPasswordField ? confirmType : 'done'"
+					:confirm-hold="confirmHold"
+					:hold-keyboard="holdKeyboard"
+					:cursor="cursor"
+					:selection-start="selectionStart"
+					:selection-end="selectionEnd"
+					:cursor-color="nativeCursorColor"
+					:cursor-spacing="safeCursorSpacing"
+					:adjust-position="adjustPosition"
+					:placeholder="placeholder"
+					:placeholder-style="placeholderStyle"
+					:disabled="effectiveDisabled"
+					:maxlength="maxlength"
+					@input="onInput"
+					@focus="onFocus"
+					@blur="onBlur"
+					@confirm="onConfirm"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<!-- #endif -->
+				<view
+					v-if="showClear"
+					class="ms-input__affix ms-input__clear"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msT('clear', '清空') })"
+					hover-class="ms-input__clear--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@touchstart.stop="onClearTouchStart"
+					@touchcancel.stop="onClearTouchCancel"
+					@mousedown.stop="onClearTouchStart"
+					@click.stop="onClear"
+					@keydown.stop="onClearKeydown"
+				>
+					<ms-icon name="close-circle" size="sm" tone="secondary" :pressable="false" />
+				</view>
+				<view
+					v-if="isPasswordField"
+					:class="passwordBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: passwordToggleDisabled ? -1 : 0, role: 'button', 'aria-disabled': passwordToggleDisabled ? 'true' : 'false', 'aria-label': showPassword ? msT('hidePassword', '隐藏密码') : msT('showPassword', '显示密码'), 'aria-pressed': showPassword ? 'true' : 'false' })"
+					:hover-class="passwordToggleDisabled ? 'none' : 'ms-input__password--press'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click.stop="onTogglePassword"
+					@keydown.stop="onPasswordKeydown"
+				>
+					<ms-icon
+						:name="showPassword ? 'eye-line' : 'eye-off-line'"
+						size="sm"
+						tone="secondary"
+						:pressable="false"
+					/>
+				</view>
+				<slot name="suffix">
+					<view v-if="showSuffixIcon" class="ms-input__affix ms-input__affix--suffix" @click.stop="onSuffixClick">
+						<ms-icon :name="suffixIcon" size="sm" tone="secondary" :pressable="false" />
+					</view>
+				</slot>
+			</view>
+			<slot name="tips">
+				<view v-if="tips.length > 0 || showCountLabel" :class="metaClass">
+					<text v-if="tips.length > 0" :class="tipsClass">{{ tips }}</text>
+					<text v-if="showCountLabel" class="ms-input__count">{{ countText }}</text>
+				</view>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-input-root {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+	}
+
+	.ms-input__label-wrap {
+		width: $ms-input-label-width;
+		min-height: $ms-input-height;
+		flex-direction: row;
+		align-items: center;
+		padding-right: $ms-space-3;
+		flex-shrink: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-input__label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-input__main {
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.ms-input {
+		flex-direction: row;
+		align-items: center;
+		min-height: $ms-input-height;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+	}
+
+	/* 无边框 = 行内字段（表单项/单元格里用）：行容器已给左右留白，自身不再缩进，文字与标签列、说明文案对齐 */
+	.ms-input--plain {
+		padding-left: 0;
+		padding-right: 0;
+		background-color: transparent;
+	}
+
+	.ms-input--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-input--filled {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/* 单 class：禁 .a.b 复合选择器 */
+	.ms-input--focused-border {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-input--status-error-border {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-input--status-success-border {
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-input--status-warning-border {
+		border-color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-input--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-input--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-input--disabled-box {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-input--readonly {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-input--readonly-box {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-input__readonly-val {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.45;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-input__readonly-val--placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-input__control {
+		flex: 1;
+		height: $ms-input-height;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	/* #ifdef APP-IOS */
+	.ms-input__ios-wrap {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		height: $ms-input-height;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-input__control--ios-masked {
+		opacity: 0;
+	}
+
+	.ms-input__ios-mask {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		line-height: $ms-input-height;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		letter-spacing: 2px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		pointer-events: none;
+	}
+	/* #endif */
+
+	.ms-input__control--align-left {
+		text-align: left;
+	}
+
+	.ms-input__control--align-center {
+		text-align: center;
+	}
+
+	.ms-input__control--align-right {
+		text-align: right;
+	}
+
+	.ms-input__affix {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-input__affix--prefix {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-input__affix--suffix {
+		margin-left: $ms-space-2;
+	}
+
+	/* 清空与密码显隐按钮热区按最小可点尺寸对齐（≥36px） */
+	.ms-input__clear,
+	.ms-input__password {
+		margin-left: $ms-space-1;
+		margin-right: -6px;
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-input__password--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-input__clear:hover,
+	.ms-input__password--interactive:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-input__clear:focus-visible,
+	.ms-input__password:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-input__clear--press,
+	.ms-input__password--press,
+	.ms-input__affix--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-input__tips {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-input__meta {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: $ms-space-1;
+		width: 100%;
+	}
+
+	.ms-input__meta--end {
+		justify-content: flex-end;
+	}
+
+	.ms-input__count {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-input__tips--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-input__tips--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-input__tips--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+</style>

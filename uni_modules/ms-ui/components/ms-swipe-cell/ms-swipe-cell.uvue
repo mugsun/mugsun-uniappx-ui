@@ -1,0 +1,1003 @@
+<script setup lang="ts">
+	/**
+	 * 左滑操作：内容层用 GPU transform translateX 跟手与过渡，支持速度物理判定、橡皮筋阻尼、同组互斥与异步关闭拦截。
+	 * cite: transform.md · transition.md
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsSwipeCell',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 受控：右侧面板是否展开 */
+		opened?: boolean
+		/** 受控：左侧面板是否展开 */
+		openedLeft?: boolean
+		/** 禁用手势 */
+		disabled?: boolean
+		/** 位移阈值，超过才吸附到位 */
+		threshold?: number
+		/** 底部分隔线 */
+		bordered?: boolean
+		/** 同组互斥名（非空时按该组互斥；为空且 autoMutex=true 时默认同页自动互斥） */
+		group?: string
+		/** 未显式指定 group 时是否自动启用同页互斥（默认 true，列表零样板防多行同时展开） */
+		autoMutex?: boolean
+		/** 关闭前异步拦截钩子，返回 false 可阻止关闭 */
+		beforeClose?: ((side: 'left' | 'right' | 'none') => boolean | Promise<boolean>) | null
+		/** 展开、收起与长按时是否触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		opened: false,
+		openedLeft: false,
+		disabled: false,
+		threshold: 20,
+		bordered: true,
+		group: '',
+		autoMutex: true,
+		beforeClose: null,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:opened',
+		'update:openedLeft',
+		'open',
+		'close',
+		'click',
+		'hold',
+		'dragstart',
+		'dragend',
+	])
+	const msConfig = useMsConfig()
+
+	/** 同组互斥注册表：避免列表同时展开多行 */
+	const groupActiveMap: Map<string, () => void> =
+		((globalThis as any).__MS_SWIPE_CELL_GROUPS__ as Map<string, () => void> | null) ??
+		(() => {
+			const m = new Map<string, () => void>()
+			;(globalThis as any).__MS_SWIPE_CELL_GROUPS__ = m
+			return m
+		})()
+
+	const instance = getCurrentInstance()
+	const autoPageGroupKey = ref('__ms_swipe_page__')
+	function resolvePageGroupKey(): string {
+		try {
+			const pages = getCurrentPages()
+			if (pages != null && pages.length > 0) {
+				const top = pages[pages.length - 1] as any
+				if (top != null && typeof top.route == 'string' && top.route.length > 0) {
+					return '__ms_swipe_page__:' + top.route + ':' + pages.length.toString()
+				}
+			}
+		} catch (_e) {}
+		return '__ms_swipe_page__'
+	}
+	autoPageGroupKey.value = resolvePageGroupKey()
+	const activeGroupKey = computed((): string => {
+		if (props.group.length > 0) return props.group
+		return props.autoMutex ? autoPageGroupKey.value : ''
+	})
+	let claimedGroupKey = ''
+	const rootRef = ref<UniElement | null>(null)
+	const actionsRef = ref<UniElement | null>(null)
+	const leftRef = ref<UniElement | null>(null)
+	const contentRef = ref<UniElement | null>(null)
+	const rightWidth = ref(0)
+	const leftWidth = ref(0)
+	const offset = ref(0)
+	const dragging = ref(false)
+
+	/** 纯内部手势状态使用普通变量，彻底消除高频 @touchmove 响应链开销 */
+	let startX = 0
+	let startY = 0
+	let startOffset = 0
+	/** 'none' 未定向 · 'x' 横向拖拽 · 'off' 本轮交还竖向滚动 */
+	let axis = 'none'
+	let moved = 0
+	let liveOffset = 0
+	let lastMoveX = 0
+	let lastMoveAt = 0
+	let velocityX = 0
+	const LOCK_DISTANCE = 10
+	let held = false
+	let actionSeq = 0
+	let isDestroy = false
+	let touchActive = false
+
+	// #ifdef WEB
+	let webPointerMoved = false
+	let webPointerStartX = 0
+	let webPointerStartY = 0
+	let webMouseDragging = false
+	let webWinBound = false
+	let webPointerBound = false
+	let attachedContentDom: HTMLElement | null = null
+
+	function attachWebPointer(): void {
+		if (webPointerBound) return
+		webPointerBound = true
+		window.addEventListener('pointermove', onWebPointerMove, { passive: true })
+	}
+
+	function detachWebPointer(): void {
+		if (!webPointerBound) return
+		webPointerBound = false
+		window.removeEventListener('pointermove', onWebPointerMove)
+	}
+
+	function attachWebMouseWin(): void {
+		if (webWinBound) return
+		webWinBound = true
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+	}
+
+	function detachWebMouseWin(): void {
+		if (!webWinBound) return
+		webWinBound = false
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebPointerMove(e: PointerEvent): void {
+		if (!touchActive || axis != 'none' || webPointerMoved) {
+			return
+		}
+		const absX = Math.abs(e.clientX - webPointerStartX)
+		const absY = Math.abs(e.clientY - webPointerStartY)
+		if (absX > LOCK_DISTANCE || absY > LOCK_DISTANCE) {
+			webPointerMoved = true
+		}
+	}
+
+	function onWebMouseMove(e: MouseEvent): void {
+		if (!webMouseDragging || props.disabled || !touchActive || axis == 'off') {
+			return
+		}
+		const dx = e.clientX - startX
+		const dy = e.clientY - startY
+		const absX = Math.abs(dx)
+		const absY = Math.abs(dy)
+		if (axis == 'none') {
+			if (absX <= LOCK_DISTANCE && absY <= LOCK_DISTANCE) {
+				return
+			}
+			axis = absX > absY ? 'x' : 'off'
+			if (axis == 'off') {
+				return
+			}
+			dragging.value = true
+			emit('dragstart')
+		}
+		e.preventDefault()
+		updateVelocity(e.clientX)
+		moved = absX
+		applyDirectOffset(computeRubberOffset(startOffset + dx))
+	}
+
+	function onWebMouseUp(): void {
+		if (!webMouseDragging) {
+			return
+		}
+		webMouseDragging = false
+		detachWebMouseWin()
+		finishDrag()
+	}
+
+	function onWebMouseDown(e: MouseEvent): void {
+		if (e.button != 0 || props.disabled) {
+			return
+		}
+		held = false
+		actionSeq = actionSeq + 1
+		measure()
+		startX = e.clientX
+		startY = e.clientY
+		startOffset = offset.value
+		liveOffset = offset.value
+		lastMoveX = e.clientX
+		lastMoveAt = Date.now()
+		velocityX = 0
+		axis = 'none'
+		moved = 0
+		touchActive = true
+		webMouseDragging = true
+		attachWebMouseWin()
+	}
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-swipe-cell', 'custom-class']
+		if (props.bordered) {
+			parts.push('ms-swipe-cell--bordered')
+		}
+		if (props.disabled) {
+			parts.push('ms-swipe-cell--disabled')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const leftVisible = computed((): boolean => offset.value > 0 || dragging.value)
+	const rightVisible = computed((): boolean => offset.value < 0 || dragging.value)
+
+	const leftPanelClass = computed((): string => {
+		return leftVisible.value ? 'ms-swipe-cell__left' : 'ms-swipe-cell__left ms-swipe-cell__side--hidden'
+	})
+
+	const rightPanelClass = computed((): string => {
+		return rightVisible.value ? 'ms-swipe-cell__actions' : 'ms-swipe-cell__actions ms-swipe-cell__side--hidden'
+	})
+
+	const contentClass = computed((): string => {
+		const parts: string[] = ['ms-swipe-cell__content']
+		if (offset.value != 0) {
+			parts.push('ms-swipe-cell__content--opened')
+		}
+		if (dragging.value) {
+			parts.push('ms-swipe-cell__content--dragging')
+		} else if (msConfig.reducedMotion.value) {
+			parts.push('ms-swipe-cell__content--no-motion')
+		}
+		if (props.disabled) {
+			parts.push('ms-swipe-cell__content--disabled')
+		} else {
+			parts.push('ms-swipe-cell__content--interactive')
+		}
+		return parts.join(' ')
+	})
+
+	function updateVelocity(clientX: number): void {
+		const now = Date.now()
+		const dt = now - lastMoveAt
+		if (dt >= 4) {
+			velocityX = (clientX - lastMoveX) / dt
+			lastMoveX = clientX
+			lastMoveAt = now
+		}
+	}
+
+	/** 边界橡皮筋阻尼 + 防止从已展开一侧直接跨零滑开另一侧 */
+	function computeRubberOffset(rawNext: number): number {
+		let next = rawNext
+		if (startOffset < 0 && next > 0) {
+			next = 0
+		} else if (startOffset > 0 && next < 0) {
+			next = 0
+		}
+		const maxLeft = leftWidth.value > 0 ? leftWidth.value : 0
+		const maxRight = rightWidth.value > 0 ? rightWidth.value : 0
+		if (next > maxLeft) {
+			next = maxLeft + (next - maxLeft) * 0.25
+		} else if (next < -maxRight) {
+			next = -maxRight + (next + maxRight) * 0.25
+		}
+		return next
+	}
+
+	function applyDirectOffset(px: number): void {
+		liveOffset = px
+		const rounded = Math.round(px * 100) / 100
+		// #ifndef MP-WEIXIN
+		const el = contentRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('transform', 'translateX(' + rounded.toString() + 'px)')
+			return
+		}
+		// #endif
+		offset.value = rounded
+	}
+
+	/** 非 MP 端由 syncOffset / applyDirectOffset 全权直写 el.style.transform，避免 Vue patchStyle 清空 transform 导致已展开态瞬间回零 */
+	const contentStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		const rounded = Math.round(offset.value * 100) / 100
+		return {
+			transform: 'translateX(' + rounded.toString() + 'px)',
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	function syncPanelsA11y(): void {
+		syncMsA11y(leftRef.value, { 'aria-hidden': offset.value > 0 ? 'false' : 'true' })
+		syncMsA11y(actionsRef.value, { 'aria-hidden': offset.value < 0 ? 'false' : 'true' })
+	}
+
+	async function measure(): Promise<void> {
+		if (isDestroy) {
+			return
+		}
+		// #ifdef MP-WEIXIN
+		await new Promise<void>((resolve) => {
+			if (isDestroy || instance == null || instance!.proxy == null) {
+				resolve()
+				return
+			}
+			const query = uni.createSelectorQuery().in(instance!.proxy)
+			query.select('.ms-swipe-cell__actions').boundingClientRect()
+			query.select('.ms-swipe-cell__left').boundingClientRect()
+			query.exec((ret) => {
+				if (!isDestroy && ret != null) {
+					const rightRect = ret[0] as Record<string, any> | null
+					if (rightRect != null && rightRect['width'] != null) {
+						const rw = Math.round(rightRect['width'] as number)
+						if (rw > 0) rightWidth.value = rw
+					}
+					const leftRect = ret[1] as Record<string, any> | null
+					if (leftRect != null && leftRect['width'] != null) {
+						const lw = Math.round(leftRect['width'] as number)
+						if (lw > 0) leftWidth.value = lw
+					}
+				}
+				resolve()
+			})
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		const rightEl = actionsRef.value
+		if (rightEl != null) {
+			try {
+				const rect = await rightEl.getBoundingClientRectAsync()
+				if (isDestroy) return
+				const width = Math.round(rect.width)
+				if (width > 0) rightWidth.value = width
+			} catch (_e) {}
+		}
+		const leftEl = leftRef.value
+		if (leftEl != null) {
+			try {
+				const rect = await leftEl.getBoundingClientRectAsync()
+				if (isDestroy) return
+				const width = Math.round(rect.width)
+				if (width > 0) leftWidth.value = width
+			} catch (_e) {}
+		}
+		// #endif
+	}
+
+	function claimGroupMutex(): void {
+		const key = activeGroupKey.value
+		if (claimedGroupKey.length > 0 && claimedGroupKey != key) {
+			if (groupActiveMap.get(claimedGroupKey) == closeImmediate) {
+				groupActiveMap.delete(claimedGroupKey)
+			}
+			claimedGroupKey = ''
+		}
+		if (key.length == 0) {
+			return
+		}
+		const prevCloser = groupActiveMap.get(key)
+		if (prevCloser != null && prevCloser != closeImmediate) {
+			prevCloser()
+		}
+		groupActiveMap.set(key, closeImmediate)
+		claimedGroupKey = key
+	}
+
+	function releaseGroupMutex(): void {
+		const key = claimedGroupKey.length > 0 ? claimedGroupKey : activeGroupKey.value
+		if (key.length == 0) {
+			return
+		}
+		if (groupActiveMap.get(key) == closeImmediate) {
+			groupActiveMap.delete(key)
+		}
+		claimedGroupKey = ''
+	}
+
+	function syncOpenedFlags(side: string): void {
+		const rightOpen = side == 'right'
+		const leftOpen = side == 'left'
+		if (rightOpen != props.opened) {
+			emit('update:opened', rightOpen)
+		}
+		if (leftOpen != props.openedLeft) {
+			emit('update:openedLeft', leftOpen)
+		}
+		if (side == 'none') {
+			releaseGroupMutex()
+			emit('close')
+		} else {
+			claimGroupMutex()
+			emit('open', side)
+		}
+	}
+
+	function syncOffset(target: number): void {
+		const rounded = Math.round(target * 100) / 100
+		offset.value = rounded
+		liveOffset = rounded
+		// #ifndef MP-WEIXIN
+		const el = contentRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('transform', 'translateX(' + rounded.toString() + 'px)')
+		}
+		// #endif
+		syncPanelsA11y()
+	}
+
+	function settleTo(side: 'left' | 'right' | 'none', prevForHaptic?: number): void {
+		const prev = prevForHaptic != null ? prevForHaptic : offset.value
+		let target = 0
+		if (side == 'right') {
+			target = -rightWidth.value
+		} else if (side == 'left') {
+			target = leftWidth.value
+		}
+		syncOffset(target)
+		if (props.haptic && offset.value != prev) {
+			msConfig.triggerHaptic('light')
+		}
+		syncOpenedFlags(side)
+	}
+
+	function closeImmediate(): void {
+		actionSeq = actionSeq + 1
+		settleTo('none')
+	}
+
+	function open(): void {
+		if (props.disabled || isDestroy) {
+			return
+		}
+		actionSeq = actionSeq + 1
+		const seq = actionSeq
+		if (rightWidth.value <= 0) {
+			measure().then(() => {
+				if (!isDestroy && !props.disabled && seq == actionSeq && rightWidth.value > 0) {
+					settleTo('right')
+				}
+			})
+			return
+		}
+		settleTo('right')
+	}
+
+	function openLeft(): void {
+		if (props.disabled || isDestroy) {
+			return
+		}
+		actionSeq = actionSeq + 1
+		const seq = actionSeq
+		if (leftWidth.value <= 0) {
+			measure().then(() => {
+				if (!isDestroy && !props.disabled && seq == actionSeq && leftWidth.value > 0) {
+					settleTo('left')
+				}
+			})
+			return
+		}
+		settleTo('left')
+	}
+
+	function close(): void {
+		if (props.beforeClose != null && offset.value != 0) {
+			const currentSide: 'left' | 'right' | 'none' = offset.value < 0 ? 'right' : offset.value > 0 ? 'left' : 'none'
+			const seq = ++actionSeq
+			Promise.resolve(props.beforeClose(currentSide))
+				.then((allow) => {
+					if (!isDestroy && seq == actionSeq && allow != false) {
+						settleTo('none')
+					}
+				})
+				.catch(() => {})
+			return
+		}
+		closeImmediate()
+	}
+
+	function toggle(): void {
+		if (offset.value != 0) {
+			close()
+			return
+		}
+		open()
+	}
+
+	function isOpened(): boolean {
+		return offset.value != 0
+	}
+
+	defineExpose({ open, openLeft, close, toggle, isOpened })
+
+	function onTouchStart(event: UniTouchEvent): void {
+		held = false
+		if (props.disabled || event.touches.length == 0) {
+			return
+		}
+		actionSeq = actionSeq + 1
+		measure()
+		const touch = event.touches[0]
+		startX = touch.clientX
+		startY = touch.clientY
+		// #ifdef WEB
+		webPointerMoved = false
+		webPointerStartX = touch.clientX
+		webPointerStartY = touch.clientY
+		attachWebPointer()
+		// #endif
+		startOffset = offset.value
+		liveOffset = offset.value
+		lastMoveX = touch.clientX
+		lastMoveAt = Date.now()
+		velocityX = 0
+		axis = 'none'
+		moved = 0
+		touchActive = true
+	}
+
+	/** 方向锁：移动超过 10px 才定方向。竖向占优则整轮交还外层滚动，一次也不动位移 */
+	function onTouchMove(event: UniTouchEvent): void {
+		if (props.disabled || !touchActive || axis == 'off' || event.touches.length == 0) {
+			return
+		}
+		const touch = event.touches[0]
+		const dx = touch.clientX - startX
+		const dy = touch.clientY - startY
+		const absX = Math.abs(dx)
+		const absY = Math.abs(dy)
+		let lockedNow = false
+		if (axis == 'none') {
+			if (absX <= LOCK_DISTANCE && absY <= LOCK_DISTANCE) {
+				return
+			}
+			axis = absX > absY ? 'x' : 'off'
+			if (axis == 'off') {
+				return
+			}
+			lockedNow = true
+			dragging.value = true
+			emit('dragstart')
+		}
+		// #ifdef WEB
+		if ((event as any).cancelable != false) {
+			event.preventDefault()
+		}
+		// #endif
+		// #ifndef WEB
+		if (typeof event.preventDefault == 'function') {
+			event.preventDefault()
+		}
+		// #endif
+		if (!lockedNow && typeof event.stopPropagation == 'function') {
+			event.stopPropagation()
+		}
+		updateVelocity(touch.clientX)
+		moved = absX
+		applyDirectOffset(computeRubberOffset(startOffset + dx))
+	}
+
+	function settleDragClose(side: 'left' | 'right', prevOffset: number): void {
+		if (props.beforeClose != null) {
+			const seq = ++actionSeq
+			Promise.resolve(props.beforeClose(side))
+				.then((allow) => {
+					if (isDestroy || seq != actionSeq) return
+					if (allow == false) {
+						settleTo(side, prevOffset)
+					} else {
+						settleTo('none', prevOffset)
+					}
+				})
+				.catch(() => {
+					if (!isDestroy && seq == actionSeq) {
+						settleTo(side, prevOffset)
+					}
+				})
+			return
+		}
+		settleTo('none', prevOffset)
+	}
+
+	/** 按方向增量与速度物理判定开合（彻底解决从展开态往回拖 80% 仍弹回展开的 Bug） */
+	function finishDrag(): void {
+		// #ifdef WEB
+		detachWebPointer()
+		detachWebMouseWin()
+		// #endif
+		const wasActive = touchActive
+		const wasDragging = dragging.value
+		touchActive = false
+		if (!wasActive && !wasDragging) {
+			return
+		}
+		if (wasDragging) {
+			dragging.value = false
+			emit('dragend')
+		}
+		if (axis != 'x') {
+			return
+		}
+		const th = Math.max(12, props.threshold)
+		const delta = liveOffset - startOffset
+		const FLICK_V = 0.32
+		const effectiveV = Date.now() - lastMoveAt > 120 ? 0 : velocityX
+
+		// 1) 从右侧已展开态拖回：向右位移达阈值或快拂即收起
+		if (startOffset < 0) {
+			if (delta >= th || effectiveV >= FLICK_V || liveOffset > -th) {
+				settleDragClose('right', startOffset)
+			} else {
+				settleTo('right', startOffset)
+			}
+			return
+		}
+		// 2) 从左侧已展开态拖回：向左位移达阈值或快拂即收起
+		if (startOffset > 0) {
+			if (delta <= -th || effectiveV <= -FLICK_V || liveOffset < th) {
+				settleDragClose('left', startOffset)
+			} else {
+				settleTo('left', startOffset)
+			}
+			return
+		}
+		// 3) 从闭合态展开
+		if (rightWidth.value > 0 && (liveOffset <= -th || (liveOffset < -8 && effectiveV <= -FLICK_V))) {
+			settleTo('right', startOffset)
+			return
+		}
+		if (leftWidth.value > 0 && (liveOffset >= th || (liveOffset > 8 && effectiveV >= FLICK_V))) {
+			settleTo('left', startOffset)
+			return
+		}
+		settleTo('none', startOffset)
+	}
+
+	function onTouchEnd(event: UniTouchEvent): void {
+		if (held) {
+			// #ifdef WEB
+			if ((event as any).cancelable != false) {
+				event.preventDefault()
+			}
+			// #endif
+			// #ifndef WEB
+			if (typeof event.preventDefault == 'function') {
+				event.preventDefault()
+			}
+			// #endif
+		}
+		finishDrag()
+	}
+
+	function onTouchCancel(): void {
+		held = false
+		finishDrag()
+	}
+
+	function onContentHold(): void {
+		if (!props.disabled && axis != 'none') {
+			return
+		}
+		// #ifdef WEB
+		if (!props.disabled && webPointerMoved) {
+			return
+		}
+		// #endif
+		if (offset.value != 0) {
+			return
+		}
+		held = true
+		axis = 'off'
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		emit('hold', 'content')
+	}
+
+	function onContentTap(): void {
+		if (held) {
+			held = false
+			return
+		}
+		if (moved > 4) {
+			moved = 0
+			return
+		}
+		if (offset.value != 0) {
+			close()
+			return
+		}
+		emit('click', 'content')
+	}
+
+	function onContentKeydown(evt: any): void {
+		if (props.disabled) return
+		const key = evt?.key ?? ''
+		if (key == 'ArrowLeft') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			if (offset.value > 0) {
+				close()
+			} else {
+				open()
+			}
+			return
+		}
+		if (key == 'ArrowRight') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			if (offset.value < 0) {
+				close()
+			} else {
+				openLeft()
+			}
+			return
+		}
+		if (key == 'Escape' && offset.value != 0) {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			close()
+			return
+		}
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onContentTap()
+		}
+	}
+
+	watch(
+		(): boolean => props.opened,
+		(next: boolean) => {
+			if (next && props.disabled) return
+			const rightOpen = offset.value < 0
+			if (next == rightOpen) return
+			actionSeq = actionSeq + 1
+			const seq = actionSeq
+			if (next) {
+				if (rightWidth.value <= 0) {
+					measure().then(() => {
+						if (!isDestroy && !props.disabled && seq == actionSeq && props.opened && rightWidth.value > 0) {
+							syncOffset(-rightWidth.value)
+							claimGroupMutex()
+							if (props.openedLeft) emit('update:openedLeft', false)
+							emit('open', 'right')
+						}
+					})
+					return
+				}
+				syncOffset(-rightWidth.value)
+				claimGroupMutex()
+				if (props.openedLeft) emit('update:openedLeft', false)
+				emit('open', 'right')
+			} else if (offset.value < 0) {
+				syncOffset(0)
+				releaseGroupMutex()
+				emit('close')
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.openedLeft,
+		(next: boolean) => {
+			if (next && props.disabled) return
+			const leftOpen = offset.value > 0
+			if (next == leftOpen) return
+			actionSeq = actionSeq + 1
+			const seq = actionSeq
+			if (next) {
+				if (leftWidth.value <= 0) {
+					measure().then(() => {
+						if (!isDestroy && !props.disabled && seq == actionSeq && props.openedLeft && leftWidth.value > 0) {
+							syncOffset(leftWidth.value)
+							claimGroupMutex()
+							if (props.opened) emit('update:opened', false)
+							emit('open', 'left')
+						}
+					})
+					return
+				}
+				syncOffset(leftWidth.value)
+				claimGroupMutex()
+				if (props.opened) emit('update:opened', false)
+				emit('open', 'left')
+			} else if (offset.value > 0) {
+				syncOffset(0)
+				releaseGroupMutex()
+				emit('close')
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.disabled,
+		(next: boolean) => {
+			if (next) {
+				actionSeq = actionSeq + 1
+				touchActive = false
+				dragging.value = false
+				axis = 'none'
+				// #ifdef WEB
+				webMouseDragging = false
+				detachWebPointer()
+				detachWebMouseWin()
+				// #endif
+				syncOffset(0)
+				releaseGroupMutex()
+			}
+		},
+	)
+
+	onMounted(() => {
+		autoPageGroupKey.value = resolvePageGroupKey()
+		syncPanelsA11y()
+		// #ifdef WEB
+		const rawEl = contentRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedContentDom = domEl
+			attachedContentDom.addEventListener('mousedown', onWebMouseDown)
+		}
+		// #endif
+		measure().then(() => {
+			if (isDestroy) return
+			if (props.openedLeft && leftWidth.value > 0) {
+				syncOffset(leftWidth.value)
+				claimGroupMutex()
+			} else if (props.opened && rightWidth.value > 0) {
+				syncOffset(-rightWidth.value)
+				claimGroupMutex()
+			}
+		})
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		releaseGroupMutex()
+		// #ifdef WEB
+		webMouseDragging = false
+		detachWebPointer()
+		detachWebMouseWin()
+		if (attachedContentDom != null) {
+			attachedContentDom.removeEventListener('mousedown', onWebMouseDown)
+			attachedContentDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view ref="leftRef" :class="leftPanelClass">
+			<slot name="left" />
+		</view>
+		<view ref="actionsRef" :class="rightPanelClass">
+			<slot name="actions" />
+		</view>
+		<view
+			:ref="(el: any) => { contentRef = el; bindMsA11y(el, { role: 'group', tabindex: disabled ? -1 : 0, 'aria-expanded': offset != 0 ? 'true' : 'false', 'aria-disabled': disabled ? 'true' : 'false' }) }"
+			:class="contentClass"
+			:style="contentStyle"
+			@click="onContentTap"
+			@keydown="onContentKeydown"
+			@longpress="onContentHold"
+			@touchstart="onTouchStart"
+			@touchmove="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		>
+			<slot />
+		</view>
+		<view v-if="bordered" class="ms-swipe-cell__border" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-swipe-cell {
+		position: relative;
+		width: 100%;
+		min-height: $ms-swipe-cell-min-height;
+		flex-direction: column;
+		overflow: hidden;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-swipe-cell--bordered {
+		/* 分隔线由 .ms-swipe-cell__border 对称内缩绘制，避免通栏线头撞击卡片圆角 */
+	}
+
+	.ms-swipe-cell__border {
+		position: absolute;
+		left: $ms-space-4;
+		right: $ms-space-4;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		pointer-events: none;
+	}
+
+	.ms-swipe-cell--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-swipe-cell__left {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		flex-direction: row;
+		align-items: stretch;
+	}
+
+	.ms-swipe-cell__actions {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		flex-direction: row;
+		align-items: stretch;
+	}
+
+	/* 闭合静止时隐藏底层动作区并禁用交互，保留布局尺寸供测量，杜绝圆角容器边缘 1px 透色 */
+	.ms-swipe-cell__side--hidden {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.ms-swipe-cell__content {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		justify-content: center;
+		min-height: $ms-swipe-cell-min-height;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		transform: translateX(0px);
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: grab;
+		user-select: none;
+		touch-action: pan-y;
+		/* #endif */
+	}
+
+	.ms-swipe-cell__content--dragging {
+		transition-duration: 0ms;
+		/* #ifdef WEB */
+		cursor: grabbing;
+		/* #endif */
+	}
+
+	.ms-swipe-cell__content--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-swipe-cell__content--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-swipe-cell__content:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-swipe-cell__content--disabled {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-swipe-cell__content--opened {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+</style>

@@ -1,0 +1,283 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">图片</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-image</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">展示图片，支持裁剪模式、比例占位、点击预览与加载兜底。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<view class="demo-img-grid">
+					<view class="demo-img-cell">
+						<ms-image :src="coverImg" />
+						<text class="demo-img-caption">默认</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image :src="coverImg" shape="round" />
+						<text class="demo-img-caption">圆角</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image :src="avatarImg" shape="circle" />
+						<text class="demo-img-caption">圆形</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">加载失败与重试</text>
+				<ms-button
+					v-if="retryCount > 0 || bannerRetryCount > 0"
+					id="probe-image-reset"
+					size="xs"
+					variant="text"
+					@click="resetRetryDemo"
+				>
+					重新演示
+				</ms-button>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-img-grid">
+					<view class="demo-img-cell">
+						<ms-image src="" width="84px" height="84px" shape="round" />
+						<text class="demo-img-caption">默认兜底</text>
+					</view>
+					<view id="probe-retry-img" class="demo-img-cell">
+						<ms-image :src="retrySrc" width="84px" height="84px" shape="round" retryable :timeout="800" @retry="onRetryRecover" />
+						<text class="demo-img-caption">{{ retryCaption }}</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image src="" width="84px" height="84px" shape="round" @error="onImageError">
+							<template #error>
+								<view class="demo-img-slot-box">
+									<ms-icon name="image-line" size="sm" tone="tertiary" :pressable="false" />
+									<text class="demo-img-slot-err">无封面</text>
+								</view>
+							</template>
+						</ms-image>
+						<text class="demo-img-caption">自定义插槽</text>
+					</view>
+				</view>
+				<view class="demo-gap-t">
+					<ms-image :src="bannerRetrySrc" block ratio="16:9" shape="round" retryable :timeout="800" @retry="onBannerRetryRecover" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">裁剪模式</text>
+			</view>
+			<ms-sheet id="demo-section-mode" radius="lg" padding="md" class="demo-section">
+				<view class="demo-img-grid">
+					<view class="demo-img-cell">
+						<ms-image :src="coverImg" mode="aspectFill" width="76px" height="76px" shape="round" />
+						<text class="demo-img-caption">裁剪填满</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image :src="coverImg" mode="aspectFit" width="76px" height="76px" shape="round" />
+						<text class="demo-img-caption">完整显示</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image :src="coverImg" mode="scaleToFill" width="76px" height="76px" shape="round" />
+						<text class="demo-img-caption">拉伸铺满</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">比例占位</text>
+			</view>
+			<ms-sheet id="demo-section-ratio" radius="lg" padding="md" class="demo-section">
+				<ms-image :src="coverImg" block ratio="16:9" shape="round" />
+				<view class="demo-img-ratio-row demo-gap-t">
+					<view class="demo-img-cell">
+						<ms-image :src="cropImg" width="120px" ratio="4:3" shape="round" />
+						<text class="demo-img-caption">4:3</text>
+					</view>
+					<view class="demo-img-cell">
+						<ms-image :src="avatarImg" width="90px" ratio="1:1" shape="round" />
+						<text class="demo-img-caption">1:1</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">点击预览</text>
+			</view>
+			<ms-sheet id="demo-section-preview" radius="lg" padding="md" class="demo-section">
+				<view class="demo-img-grid">
+					<view v-for="(item, idx) in gallery" :key="idx" class="demo-img-cell">
+						<ms-image
+							:id="idx == 0 ? 'probe-preview-img' : ''"
+							:src="item"
+							:preview-urls="gallery"
+							:alt="galleryAlts[idx]"
+							width="76px"
+							height="76px"
+							shape="round"
+							preview
+							@click="onImageClick('preview:' + idx.toString())"
+						/>
+						<text class="demo-img-caption">{{ galleryAlts[idx] }}</text>
+					</view>
+				</view>
+				<text v-if="previewHint.length > 0" id="probe-image-status" class="demo-img-status">{{ previewHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const coverImg = '/static/demo-cover-coast.jpg'
+	const cropImg = '/static/demo-cover-arch.jpg'
+	const avatarImg = '/static/demo-avatar-1.jpg'
+	const gallery = [coverImg, cropImg, avatarImg]
+	const galleryAlts = ['海湾风光', '极简建筑', '人物头像']
+	const lastClick = ref('none')
+	const previewHint = ref('')
+	const retrySrc = ref('https://invalid.ms-ui.example/404.png')
+	const retryCount = ref(0)
+	const bannerRetrySrc = ref('https://invalid.ms-ui.example/banner-404.png')
+	const bannerRetryCount = ref(0)
+
+	const retryCaption = computed((): string => {
+		return retryCount.value > 0 ? '已重试恢复' : '失败可重试'
+	})
+
+	function resetRetryDemo(): void {
+		retryCount.value = 0
+		retrySrc.value = 'https://invalid.ms-ui.example/404.png'
+		bannerRetryCount.value = 0
+		bannerRetrySrc.value = 'https://invalid.ms-ui.example/banner-404.png'
+		lastClick.value = 'retry-reset'
+	}
+
+	function onBannerRetryRecover(times: number): void {
+		bannerRetryCount.value = times
+		lastClick.value = 'banner-retry:' + times.toString()
+		bannerRetrySrc.value = cropImg
+	}
+
+	function onImageClick(label: string): void {
+		lastClick.value = label
+		if (label.startsWith('preview:')) {
+			const idx = parseInt(label.slice(8), 10)
+			const name = !isNaN(idx) && idx >= 0 && idx < galleryAlts.length ? galleryAlts[idx] : '图片'
+			previewHint.value = '已触发大图预览：' + name
+		}
+	}
+
+	function onRetryRecover(times: number): void {
+		retryCount.value = times
+		lastClick.value = 'retry:' + times.toString()
+		retrySrc.value = coverImg
+	}
+
+	function onImageError(): void {
+		lastClick.value = 'error'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getRetryCount: (): number => retryCount.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-img-grid {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-start;
+		justify-content: space-between;
+	}
+
+	.demo-img-ratio-row {
+		width: 100%;
+		flex-direction: row;
+		align-items: flex-end;
+		justify-content: space-around;
+	}
+
+	.demo-img-cell {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.demo-img-caption {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.demo-img-slot-box {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-img-slot-err {
+		margin-top: 4px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.demo-img-status {
+		margin-top: $ms-space-3;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-align: center;
+	}
+</style>

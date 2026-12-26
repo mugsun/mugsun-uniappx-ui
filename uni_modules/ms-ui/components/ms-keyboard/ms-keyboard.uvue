@@ -1,0 +1,1243 @@
+<script setup lang="ts">
+	/**
+	 * 安全键盘：内置独立底部安全区通栏延伸（零负边距耦合、零底部白边断层）、
+	 * 可选无遮罩模式、Web 外接物理键盘联动、长按连删 touchcancel 防残留、
+	 * 车牌第 2 位字母校验、完整密码符号表、数字小数位数/尾随点保护与折叠屏居中适配。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { useSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	// #ifdef WEB
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+	import { useMsBackStack } from '../../common/back-stack'
+	import {
+		numberRows,
+		idcardRows,
+		passwordAbcRows,
+		passwordNumRows,
+		carProvinceRows,
+		carLetterRows,
+		keyLabel,
+		isActionKey,
+	} from './keyboard-keys'
+	import { validateIdCard } from './idcard-util'
+
+	defineOptions({
+		name: 'MsKeyboard',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type KeyboardType = 'number' | 'password' | 'idcard' | 'car'
+
+	type KeyCell = {
+		key: string
+		label: string
+		cls: string
+		textCls: string
+		disabled: boolean
+	}
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string
+		/** 是否显示 */
+		visible?: boolean
+		/** number / password / idcard / car */
+		type?: KeyboardType
+		/** 标题 */
+		title?: string
+		/** 最大输入长度；0 则按 mode 用内置上限 */
+		maxLen?: number
+		/** 数值上限（仅 type='number' 生效） */
+		max?: number
+		/** 最多允许小数位；<0 不限（仅 type='number' 且 digit=true 生效） */
+		maxDecimal?: number
+		/** 是否支持小数点（false 为整数/验证码键盘） */
+		digit?: boolean
+		/** 自定义左下角/附加键字符（如 'X' 或 '-'） */
+		extraKey?: string
+		/** 点击确认后是否保持键盘展开 */
+		hold?: boolean
+		/** 是否显示背景遮罩；false 时贴底悬浮不阻断表单切换 */
+		showOverlay?: boolean
+		/** 点击遮罩是否关闭键盘 */
+		closeOnOverlayClick?: boolean
+		/** closeOnOverlayClick 别名：点击遮罩是否关闭键盘 */
+		closeOnClickOverlay?: boolean | null
+		/** 是否显示顶部输入预览框（配合 ms-code-input 等外部回显时可关闭） */
+		showPreview?: boolean
+		/** 安全数字键盘每次打开是否打乱 0–9 顺序（number / idcard 生效） */
+		randomOrder?: boolean
+		/** 确认按钮文案 */
+		confirmText?: string
+		/** 弹层层级（默认 960，低于顶层 dialogPage） */
+		zIndex?: number
+		/** 按键、删除与越限时是否触发触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		visible: false,
+		type: 'number',
+		title: '安全键盘',
+		maxLen: 0,
+		max: 0,
+		maxDecimal: -1,
+		digit: true,
+		extraKey: '',
+		hold: false,
+		showOverlay: true,
+		closeOnOverlayClick: true,
+		closeOnClickOverlay: null,
+		showPreview: true,
+		randomOrder: false,
+		confirmText: '确认',
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'update:visible',
+		'change',
+		'confirm',
+		'cancel',
+		'close',
+		'exceed',
+	])
+	const msConfig = useMsConfig()
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '安全键盘', 'safeKeyboard'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确认', 'confirmShort'))
+	const _i18nDeleteText = computed((): string => msConfig.t('delete', '删除'))
+	const _i18nCloseLabel = computed((): string => msConfig.t('close', '关闭'))
+
+	const safeMetrics = useSafeArea()
+	const winSize = useWindowSize()
+	const sheetRef = ref<UniElement | null>(null)
+
+	const text = ref<string>(props.modelValue)
+	const shiftOn = ref<boolean>(false)
+	/** password: abc|num；car: province|letter */
+	const panel = ref<string>('abc')
+	const shuffledDigits = ref<string[]>(['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] as string[])
+
+	let isDestroy = false
+	let delDelayTimer = -1
+	let delRepeatTimer = -1
+	let repeatDelFired = false
+
+	function shuffleDigits(): void {
+		const pool: string[] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] as string[]
+		if (props.randomOrder) {
+			for (let i = pool.length - 1; i > 0; i--) {
+				const j = Math.floor(Math.random() * (i + 1))
+				const tmp = pool[i]
+				pool[i] = pool[j]
+				pool[j] = tmp
+			}
+		}
+		shuffledDigits.value = pool
+	}
+
+	function applyDigitShuffle(base: string[][]): string[][] {
+		if (!props.randomOrder) return base
+		const pool = shuffledDigits.value
+		let cursor = 0
+		const out: string[][] = [] as string[][]
+		for (let r = 0; r < base.length; r++) {
+			const row = base[r]
+			const nextRow: string[] = [] as string[]
+			for (let c = 0; c < row.length; c++) {
+				const k = row[c]
+				if (k.length == 1 && k >= '0' && k <= '9' && cursor < pool.length) {
+					nextRow.push(pool[cursor])
+					cursor = cursor + 1
+				} else {
+					nextRow.push(k)
+				}
+			}
+			out.push(nextRow)
+		}
+		return out
+	}
+
+	function limitLen(): number {
+		if (props.type == 'idcard') return props.maxLen > 0 ? props.maxLen : 18
+		if (props.type == 'car') return props.maxLen > 0 ? props.maxLen : 8
+		return props.maxLen
+	}
+
+	function syncPanel(): void {
+		if (props.type == 'car') {
+			panel.value = text.value.length == 0 ? 'province' : 'letter'
+		} else if (props.type == 'password') {
+			panel.value = 'abc'
+		}
+		shiftOn.value = false
+	}
+
+	const rawRows = computed((): string[][] => {
+		if (props.type == 'number') return applyDigitShuffle(numberRows(props.digit, props.extraKey))
+		if (props.type == 'idcard') return applyDigitShuffle(idcardRows())
+		if (props.type == 'car') return panel.value == 'province' ? carProvinceRows() : carLetterRows()
+		return panel.value == 'num' ? passwordNumRows() : passwordAbcRows()
+	})
+
+	/** 车牌第 2 位（紧随省份简称后）应为发牌机关代号 A-Z，禁用数字键避免误输非法车牌 */
+	const disableCarDigits = computed((): boolean => {
+		return props.type == 'car' && panel.value == 'letter' && text.value.length == 1
+	})
+
+	/** 预计算展示键表，消除输入时全键盘 40 键反复重算 */
+	const displayRows = computed((): KeyCell[][] => {
+		const isDense = props.type == 'password' || props.type == 'car'
+		const isUpper = props.type == 'password' && panel.value == 'abc' && shiftOn.value
+		const carNoDigit = disableCarDigits.value
+		const src = rawRows.value
+		const out: KeyCell[][] = []
+
+		for (let r = 0; r < src.length; r++) {
+			const row = src[r]
+			const cells: KeyCell[] = []
+			for (let c = 0; c < row.length; c++) {
+				const key = row[c]
+				const disabled = carNoDigit && key.length == 1 && key >= '0' && key <= '9'
+				const clsParts: string[] = ['ms-keyboard__key']
+				if (key == 'confirm') {
+					clsParts.push('ms-keyboard__key--primary')
+				} else if (isActionKey(key)) {
+					clsParts.push('ms-keyboard__key--ghost')
+				}
+				if (
+					key == 'space' ||
+					key == 'confirm' ||
+					key == '123' ||
+					key == 'abc' ||
+					key == 'letter' ||
+					key == 'province' ||
+					(key == 'del' && isDense)
+				) {
+					clsParts.push('ms-keyboard__key--wide')
+				}
+				if (isDense) clsParts.push('ms-keyboard__key--dense')
+				if (key == 'shift' && shiftOn.value) clsParts.push('ms-keyboard__key--on')
+				if (disabled) clsParts.push('ms-keyboard__key--disabled')
+
+				const textParts: string[] = ['ms-keyboard__key-text']
+				if (key == 'confirm') textParts.push('ms-keyboard__key-text--on')
+				if (isDense && isActionKey(key) && key != 'shift') textParts.push('ms-keyboard__key-text--compact')
+				if (isDense && !isActionKey(key)) textParts.push('ms-keyboard__key-text--dense')
+
+				let label = keyLabel(key, msConfig.t)
+				if (key == 'confirm') {
+					label = _i18nConfirmText.value
+				} else if (isUpper && key.length == 1 && key >= 'a' && key <= 'z') {
+					label = key.toUpperCase()
+				}
+				cells.push({
+					key,
+					label,
+					cls: clsParts.join(' '),
+					textCls: textParts.join(' '),
+					disabled,
+				})
+			}
+			out.push(cells)
+		}
+		return out
+	})
+
+	const showSide = computed((): boolean => props.type == 'number' && props.digit)
+	const isDenseBoard = computed((): boolean => props.type == 'password' || props.type == 'car')
+	const showInlineConfirm = computed((): boolean => !(props.type == 'number' && props.digit))
+
+	const preview = computed((): string => {
+		if (props.type == 'password') {
+			let mask = ''
+			for (let i = 0; i < text.value.length; i++) mask = mask + '•'
+			return mask
+		}
+		return text.value
+	})
+
+	const previewEmpty = computed((): boolean => text.value.length == 0)
+	const previewTextClass = computed((): string => {
+		return previewEmpty.value
+			? 'ms-keyboard__preview-text ms-keyboard__preview-text--empty'
+			: 'ms-keyboard__preview-text'
+	})
+
+	const previewPlaceholder = computed((): string => {
+		if (props.type == 'password') return msConfig.t('kbEnterPassword', '请输入密码')
+		if (props.type == 'idcard') return msConfig.t('kbEnterIdcard', '请输入身份证号')
+		if (props.type == 'car') return msConfig.t('kbEnterPlate', '请输入车牌号')
+		return msConfig.t('kbEnter', '请输入')
+	})
+
+	const hostClass = computed((): string => {
+		const parts: string[] = ['ms-keyboard-host', 'custom-class']
+		if (rendered.value) {
+			parts.push(props.showOverlay ? 'ms-keyboard-host--open' : 'ms-keyboard-host--no-overlay-open')
+		} else {
+			parts.push('ms-keyboard-host--closed')
+		}
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => props.visible,
+	)
+	const rendered = ref(props.visible)
+	const entered = ref(props.visible)
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref(false)
+	let hmLayoutTimer = -1
+	function clearHmLayoutTimer(): void {
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+	}
+	function kickHmLayout(): void {
+		clearHmLayoutTimer()
+		hmLayoutReady.value = false
+		hmLayoutTimer = setTimeout(() => {
+			hmLayoutTimer = -1
+			if (!isDestroy && props.visible) {
+				hmLayoutReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+	const hostMounted = computed((): boolean => {
+		// #ifdef APP-HARMONY
+		return rendered.value
+		// #endif
+		// #ifndef APP-HARMONY
+		return true
+		// #endif
+	})
+	let closeAnimTimer = -1
+	let enterAnimTimer = -1
+
+	function clearCloseAnimTimer(): void {
+		if (closeAnimTimer != -1) {
+			clearTimeout(closeAnimTimer)
+			closeAnimTimer = -1
+		}
+	}
+
+	function clearEnterAnimTimer(): void {
+		if (enterAnimTimer != -1) {
+			clearTimeout(enterAnimTimer)
+			enterAnimTimer = -1
+		}
+	}
+
+	const hostStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = { zIndex: effectiveZIndex.value }
+		// #ifdef APP-HARMONY
+		if (rendered.value) {
+			const w = winSize.width.value > 0 ? winSize.width.value : 375
+			const h = winSize.height.value > 0 ? winSize.height.value : 812
+			style['width'] = w.toString() + 'px'
+			style['left'] = '0px'
+			if (props.showOverlay) {
+				style['height'] = h.toString() + 'px'
+				style['top'] = hmLayoutReady.value ? '0px' : '1px'
+			} else {
+				style['bottom'] = hmLayoutReady.value ? '0px' : '1px'
+			}
+		}
+		// #endif
+		return style
+	})
+
+	const maskStyle = computed((): Record<string, string | number> => {
+		const dur = msConfig.motionDuration(220)
+		return {
+			opacity: entered.value ? 1 : 0,
+			transitionDuration: dur.toString() + 'ms',
+		}
+	})
+
+	const sheetStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const bottomPad = 12 + safeMetrics.metrics.value.bottom
+		const dur = msConfig.motionDuration(240)
+		style['paddingBottom'] = bottomPad.toString() + 'px'
+		style['transform'] = entered.value ? 'translateY(0)' : 'translateY(100%)'
+		style['transitionDuration'] = dur.toString() + 'ms'
+		if (winSize.isWide.value) {
+			style['width'] = '460px'
+			style['alignSelf'] = 'center'
+			style['borderTopLeftRadius'] = '16px'
+			style['borderTopRightRadius'] = '16px'
+		}
+		return style
+	})
+
+	function stopRepeatDel(): void {
+		if (delDelayTimer != -1) {
+			clearTimeout(delDelayTimer)
+			delDelayTimer = -1
+		}
+		if (delRepeatTimer != -1) {
+			clearInterval(delRepeatTimer)
+			delRepeatTimer = -1
+		}
+	}
+
+	function doDel(): void {
+		if (text.value.length == 0) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const next = text.value.substring(0, text.value.length - 1)
+		commit(next)
+		if (props.type == 'car' && next.length == 0) {
+			panel.value = 'province'
+		}
+	}
+
+	function onDelPressStart(): void {
+		stopRepeatDel()
+		repeatDelFired = false
+		delDelayTimer = setTimeout(() => {
+			delDelayTimer = -1
+			if (isDestroy) return
+			delRepeatTimer = setInterval(() => {
+				if (isDestroy || text.value.length == 0) {
+					stopRepeatDel()
+					return
+				}
+				repeatDelFired = true
+				doDel()
+			}, 85)
+		}, 380)
+	}
+
+	function onDelPressEnd(): void {
+		stopRepeatDel()
+	}
+
+	function onDelPressCancel(): void {
+		stopRepeatDel()
+		repeatDelFired = false
+	}
+
+	function commit(next: string): void {
+		text.value = next
+		emit('update:modelValue', next)
+		emit('change', next)
+	}
+
+	/** 仅当普通数值输入（非 PIN/乱序验证码）时防止出现 000123 前导零 */
+	const preventLeadingZero = computed((): boolean => {
+		if (props.type != 'number') return false
+		if (props.digit) return true
+		return props.showPreview && !props.randomOrder
+	})
+
+	function appendChar(ch: string): void {
+		const limit = limitLen()
+		if (props.type == 'number') {
+			if (ch == '.' && text.value.indexOf('.') >= 0) return
+			if (props.digit && props.maxDecimal >= 0 && text.value.indexOf('.') >= 0) {
+				const dotIdx = text.value.indexOf('.')
+				const decLen = text.value.length - dotIdx - 1
+				if (decLen + ch.length > props.maxDecimal) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('exceed', 'decimal')
+					return
+				}
+			}
+			let next = ''
+			if (ch == '.' && text.value.length == 0) {
+				next = '0.'
+			} else if (preventLeadingZero.value && ch == '00' && text.value.length == 0) {
+				next = '0'
+			} else if (preventLeadingZero.value && text.value == '0' && ch != '.') {
+				next = ch == '00' ? '0' : ch
+			} else {
+				next = text.value + ch
+			}
+			if (limit > 0 && next.length > limit) {
+				if (props.haptic) msConfig.triggerHaptic('medium')
+				emit('exceed', 'length')
+				return
+			}
+			if (props.max > 0) {
+				const num = parseFloat(next)
+				if (!isNaN(num) && num > props.max) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('exceed', 'max')
+					return
+				}
+			}
+			if (props.haptic) msConfig.triggerHaptic('light')
+			commit(next)
+			return
+		}
+		if (limit > 0 && text.value.length + ch.length > limit) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('exceed', 'length')
+			return
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		commit(text.value + ch)
+		if (props.type == 'car' && panel.value == 'province') {
+			panel.value = 'letter'
+		}
+	}
+
+	function onDel(): void {
+		if (repeatDelFired) {
+			repeatDelFired = false
+			return
+		}
+		doDel()
+	}
+
+	function onConfirm(): void {
+		stopRepeatDel()
+		repeatDelFired = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		let out = text.value
+		if (props.type == 'number' && out.endsWith('.')) {
+			out = out.substring(0, out.length - 1)
+			commit(out)
+		}
+		if (props.type == 'idcard') {
+			const pass = validateIdCard(out)
+			emit('confirm', out, pass)
+		} else {
+			emit('confirm', out)
+		}
+		if (!props.hold) {
+			emit('update:visible', false)
+			emit('close')
+		}
+	}
+
+	function onOverlayTap(): void {
+		const allowClose = props.closeOnClickOverlay != null ? props.closeOnClickOverlay! : props.closeOnOverlayClick
+		if (!allowClose) return
+		stopRepeatDel()
+		repeatDelFired = false
+		emit('update:visible', false)
+		emit('close')
+	}
+
+	function onCancel(): void {
+		stopRepeatDel()
+		repeatDelFired = false
+		emit('cancel', text.value)
+		emit('update:visible', false)
+		emit('close')
+	}
+
+	function onKeyPressAction(e: any, fn: () => void): void {
+		// #ifdef WEB
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			fn()
+		}
+		// #endif
+	}
+
+	useMsBackStack(
+		computed((): boolean => props.visible),
+		() => {
+			onCancel()
+		},
+	)
+
+	function onKeyTouchStart(cell: KeyCell): void {
+		if (cell.disabled) return
+		if (cell.key == 'del') onDelPressStart()
+	}
+
+	function onKeyTouchEnd(cell: KeyCell): void {
+		if (cell.key == 'del') onDelPressEnd()
+	}
+
+	function onKeyTouchCancel(cell: KeyCell): void {
+		if (cell.key == 'del') onDelPressCancel()
+	}
+
+	function onKey(cell: KeyCell): void {
+		if (cell.disabled) return
+		const key = cell.key
+		if (key == 'del') {
+			onDel()
+			return
+		}
+		if (key == 'confirm') {
+			onConfirm()
+			return
+		}
+		if (key == 'shift') {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			shiftOn.value = !shiftOn.value
+			return
+		}
+		if (key == '123') {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			panel.value = 'num'
+			return
+		}
+		if (key == 'abc' || key == 'letter') {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			panel.value = props.type == 'car' ? 'letter' : 'abc'
+			return
+		}
+		if (key == 'province') {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			panel.value = 'province'
+			return
+		}
+		if (key == 'space') {
+			appendChar(' ')
+			return
+		}
+		let ch = key
+		if (props.type == 'password' && panel.value == 'abc' && shiftOn.value) {
+			ch = key.toUpperCase()
+			shiftOn.value = false
+		}
+		appendChar(ch)
+	}
+
+	// #ifdef WEB
+	function isEditableTarget(el: EventTarget | null): boolean {
+		if (!(el instanceof HTMLElement)) return false
+		const tag = el.tagName
+		if (tag == 'INPUT' || tag == 'TEXTAREA' || tag == 'SELECT') return true
+		return el.isContentEditable
+	}
+
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (!props.visible) return
+		const targetEditable = isEditableTarget(evt.target) || isEditableTarget(typeof document != 'undefined' ? document.activeElement : null)
+		if (targetEditable) {
+			if (evt.key == 'Escape' && props.showOverlay) {
+				evt.preventDefault()
+				onCancel()
+			}
+			return
+		}
+		if (evt.key == 'Escape') {
+			evt.preventDefault()
+			onCancel()
+			return
+		}
+		if (evt.key == 'Enter') {
+			evt.preventDefault()
+			onConfirm()
+			return
+		}
+		if (evt.key == 'Backspace') {
+			evt.preventDefault()
+			doDel()
+			return
+		}
+		if (evt.key.length == 1 && !evt.metaKey && !evt.ctrlKey && !evt.altKey) {
+			const k = evt.key
+			if (props.type == 'number') {
+				if ((k >= '0' && k <= '9') || (props.digit && k == '.')) {
+					evt.preventDefault()
+					appendChar(k)
+				}
+			} else if (props.type == 'idcard') {
+				if ((k >= '0' && k <= '9') || k == 'x' || k == 'X') {
+					evt.preventDefault()
+					appendChar(k.toUpperCase())
+				}
+			} else if (props.type == 'password') {
+				if (k >= ' ' && k <= '~') {
+					evt.preventDefault()
+					appendChar(k)
+				}
+			}
+		}
+	}
+	// #endif
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next == text.value) return
+			text.value = next
+			if (props.type == 'car' && next.length == 0) {
+				panel.value = 'province'
+			}
+		},
+	)
+
+	watch(
+		(): KeyboardType => props.type,
+		() => {
+			syncPanel()
+			if (props.visible) shuffleDigits()
+		},
+	)
+
+	watch(
+		(): boolean => props.visible,
+		(open: boolean) => {
+			clearCloseAnimTimer()
+			clearEnterAnimTimer()
+			if (open) {
+				rendered.value = true
+				// #ifdef APP-HARMONY
+				kickHmLayout()
+				// #endif
+				// #ifndef WEB
+				try {
+					uni.hideKeyboard()
+				} catch (_e) {}
+				// #endif
+				text.value = props.modelValue
+				syncPanel()
+				shuffleDigits()
+				const dur = msConfig.motionDuration(240)
+				if (dur == 0) {
+					entered.value = true
+				} else {
+					entered.value = false
+					// #ifdef APP-ANDROID || MP-WEIXIN
+					enterAnimTimer = setTimeout(() => {
+						enterAnimTimer = -1
+						if (!isDestroy && props.visible) entered.value = true
+					}, 16)
+					// #endif
+					// #ifndef APP-ANDROID || MP-WEIXIN
+					nextTick(() => {
+						if (!isDestroy && props.visible) entered.value = true
+					})
+					// #endif
+				}
+				// #ifdef WEB
+				nextTick(syncKeyboardWebA11y)
+				// #endif
+			} else {
+				stopRepeatDel()
+				repeatDelFired = false
+				entered.value = false
+				// #ifdef APP-HARMONY
+				clearHmLayoutTimer()
+				hmLayoutReady.value = false
+				// #endif
+				const dur = msConfig.motionDuration(240)
+				if (dur == 0) {
+					rendered.value = false
+				} else {
+					closeAnimTimer = setTimeout(() => {
+						closeAnimTimer = -1
+						if (!isDestroy && !props.visible) rendered.value = false
+					}, dur)
+				}
+			}
+		},
+	)
+
+	syncPanel()
+	if (props.visible) shuffleDigits()
+
+	// #ifdef WEB
+	function syncKeyboardWebA11y(): void {
+		const root = sheetRef.value
+		if (root == null) return
+		syncMsA11y(root, { role: 'dialog', 'aria-modal': 'true', 'aria-label': _i18nTitle.value })
+		syncMsWebA11ySel(root, '.ms-keyboard__close', { role: 'button', tabindex: '0', 'aria-label': _i18nCloseLabel.value })
+		const flatCells: KeyCell[] = []
+		const rowsList = displayRows.value
+		for (let r = 0; r < rowsList.length; r++) {
+			for (let c = 0; c < rowsList[r].length; c++) flatCells.push(rowsList[r][c])
+		}
+		syncMsWebA11ySel(root, '.ms-keyboard__key', (node, i) => {
+			const cls = typeof node.className == 'string' ? node.className : ''
+			if (cls.includes('ms-keyboard__key--side-tall') || cls.includes('ms-keyboard__key--wide')) {
+				return { role: 'button', tabindex: '0', 'aria-label': _i18nConfirmText.value }
+			}
+			if (cls.includes('ms-keyboard__key--side')) {
+				return { role: 'button', tabindex: '0', 'aria-label': _i18nDeleteText.value }
+			}
+			const cell = flatCells[i]
+			if (cell != null) {
+				return { role: 'button', tabindex: cell.disabled ? -1 : 0, 'aria-disabled': cell.disabled ? 'true' : 'false' }
+			}
+			return { role: 'button', tabindex: '0' }
+		})
+	}
+	onUpdated(syncKeyboardWebA11y)
+	// #endif
+
+	onMounted(() => {
+		isDestroy = false
+		// #ifdef APP-HARMONY
+		if (props.visible) {
+			kickHmLayout()
+		}
+		// #endif
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		if (props.visible) {
+			syncKeyboardWebA11y()
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearCloseAnimTimer()
+		clearEnterAnimTimer()
+		// #ifdef APP-HARMONY
+		clearHmLayoutTimer()
+		// #endif
+		stopRepeatDel()
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	defineExpose({
+		open(): void {
+			emit('update:visible', true)
+		},
+		close(): void {
+			emit('update:visible', false)
+			emit('close')
+		},
+		clear(): void {
+			commit('')
+			syncPanel()
+		},
+	})
+</script>
+
+<template>
+	<view v-if="hostMounted" :class="hostClass" :style="hostStyle">
+		<view v-if="rendered && showOverlay" class="ms-keyboard-mask" :style="maskStyle" @click="onOverlayTap" @touchmove.stop.prevent />
+		<view v-if="rendered" ref="sheetRef" class="ms-keyboard" :style="sheetStyle" @click.stop>
+			<view class="ms-keyboard__header">
+				<text class="ms-keyboard__title">{{ _i18nTitle }}</text>
+				<view
+					class="ms-keyboard__close"
+					hover-class="ms-keyboard__close--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onCancel"
+					@keydown.stop="onKeyPressAction($event, onCancel)"
+				>
+					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+			<slot name="top" />
+			<view v-if="showPreview" :class="previewEmpty ? 'ms-keyboard__preview ms-keyboard__preview--empty' : 'ms-keyboard__preview'">
+				<text :class="previewTextClass">{{ previewEmpty ? previewPlaceholder : preview }}</text>
+			</view>
+
+			<view v-if="showSide" class="ms-keyboard__board ms-keyboard__board--split">
+				<view class="ms-keyboard__main">
+					<view v-for="(row, ri) in displayRows" :key="ri" class="ms-keyboard__row">
+						<view
+							v-for="(cell, ki) in row"
+							:key="ki"
+							:class="cell.cls"
+							:hover-class="cell.disabled ? 'none' : 'ms-keyboard__key--press'"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onKey(cell)"
+							@keydown.stop="onKeyPressAction($event, () => onKey(cell))"
+							@touchstart="onKeyTouchStart(cell)"
+							@touchend="onKeyTouchEnd(cell)"
+							@touchcancel="onKeyTouchCancel(cell)"
+						>
+							<text :class="cell.textCls">{{ cell.label }}</text>
+						</view>
+					</view>
+				</view>
+				<view class="ms-keyboard__side">
+					<view
+						class="ms-keyboard__key ms-keyboard__key--ghost ms-keyboard__key--side"
+						hover-class="ms-keyboard__key--press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onDel"
+						@keydown.stop="onKeyPressAction($event, doDel)"
+						@touchstart="onDelPressStart"
+						@touchend="onDelPressEnd"
+						@touchcancel="onDelPressCancel"
+					>
+						<text class="ms-keyboard__key-text ms-keyboard__key-text--dense">{{ _i18nDeleteText }}</text>
+					</view>
+					<view
+						class="ms-keyboard__key ms-keyboard__key--primary ms-keyboard__key--side ms-keyboard__key--side-tall"
+						hover-class="ms-keyboard__key--press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onConfirm"
+						@keydown.stop="onKeyPressAction($event, onConfirm)"
+					>
+						<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
+					</view>
+				</view>
+			</view>
+
+			<view v-else :class="isDenseBoard ? 'ms-keyboard__board ms-keyboard__board--dense' : 'ms-keyboard__board'">
+				<view v-for="(row, ri) in displayRows" :key="ri" class="ms-keyboard__row">
+					<view
+						v-for="(cell, ki) in row"
+						:key="ki"
+						:class="cell.cls"
+						:hover-class="cell.disabled ? 'none' : 'ms-keyboard__key--press'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onKey(cell)"
+						@keydown.stop="onKeyPressAction($event, () => onKey(cell))"
+						@touchstart="onKeyTouchStart(cell)"
+						@touchend="onKeyTouchEnd(cell)"
+						@touchcancel="onKeyTouchCancel(cell)"
+					>
+						<text :class="cell.textCls">{{ cell.label }}</text>
+					</view>
+					<template v-if="type == 'number' && !digit && ri == displayRows.length - 1 && showInlineConfirm">
+						<view
+							class="ms-keyboard__key ms-keyboard__key--ghost"
+							hover-class="ms-keyboard__key--press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onDel"
+							@keydown.stop="onKeyPressAction($event, doDel)"
+							@touchstart="onDelPressStart"
+							@touchend="onDelPressEnd"
+							@touchcancel="onDelPressCancel"
+						>
+							<text class="ms-keyboard__key-text ms-keyboard__key-text--dense">{{ _i18nDeleteText }}</text>
+						</view>
+						<view
+							class="ms-keyboard__key ms-keyboard__key--primary"
+							hover-class="ms-keyboard__key--press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onConfirm"
+							@keydown.stop="onKeyPressAction($event, onConfirm)"
+						>
+							<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
+						</view>
+					</template>
+				</view>
+				<view v-if="type == 'idcard'" class="ms-keyboard__row">
+					<view
+						class="ms-keyboard__key ms-keyboard__key--primary ms-keyboard__key--wide"
+						hover-class="ms-keyboard__key--press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onConfirm"
+						@keydown.stop="onKeyPressAction($event, onConfirm)"
+					>
+						<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-keyboard-host {
+		position: fixed;
+		left: 0;
+		top: 0;
+		flex-direction: column;
+		justify-content: flex-end;
+	}
+
+	.ms-keyboard-host--closed {
+		width: 0;
+		height: 0;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.ms-keyboard-host--open {
+		right: 0;
+		bottom: 0;
+		pointer-events: auto;
+	}
+
+	.ms-keyboard-host--no-overlay-open {
+		top: auto;
+		right: 0;
+		bottom: 0;
+		pointer-events: auto;
+	}
+
+	.ms-keyboard-mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		transition-property: opacity;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-keyboard {
+		position: relative;
+		z-index: 1;
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-keyboard-bg, #{$ms-color-keyboard-bg});
+		border-top-left-radius: $ms-radius-sheet;
+		border-top-right-radius: $ms-radius-sheet;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-lg;
+		transition-property: transform;
+		transition-timing-function: $ms-motion-ease-drawer;
+	}
+
+	.ms-keyboard__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-keyboard__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-keyboard__close {
+		flex-shrink: 0;
+		width: 44px;
+		height: 44px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-keyboard__close:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-keyboard__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-keyboard__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-keyboard__preview {
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		margin-bottom: $ms-space-3;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		height: $ms-keyboard-preview-h;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		overflow: hidden;
+	}
+
+	.ms-keyboard__preview--empty {
+		justify-content: flex-start;
+	}
+
+	.ms-keyboard__preview-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		flex-shrink: 0;
+		white-space: nowrap;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-keyboard__preview-text--empty {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-keyboard__board {
+		padding-left: $ms-space-4 - 3px;
+		padding-right: $ms-space-4 - 3px;
+	}
+
+	.ms-keyboard__board--dense {
+		padding-left: 6px;
+		padding-right: 6px;
+	}
+
+	.ms-keyboard__board--split {
+		flex-direction: row;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-keyboard__main {
+		flex: 1;
+	}
+
+	.ms-keyboard__side {
+		width: $ms-keyboard-side-w;
+		margin-left: $ms-keyboard-gap - 3px;
+	}
+
+	.ms-keyboard__row {
+		flex-direction: row;
+		justify-content: center;
+		margin-bottom: $ms-keyboard-gap;
+	}
+
+	.ms-keyboard__key {
+		flex: 1;
+		min-width: 0;
+		height: $ms-keyboard-key-h;
+		margin-left: 3px;
+		margin-right: 3px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-keyboard-key, #{$ms-color-keyboard-key});
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-keyboard__key:hover:not(.ms-keyboard__key--disabled) {
+		opacity: 0.88;
+	}
+
+	.ms-keyboard__key:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-keyboard__key--wide {
+		flex: 2;
+	}
+
+	.ms-keyboard__key--dense {
+		margin-left: 2px;
+		margin-right: 2px;
+	}
+
+	.ms-keyboard__key--ghost {
+		background-color: var(--ms-color-keyboard-key-ghost, #{$ms-color-keyboard-key-ghost});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-keyboard__key--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-keyboard__key--on {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-keyboard__key--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-keyboard__key--side {
+		width: $ms-keyboard-side-w;
+		margin-left: 0;
+		margin-right: 0;
+		margin-bottom: $ms-keyboard-gap;
+		flex: none;
+	}
+
+	.ms-keyboard__key--side-tall {
+		flex: 1;
+		height: auto;
+		min-height: $ms-keyboard-key-h * 3 + $ms-keyboard-gap * 2;
+	}
+
+	.ms-keyboard__key--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-keyboard__key-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-keyboard__key-text--dense {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-keyboard__key-text--compact {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-keyboard__key-text--on {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+</style>

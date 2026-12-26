@@ -1,0 +1,1136 @@
+<script setup lang="ts">
+	/**
+	 * 搜索栏：彻底修复 actionVisibility="focus" 失焦吞点击竞态、废弃硬编码宽度魔数改为固有自适应宽、
+	 * 修正 center 聚焦回左对齐、防抖输入、历史记录显隐模式与单条删除、Web 真 blur()、
+	 * 合法 <view> 历史清空热区、静态节点 flatten、role="search" 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { msPlaceholderStyle } from '../../common/brand'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { cancelMsAnim } from '../../common/dom-util'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsSearch',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Shape = 'square' | 'round'
+	type ActionVisibility = 'focus' | 'always'
+	type HistoryShowMode = 'always' | 'focus'
+	type ConfirmType = 'return' | 'search' | 'send' | 'next' | 'go' | 'done'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string
+		/** 占位文案 */
+		placeholder?: string
+		/** 外形：round 胶囊（默认）/ square 圆角矩形 */
+		shape?: Shape
+		/** 右侧操作文案；空则不显示 */
+		action?: string
+		/** 右侧操作文案显隐时机：focus 聚焦或有值时展开（默认）/ always 常驻显示 */
+		actionVisibility?: ActionVisibility
+		/** 未聚焦且无值时内容是否居中展示（聚焦或有值自动回左对齐） */
+		center?: boolean
+		/** 是否可清空 */
+		clearable?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 最大输入长度；-1 不限 */
+		maxlength?: number
+		/** 左侧图标名 */
+		leftIcon?: string
+		/** 键盘确认键类型 */
+		confirmType?: ConfirmType
+		/** 点击确认键时是否保持键盘不收起 */
+		confirmHold?: boolean
+		/** 输入防抖毫秒数（0 为立即派发 input，>0 时防抖派发 search/input） */
+		debounce?: number
+		/** 挂载时是否自动获取焦点 */
+		autoFocus?: boolean
+		/** 键盘弹起时是否自动上推页面 */
+		adjustPosition?: boolean
+		/** 光标与键盘的距离（px，负数钳位至 0） */
+		cursorSpacing?: number
+		/** 本地搜索历史持久化存储键（非空启用历史记录条） */
+		historyKey?: string
+		/** 搜索历史面板显示时机：always 常驻（默认）/ focus 聚焦时展示 */
+		historyShowMode?: HistoryShowMode
+		/** 搜索历史最多保留条数 */
+		historyMax?: number
+		/** 搜索历史标题文案 */
+		historyTitle?: string
+		/** 搜索历史词条是否显示单条删除按钮 */
+		historyDeletable?: boolean
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		placeholder: '搜索',
+		shape: 'round',
+		action: '',
+		actionVisibility: 'focus',
+		center: false,
+		clearable: true,
+		disabled: false,
+		readonly: false,
+		maxlength: -1,
+		leftIcon: 'search',
+		confirmType: 'search',
+		confirmHold: false,
+		debounce: 0,
+		autoFocus: false,
+		adjustPosition: true,
+		cursorSpacing: 16,
+		historyKey: '',
+		historyShowMode: 'always',
+		historyMax: 8,
+		historyTitle: '最近搜索',
+		historyDeletable: true,
+		haptic: true,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '搜索', 'search'))
+	const _i18nHistoryTitle = computed((): string => msConfig.tDefault(props.historyTitle, '最近搜索', 'recentSearch'))
+	const _i18nClearText = computed((): string => msConfig.t('clear', '清空'))
+	const _i18nRemoveHistoryAria = computed((): string => msConfig.t('delete', '删除'))
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'input',
+		'search',
+		'focus',
+		'blur',
+		'clear',
+		'confirm',
+		'action',
+		'click',
+		'keyboardheightchange',
+		'history-select',
+		'history-remove',
+		'history-clear',
+	])
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value)
+	const effectiveReadonly = computed((): boolean => props.readonly || formField.formReadonly.value)
+
+	const wrapRef = ref<UniElement | null>(null)
+	const inputRef = ref<UniElement | null>(null)
+	const actionRef = ref<UniElement | null>(null)
+	const clearRef = ref<UniElement | null>(null)
+
+	const innerValue = ref<string>(props.modelValue)
+	const isFocused = ref<boolean>(false)
+	const focused = ref<boolean>(props.autoFocus && !effectiveDisabled.value && !effectiveReadonly.value)
+	const actionKeepAlive = ref<boolean>(false)
+	const historyList = ref<string[]>([] as string[])
+
+	const CLEAR_FADE_MS = 160
+	let clearFadeTimer = -1
+	let clearAnim: UniAnimation | null = null
+	let actionAnim: UniAnimation | null = null
+	let blurDelayTimer = -1
+	let debounceTimer = -1
+	let isDestroy = false
+	// #ifdef MP-WEIXIN
+	const clearFadeJob = mpFadeJob()
+	// #endif
+
+	function clearClearFade(): void {
+		clearAnim = cancelMsAnim(clearAnim)
+		actionAnim = cancelMsAnim(actionAnim)
+		if (clearFadeTimer >= 0) {
+			clearTimeout(clearFadeTimer)
+			clearFadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(clearFadeJob)
+		// #endif
+	}
+
+	function clearBlurDelay(): void {
+		if (blurDelayTimer >= 0) {
+			clearTimeout(blurDelayTimer)
+			blurDelayTimer = -1
+		}
+	}
+
+	function clearDebounce(): void {
+		if (debounceTimer >= 0) {
+			clearTimeout(debounceTimer)
+			debounceTimer = -1
+		}
+	}
+
+	function pulseClear(): void {
+		clearAnim = cancelMsAnim(clearAnim)
+		if (msConfig.reducedMotion.value) return
+		const el = clearRef.value
+		if (el == null) return
+		// #ifdef MP-WEIXIN
+		mpFadePlay(clearFadeJob, el, ['0.35', '1'], CLEAR_FADE_MS, 'ease-out', false, null)
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		try {
+			if (el.style != null) el.style.setProperty('opacity', '1')
+			if (typeof el.animate == 'function') {
+				clearAnim = el.animate(
+					[
+						{ opacity: '0.35' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{ duration: CLEAR_FADE_MS, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' } as UniAnimationOption,
+				)
+			}
+		} catch (_e) {}
+		// #endif
+	}
+
+	/** 仅未聚焦且无内容时居中，聚焦输入后通过 GPU 平滑滑向左缘 */
+	const isCenteredIdle = computed((): boolean => {
+		return props.center && !isFocused.value && innerValue.value.length == 0
+	})
+
+	const useCenterGlide = computed((): boolean => {
+		return props.center && !effectiveReadonly.value
+	})
+
+	const winSize = useWindowSize()
+	const boxRef = ref<UniElement | null>(null)
+	const guideInnerRef = ref<UniElement | null>(null)
+	const centerShiftX = ref(0)
+	const centerReady = ref(false)
+	let centerMeasureSeq = 0
+	const searchInstance = getCurrentInstance()
+
+	function measureCenterGlide(): void {
+		if (!props.center || effectiveReadonly.value) {
+			centerShiftX.value = 0
+			return
+		}
+		const seq = ++centerMeasureSeq
+		nextTick(() => {
+			if (isDestroy || seq != centerMeasureSeq) return
+			// #ifdef MP-WEIXIN
+			const proxy = searchInstance != null ? searchInstance.proxy : null
+			if (proxy == null) return
+			const mpScope = (proxy as any).$scope != null ? (proxy as any).$scope : proxy
+			uni
+				.createSelectorQuery()
+				.in(mpScope)
+				.select('.ms-search__box')
+				.boundingClientRect()
+				.select('.ms-search__guide-inner')
+				.boundingClientRect()
+				.exec((res: any) => {
+					if (isDestroy || seq != centerMeasureSeq || !Array.isArray(res) || res.length < 2) return
+					const bRect = res[0]
+					const gRect = res[1]
+					if (bRect != null && gRect != null && bRect.width > 0 && gRect.width > 0) {
+						const innerW = bRect.width - 24
+						const shift = Math.max(0, Math.round((innerW - gRect.width) / 2))
+						centerShiftX.value = shift
+						centerReady.value = true
+					}
+				})
+			// #endif
+			// #ifndef MP-WEIXIN
+			const bEl = boxRef.value
+			const gEl = guideInnerRef.value
+			if (bEl == null || gEl == null) return
+			Promise.all([bEl.getBoundingClientRectAsync(), gEl.getBoundingClientRectAsync()])
+				.then((rects) => {
+					if (isDestroy || seq != centerMeasureSeq) return
+					const bRect = rects[0]
+					const gRect = rects[1]
+					if (bRect != null && gRect != null && bRect.width > 0 && gRect.width > 0) {
+						const innerW = bRect.width - 24
+						const shift = Math.max(0, Math.round((innerW - gRect.width) / 2))
+						centerShiftX.value = shift
+						centerReady.value = true
+					}
+				})
+				.catch(() => {})
+			// #endif
+		})
+	}
+
+	const guideInnerClass = computed((): string => {
+		const parts: string[] = ['ms-search__guide-inner']
+		if (centerReady.value && !msConfig.reducedMotion.value) {
+			parts.push('ms-search__guide-inner--glide')
+		}
+		return parts.join(' ')
+	})
+
+	const guideInnerStyle = computed((): Record<string, string | number> => {
+		const x = isCenteredIdle.value ? centerShiftX.value : 0
+		return {
+			transform: 'translateX(' + x.toString() + 'px)',
+		}
+	})
+
+	const guideTextClass = computed((): string => {
+		const parts: string[] = ['ms-search__center-text']
+		if (isFocused.value || innerValue.value.length > 0) {
+			parts.push('ms-search__center-text--hidden')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-search__center-text--static')
+		}
+		return parts.join(' ')
+	})
+
+	/** actionVisibility="focus" 时失焦延迟 160ms 收起，根治点右侧取消/搜索按钮被 blur 吞掉的竞态 */
+	const actionVisible = computed((): boolean => {
+		if (props.action.length == 0) return false
+		if (props.actionVisibility == 'always') return true
+		return isFocused.value || innerValue.value.length > 0 || actionKeepAlive.value
+	})
+
+	const wrapClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-search-wrap custom-class ' + props.customClass : 'ms-search-wrap custom-class'
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-search', 'ms-search--shape-' + props.shape]
+		if (isCenteredIdle.value) parts.push('ms-search--center')
+		if (effectiveDisabled.value) {
+			parts.push('ms-search--disabled')
+			if (!formField.formItemDisabled.value) parts.push('ms-search--disabled-fade')
+		}
+		if (effectiveReadonly.value) parts.push('ms-search--readonly')
+		if (isFocused.value) parts.push('ms-search--focused')
+		return parts.join(' ')
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-search__box', 'ms-search__box--shape-' + props.shape]
+		if (isFocused.value) parts.push('ms-search__box--focused')
+		if (effectiveReadonly.value && !effectiveDisabled.value) parts.push('ms-search__box--readonly')
+		if (effectiveReadonly.value && isCenteredIdle.value) parts.push('ms-search__box--center-readonly')
+		return parts.join(' ')
+	})
+
+	const controlClass = computed((): string => {
+		return isCenteredIdle.value && !useCenterGlide.value ? 'ms-search__control ms-search__control--center' : 'ms-search__control'
+	})
+
+	const readonlyTextClass = computed((): string => {
+		const parts: string[] = ['ms-search__readonly-text']
+		if (innerValue.value.length == 0) parts.push('ms-search__readonly-text--placeholder')
+		if (isCenteredIdle.value) parts.push('ms-search__readonly-text--center')
+		return parts.join(' ')
+	})
+
+	const placeholderStyle = computed((): string => {
+		return msPlaceholderStyle(16, isCenteredIdle.value ? 'center' : '')
+	})
+
+	const showLeftIcon = computed((): boolean => props.leftIcon.length > 0)
+
+	const showClear = computed((): boolean => {
+		return props.clearable && !effectiveDisabled.value && !effectiveReadonly.value && innerValue.value.length > 0
+	})
+
+	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
+
+	const showHistory = computed((): boolean => {
+		if (props.historyKey.length == 0 || historyList.value.length == 0 || effectiveDisabled.value || effectiveReadonly.value) return false
+		if (props.historyShowMode == 'focus') return isFocused.value || actionKeepAlive.value
+		return true
+	})
+
+	function loadHistory(): void {
+		const key = props.historyKey.trim()
+		if (key.length == 0) {
+			historyList.value = [] as string[]
+			return
+		}
+		try {
+			const raw = uni.getStorageSync(key)
+			if (typeof raw == 'string' && raw.length > 0) {
+				const parsed = JSON.parse(raw)
+				if (Array.isArray(parsed)) {
+					const out: string[] = [] as string[]
+					const seen = new Set<string>()
+					const limit = props.historyMax > 0 ? props.historyMax : 8
+					for (let i = 0; i < parsed.length && out.length < limit; i++) {
+						const word = String(parsed[i]).trim()
+						const lower = word.toLowerCase()
+						if (word.length > 0 && !seen.has(lower)) {
+							seen.add(lower)
+							out.push(word)
+						}
+					}
+					historyList.value = out
+					return
+				}
+			}
+		} catch (_e) {}
+		historyList.value = [] as string[]
+	}
+
+	function saveHistory(list: string[]): void {
+		const key = props.historyKey.trim()
+		if (key.length == 0) return
+		try {
+			uni.setStorageSync(key, JSON.stringify(list))
+		} catch (_e) {}
+	}
+
+	function addHistory(raw: string): void {
+		const key = props.historyKey.trim()
+		const word = raw.trim()
+		if (key.length == 0 || word.length == 0) return
+		const limit = props.historyMax > 0 ? props.historyMax : 8
+		const lower = word.toLowerCase()
+		const next: string[] = [word]
+		for (let i = 0; i < historyList.value.length && next.length < limit; i++) {
+			if (historyList.value[i].toLowerCase() != lower) next.push(historyList.value[i])
+		}
+		historyList.value = next
+		saveHistory(next)
+	}
+
+	function removeHistory(word: string): void {
+		if (props.historyKey.trim().length == 0) return
+		clearBlurDelay()
+		const target = word.trim().toLowerCase()
+		const next = historyList.value.filter((item: string) => item.trim().toLowerCase() != target)
+		historyList.value = next
+		saveHistory(next)
+		if (next.length == 0 || !isFocused.value) {
+			actionKeepAlive.value = false
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('history-remove', word)
+	}
+
+	function clearHistory(): void {
+		if (props.historyKey.trim().length == 0) return
+		clearBlurDelay()
+		actionKeepAlive.value = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		historyList.value = [] as string[]
+		try {
+			uni.removeStorageSync(props.historyKey.trim())
+		} catch (_e) {
+			saveHistory([] as string[])
+		}
+		emit('history-clear')
+	}
+
+
+	function onHistoryTap(word: string): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) return
+		clearBlurDelay()
+		actionKeepAlive.value = false
+		clearDebounce()
+		if (props.haptic) msConfig.triggerHaptic('light')
+		innerValue.value = word
+		addHistory(word)
+		emit('update:modelValue', word)
+		emit('input', word)
+		emit('search', word)
+		emit('history-select', word)
+		emit('confirm', word)
+		formField.notifyChange()
+	}
+
+	function onInput(evt: UniInputEvent): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) return
+		const value = evt.detail.value
+		const hadClear = showClear.value
+		innerValue.value = value
+		emit('update:modelValue', value)
+		formField.notifyChange()
+		if (props.debounce > 0) {
+			clearDebounce()
+			debounceTimer = setTimeout(() => {
+				debounceTimer = -1
+				if (!isDestroy) {
+					emit('input', innerValue.value)
+					emit('search', innerValue.value)
+				}
+			}, props.debounce)
+		} else {
+			emit('input', value)
+			emit('search', value)
+		}
+		if (!hadClear && showClear.value) {
+			nextTick(() => {
+				if (!isDestroy) pulseClear()
+			})
+		}
+	}
+
+	function onFocus(evt: UniInputFocusEvent): void {
+		clearBlurDelay()
+		actionKeepAlive.value = false
+		isFocused.value = true
+		focused.value = true
+		emit('focus', evt)
+	}
+
+	function onBlur(evt: UniInputBlurEvent): void {
+		isFocused.value = false
+		focused.value = false
+		if (props.actionVisibility == 'focus' || props.historyShowMode == 'focus') {
+			actionKeepAlive.value = true
+			clearBlurDelay()
+			blurDelayTimer = setTimeout(() => {
+				blurDelayTimer = -1
+				if (!isDestroy) actionKeepAlive.value = false
+			}, 160)
+		}
+		emit('blur', evt)
+		formField.notifyBlur()
+	}
+
+	function onConfirm(evt: UniInputConfirmEvent): void {
+		clearDebounce()
+		const val = evt.detail.value
+		addHistory(val)
+		emit('confirm', val)
+	}
+
+	function onKeyboardHeightChange(evt: UniInputKeyboardHeightChangeEvent): void {
+		emit('keyboardheightchange', evt)
+	}
+
+	function onClear(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) return
+		clearDebounce()
+		if (props.haptic) msConfig.triggerHaptic('light')
+		innerValue.value = ''
+		emit('update:modelValue', '')
+		emit('input', '')
+		emit('search', '')
+		emit('clear')
+		formField.notifyChange()
+	}
+
+	function onActionTouchStart(): void {
+		clearBlurDelay()
+		actionKeepAlive.value = true
+	}
+
+	function onAction(): void {
+		if (effectiveDisabled.value) return
+		clearBlurDelay()
+		actionKeepAlive.value = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('action', innerValue.value)
+	}
+
+	function onBoxClick(): void {
+		if (effectiveDisabled.value) return
+		emit('click')
+	}
+
+	function onInputKeydown(e: any): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Escape') {
+			if (innerValue.value.length > 0 && props.clearable && !effectiveDisabled.value && !effectiveReadonly.value) {
+				onClear()
+			} else {
+				blur()
+			}
+		}
+	}
+
+	function onButtonKeydown(e: any, handler: () => void): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			handler()
+		}
+	}
+
+	function focus(): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) return
+		focused.value = true
+		// #ifdef WEB
+		const rawEl = inputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+		if (inner instanceof HTMLInputElement) inner.focus()
+		// #endif
+	}
+
+	function blur(): void {
+		const wasFocused = focused.value || isFocused.value
+		focused.value = false
+		isFocused.value = false
+		actionKeepAlive.value = false
+		clearBlurDelay()
+		if (wasFocused) {
+			// #ifndef WEB
+			try {
+				uni.hideKeyboard()
+			} catch (_e) {}
+			// #endif
+			// #ifdef WEB
+			const rawEl = inputRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+			if (inner instanceof HTMLInputElement) inner.blur()
+			else if (typeof document != 'undefined' && document.activeElement instanceof HTMLElement) {
+				document.activeElement.blur()
+			}
+			// #endif
+		}
+	}
+
+	function clear(): void {
+		onClear()
+	}
+
+	defineExpose({
+		focus,
+		blur,
+		clear,
+		addHistory,
+		removeHistory,
+		clearHistory,
+	})
+
+	watch(
+		(): boolean => actionVisible.value,
+		(vis: boolean) => {
+			actionAnim = cancelMsAnim(actionAnim)
+			if (!vis || isDestroy || msConfig.reducedMotion.value) return
+			nextTick(() => {
+				if (isDestroy) return
+				// #ifndef MP-WEIXIN
+				try {
+					const el = actionRef.value
+					if (el != null && typeof el.animate == 'function') {
+						actionAnim = cancelMsAnim(actionAnim)
+						actionAnim = el.animate(
+							[
+								{ opacity: '0', transform: 'translateX(8px)' } as UniAnimationKeyframe,
+								{ opacity: '1', transform: 'translateX(0px)' } as UniAnimationKeyframe,
+							] as UniAnimationKeyframe[],
+							{ duration: 160, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' } as UniAnimationOption,
+						)
+					}
+				} catch (_e) {}
+				// #endif
+			})
+		},
+	)
+
+	watch(
+		(): string => _i18nPlaceholder.value + '|' + (props.center ? '1' : '0') + '|' + winSize.width.value.toString(),
+		() => {
+			syncMsA11y(wrapRef.value, { role: 'search', 'aria-label': _i18nPlaceholder.value })
+			measureCenterGlide()
+		},
+	)
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next != innerValue.value) innerValue.value = next
+		},
+	)
+
+	watch(
+		(): boolean => effectiveDisabled.value || effectiveReadonly.value,
+		(blocked: boolean) => {
+			if (blocked) blur()
+		},
+	)
+
+	watch(
+		(): string => props.historyKey,
+		() => loadHistory(),
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		innerValue.value = props.modelValue
+		loadHistory()
+		syncMsA11y(wrapRef.value, { role: 'search', 'aria-label': _i18nPlaceholder.value })
+		measureCenterGlide()
+		if (props.autoFocus && !effectiveDisabled.value && !effectiveReadonly.value) {
+			focused.value = true
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearClearFade()
+		clearBlurDelay()
+		clearDebounce()
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { wrapRef = el; bindMsA11y(el, { role: 'search', 'aria-label': _i18nPlaceholder }) }" :class="wrapClass">
+		<view :class="rootClass">
+			<view ref="boxRef" :class="boxClass" @click="onBoxClick">
+				<slot name="left">
+					<view v-if="showLeftIcon && !useCenterGlide" class="ms-search__affix ms-search__affix--left">
+						<ms-icon :name="leftIcon" size="md" tone="secondary" :pressable="false" />
+					</view>
+					<view v-else-if="showLeftIcon && useCenterGlide" class="ms-search__left-spacer" />
+				</slot>
+				<text v-if="effectiveReadonly" :class="readonlyTextClass">
+					{{ innerValue.length > 0 ? innerValue : _i18nPlaceholder }}
+				</text>
+				<input
+					v-else
+					:ref="(el: any) => { inputRef = el; bindMsA11y(el, { 'aria-label': _i18nPlaceholder }) }"
+					:class="controlClass"
+					:value="innerValue"
+					type="text"
+					:focus="focused"
+					:placeholder="useCenterGlide && !isFocused ? '' : _i18nPlaceholder"
+					:placeholder-style="placeholderStyle"
+					:disabled="effectiveDisabled"
+					:maxlength="maxlength"
+					:confirm-type="confirmType"
+					:confirm-hold="confirmHold"
+					:adjust-position="adjustPosition"
+					:cursor-spacing="safeCursorSpacing"
+					@input="onInput"
+					@focus="onFocus"
+					@blur="onBlur"
+					@confirm="onConfirm"
+					@keydown="onInputKeydown"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view v-if="useCenterGlide" class="ms-search__center-guide">
+					<view ref="guideInnerRef" :class="guideInnerClass" :style="guideInnerStyle">
+						<view v-if="showLeftIcon" class="ms-search__affix ms-search__affix--left">
+							<ms-icon :name="leftIcon" size="md" tone="secondary" :pressable="false" />
+						</view>
+						<text :class="guideTextClass">{{ _i18nPlaceholder }}</text>
+					</view>
+				</view>
+				<view
+					v-if="showClear"
+					:ref="(el: any) => { clearRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nClearText }) }"
+					class="ms-search__affix ms-search__clear"
+					hover-class="ms-search__clear--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click.stop="onClear"
+					@keydown.stop="onButtonKeydown($event, onClear)"
+				>
+					<ms-icon name="close-circle" size="md" tone="tertiary" :pressable="false" />
+				</view>
+				<slot name="right" />
+			</view>
+			<slot name="action">
+				<view
+					v-if="actionVisible"
+					:ref="(el: any) => { actionRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': action }) }"
+					class="ms-search__action"
+					hover-class="ms-search__action--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@touchstart="onActionTouchStart"
+					@mousedown="onActionTouchStart"
+					@click.stop="onAction"
+					@keydown.stop="onButtonKeydown($event, onAction)"
+				>
+					<text class="ms-search__cta-label">{{ action }}</text>
+				</view>
+			</slot>
+		</view>
+		<view v-if="showHistory" class="ms-search__history">
+			<view class="ms-search__history-head">
+				<text class="ms-search__history-title">{{ _i18nHistoryTitle }}</text>
+				<view
+					class="ms-search__history-clear-btn"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nClearText })"
+					hover-class="ms-search__action--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@touchstart="onActionTouchStart"
+					@mousedown="onActionTouchStart"
+					@click="clearHistory"
+					@keydown="onButtonKeydown($event, clearHistory)"
+				>
+					<text class="ms-search__history-clear">{{ _i18nClearText }}</text>
+				</view>
+			</view>
+			<view class="ms-search__history-list">
+				<view
+					v-for="(item, idx) in historyList"
+					:key="idx.toString() + '-' + item"
+					class="ms-search__history-chip"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': item })"
+					hover-class="ms-search__action--press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@touchstart="onActionTouchStart"
+					@mousedown="onActionTouchStart"
+					@click="onHistoryTap(item)"
+					@keydown="onButtonKeydown($event, () => onHistoryTap(item))"
+				>
+					<text class="ms-search__history-text">{{ item }}</text>
+					<view
+						v-if="historyDeletable"
+						class="ms-search__history-del"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nRemoveHistoryAria + ' ' + item })"
+						hover-class="ms-search__action--press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@touchstart.stop="onActionTouchStart"
+						@mousedown.stop="onActionTouchStart"
+						@click.stop="removeHistory(item)"
+						@keydown.stop="onButtonKeydown($event, () => removeHistory(item))"
+					>
+						<text class="ms-search__history-del-icon">×</text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-search-wrap {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-search {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		height: $ms-search-height;
+	}
+
+	.ms-search--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-search--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-search__box {
+		position: relative;
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		min-width: 0;
+		height: $ms-search-box-height;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		padding-left: $ms-search-padding-h;
+		padding-right: $ms-search-padding-h;
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+		box-sizing: border-box;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-search__box--center-readonly {
+		justify-content: center;
+	}
+
+	.ms-search__left-spacer {
+		width: 28px;
+		height: 20px;
+		flex-shrink: 0;
+	}
+
+	.ms-search__center-guide {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+		padding-left: $ms-search-padding-h;
+		padding-right: $ms-search-padding-h;
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.ms-search__guide-inner {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.ms-search__guide-inner--glide {
+		transition-property: transform;
+		transition-duration: 240ms;
+		transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.ms-search__center-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-search__center-text--hidden {
+		opacity: 0;
+	}
+
+	.ms-search__center-text--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-search__box--focused {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-search__box--readonly {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__box--shape-square {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-search__box--shape-round {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-search__control {
+		flex: 1;
+		min-width: 0;
+		height: $ms-search-box-height - 2px;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-search__control--center {
+		text-align: center;
+	}
+
+	.ms-search__readonly-text {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-search__readonly-text--placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-search__readonly-text--center {
+		flex: 0 1 auto;
+		text-align: center;
+	}
+
+	.ms-search__affix {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-search__affix--left {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-search__clear {
+		margin-left: $ms-space-1;
+		margin-right: -6px;
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__clear--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-search__action {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		min-height: $ms-search-box-height;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__cta-label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		white-space: nowrap;
+	}
+
+	.ms-search__action--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-search__history {
+		flex-direction: column;
+		padding-top: $ms-space-2;
+	}
+
+	.ms-search__history-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-search__history-title {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-search__history-clear-btn {
+		min-height: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		justify-content: center;
+		align-items: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__history-clear {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-search__history-list {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-right: -$ms-space-2;
+		margin-bottom: -$ms-space-2;
+	}
+
+	.ms-search__history-chip {
+		flex-direction: row;
+		min-height: 32px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-2;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		max-width: 180px;
+		transition-property: opacity, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__history-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-search__history-del {
+		width: 28px;
+		height: 32px;
+		margin-left: 2px;
+		margin-right: -4px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-search__history-del-icon {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	/* #ifdef WEB */
+	.ms-search__box:hover {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-search__box--focused:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-search__clear:hover,
+	.ms-search__action:hover,
+	.ms-search__history-clear-btn:hover,
+	.ms-search__history-chip:hover {
+		opacity: 0.85;
+	}
+
+	.ms-search__clear:focus-visible,
+	.ms-search__action:focus-visible,
+	.ms-search__history-clear-btn:focus-visible,
+	.ms-search__history-chip:focus-visible,
+	.ms-search__history-del:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+</style>

@@ -1,0 +1,679 @@
+<script setup lang="ts">
+	/**
+	 * ms-tabs 内部导航轨道子组件：统一可滚动与均分两种模式渲染、滑块测量、居中滚动坐标计算与外部滑动进度联动。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsTabsNav',
+		styleIsolation: 'isolated',
+	})
+
+	export type TabNavItem = {
+		label: string
+		name: string | number
+		icon: string
+		activeIcon: string
+		badge: string
+		count: number
+		dot: boolean
+		disabled: boolean
+		content: string
+		index: number
+	}
+
+	type Props = {
+		items: TabNavItem[]
+		activeIndex: number
+		theme: string
+		size: string
+		spaceEvenly: boolean
+		bordered?: boolean
+		showLine: boolean
+		lineFull: boolean
+		idPrefix: string
+		hasTabSlot: boolean
+		reducedMotion?: boolean
+	}
+
+	const props = defineProps<Props>()
+	const emit = defineEmits(['tap-item', 'measured-center'])
+	const msConfig = useMsConfig()
+	const navElRef = ref<UniElement | null>(null)
+
+	const instance = getCurrentInstance()
+	const BAR_WIDTH = 20
+
+	const barReady = ref(false)
+	const barX = ref(0)
+	const barW = ref(BAR_WIDTH)
+	const cardThumbX = ref(0)
+	const cardThumbW = ref(0)
+	const barAnimate = ref(false)
+
+	let cachedRects: { left: number; width: number }[] = []
+	let cachedNavLeft = 0
+	let measureSeq = 0
+	let retryTimer = -1
+	let isDestroyed = false
+
+	const navClass = computed((): string => {
+		const parts: string[] = ['ms-tabs__nav', 'ms-tabs__nav--' + props.theme]
+		if (props.theme == 'line' && props.bordered != false) {
+			parts.push('ms-tabs__nav--line-bordered')
+		}
+		if (props.spaceEvenly) {
+			parts.push('ms-tabs__nav--evenly')
+		}
+		return parts.join(' ')
+	})
+
+	const isReducedMotion = computed((): boolean => props.reducedMotion == true || msConfig.reducedMotion.value)
+
+	const barClass = computed((): string => {
+		const parts: string[] = ['ms-tabs__slider']
+		if (props.lineFull) {
+			parts.push('ms-tabs__slider--full')
+		}
+		if (barAnimate.value && !isReducedMotion.value) {
+			parts.push(props.lineFull ? 'ms-tabs__slider--anim-full' : 'ms-tabs__slider--anim')
+		}
+		return parts.join(' ')
+	})
+
+	const barStyle = computed((): Record<string, string | number> => {
+		if (props.lineFull) {
+			const scale = barW.value > 0 ? barW.value / BAR_WIDTH : 1
+			return {
+				transform: 'translateX(' + barX.value.toString() + 'px) scaleX(' + scale.toFixed(4) + ')',
+			}
+		}
+		return {
+			transform: 'translateX(' + barX.value.toString() + 'px)',
+		}
+	})
+
+	const showCardThumb = computed((): boolean => {
+		return props.theme == 'card' && barReady.value && cardThumbW.value > 0
+	})
+
+	const cardThumbClass = computed((): string => {
+		return barAnimate.value && !isReducedMotion.value ? 'ms-tabs__card-thumb ms-tabs__card-thumb--anim' : 'ms-tabs__card-thumb'
+	})
+
+	const cardThumbStyle = computed((): Record<string, string | number> => {
+		return {
+			width: cardThumbW.value.toString() + 'px',
+			transform: 'translateX(' + cardThumbX.value.toString() + 'px)',
+		}
+	})
+
+	function itemElId(index: number): string {
+		return props.idPrefix + '-item-' + index.toString()
+	}
+
+	function isActive(item: TabNavItem): boolean {
+		return item.index == props.activeIndex && !item.disabled
+	}
+
+	function itemClass(item: TabNavItem): string {
+		const parts: string[] = ['ms-tabs__item']
+		parts.push(props.size == 'lg' ? 'ms-tabs__item--lg' : 'ms-tabs__item--md')
+		if (props.spaceEvenly) {
+			parts.push('ms-tabs__item--evenly')
+		}
+		if (item.disabled) {
+			parts.push('ms-tabs__item--disabled')
+		}
+		if (isActive(item)) {
+			if (props.theme == 'card' && showCardThumb.value) {
+				parts.push('ms-tabs__item--card-active-glide')
+			} else {
+				parts.push('ms-tabs__item--' + props.theme + '-active')
+			}
+		} else {
+			parts.push('ms-tabs__item--' + props.theme)
+		}
+		if (isReducedMotion.value) {
+			parts.push('ms-tabs__item--static')
+		}
+		return parts.join(' ')
+	}
+
+	function itemHoverClass(item: TabNavItem): string {
+		if (item.disabled) {
+			return 'none'
+		}
+		if (isActive(item) || isReducedMotion.value) {
+			return 'ms-tabs__item--pressed-static'
+		}
+		return 'ms-tabs__item--pressed'
+	}
+
+	function labelClass(item: TabNavItem): string {
+		const parts: string[] = ['ms-tabs__label']
+		if (props.size == 'lg') parts.push('ms-tabs__label--lg')
+		if (item.icon.length > 0) parts.push('ms-tabs__label--with-icon')
+		if (isActive(item)) {
+			parts.push(props.theme == 'line' ? 'ms-tabs__label--active' : 'ms-tabs__label--active-surface')
+		} else {
+			parts.push('ms-tabs__label--idle')
+		}
+		if (isReducedMotion.value) {
+			parts.push('ms-tabs__label--static')
+		}
+		return parts.join(' ')
+	}
+
+	function iconTone(item: TabNavItem): string {
+		if (!isActive(item)) return 'secondary'
+		return props.theme == 'line' ? 'primary' : 'default'
+	}
+
+	function resolveIconName(item: TabNavItem): string {
+		if (isActive(item) && item.activeIcon.length > 0) {
+			return item.activeIcon
+		}
+		return item.icon
+	}
+
+	function hasBadge(item: TabNavItem): boolean {
+		return item.dot || item.count > 0 || item.badge.length > 0
+	}
+
+	function badgeOffset(item: TabNavItem): number[] {
+		if (item.dot && item.count <= 0 && item.badge.length == 0) {
+			return [-5, 2] as number[]
+		}
+		if (item.badge.length == 0 && item.count > 0 && item.count <= 9) {
+			return [-10, 1] as number[]
+		}
+		return [-12, 1] as number[]
+	}
+
+	function showFallbackLine(item: TabNavItem): boolean {
+		return props.theme == 'line' && props.showLine && isActive(item) && !barReady.value
+	}
+
+	function clearRetryTimer(): void {
+		if (retryTimer != -1) {
+			clearTimeout(retryTimer)
+			retryTimer = -1
+		}
+	}
+
+	function applyRectAt(idx: number, animate: boolean): void {
+		if (idx < 0 || idx >= cachedRects.length) return
+		const target = cachedRects[idx]
+		if (target == null || target.width <= 0) return
+		const relLeft = target.left - cachedNavLeft
+		const nextW = props.lineFull ? Math.round(target.width * 10) / 10 : BAR_WIDTH
+		const center = relLeft + target.width / 2
+		barAnimate.value = animate && barReady.value
+		barW.value = nextW
+		barX.value = Math.round((center - nextW / 2) * 10) / 10
+		cardThumbW.value = Math.round(target.width * 10) / 10
+		cardThumbX.value = Math.round(relLeft * 10) / 10
+		barReady.value = true
+		emit('measured-center', center)
+	}
+
+	/** 供外部 <swiper> @transition 或 swipeable 面板按连续索引进度（如 1.35）实时驱动滑块 */
+	function setProgress(floatIndex: number): void {
+		const supportsGlide = (props.theme == 'line' && props.showLine) || props.theme == 'card'
+		if (!supportsGlide || cachedRects.length == 0) return
+		const maxIdx = cachedRects.length - 1
+		const clamped = floatIndex < 0 ? 0 : floatIndex > maxIdx ? maxIdx : floatIndex
+		const i0 = Math.floor(clamped)
+		const i1 = Math.min(maxIdx, i0 + 1)
+		const frac = clamped - i0
+		const r0 = cachedRects[i0]
+		const r1 = cachedRects[i1]
+		if (r0 == null || r1 == null || r0.width <= 0 || r1.width <= 0) return
+		const l0 = r0.left - cachedNavLeft
+		const l1 = r1.left - cachedNavLeft
+		const c0 = l0 + r0.width / 2
+		const c1 = l1 + r1.width / 2
+		const w0 = props.lineFull ? r0.width : BAR_WIDTH
+		const w1 = props.lineFull ? r1.width : BAR_WIDTH
+		const curW = w0 + (w1 - w0) * frac
+		const curC = c0 + (c1 - c0) * frac
+		barAnimate.value = false
+		barW.value = Math.round(curW * 10) / 10
+		barX.value = Math.round((curC - curW / 2) * 10) / 10
+		cardThumbW.value = Math.round((r0.width + (r1.width - r0.width) * frac) * 10) / 10
+		cardThumbX.value = Math.round((l0 + (l1 - l0) * frac) * 10) / 10
+		barReady.value = true
+	}
+
+	function measureBar(animate: boolean, retryCount: number = 0): void {
+		if (isDestroyed) return
+		const needsGlide = (props.theme == 'line' && props.showLine) || props.theme == 'card'
+		if (!needsGlide) {
+			barReady.value = false
+			if (!props.spaceEvenly) {
+				// 仍测中心坐标以支持居中滚动
+			} else {
+				return
+			}
+		}
+		const idx = props.activeIndex
+		if (idx < 0 || idx >= props.items.length || props.items[idx].disabled) {
+			barReady.value = false
+			return
+		}
+		if (instance == null || instance.proxy == null) return
+		const seq = ++measureSeq
+		const query = uni.createSelectorQuery().in(instance.proxy)
+		query.select('.ms-tabs__nav').boundingClientRect()
+		query.selectAll('.ms-tabs__item').boundingClientRect()
+		query.exec((res: any) => {
+			if (isDestroyed || seq != measureSeq) return
+			if (!Array.isArray(res) || res.length < 2) return
+			const navRect = res[0] as any
+			const itemRects = res[1] as any[]
+			if (navRect == null || !Array.isArray(itemRects) || idx >= itemRects.length) return
+			const target = itemRects[idx]
+			if (target == null || target.width <= 0) {
+				// 弹窗或懒挂载容器内首帧宽为 0 时自动重试（最多 3 次）
+				if (retryCount < 3) {
+					clearRetryTimer()
+					retryTimer = setTimeout(() => {
+						retryTimer = -1
+						if (!isDestroyed) measureBar(animate, retryCount + 1)
+					}, 120 * (retryCount + 1))
+				}
+				return
+			}
+			cachedNavLeft = navRect.left
+			const nextCache: { left: number; width: number }[] = []
+			for (let i = 0; i < itemRects.length; i++) {
+				const r = itemRects[i]
+				nextCache.push({ left: r != null ? r.left : 0, width: r != null ? r.width : 0 })
+			}
+			cachedRects = nextCache
+			if (needsGlide) {
+				applyRectAt(idx, animate)
+			} else {
+				const center = target.left - navRect.left + target.width / 2
+				emit('measured-center', center)
+			}
+		})
+	}
+
+	function syncFastOrMeasure(animate: boolean): void {
+		const idx = props.activeIndex
+		if (idx < 0 || idx >= props.items.length || props.items[idx].disabled) {
+			barReady.value = false
+			return
+		}
+		const needsGlide = (props.theme == 'line' && props.showLine) || props.theme == 'card'
+		if (cachedRects.length == props.items.length && idx < cachedRects.length) {
+			const r = cachedRects[idx]
+			if (r != null && r.width > 0) {
+				if (needsGlide) {
+					applyRectAt(idx, animate)
+				} else {
+					emit('measured-center', r.left - cachedNavLeft + r.width / 2)
+				}
+				return
+			}
+		}
+		measureBar(animate, 0)
+	}
+
+	function syncNavA11y(): void {
+		syncMsA11y(navElRef.value, {
+			role: 'tablist',
+			'aria-label': msConfig.t('a11yTabs', '选项卡导航'),
+		})
+	}
+
+	onMounted(() => {
+		syncNavA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		measureSeq = measureSeq + 1
+		clearRetryTimer()
+	})
+
+	defineExpose({
+		measureBar,
+		syncFastOrMeasure,
+		setProgress,
+		syncNavA11y,
+	})
+</script>
+
+<template>
+	<view ref="navElRef" :class="navClass">
+		<view v-if="showCardThumb" :class="cardThumbClass" :style="cardThumbStyle" />
+		<view
+			v-for="item in items"
+			:id="itemElId(item.index)"
+			:key="item.index"
+			:class="itemClass(item)"
+			:ref="(el: any) => bindMsA11y(el, { role: 'tab', tabindex: isActive(item) ? 0 : -1, 'aria-selected': isActive(item) ? 'true' : 'false', 'aria-disabled': item.disabled ? 'true' : 'false' })"
+			:hover-class="itemHoverClass(item)"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="emit('tap-item', item)"
+			@keydown.enter.prevent="emit('tap-item', item)"
+			@keydown.space.prevent="emit('tap-item', item)"
+		>
+			<view class="ms-tabs__body">
+				<slot v-if="hasTabSlot" name="tab" :item="item" :index="item.index" :active="isActive(item)" />
+				<template v-else>
+					<view v-if="item.icon.length > 0" class="ms-tabs__icon-slot">
+						<ms-icon
+							:name="resolveIconName(item)"
+							size="md"
+							:tone="iconTone(item)"
+							:pressable="false"
+						/>
+					</view>
+					<view class="ms-tabs__text-main">
+						<ms-badge
+							:count="hasBadge(item) ? item.count : 0"
+							:label="hasBadge(item) ? item.badge : ''"
+							:dot="item.dot"
+							:offset="badgeOffset(item)"
+							size="sm"
+						>
+							<text :class="labelClass(item)" flatten>{{ item.label }}</text>
+						</ms-badge>
+					</view>
+				</template>
+			</view>
+			<!-- 首帧未测完时兜底条直接居中挂在 item 底部，与滑块中心完全一致，消除带图标 Tab 48ms 横跳 -->
+			<view
+				v-if="showFallbackLine(item)"
+				:class="lineFull ? 'ms-tabs__line ms-tabs__line--full' : 'ms-tabs__line'"
+			/>
+		</view>
+		<view v-if="theme == 'line' && showLine && barReady" :class="barClass" :style="barStyle" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-tabs__nav {
+		position: relative;
+		flex-direction: row;
+		align-items: stretch;
+		flex-shrink: 0;
+		/* #ifndef APP */
+		min-width: 100%;
+		/* #endif */
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tabs__slider {
+		position: absolute;
+		left: 0;
+		bottom: 1px;
+		width: $ms-tabs-line-width;
+		height: $ms-tabs-line-height;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform-origin: left center;
+		pointer-events: none;
+	}
+
+	.ms-tabs__slider--full {
+		border-radius: 0;
+	}
+
+	/* card 主题同心圆角与平滑滑动背景块 */
+	.ms-tabs__card-thumb {
+		position: absolute;
+		left: 0;
+		top: $ms-space-1;
+		bottom: $ms-space-1;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-segmented-thumb, #{$ms-color-segmented-thumb});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-sm;
+		pointer-events: none;
+		z-index: 0;
+	}
+
+	.ms-tabs__card-thumb--anim {
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tabs__slider--anim {
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tabs__slider--anim-full {
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tabs__nav--evenly {
+		width: 100%;
+	}
+
+	.ms-tabs__nav--line {
+		/* 底部分割线由 ms-tabs__nav--line-bordered 按 bordered 属性控制 */
+	}
+
+	.ms-tabs__nav--line-bordered {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tabs__nav--tag {
+		padding-left: 6px;
+		padding-right: 6px;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-tabs__nav--card {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		padding: $ms-space-1;
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-tabs__item {
+		position: relative;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-tabs__item--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-tabs__item--evenly {
+		flex: 1;
+		min-width: 0;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+	}
+
+	.ms-tabs__item--md {
+		height: $ms-tabs-height-md;
+	}
+
+	.ms-tabs__item--lg {
+		height: $ms-tabs-height-lg;
+	}
+
+	.ms-tabs__item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-tabs__item--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.97);
+	}
+
+	.ms-tabs__item--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tabs__item--tag {
+		border-radius: $ms-radius-md;
+		margin-left: 2px;
+		margin-right: 2px;
+	}
+
+	.ms-tabs__item--tag-active {
+		border-radius: $ms-radius-md;
+		margin-left: 2px;
+		margin-right: 2px;
+		background-color: var(--ms-color-segmented-thumb, #{$ms-color-segmented-thumb});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-sm;
+	}
+
+	/* #ifdef WEB */
+	.ms-tabs__item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+		border-radius: $ms-radius-sm;
+	}
+	/* #endif */
+
+	.ms-tabs__item--card {
+		border-radius: $ms-radius-md;
+		z-index: 1;
+	}
+
+	.ms-tabs__item--card-active {
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-segmented-thumb, #{$ms-color-segmented-thumb});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-sm;
+		z-index: 1;
+	}
+
+	.ms-tabs__item--card-active-glide {
+		border-radius: $ms-radius-md;
+		background-color: transparent;
+		z-index: 1;
+	}
+
+	.ms-tabs__item--line-active {
+		/* line 主题激活态仅靠文字色与底部条 */
+	}
+
+	.ms-tabs__body {
+		height: 100%;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-tabs__icon-slot {
+		width: 16px;
+		height: 16px;
+		margin-right: $ms-space-1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-tabs__text-main {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		overflow: visible;
+	}
+
+	.ms-tabs__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		transition-property: color;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tabs__label--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-tabs__label--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-tabs__label--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-tabs__label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-tabs__label--active-surface {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-tabs__line {
+		position: absolute;
+		bottom: 1px;
+		left: 50%;
+		width: $ms-tabs-line-width;
+		height: $ms-tabs-line-height;
+		transform: translateX(-50%);
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		pointer-events: none;
+	}
+
+	.ms-tabs__line--full {
+		left: 0;
+		right: 0;
+		width: auto;
+		transform: none;
+	}
+</style>

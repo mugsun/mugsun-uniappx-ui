@@ -1,0 +1,850 @@
+<script setup lang="ts">
+	/**
+	 * 日历共享面板子组件（弹窗与内联模式共用同一套模板，消除 130 行重复与内联缺 showClear 缺陷）：
+	 * - 静态网格（baseMonths）与选中态（selectedSet / rangeStart / rangeEnd）彻底解耦，点选日期 O(1) 零网格重建；
+	 * - 每周 7 列采用 flex-row + flex:1 均分，彻底消灭 14.28% 舍入错位与区间 1px 细缝；
+	 * - App 端连续月份采用蒸汽原生 <list-view> + <sticky-section> + <sticky-header> 吸顶与虚拟回收。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	// #ifdef WEB
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+
+	defineOptions({
+		name: 'CalendarPanel',
+		styleIsolation: 'isolated',
+	})
+
+	export type BaseCalDay = {
+		key: string
+		day: number
+		empty: boolean
+		disabled: boolean
+		isToday: boolean
+		prefix: string
+		suffix: string
+	}
+
+	export type BaseCalMonth = {
+		id: string
+		title: string
+		year: number
+		month: number
+		weeks: BaseCalDay[][]
+	}
+
+	export type CalendarShortcut = {
+		label: string
+		value: string | string[]
+	}
+
+	type Props = {
+		inline: boolean
+		type: string
+		headerTitle: string
+		panelTitle: string
+		showSwitch: boolean
+		showClear: boolean
+		hasDraft: boolean
+		readonly: boolean
+		canPrev: boolean
+		canNext: boolean
+		weekdayLabels: string[]
+		months: BaseCalMonth[]
+		anchorBase: string
+		scrollAnchor: string
+		selectedSet: Set<string>
+		rangeStart: string
+		rangeEnd: string
+		showConfirm: boolean
+		confirmText: string
+		confirmDisabled: boolean
+		shortcuts: CalendarShortcut[]
+	}
+
+	const props = defineProps<Props>()
+	const emit = defineEmits(['day-tap', 'confirm', 'cancel', 'prev', 'next', 'clear', 'shortcut'])
+	const msConfig = useMsConfig()
+
+	const panelRef = ref<UniElement | null>(null)
+
+	const rootClass = computed((): string => (props.inline ? 'ms-calendar ms-calendar--inline' : 'ms-calendar'))
+	const bodyClass = computed((): string => (props.showSwitch ? 'ms-calendar__body ms-calendar__body--month' : 'ms-calendar__body'))
+
+	const isDuplicateInlineTitle = computed((): boolean => {
+		return props.inline && props.showSwitch && props.headerTitle == props.panelTitle
+	})
+
+	const showHeaderBar = computed((): boolean => {
+		if (!props.inline) return true
+		if (isDuplicateInlineTitle.value) {
+			return props.showClear && props.hasDraft && !props.readonly
+		}
+		return props.showClear || props.headerTitle.length > 0
+	})
+
+	function monthAnchorId(id: string): string {
+		return props.anchorBase + '-' + id
+	}
+
+	function resolveDayKind(day: BaseCalDay): string {
+		if (day.empty) return ''
+		if (day.disabled) return 'disabled'
+		if (props.type == 'range') {
+			const s = props.rangeStart
+			const e = props.rangeEnd
+			if (s.length > 0 && e.length == 0) {
+				if (day.key == s) return 'start-single'
+			} else if (s.length > 0 && e.length > 0) {
+				if (s == e && day.key == s) return 'start-end'
+				if (day.key == s) return 'start'
+				if (day.key == e) return 'end'
+				if (day.key > s && day.key < e) return 'centre'
+			}
+			return day.isToday ? 'today' : ''
+		}
+		if (props.selectedSet.has(day.key)) return 'selected'
+		return day.isToday ? 'today' : ''
+	}
+
+	function isSelectedKind(kind: string): boolean {
+		return kind == 'selected' || kind == 'start' || kind == 'start-single' || kind == 'end' || kind == 'start-end'
+	}
+
+	const chromeHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-calendar__chrome--pressed-static' : 'ms-calendar__chrome--pressed'
+	})
+	const clearBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-calendar__clear ms-calendar__chrome--static' : 'ms-calendar__clear'
+	})
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-calendar__close ms-calendar__chrome--static' : 'ms-calendar__close'
+	})
+	const shortcutClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-calendar__shortcut ms-calendar__chrome--static' : 'ms-calendar__shortcut'
+	})
+	function navBtnClass(enabled: boolean): string {
+		const parts: string[] = ['ms-calendar__nav']
+		if (!enabled) parts.push('ms-calendar__nav--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-calendar__chrome--static')
+		return parts.join(' ')
+	}
+
+	function cellClass(day: BaseCalDay): string {
+		if (day.empty) return 'ms-calendar__cell ms-calendar__cell--empty'
+		const kind = resolveDayKind(day)
+		const parts: string[] = ['ms-calendar__cell']
+		if (kind.length > 0) parts.push('ms-calendar__cell--' + kind)
+		if (msConfig.reducedMotion.value) parts.push('ms-calendar__cell--static')
+		return parts.join(' ')
+	}
+
+	function dayTextClass(day: BaseCalDay): string {
+		const kind = resolveDayKind(day)
+		const parts: string[] = ['ms-calendar__day']
+		if (isSelectedKind(kind)) {
+			parts.push('ms-calendar__day--on')
+		} else if (kind == 'disabled') {
+			parts.push('ms-calendar__day--disabled')
+		} else if (kind == 'today' || (kind == 'centre' && day.isToday)) {
+			// 今日落入 range 中间态(centre)时仍保留今日高亮标识
+			parts.push('ms-calendar__day--today')
+		}
+		if (!day.empty) {
+			const hasTop = day.prefix.length > 0
+			const hasBottom = resolveSuffix(day).length > 0
+			if (hasBottom && !hasTop) {
+				parts.push('ms-calendar__day--with-bottom')
+			} else if (hasTop && !hasBottom) {
+				parts.push('ms-calendar__day--with-top')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	function markTextClass(day: BaseCalDay, pos: string): string {
+		const kind = resolveDayKind(day)
+		const base = 'ms-calendar__mark ms-calendar__mark--' + pos
+		return isSelectedKind(kind) ? base + ' ms-calendar__mark--on' : base
+	}
+
+	function resolveSuffix(day: BaseCalDay): string {
+		if (day.suffix.length > 0) return day.suffix
+		if (props.type != 'range' || day.empty || day.disabled) return ''
+		const kind = resolveDayKind(day)
+		if (kind == 'start' || kind == 'start-single') return msConfig.t('calStart', '开始')
+		if (kind == 'end') return msConfig.t('calEnd', '结束')
+		if (kind == 'start-end') return msConfig.t('calStartEnd', '起/止')
+		return ''
+	}
+
+	function dayHoverClass(day: BaseCalDay): string {
+		if (props.readonly || day.empty || day.disabled) return 'none'
+		return msConfig.reducedMotion.value ? 'ms-calendar__cell--pressed-static' : 'ms-calendar__cell--pressed'
+	}
+
+	function isDayInteractive(day: BaseCalDay): boolean {
+		return !props.readonly && !day.empty && !day.disabled
+	}
+
+	// #ifdef WEB
+	function syncA11y(): void {
+		const root = panelRef.value
+		if (root == null) return
+		syncMsA11y(root, {
+			role: 'grid',
+			'aria-label': props.headerTitle.length > 0 ? props.headerTitle : msConfig.t('a11yCalendar', '日历选择'),
+		})
+		syncMsWebA11ySel(root, '.ms-calendar__clear', { role: 'button', tabindex: '0' })
+		syncMsWebA11ySel(root, '.ms-calendar__close', { role: 'button', tabindex: '0', 'aria-label': msConfig.t('close', '关闭') })
+		syncMsWebA11ySel(root, '.ms-calendar__shortcut', { role: 'button', tabindex: props.readonly ? -1 : 0 })
+		syncMsWebA11ySel(root, '.ms-calendar__nav', (_el, i) => {
+			const enabled = i == 0 ? props.canPrev : props.canNext
+			return { role: 'button', tabindex: enabled ? 0 : -1, 'aria-disabled': enabled ? 'false' : 'true' }
+		})
+		const flatDays: BaseCalDay[] = []
+		for (let m = 0; m < props.months.length; m++) {
+			const weeks = props.months[m].weeks
+			for (let w = 0; w < weeks.length; w++) {
+				const week = weeks[w]
+				for (let d = 0; d < week.length; d++) flatDays.push(week[d])
+			}
+		}
+		syncMsWebA11ySel(root, '.ms-calendar__cell', (_el, i) => {
+			const day = flatDays[i]
+			if (day == null) return {}
+			return {
+				role: day.empty ? 'presentation' : 'button',
+				tabindex: isDayInteractive(day) ? 0 : -1,
+				'aria-disabled': day.disabled || props.readonly ? 'true' : 'false',
+			}
+		})
+	}
+
+	onMounted(syncA11y)
+	onUpdated(syncA11y)
+	// #endif
+</script>
+
+<template>
+	<view ref="panelRef" :class="rootClass">
+		<view v-if="showHeaderBar" :class="inline ? 'ms-calendar__header ms-calendar__header--inline' : 'ms-calendar__header'">
+			<view
+				v-if="showClear && hasDraft && !readonly"
+				:class="clearBtnClass"
+				:hover-class="chromeHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="emit('clear')"
+				@keydown.enter.prevent="emit('clear')"
+				@keydown.space.prevent="emit('clear')"
+			>
+				<text class="ms-calendar__clear-text">{{ msConfig.t('clear', '清空') }}</text>
+			</view>
+			<text v-if="!isDuplicateInlineTitle" class="ms-calendar__title">{{ headerTitle }}</text>
+			<view
+				v-if="!inline"
+				:class="closeBtnClass"
+				:hover-class="chromeHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="emit('cancel')"
+				@keydown.enter.prevent="emit('cancel')"
+				@keydown.space.prevent="emit('cancel')"
+			>
+				<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+			</view>
+		</view>
+
+		<scroll-view v-if="shortcuts.length > 0" class="ms-calendar__shortcuts" direction="horizontal" :show-scrollbar="false">
+			<view class="ms-calendar__shortcuts-row">
+				<view
+					v-for="(sc, si) in shortcuts"
+					:key="si"
+					:class="shortcutClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('shortcut', sc)"
+					@keydown.enter.prevent="emit('shortcut', sc)"
+					@keydown.space.prevent="emit('shortcut', sc)"
+				>
+					<text class="ms-calendar__shortcut-text">{{ sc.label }}</text>
+				</view>
+			</view>
+		</scroll-view>
+
+		<view v-if="showSwitch" class="ms-calendar__switch">
+			<view
+				:class="navBtnClass(canPrev)"
+				:hover-class="canPrev ? chromeHoverClass : 'none'"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="emit('prev')"
+				@keydown.enter.prevent="emit('prev')"
+				@keydown.space.prevent="emit('prev')"
+			>
+				<ms-icon name="arrow-left-s-line" size="md" :pressable="false" />
+			</view>
+			<text class="ms-calendar__panel-title">{{ panelTitle }}</text>
+			<view
+				:class="navBtnClass(canNext)"
+				:hover-class="canNext ? chromeHoverClass : 'none'"
+				:hover-start-time="0"
+				:hover-stay-time="100"
+				@click="emit('next')"
+				@keydown.enter.prevent="emit('next')"
+				@keydown.space.prevent="emit('next')"
+			>
+				<ms-icon name="arrow-right-s-line" size="md" :pressable="false" />
+			</view>
+		</view>
+
+		<view :class="inline ? 'ms-calendar__weeks ms-calendar__weeks--inline' : 'ms-calendar__weeks'">
+			<text v-for="(w, wi) in weekdayLabels" :key="'w-' + wi.toString()" class="ms-calendar__week">{{ w }}</text>
+		</view>
+
+		<!-- #ifdef APP -->
+		<list-view v-if="!showSwitch" :class="bodyClass" :scroll-into-view="scrollAnchor" :show-scrollbar="false">
+			<sticky-section v-for="month in months" :key="month.id" :id="monthAnchorId(month.id)">
+				<sticky-header>
+					<view :class="inline ? 'ms-calendar__month-head ms-calendar__month-head--inset' : 'ms-calendar__month-head ms-calendar__month-head--popup ms-calendar__month-head--inset'">
+						<text class="ms-calendar__month-title">{{ month.title }}</text>
+					</view>
+				</sticky-header>
+				<list-item v-for="(week, wi) in month.weeks" :key="month.id + '-w' + wi.toString()" type="week">
+					<view class="ms-calendar__week-row ms-calendar__week-row--inset">
+						<view
+							v-for="day in week"
+							:key="day.key"
+							:class="cellClass(day)"
+							:hover-class="dayHoverClass(day)"
+							:hover-start-time="0"
+							:hover-stay-time="100"
+							@click="emit('day-tap', day)"
+						>
+							<text v-if="!day.empty && day.prefix.length > 0" :class="markTextClass(day, 'top')">{{ day.prefix }}</text>
+							<text v-if="!day.empty" :class="dayTextClass(day)">{{ day.day }}</text>
+							<text v-if="!day.empty && resolveSuffix(day).length > 0" :class="markTextClass(day, 'bottom')">{{ resolveSuffix(day) }}</text>
+						</view>
+					</view>
+				</list-item>
+			</sticky-section>
+		</list-view>
+		<view v-else :class="bodyClass">
+			<view v-for="month in months" :key="month.id" class="ms-calendar__month">
+				<view v-for="(week, wi) in month.weeks" :key="month.id + '-sw' + wi.toString()" class="ms-calendar__week-row">
+					<view
+						v-for="day in week"
+						:key="day.key"
+						:class="cellClass(day)"
+						:hover-class="dayHoverClass(day)"
+						:hover-start-time="0"
+						:hover-stay-time="100"
+						@click="emit('day-tap', day)"
+					>
+						<text v-if="!day.empty && day.prefix.length > 0" :class="markTextClass(day, 'top')">{{ day.prefix }}</text>
+						<text v-if="!day.empty" :class="dayTextClass(day)">{{ day.day }}</text>
+						<text v-if="!day.empty && resolveSuffix(day).length > 0" :class="markTextClass(day, 'bottom')">{{ resolveSuffix(day) }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+		<!-- #endif -->
+
+		<!-- #ifndef APP -->
+		<scroll-view :class="bodyClass" direction="vertical" :scroll-into-view="scrollAnchor" :show-scrollbar="false">
+			<view v-for="month in months" :key="month.id" :id="monthAnchorId(month.id)" class="ms-calendar__month">
+				<view v-if="!showSwitch" :class="inline ? 'ms-calendar__month-head' : 'ms-calendar__month-head ms-calendar__month-head--popup'">
+					<text class="ms-calendar__month-title">{{ month.title }}</text>
+				</view>
+				<view v-for="(week, wi) in month.weeks" :key="month.id + '-w' + wi.toString()" class="ms-calendar__week-row">
+					<view
+						v-for="day in week"
+						:key="day.key"
+						:class="cellClass(day)"
+						:hover-class="dayHoverClass(day)"
+						:hover-start-time="0"
+						:hover-stay-time="100"
+						@click="emit('day-tap', day)"
+						@keydown.enter.prevent="emit('day-tap', day)"
+						@keydown.space.prevent="emit('day-tap', day)"
+					>
+						<text v-if="!day.empty && day.prefix.length > 0" :class="markTextClass(day, 'top')">{{ day.prefix }}</text>
+						<text v-if="!day.empty" :class="dayTextClass(day)">{{ day.day }}</text>
+						<text v-if="!day.empty && resolveSuffix(day).length > 0" :class="markTextClass(day, 'bottom')">{{ resolveSuffix(day) }}</text>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+
+		<view v-if="showConfirm" :class="inline ? 'ms-calendar__footer ms-calendar__footer--inline' : 'ms-calendar__footer'">
+			<ms-button theme="primary" :disabled="confirmDisabled" block @click="emit('confirm')">{{ confirmText }}</ms-button>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-calendar {
+		flex-direction: column;
+		width: 100%;
+		background-color: transparent;
+	}
+
+	.ms-calendar--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__header {
+		position: relative;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__header--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-calendar__title {
+		max-width: 220px;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-calendar__clear {
+		position: absolute;
+		left: $ms-space-2;
+		height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-calendar__clear-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-calendar__close {
+		position: absolute;
+		right: $ms-space-2;
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-calendar__shortcuts {
+		width: 100%;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		/* #ifdef MP-WEIXIN */
+		height: auto;
+		align-items: flex-start;
+		/* #endif */
+	}
+
+	.ms-calendar__shortcuts-row {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: nowrap;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-calendar__shortcut {
+		min-height: 36px;
+		padding-top: 6px;
+		padding-bottom: 6px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		box-sizing: border-box;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-calendar__shortcut-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+	}
+
+	.ms-calendar__switch {
+		height: 44px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__nav {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-calendar__clear:hover,
+	.ms-calendar__close:hover,
+	.ms-calendar__nav:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-calendar__nav--disabled:hover {
+		background-color: transparent;
+	}
+
+	.ms-calendar__shortcut:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-calendar__clear:focus-visible,
+	.ms-calendar__close:focus-visible,
+	.ms-calendar__nav:focus-visible,
+	.ms-calendar__shortcut:focus-visible,
+	.ms-calendar__cell:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-calendar__nav--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-calendar__chrome--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-calendar__chrome--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-calendar__chrome--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-calendar__panel-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-calendar__weeks {
+		height: $ms-calendar-weekbar-height;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__weeks--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-calendar__week {
+		flex: 1;
+		text-align: center;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-calendar__body {
+		height: $ms-calendar-panel-height;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-calendar__body--month {
+		height: $ms-calendar-month-body-height;
+	}
+
+	.ms-calendar__month {
+		flex-direction: column;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__month-head {
+		width: 100%;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		/* #ifdef WEB */
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		/* #endif */
+	}
+
+	.ms-calendar__month-head--popup {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+	}
+
+	.ms-calendar__month-head--inset {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__month-title {
+		height: $ms-calendar-month-title-height;
+		line-height: $ms-calendar-month-title-height;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		padding-left: $ms-space-1;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* 7 等分 flex 行：彻底杜绝 14.28% 像素舍入错位与 range 连色 1px 细缝 */
+	.ms-calendar__week-row {
+		flex-direction: row;
+		align-items: stretch;
+		width: 100%;
+		margin-top: 2px;
+	}
+
+	.ms-calendar__week-row--inset {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__cell {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		height: $ms-calendar-cell-size;
+		align-items: center;
+		justify-content: center;
+		flex-direction: column;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-calendar__cell--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-calendar__cell--empty {
+		opacity: 0;
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-calendar__cell--selected {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-calendar__cell--start {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-top-left-radius: $ms-radius-md;
+		border-bottom-left-radius: $ms-radius-md;
+	}
+
+	.ms-calendar__cell--end {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-top-right-radius: $ms-radius-md;
+		border-bottom-right-radius: $ms-radius-md;
+	}
+
+	.ms-calendar__cell--start-end {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-calendar__cell--start-single {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-calendar__cell--centre {
+		background-color: var(--ms-color-primary-light, #{$ms-color-primary-light});
+	}
+
+	.ms-calendar__cell--today {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__cell--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-calendar__cell--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-calendar__cell--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-calendar__day {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.25;
+		transition-property: color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-calendar__day--with-bottom {
+		margin-bottom: 13px;
+	}
+
+	.ms-calendar__day--with-top {
+		margin-top: 10px;
+	}
+
+	.ms-calendar__day--on {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-calendar__day--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-calendar__day--today {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-calendar__mark {
+		position: absolute;
+		left: 0;
+		right: 0;
+		width: 100%;
+		padding-left: 2px;
+		padding-right: 2px;
+		box-sizing: border-box;
+		text-align: center;
+		font-size: var(--ms-font-xs, #{$ms-calendar-mark-font});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		line-height: 1.25;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.ms-calendar__mark--top {
+		top: 2px;
+	}
+
+	.ms-calendar__mark--bottom {
+		bottom: 2px;
+	}
+
+	.ms-calendar__mark--on {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		opacity: 0.92;
+	}
+
+	.ms-calendar__footer {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-calendar__footer--inline {
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+</style>

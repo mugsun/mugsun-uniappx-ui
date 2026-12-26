@@ -1,0 +1,828 @@
+<script setup lang="ts">
+	/**
+	 * 蒸汽原生分页列表容器：
+	 * - App 端基于高性能 list-view（回收复用），Web / 小程序平滑降级 scroll-view；
+	 * - 支持 #item 作用域插槽自动跨端包裹 <list-item>/<view>（业务零条件编译）；
+	 * - 内置请求序号防竞态（下拉刷新与加载更多互不污染）、首屏失败重试骨架态（零白屏）、安全区置于整体底栏下方。
+	 *
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msActiveDark, msPrimaryHex } from '../../common/brand'
+
+	defineOptions({
+		name: 'MsListPage',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type LoadStatus = 'idle' | 'loading' | 'finished' | 'error'
+
+	export type ListPageLoadHelpers = {
+		seq: number
+		done: (hasMore: boolean) => void
+		fail: () => void
+	}
+
+	type Props = {
+		/** 每页条数 */
+		pageSize?: number
+		/** 挂载后是否自动触发第 1 页加载 */
+		autoLoad?: boolean
+		/** 是否启用下拉刷新 */
+		refresherEnabled?: boolean
+		/** Android 蒸汽下拉刷新指示器颜色（留空自动跟随当前品牌主色） */
+		refresherColor?: string
+		/** 当前数据条数（用于判断是否展示空态/首屏骨架） */
+		itemCount?: number
+		/** 列表数据源（配合 #item 插槽自动跨端包裹 <list-item>/<view>） */
+		data?: any[]
+		/** #item 插槽项主键字段名 */
+		keyField?: string
+		/** #item 插槽项复用类型字段名（App 端 <list-item :type>） */
+		typeKey?: string
+		/** 空态主文案 */
+		emptyTitle?: string
+		/** 空态说明 */
+		emptyDescription?: string
+		/** 错误态文案 */
+		errorTitle?: string
+		/** 底部可加载更多提示文案 */
+		moreText?: string
+		/** 底部加载中文案 */
+		loadingText?: string
+		/** 底部已全部加载文案 */
+		finishedText?: string
+		/** 底部加载失败文案 */
+		errorMoreText?: string
+		/** 距底触发触底加载的阈值（px） */
+		lowerThreshold?: number
+		/** 是否显示滚动条 */
+		showScrollbar?: boolean
+		/** 回顶与滚动定位是否带平滑过渡 */
+		scrollWithAnimation?: boolean
+		/** App 端是否开启弹性回弹 */
+		bounces?: boolean
+		/** 是否预留底部安全区 */
+		safeAreaInsetBottom?: boolean
+		/** 下拉刷新、点击加载更多/重试、回顶时是否触发轻触觉 */
+		haptic?: boolean
+		/** App 蒸汽模式是否开启顶部追加内容滚动锚定（5.25+） */
+		scrollAnchoring?: boolean
+		/** Android 蒸汽模式是否允许拖拽滚动条快速定位（5.26+） */
+		scrollbarDraggable?: boolean
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		pageSize: 20,
+		autoLoad: true,
+		refresherEnabled: true,
+		refresherColor: '',
+		itemCount: -1,
+		data: (): any[] => [] as any[],
+		keyField: 'id',
+		typeKey: '',
+		emptyTitle: '暂无数据',
+		emptyDescription: '',
+		errorTitle: '加载失败，请重试',
+		moreText: '加载更多',
+		loadingText: '正在加载…',
+		finishedText: '没有更多了',
+		errorMoreText: '加载失败，点击重试',
+		lowerThreshold: 60,
+		showScrollbar: false,
+		scrollWithAnimation: true,
+		bounces: undefined,
+		safeAreaInsetBottom: true,
+		haptic: true,
+		scrollAnchoring: false,
+		scrollbarDraggable: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['load', 'scroll', 'scrollend'])
+	const msConfig = useMsConfig()
+	const _i18nEmptyTitle = computed((): string => msConfig.tDefault(props.emptyTitle, '暂无数据', 'empty'))
+	const _i18nErrorTitle = computed((): string => msConfig.tDefault(props.errorTitle, '加载失败，请重试', 'loadFailedRetry'))
+	const _i18nErrorDesc = computed((): string => msConfig.t('listErrorDesc', '请检查网络状态后点击下方重试'))
+	const _i18nMoreText = computed((): string => msConfig.tDefault(props.moreText, '加载更多', 'loadMore'))
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '正在加载…', 'loading'))
+	const _i18nFinishedText = computed((): string => msConfig.tDefault(props.finishedText, '没有更多了', 'noMore'))
+	const _i18nErrorMoreText = computed((): string => msConfig.tDefault(props.errorMoreText, '加载失败，点击重试', 'loadFailedTapRetry'))
+	const _i18nReloadText = computed((): string => msConfig.t('reload', '重新加载'))
+	const resolvedRefresherColor = computed((): string => {
+		return props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex(msActiveDark.value)
+	})
+	const effectiveBounces = computed((): boolean => {
+		return props.bounces != null ? props.bounces : props.refresherEnabled
+	})
+	const effectiveScrollWithAnimation = computed((): boolean => {
+		return props.scrollWithAnimation && !msConfig.reducedMotion.value
+	})
+	const interactiveMoreClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-list-page__more ms-list-page__more--interactive ms-list-page__more--static'
+			: 'ms-list-page__more ms-list-page__more--interactive'
+	})
+	const slots = useSlots()
+	const instance = getCurrentInstance()
+
+	const rootRef = ref<UniElement | null>(null)
+	const scrollRef = ref<UniElement | null>(null)
+	const hasTopSlot = computed((): boolean => slots['top'] != null)
+	const hasBottomSlot = computed((): boolean => slots['bottom'] != null)
+	const hasItemSlot = computed((): boolean => slots['item'] != null)
+	const topAnchorId = 'ms-lp-top-' + Math.floor(Math.random() * 1000000).toString()
+
+	const currentPage = ref(1)
+	const status = ref<LoadStatus>('idle')
+	const refreshing = ref(false)
+	/** 仅首次成功加载后置为 true；首屏失败后重试仍保持 false，确保展示首屏骨架而非全白屏 */
+	const initialLoaded = ref(false)
+	const scrollTopTarget = ref(0)
+	const scrollIntoViewId = ref('')
+	let refreshingJustStarted = false
+	let requestSeq = 0
+	let scrollResetTimer = -1
+	let isDestroy = false
+	let attachedScrollEl: any = null
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-list-page', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const effectiveCount = computed((): number => {
+		return props.itemCount >= 0 ? props.itemCount : props.data.length
+	})
+
+	const isFirstLoading = computed((): boolean => {
+		return status.value == 'loading' && effectiveCount.value == 0
+	})
+
+	const isEmpty = computed((): boolean => {
+		return initialLoaded.value && effectiveCount.value == 0 && status.value != 'loading' && status.value != 'error'
+	})
+
+	const isFirstError = computed((): boolean => {
+		return effectiveCount.value == 0 && status.value == 'error'
+	})
+
+	function stateLayerClass(active: boolean): string {
+		return active ? 'ms-list-page__state-layer ms-list-page__state-layer--active' : 'ms-list-page__state-layer ms-list-page__state-layer--hidden'
+	}
+
+	function itemKeyOf(row: any, idx: number): string {
+		if (row != null && typeof row == 'object') {
+			const v = (row as Record<string, any>)[props.keyField]
+			if (v != null && String(v).length > 0) {
+				return String(v)
+			}
+		}
+		return 'mslp-' + idx.toString()
+	}
+
+	function itemTypeOf(row: any): number {
+		if (props.typeKey.length > 0 && row != null && typeof row == 'object') {
+			const v = (row as Record<string, any>)[props.typeKey]
+			const n = Number(v)
+			if (Number.isFinite(n) && n >= 0) {
+				return Math.floor(n)
+			}
+		}
+		return 1
+	}
+
+	function clearScrollResetTimer(): void {
+		if (scrollResetTimer != -1) {
+			clearTimeout(scrollResetTimer)
+			scrollResetTimer = -1
+		}
+	}
+
+	let activeRefreshSeq = 0
+	let pendingLoadPage = 1
+	let lastFailedPage = 1
+
+	function endRefreshing(seq: number = 0): void {
+		if (seq > 0 && activeRefreshSeq > 0 && seq != activeRefreshSeq) {
+			return
+		}
+		const curRefreshSeq = activeRefreshSeq
+		if (refreshingJustStarted) {
+			nextTick(() => {
+				if (!isDestroy && activeRefreshSeq == curRefreshSeq) {
+					refreshing.value = false
+				}
+			})
+			return
+		}
+		refreshing.value = false
+	}
+
+	function completeWithSeq(hasMore: boolean, seq: number): void {
+		if (isDestroy || (seq > 0 && seq != requestSeq)) {
+			return
+		}
+		currentPage.value = pendingLoadPage
+		initialLoaded.value = true
+		endRefreshing(seq)
+		status.value = hasMore ? 'idle' : 'finished'
+	}
+
+	function failWithSeq(seq: number): void {
+		if (isDestroy || (seq > 0 && seq != requestSeq)) {
+			return
+		}
+		lastFailedPage = pendingLoadPage
+		// 首屏失败时不置 initialLoaded=true，点击重新加载才会正确展示骨架屏而非白屏
+		endRefreshing(seq)
+		status.value = 'error'
+	}
+
+	function triggerLoad(page: number, force: boolean = false, fromRefresher: boolean = false): void {
+		if (!force && status.value == 'loading') {
+			return
+		}
+		requestSeq = requestSeq + 1
+		const seq = requestSeq
+		pendingLoadPage = page
+		if (fromRefresher) {
+			activeRefreshSeq = seq
+		}
+		status.value = 'loading'
+		const helpers: ListPageLoadHelpers = {
+			seq,
+			done: (hasMore: boolean): void => completeWithSeq(hasMore, seq),
+			fail: (): void => failWithSeq(seq),
+		}
+		try {
+			emit('load', page, props.pageSize, helpers)
+		} catch (_e) {
+			failWithSeq(seq)
+		}
+	}
+
+	/** 强制从第 1 页重刷（支持筛选切换时抢占旧请求，通过 requestSeq 自动丢弃过期响应） */
+	function reload(force: boolean = true): void {
+		triggerLoad(1, force, false)
+	}
+
+	function onRefresherRefresh(): void {
+		if (!props.refresherEnabled || isDestroy || refreshing.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		refreshing.value = true
+		refreshingJustStarted = true
+		nextTick(() => {
+			refreshingJustStarted = false
+		})
+		triggerLoad(1, true, true)
+	}
+
+	function onScrollToLower(): void {
+		if (status.value == 'loading' || status.value == 'finished' || status.value == 'error') {
+			return
+		}
+		if (!initialLoaded.value || effectiveCount.value == 0) {
+			return
+		}
+		triggerLoad(currentPage.value + 1, false, false)
+	}
+
+	function onScrollEnd(event: UniScrollEvent): void {
+		emit('scrollend', event)
+	}
+
+	function onLoadMoreTap(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		onScrollToLower()
+	}
+
+	function onRetryMore(): void {
+		if (status.value != 'error') {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		triggerLoad(lastFailedPage, true, false)
+	}
+
+	function onActionKeydown(evt: any, kind: 'more' | 'retry'): void {
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			if (kind == 'retry') {
+				onRetryMore()
+			} else {
+				onLoadMoreTap()
+			}
+		}
+	}
+
+	function hasScrollListener(): boolean {
+		const vProps = (instance?.vnode?.props ?? null) as Record<string, any> | null
+		return vProps != null && typeof vProps['onScroll'] == 'function'
+	}
+
+	function onScroll(e: UniScrollEvent): void {
+		if (hasScrollListener()) {
+			emit('scroll', e)
+		}
+	}
+
+	function scrollToTop(): void {
+		if (isDestroy) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		// #ifndef MP-WEIXIN
+		const el = scrollRef.value as any
+		if (el != null) {
+			try {
+				if (typeof el.scrollTo == 'function') {
+					el.scrollTo({
+						top: 0,
+						behavior: effectiveScrollWithAnimation.value ? 'smooth' : 'auto',
+					})
+				} else {
+					el.scrollTop = 0
+				}
+			} catch (_) {
+				scrollTopTarget.value = 0
+			}
+			return
+		}
+		// #endif
+		// MP-Weixin 使用顶部锚点 ID，零 1px 抖动回顶
+		scrollIntoViewId.value = ''
+		clearScrollResetTimer()
+		scrollResetTimer = setTimeout(() => {
+			scrollResetTimer = -1
+			if (!isDestroy) {
+				scrollIntoViewId.value = topAnchorId
+			}
+		}, 16)
+	}
+
+	function getStatus(): string {
+		return status.value
+	}
+
+	/** 业务侧请求完成后调用：hasMore=false 时进入没有更多态（支持可选 seq 防止并发竞态） */
+	function complete(hasMore: boolean, seq?: number): void {
+		if (status.value != 'loading' && seq == null) {
+			return
+		}
+		completeWithSeq(hasMore, seq != null ? seq : requestSeq)
+	}
+
+	/** 业务侧请求失败后调用 */
+	function fail(seq?: number): void {
+		if (status.value != 'loading' && seq == null) {
+			return
+		}
+		failWithSeq(seq != null ? seq : requestSeq)
+	}
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-live': 'polite' })
+		// App 端仅在宿主确实监听了 @scroll 时按需绑定，彻底消除默认零监听时的原生跨桥滚动开销
+		// #ifdef APP
+		if (hasScrollListener() && scrollRef.value != null && typeof (scrollRef.value as any).addEventListener == 'function') {
+			attachedScrollEl = scrollRef.value
+			attachedScrollEl.addEventListener('scroll', onScroll)
+		}
+		// #endif
+		if (props.autoLoad) {
+			triggerLoad(1, false)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearScrollResetTimer()
+		// #ifdef APP
+		if (attachedScrollEl != null && typeof attachedScrollEl.removeEventListener == 'function') {
+			attachedScrollEl.removeEventListener('scroll', onScroll)
+			attachedScrollEl = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		reload,
+		complete,
+		fail,
+		scrollToTop,
+		getStatus,
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-live': 'polite' }) }" :class="rootClass">
+		<view v-if="hasTopSlot" class="ms-list-page__top">
+			<slot name="top" />
+		</view>
+
+		<!-- #ifdef APP -->
+		<view class="ms-list-page__body">
+			<list-view
+				v-if="hasItemSlot"
+				ref="scrollRef"
+				class="ms-list-page__scroll"
+				direction="vertical"
+				:scroll-top="scrollTopTarget"
+				:scroll-with-animation="effectiveScrollWithAnimation"
+				:bounces="effectiveBounces"
+				:lower-threshold="lowerThreshold"
+				:show-scrollbar="showScrollbar"
+				:scroll-anchoring="scrollAnchoring"
+				:android-scrollbar-draggable="scrollbarDraggable"
+				:refresher-enabled="refresherEnabled"
+				:refresher-triggered="refreshing"
+				:android-refresher-color="resolvedRefresherColor"
+				@scrollend="onScrollEnd"
+				@refresherrefresh="onRefresherRefresh"
+				@scrolltolower="onScrollToLower"
+			>
+				<list-item
+					v-for="(row, idx) in data"
+					:key="itemKeyOf(row, idx)"
+					:type="itemTypeOf(row)"
+				>
+					<slot name="item" :item="row" :index="idx" />
+				</list-item>
+				<list-item v-if="effectiveCount > 0" :type="93" class="ms-list-page__footer-item">
+					<view v-if="status == 'loading'" class="ms-list-page__more">
+						<ms-loading size="sm" :text="_i18nLoadingText" />
+					</view>
+					<view
+						v-else-if="status == 'error'"
+						:class="interactiveMoreClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-list-page__more--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onRetryMore"
+						@keydown="onActionKeydown($event, 'retry')"
+					>
+						<text class="ms-list-page__more-error">{{ _i18nErrorMoreText }}</text>
+					</view>
+					<view v-else-if="status == 'finished'" class="ms-list-page__more">
+						<text class="ms-list-page__more-text">{{ _i18nFinishedText }}</text>
+					</view>
+					<view
+						v-else-if="initialLoaded && moreText.length > 0"
+						:class="interactiveMoreClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-list-page__more--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onLoadMoreTap"
+						@keydown="onActionKeydown($event, 'more')"
+					>
+						<text class="ms-list-page__more-action">{{ _i18nMoreText }}</text>
+					</view>
+				</list-item>
+			</list-view>
+			<list-view
+				v-else
+				ref="scrollRef"
+				class="ms-list-page__scroll"
+				direction="vertical"
+				:scroll-top="scrollTopTarget"
+				:scroll-with-animation="effectiveScrollWithAnimation"
+				:bounces="effectiveBounces"
+				:lower-threshold="lowerThreshold"
+				:show-scrollbar="showScrollbar"
+				:scroll-anchoring="scrollAnchoring"
+				:android-scrollbar-draggable="scrollbarDraggable"
+				:refresher-enabled="refresherEnabled"
+				:refresher-triggered="refreshing"
+				:android-refresher-color="resolvedRefresherColor"
+				@scrollend="onScrollEnd"
+				@refresherrefresh="onRefresherRefresh"
+				@scrolltolower="onScrollToLower"
+			>
+				<slot />
+				<list-item v-if="effectiveCount > 0" :type="93" class="ms-list-page__footer-item">
+					<view v-if="status == 'loading'" class="ms-list-page__more">
+						<ms-loading size="sm" :text="_i18nLoadingText" />
+					</view>
+					<view
+						v-else-if="status == 'error'"
+						:class="interactiveMoreClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-list-page__more--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onRetryMore"
+						@keydown="onActionKeydown($event, 'retry')"
+					>
+						<text class="ms-list-page__more-error">{{ _i18nErrorMoreText }}</text>
+					</view>
+					<view v-else-if="status == 'finished'" class="ms-list-page__more">
+						<text class="ms-list-page__more-text">{{ _i18nFinishedText }}</text>
+					</view>
+					<view
+						v-else-if="initialLoaded && moreText.length > 0"
+						:class="interactiveMoreClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-list-page__more--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onLoadMoreTap"
+						@keydown="onActionKeydown($event, 'more')"
+					>
+						<text class="ms-list-page__more-action">{{ _i18nMoreText }}</text>
+					</view>
+				</list-item>
+			</list-view>
+			<view :class="stateLayerClass(isFirstLoading)">
+				<slot name="loading">
+					<view class="ms-list-page__skeleton">
+						<ms-skeleton theme="card" animation="flashed" :loading="isFirstLoading" :row="3" />
+						<view class="ms-list-page__gap" />
+						<ms-skeleton theme="card" animation="flashed" :loading="isFirstLoading" :row="2" />
+					</view>
+				</slot>
+			</view>
+			<view :class="stateLayerClass(isFirstError)">
+				<slot name="error" :reload="reload">
+					<ms-empty status="error" :title="_i18nErrorTitle" :description="_i18nErrorDesc">
+						<template #action>
+							<ms-button size="sm" @click="reload(true)">{{ _i18nReloadText }}</ms-button>
+						</template>
+					</ms-empty>
+				</slot>
+			</view>
+			<view :class="stateLayerClass(isEmpty)">
+				<slot name="empty" :reload="reload">
+					<ms-empty status="empty" :title="_i18nEmptyTitle" :description="emptyDescription" />
+				</slot>
+			</view>
+		</view>
+		<!-- #endif -->
+
+		<!-- #ifndef APP -->
+		<scroll-view
+			ref="scrollRef"
+			class="ms-list-page__scroll"
+			direction="vertical"
+			:scroll-top="scrollTopTarget"
+			:scroll-into-view="scrollIntoViewId"
+			:scroll-with-animation="effectiveScrollWithAnimation"
+			:lower-threshold="lowerThreshold"
+			:show-scrollbar="showScrollbar"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refreshing"
+			@scroll="onScroll"
+			@scrollend="onScrollEnd"
+			@refresherrefresh="onRefresherRefresh"
+			@scrolltolower="onScrollToLower"
+		>
+			<view :id="topAnchorId" class="ms-list-page__anchor" />
+			<view v-if="isFirstLoading" class="ms-list-page__state">
+				<slot name="loading">
+					<view class="ms-list-page__skeleton">
+						<ms-skeleton theme="card" animation="flashed" :row="3" />
+						<view class="ms-list-page__gap" />
+						<ms-skeleton theme="card" animation="flashed" :row="2" />
+					</view>
+				</slot>
+			</view>
+			<view v-else-if="isFirstError" class="ms-list-page__state">
+				<slot name="error" :reload="reload">
+					<ms-empty status="error" :title="_i18nErrorTitle" :description="_i18nErrorDesc">
+						<template #action>
+							<ms-button size="sm" @click="reload(true)">{{ _i18nReloadText }}</ms-button>
+						</template>
+					</ms-empty>
+				</slot>
+			</view>
+			<view v-else-if="isEmpty" class="ms-list-page__state">
+				<slot name="empty" :reload="reload">
+					<ms-empty status="empty" :title="_i18nEmptyTitle" :description="emptyDescription" />
+				</slot>
+			</view>
+			<view v-else-if="hasItemSlot" class="ms-list-page__content">
+				<view v-for="(row, idx) in data" :key="itemKeyOf(row, idx)" class="ms-list-page__item-wrap">
+					<slot name="item" :item="row" :index="idx" />
+				</view>
+			</view>
+			<view v-else class="ms-list-page__content">
+				<slot />
+			</view>
+
+			<view v-if="effectiveCount > 0" class="ms-list-page__footer-item">
+				<view v-if="status == 'loading'" class="ms-list-page__more">
+					<ms-loading size="sm" :text="_i18nLoadingText" />
+				</view>
+				<view
+					v-else-if="status == 'error'"
+					:class="interactiveMoreClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+					hover-class="ms-list-page__more--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onRetryMore"
+					@keydown="onActionKeydown($event, 'retry')"
+				>
+					<text class="ms-list-page__more-error">{{ _i18nErrorMoreText }}</text>
+				</view>
+				<view v-else-if="status == 'finished'" class="ms-list-page__more">
+					<text class="ms-list-page__more-text">{{ _i18nFinishedText }}</text>
+				</view>
+				<view
+					v-else-if="initialLoaded && moreText.length > 0"
+					:class="interactiveMoreClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+					hover-class="ms-list-page__more--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onLoadMoreTap"
+					@keydown="onActionKeydown($event, 'more')"
+				>
+					<text class="ms-list-page__more-action">{{ _i18nMoreText }}</text>
+				</view>
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+
+		<view v-if="hasBottomSlot" class="ms-list-page__bottom">
+			<slot name="bottom" />
+		</view>
+		<ms-safe-area v-if="safeAreaInsetBottom" position="bottom" />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-list-page {
+		flex: 1;
+		flex-direction: column;
+		width: 100%;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+		overflow: hidden;
+	}
+
+	.ms-list-page__top,
+	.ms-list-page__bottom {
+		width: 100%;
+		flex-shrink: 0;
+	}
+
+	.ms-list-page__body {
+		position: relative;
+		flex: 1;
+		width: 100%;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-list-page__scroll {
+		position: relative;
+		z-index: 1;
+		flex: 1;
+		width: 100%;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.ms-list-page__state-layer {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+		padding-top: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+		box-sizing: border-box;
+		flex-direction: column;
+	}
+
+	.ms-list-page__state-layer--active {
+		z-index: 3;
+		opacity: 1;
+		pointer-events: auto;
+	}
+
+	.ms-list-page__state-layer--hidden {
+		z-index: -1;
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.ms-list-page__anchor {
+		width: 100%;
+		height: 0;
+	}
+
+	.ms-list-page__content,
+	.ms-list-page__item-wrap {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-list-page__state,
+	.ms-list-page__state-item {
+		width: 100%;
+		padding-top: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+		box-sizing: border-box;
+	}
+
+	.ms-list-page__skeleton {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-list-page__gap {
+		height: $ms-space-3;
+	}
+
+	.ms-list-page__footer-item {
+		width: 100%;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-list-page__more {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+	}
+
+	.ms-list-page__more--interactive {
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-list-page__more--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-list-page__more--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-list-page__more--interactive:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-list-page__more--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-list-page__more-action {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-list-page__more-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-list-page__more-error {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

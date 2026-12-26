@@ -1,0 +1,978 @@
+<script setup lang="ts">
+	// #ifdef WEB
+	import { syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+	/**
+	 * 级联面板内部子组件：
+	 * - 横向可滚动步骤/选项卡栏（不再 flex-wrap 折行挤矮选项区）；
+	 * - 全部操作按钮改用 <view hover-class>（修复 <text hover-class> 在 App/小程序失效）；
+	 * - App 端采用蒸汽原生 <list-view> 回收复用，非 App 端按行桶节流窗口化；
+	 * - 全部静态 <text> 补齐 flatten；支持可选搜索过滤与懒加载 Loading 态。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
+	import type { CascaderRowItem } from './cascader-util'
+
+	defineOptions({
+		name: 'CascaderPanel',
+		styleIsolation: 'isolated',
+	})
+
+	type ThemeMode = 'step' | 'tab'
+
+	type Props = {
+		inline?: boolean
+		title?: string
+		theme?: ThemeMode
+		steps?: string[]
+		stepIndex?: number
+		subTitle?: string
+		rows?: CascaderRowItem[]
+		optionsHeight?: number
+		multiple?: boolean
+		selectedCount?: number
+		canClear?: boolean
+		emptyText?: string
+		checkStrictly?: boolean
+		closeBtn?: boolean
+		windowThreshold?: number
+		searchable?: boolean
+		searchKeyword?: string
+		loading?: boolean
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		inline: false,
+		title: '',
+		theme: 'step',
+		steps: (): string[] => [] as string[],
+		stepIndex: 0,
+		subTitle: '',
+		rows: (): CascaderRowItem[] => [] as CascaderRowItem[],
+		optionsHeight: 280,
+		multiple: false,
+		selectedCount: 0,
+		canClear: false,
+		emptyText: '暂无数据',
+		checkStrictly: false,
+		closeBtn: true,
+		windowThreshold: 40,
+		searchable: false,
+		searchKeyword: '',
+		loading: false,
+	})
+
+	const emit = defineEmits(['step-tap', 'pick', 'toggle-check', 'confirm', 'clear', 'close', 'search-input'])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nSearchPlaceholder = computed((): string => msConfig.t('searchOptions', '搜索选项…'))
+	const searchPlaceholderStyle = computed((): string => msPlaceholderStyle(13))
+
+	const WINDOW_ROW_H = 44
+	const WINDOW_BUFFER = 6
+
+	const instance = getCurrentInstance()
+	const panelUid = 'msc-' + (instance != null ? instance.uid.toString() : Math.floor(Math.random() * 100000).toString()) + '-'
+	const windowBucket = ref<number>(0)
+	const scrollTopBind = ref<number>(0)
+	let scrollResetFlip = false
+	const stepScrollIntoView = computed((): string => panelUid + props.stepIndex.toString())
+
+	const isWindowed = computed((): boolean => props.rows.length > props.windowThreshold)
+
+	const windowRange = computed((): number[] => {
+		const total = props.rows.length
+		if (!isWindowed.value) return [0, total]
+		const visibleRows = Math.ceil(props.optionsHeight / WINDOW_ROW_H) + 1
+		const maxStart = Math.max(0, total - visibleRows)
+		const rawStart = windowBucket.value - WINDOW_BUFFER
+		const start = Math.min(rawStart > 0 ? rawStart : 0, maxStart)
+		const rawEnd = start + visibleRows + WINDOW_BUFFER * 2
+		const end = rawEnd < total ? rawEnd : total
+		return [start, end]
+	})
+
+	const visibleRows = computed((): CascaderRowItem[] => {
+		if (!isWindowed.value) return props.rows
+		const range = windowRange.value
+		return props.rows.slice(range[0], range[1])
+	})
+
+	const topSpacerStyle = computed((): Record<string, string | number> => ({
+		height: (isWindowed.value ? windowRange.value[0] * WINDOW_ROW_H : 0).toString() + 'px',
+	}))
+
+	const bottomSpacerStyle = computed((): Record<string, string | number> => ({
+		height: (isWindowed.value ? (props.rows.length - windowRange.value[1]) * WINDOW_ROW_H : 0).toString() + 'px',
+	}))
+
+	const showTopSpacer = computed((): boolean => isWindowed.value && windowRange.value[0] > 0)
+	const showBottomSpacer = computed((): boolean => isWindowed.value && windowRange.value[1] < props.rows.length)
+
+	const showConfirmAction = computed((): boolean => {
+		if (props.multiple) return !props.inline
+		return props.checkStrictly
+	})
+
+	const showClearAction = computed((): boolean => props.canClear)
+	const showCloseAction = computed((): boolean => !props.inline && !showConfirmAction.value && props.closeBtn)
+	const showHeaderActions = computed((): boolean => showConfirmAction.value || showClearAction.value || showCloseAction.value)
+	const showHeader = computed((): boolean => props.title.length > 0 || showHeaderActions.value)
+	const showCheckBox = computed((): boolean => props.multiple && props.checkStrictly)
+	const isSearching = computed((): boolean => props.searchable && props.searchKeyword.trim().length > 0)
+
+	const rootClass = computed((): string => (props.inline ? 'ms-cascader ms-cascader--inline' : 'ms-cascader'))
+	const optionsStyle = computed((): Record<string, string | number> => ({ height: props.optionsHeight.toString() + 'px' }))
+
+	const chromeHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__chrome--pressed-static' : 'ms-cascader__chrome--pressed'
+	})
+	const actionBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__action-btn ms-cascader__motion--static' : 'ms-cascader__action-btn'
+	})
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__close ms-cascader__motion--static' : 'ms-cascader__close'
+	})
+	const searchClearClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__search-clear ms-cascader__motion--static' : 'ms-cascader__search-clear'
+	})
+	const tabWrapClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__tab-wrap ms-cascader__motion--static' : 'ms-cascader__tab-wrap'
+	})
+	const stepRowClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-cascader__step-row ms-cascader__motion--static' : 'ms-cascader__step-row'
+	})
+
+	function rowClass(item: CascaderRowItem): string {
+		const parts: string[] = ['ms-cascader__option-row']
+		if (props.inline) parts.push('ms-cascader__option-row--inline')
+		if (isWindowed.value) parts.push('ms-cascader__option-row--fixed')
+		if (item.disabled) parts.push('ms-cascader__option-row--disabled')
+		else parts.push('ms-cascader__option-row--interactive')
+		if (msConfig.reducedMotion.value) parts.push('ms-cascader__motion--static')
+		return parts.join(' ')
+	}
+
+	function optionClass(item: CascaderRowItem): string {
+		const staticCls = msConfig.reducedMotion.value ? ' ms-cascader__motion--static' : ''
+		if (item.disabled) return 'ms-cascader__option ms-cascader__option--disabled' + staticCls
+		if (item.chosen || item.selected) return 'ms-cascader__option ms-cascader__option--chosen' + staticCls
+		if (item.ancestor) return 'ms-cascader__option ms-cascader__option--ancestor' + staticCls
+		return 'ms-cascader__option ms-cascader__option--idle' + staticCls
+	}
+
+	function checkBoxClass(item: CascaderRowItem): string {
+		const parts: string[] = ['ms-cascader__check']
+		if (item.selected) parts.push('ms-cascader__check--active')
+		if (item.disabled) parts.push('ms-cascader__check--disabled')
+		if (msConfig.reducedMotion.value) parts.push('ms-cascader__motion--static')
+		return parts.join(' ')
+	}
+
+	function checkGlyphClass(item: CascaderRowItem): string {
+		const parts: string[] = ['ms-cascader__check-glyph']
+		if (item.selected) parts.push('ms-cascader__check-glyph--on')
+		if (msConfig.reducedMotion.value) parts.push('ms-cascader__motion--static')
+		return parts.join(' ')
+	}
+
+	function optionHoverClass(item: CascaderRowItem): string {
+		return item.disabled ? 'none' : 'ms-cascader__option-row--pressed'
+	}
+
+	function stepClass(index: number): string {
+		const staticCls = msConfig.reducedMotion.value ? ' ms-cascader__motion--static' : ''
+		return index == props.stepIndex
+			? 'ms-cascader__step ms-cascader__step--active' + staticCls
+			: 'ms-cascader__step ms-cascader__step--idle' + staticCls
+	}
+
+	function tabClass(index: number): string {
+		const staticCls = msConfig.reducedMotion.value ? ' ms-cascader__motion--static' : ''
+		return index == props.stepIndex
+			? 'ms-cascader__tab ms-cascader__tab--active' + staticCls
+			: 'ms-cascader__tab ms-cascader__tab--idle' + staticCls
+	}
+
+	/** 仅在跨越行桶边界时更新响应式状态，避免每滚动 1px 触发全量重算 */
+	function onOptionsScroll(event: any): void {
+		const detail = event != null ? event.detail : null
+		const top = detail != null && typeof detail.scrollTop == 'number' ? Math.max(0, detail.scrollTop) : 0
+		if (isWindowed.value) {
+			const nextBucket = Math.floor(top / WINDOW_ROW_H)
+			if (nextBucket != windowBucket.value) {
+				windowBucket.value = nextBucket
+			}
+		}
+	}
+
+	/** 翻转 0 / 0.01 保证小程序 scroll-top 属性必然产生差异，杜绝 0 -> 0 合并失效 */
+	function resetScroll(): void {
+		windowBucket.value = 0
+		scrollResetFlip = !scrollResetFlip
+		scrollTopBind.value = scrollResetFlip ? 0.01 : 0
+	}
+
+	watch(
+		(): string => props.stepIndex.toString() + '|' + props.searchKeyword + '|' + props.rows.length.toString(),
+		() => resetScroll(),
+	)
+
+	function onSearchInput(e: UniInputEvent): void {
+		emit('search-input', e.detail.value)
+	}
+
+	function onClearSearch(): void {
+		emit('search-input', '')
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		// #ifdef WEB
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			if (typeof evt?.stopPropagation == 'function') evt.stopPropagation()
+			fn()
+		}
+		// #endif
+	}
+
+	const panelRootRef = ref<UniElement | null>(null)
+	// #ifdef WEB
+	function syncPanelWebA11y(): void {
+		const root = panelRootRef.value
+		if (root == null) return
+		syncMsWebA11ySel(root, '.ms-cascader__action-btn', { role: 'button', tabindex: '0' })
+		syncMsWebA11ySel(root, '.ms-cascader__close', { role: 'button', tabindex: '0', 'aria-label': msConfig.t('close', '关闭') })
+		syncMsWebA11ySel(root, '.ms-cascader__search-input', { 'aria-label': _i18nSearchPlaceholder.value })
+		syncMsWebA11ySel(root, '.ms-cascader__search-clear', { role: 'button', tabindex: '0', 'aria-label': msConfig.t('clear', '清空') })
+		syncMsWebA11ySel(root, '.ms-cascader__tabs, .ms-cascader__steps', { role: 'tablist' })
+		syncMsWebA11ySel(root, '.ms-cascader__tab-wrap, .ms-cascader__step-row', (_el, i) => ({
+			role: 'tab',
+			tabindex: '0',
+			'aria-selected': i == props.stepIndex ? 'true' : 'false',
+		}))
+		syncMsWebA11ySel(root, '.ms-cascader__options', { role: 'listbox' })
+		const rowsList = visibleRows.value
+		syncMsWebA11ySel(root, '.ms-cascader__option-row', (_el, i) => {
+			const item = rowsList[i]
+			if (item == null) return {}
+			return {
+				role: 'option',
+				tabindex: item.disabled ? -1 : 0,
+				'aria-selected': item.chosen || item.selected ? 'true' : 'false',
+				'aria-disabled': item.disabled ? 'true' : 'false',
+			}
+		})
+		syncMsWebA11ySel(root, '.ms-cascader__check-hit', (_el, i) => {
+			const item = rowsList[i]
+			if (item == null) return {}
+			return {
+				role: 'checkbox',
+				tabindex: item.disabled ? -1 : 0,
+				'aria-checked': item.selected ? 'true' : 'false',
+				'aria-disabled': item.disabled ? 'true' : 'false',
+			}
+		})
+	}
+	onMounted(syncPanelWebA11y)
+	onUpdated(syncPanelWebA11y)
+	// #endif
+</script>
+
+<template>
+	<view ref="panelRootRef" :class="rootClass">
+		<view v-if="showHeader" :class="inline ? 'ms-cascader__header ms-cascader__header--inline' : 'ms-cascader__header'">
+			<text class="ms-cascader__title" flatten>{{ title }}</text>
+			<view v-if="showHeaderActions" class="ms-cascader__header-actions">
+				<view
+					v-if="showClearAction"
+					:class="actionBtnClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('clear')"
+					@keydown="(e: any) => onKeyAction(e, () => emit('clear'))"
+				>
+					<text class="ms-cascader__clear" flatten>{{ msConfig.t('clear', '清空') }}</text>
+				</view>
+				<view
+					v-if="showConfirmAction"
+					:class="actionBtnClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('confirm')"
+					@keydown="(e: any) => onKeyAction(e, () => emit('confirm'))"
+				>
+					<text class="ms-cascader__confirm" flatten>{{ msConfig.t('confirm', '确定') }}</text>
+				</view>
+				<view
+					v-if="showCloseAction"
+					:class="closeBtnClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('close')"
+					@keydown="(e: any) => onKeyAction(e, () => emit('close'))"
+				>
+					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+		</view>
+
+		<view v-if="searchable" class="ms-cascader__search">
+			<ms-icon name="search" size="sm" tone="tertiary" :pressable="false" />
+			<input
+				class="ms-cascader__search-input"
+				type="text"
+				:value="searchKeyword"
+				:placeholder="_i18nSearchPlaceholder"
+				:placeholder-style="searchPlaceholderStyle"
+				:adjust-position="true"
+				:cursor-spacing="16"
+				@input="onSearchInput"
+			/>
+			<view
+				v-if="searchKeyword.length > 0"
+				:class="searchClearClass"
+				:hover-class="chromeHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onClearSearch"
+				@keydown="(e: any) => onKeyAction(e, onClearSearch)"
+			>
+				<text class="ms-cascader__clear" flatten>{{ msConfig.t('clear', '清空') }}</text>
+			</view>
+		</view>
+
+		<scroll-view
+			v-if="!isSearching"
+			:class="inline ? 'ms-cascader__nav-scroll ms-cascader__nav-scroll--inline' : 'ms-cascader__nav-scroll'"
+			direction="horizontal"
+			:show-scrollbar="false"
+			:scroll-into-view="stepScrollIntoView"
+		>
+			<view v-if="theme == 'tab'" class="ms-cascader__tabs">
+				<view
+					v-for="(item, index) in steps"
+					:id="panelUid + index.toString()"
+					:key="index"
+					:class="tabWrapClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('step-tap', index)"
+					@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
+				>
+					<text :class="tabClass(index)">{{ item }}</text>
+				</view>
+			</view>
+			<view v-else class="ms-cascader__steps">
+				<view
+					v-for="(item, index) in steps"
+					:id="panelUid + index.toString()"
+					:key="index"
+					:class="stepRowClass"
+					:hover-class="chromeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('step-tap', index)"
+					@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
+				>
+					<text :class="stepClass(index)">{{ item }}</text>
+					<ms-icon
+						v-if="index < steps.length - 1"
+						name="arrow-right-s-line"
+						size="sm"
+						tone="secondary"
+						:pressable="false"
+					/>
+				</view>
+			</view>
+		</scroll-view>
+
+		<text v-if="!isSearching && subTitle.length > 0" class="ms-cascader__subtitle">{{ subTitle }}</text>
+
+		<!-- #ifdef APP -->
+		<list-view class="ms-cascader__options" :style="optionsStyle" :scroll-top="scrollTopBind" :show-scrollbar="false" @scroll="onOptionsScroll">
+			<list-item v-if="loading" type="loading">
+				<view class="ms-cascader__empty">
+					<ms-loading size="sm" :text="msConfig.t('loadingDots', '加载中...')" />
+				</view>
+			</list-item>
+			<template v-else>
+				<list-item v-for="item in rows" :key="item.value" type="row">
+					<view
+						:class="rowClass(item)"
+						:hover-class="optionHoverClass(item)"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="emit('pick', item.value)"
+						@keydown="(e: any) => !item.disabled && onKeyAction(e, () => emit('pick', item.value))"
+					>
+						<view
+							v-if="showCheckBox"
+							class="ms-cascader__check-hit"
+							@click.stop="emit('toggle-check', item.value)"
+							@keydown.stop="(e: any) => !item.disabled && onKeyAction(e, () => emit('toggle-check', item.value))"
+						>
+							<view :class="checkBoxClass(item)">
+								<view :class="checkGlyphClass(item)">
+									<ms-icon name="check-line" size="sm" tone="on-primary" :pressable="false" />
+								</view>
+							</view>
+						</view>
+						<text :class="optionClass(item)">{{ item.pathText != null ? item.pathText : item.label }}</text>
+						<text v-if="multiple && item.descCount > 0" class="ms-cascader__badge">{{ msConfig.t('selectedCount', '已选') }} {{ item.descCount }}</text>
+						<ms-icon
+							v-if="!showCheckBox && (item.chosen || item.selected)"
+							name="check-line"
+							size="sm"
+							tone="primary"
+							:pressable="false"
+						/>
+						<ms-icon
+							v-else-if="item.hasChildren && !isSearching"
+							name="arrow-right-s-line"
+							size="sm"
+							tone="secondary"
+							:pressable="false"
+						/>
+					</view>
+				</list-item>
+				<list-item v-if="rows.length == 0" type="empty">
+					<view class="ms-cascader__empty">
+						<ms-empty size="sm" :title="_i18nEmptyText" />
+					</view>
+				</list-item>
+			</template>
+		</list-view>
+		<!-- #endif -->
+
+		<!-- #ifndef APP -->
+		<scroll-view
+			class="ms-cascader__options"
+			:style="optionsStyle"
+			:scroll-top="scrollTopBind"
+			direction="vertical"
+			:show-scrollbar="false"
+			@scroll="onOptionsScroll"
+		>
+			<view v-if="loading" class="ms-cascader__empty">
+				<ms-loading size="sm" :text="msConfig.t('loadingDots', '加载中...')" />
+			</view>
+			<template v-else>
+				<view v-if="showTopSpacer" class="ms-cascader__spacer-v" :style="topSpacerStyle" />
+				<view
+					v-for="item in visibleRows"
+					:key="item.value"
+					:class="rowClass(item)"
+					:hover-class="optionHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="emit('pick', item.value)"
+					@keydown="(e: any) => !item.disabled && onKeyAction(e, () => emit('pick', item.value))"
+				>
+					<view
+						v-if="showCheckBox"
+						class="ms-cascader__check-hit"
+						@click.stop="emit('toggle-check', item.value)"
+						@keydown.stop="(e: any) => !item.disabled && onKeyAction(e, () => emit('toggle-check', item.value))"
+					>
+						<view :class="checkBoxClass(item)">
+							<view :class="checkGlyphClass(item)">
+								<ms-icon name="check-line" size="sm" tone="on-primary" :pressable="false" />
+							</view>
+						</view>
+					</view>
+					<text :class="optionClass(item)">{{ item.pathText != null ? item.pathText : item.label }}</text>
+					<text v-if="multiple && item.descCount > 0" class="ms-cascader__badge">{{ msConfig.t('selectedCount', '已选') }} {{ item.descCount }}</text>
+					<ms-icon
+						v-if="!showCheckBox && (item.chosen || item.selected)"
+						name="check-line"
+						size="sm"
+						tone="primary"
+						:pressable="false"
+					/>
+					<ms-icon
+						v-else-if="item.hasChildren && !isSearching"
+						name="arrow-right-s-line"
+						size="sm"
+						tone="secondary"
+						:pressable="false"
+					/>
+				</view>
+				<view v-if="rows.length == 0" class="ms-cascader__empty">
+					<ms-empty size="sm" :title="_i18nEmptyText" />
+				</view>
+				<view v-if="showBottomSpacer" class="ms-cascader__spacer-v" :style="bottomSpacerStyle" />
+			</template>
+		</scroll-view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-cascader {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-cascader--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-cascader__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-cascader__header--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-cascader__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-cascader__header-actions {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.ms-cascader__action-btn {
+		min-height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-cascader__clear {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-cascader__confirm {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cascader__close {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-cascader__action-btn:hover,
+	.ms-cascader__close:hover,
+	.ms-cascader__search-clear:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-cascader__action-btn:focus-visible,
+	.ms-cascader__close:focus-visible,
+	.ms-cascader__search-clear:focus-visible,
+	.ms-cascader__tab-wrap:focus-visible,
+	.ms-cascader__step-row:focus-visible,
+	.ms-cascader__option-row--interactive:focus-visible,
+	.ms-cascader__check-hit:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-cascader__chrome--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.95);
+	}
+
+	.ms-cascader__chrome--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-cascader__search {
+		flex-direction: row;
+		align-items: center;
+		height: 40px;
+		margin-top: $ms-space-3;
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		margin-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-1;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-cascader__search-input {
+		flex: 1;
+		height: 36px;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-cascader__search-clear {
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-cascader__nav-scroll {
+		width: 100%;
+		flex-direction: row;
+		flex-shrink: 0;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		/* #ifdef MP-WEIXIN */
+		height: auto;
+		align-items: flex-start;
+		/* #endif */
+	}
+
+	.ms-cascader__nav-scroll--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-cascader__steps {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: nowrap;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: 0;
+		padding-bottom: 0;
+	}
+
+	.ms-cascader__step-row {
+		flex-direction: row;
+		align-items: center;
+		min-height: 40px;
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cascader__step {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		padding-left: 4px;
+		padding-right: 4px;
+		max-width: $ms-cascader-step-max;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		transition-property: color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-cascader__step--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-cascader__step--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-cascader__tabs {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: nowrap;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		padding-top: 0;
+		padding-bottom: 0;
+	}
+
+	.ms-cascader__tab-wrap {
+		flex-shrink: 0;
+		min-height: 40px;
+		justify-content: center;
+		align-items: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cascader__tab {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		max-width: $ms-cascader-step-max;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		transition-property: color, border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-cascader__tab--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+		border-bottom-width: 2px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cascader__tab--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-cascader__subtitle {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-cascader__options {
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-cascader__spacer-v {
+		width: 100%;
+		flex-shrink: 0;
+	}
+
+	.ms-cascader__option-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-cascader-option-height;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: 0;
+		padding-bottom: 0;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cascader__option-row--inline {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-cascader__option-row--fixed {
+		height: 44px;
+		padding-top: 0;
+		padding-bottom: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-cascader__option-row--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-cascader__option-row--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+	/* #endif */
+
+	.ms-cascader__option-row--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-cascader__check-hit {
+		min-width: 36px;
+		min-height: 40px;
+		padding-right: $ms-space-2;
+		align-items: flex-start;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-cascader__check {
+		width: $ms-checkbox-size;
+		height: $ms-checkbox-size;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		align-items: center;
+		justify-content: center;
+		transition-property: border-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-cascader__check-glyph {
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+		opacity: 0;
+		transform: scale(0.8);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-cascader__check-glyph--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-cascader__check--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-cascader__check--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-cascader__option {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		transition-property: color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-cascader__option--idle {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-cascader__option--ancestor {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-cascader__option--chosen {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-cascader__option--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-cascader__badge {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		border-radius: $ms-radius-pill;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-cascader__empty {
+		min-height: 180px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+	}
+
+	.ms-cascader__motion--static {
+		transition-duration: 0ms;
+	}
+</style>

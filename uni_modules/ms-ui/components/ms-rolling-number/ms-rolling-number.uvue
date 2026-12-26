@@ -1,0 +1,734 @@
+<script setup lang="ts">
+	/**
+	 * 数字滚动：完整防御 NaN/Infinity/科学计数法/越界 decimals、智能负号与前缀拼接、
+	 * Web 帧同步 requestAnimationFrame + 非 Web 降级调度、IntersectionObserver 进入视口自动播放（playOnVisible）、
+	 * 支持 mode="count"（渐变递增）与 mode="roll"（真逐位垂直滚筒）、App 等宽防抖、xs–xl 全尺寸行高、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msActiveFontScaleLg } from '../../common/brand'
+	import { useMsConfig } from '../../common/config-context'
+
+	defineOptions({
+		name: 'MsRollingNumber',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Tone = 'default' | 'primary' | 'success' | 'warning' | 'danger'
+	type RollMode = 'count' | 'roll'
+	type SignPos = 'auto' | 'before-prefix' | 'after-prefix'
+
+	type RollCharSlot = {
+		key: string
+		isDigit: boolean
+		char: string
+		digit: number
+	}
+
+	type Props = {
+		/** 当前目标值 */
+		value?: number
+		/** 起始值 */
+		start?: number
+		/** 动画时长（ms） */
+		duration?: number
+		/** 小数位数（-1 自动推断，显式值钳至 0..20） */
+		decimals?: number
+		/** 是否千分位分组 */
+		grouping?: boolean
+		/** 千分位分隔符 */
+		thousandSeparator?: string
+		/** 小数点分隔符 */
+		decimalSeparator?: string
+		/** 前缀（如 ¥ / $ / 约 ） */
+		prefix?: string
+		/** 后缀（如 % / 元） */
+		suffix?: string
+		/** 负号相对 prefix 的位置：auto 识别货币符号置前、文字前缀置后 */
+		signPosition?: SignPos
+		/** 是否开启动画 */
+		animated?: boolean
+		/** 挂载后是否自动播放 */
+		autoPlay?: boolean
+		/** 是否等待组件进入视口后再开始播放（基于 IntersectionObserver） */
+		playOnVisible?: boolean
+		/** 展示模式：count 数值平滑递增 / roll 真逐位滚筒 */
+		mode?: RollMode
+		/** 尺寸（xs | sm | md | lg | xl） */
+		size?: Size
+		/** 语义色 */
+		tone?: Tone
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		value: 0,
+		start: 0,
+		duration: 400,
+		decimals: -1,
+		grouping: false,
+		thousandSeparator: ',',
+		decimalSeparator: '.',
+		prefix: '',
+		suffix: '',
+		signPosition: 'auto',
+		animated: true,
+		autoPlay: true,
+		playOnVisible: false,
+		mode: 'count',
+		tone: 'default',
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['start', 'complete', 'change', 'pause', 'resume', 'stop'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+
+	function safeNum(v: number): number {
+		return Number.isFinite(v) ? v : 0
+	}
+
+	const normSize = computed((): Size => {
+		return msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl'])
+	})
+
+	const scaleLarge = ref<boolean>(msActiveFontScaleLg.value)
+	// #ifdef WEB
+	let scaleObserver: MutationObserver | null = null
+	function refreshScaleFlag(): void {
+		let lg = msActiveFontScaleLg.value
+		if (!lg && typeof document != 'undefined') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof HTMLElement && domEl.closest('.ms-scale-lg') != null) {
+				lg = true
+			} else if (document.documentElement != null && document.documentElement.classList.contains('ms-scale-lg')) {
+				lg = true
+			}
+		}
+		if (scaleLarge.value != lg) {
+			scaleLarge.value = lg
+		}
+	}
+	// #endif
+
+	const rollHeightPx = computed((): number => {
+		let base = 36
+		if (normSize.value == 'xs') base = 20
+		else if (normSize.value == 'sm') base = 26
+		else if (normSize.value == 'lg') base = 48
+		else if (normSize.value == 'xl') base = 58
+		return msActiveFontScaleLg.value || scaleLarge.value ? Math.round(base * 1.2) : base
+	})
+
+	const initVal = props.animated ? safeNum(props.start) : safeNum(props.value)
+	const display = ref<number>(initVal)
+	const rollDisplay = ref<number>(initVal)
+	const rollDurMs = ref<number>(0)
+	let fromVal = initVal
+	let targetVal = safeNum(props.value)
+	let paused = false
+	let animating = false
+	let remainDur = props.duration
+	let timer = -1
+	let rollStartTimer = -1
+	let rafId = 0
+	let isDestroy = false
+	let visibleTriggered = false
+	let io: any = null
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-rolling-number custom-class ' + props.customClass
+			: 'ms-rolling-number custom-class'
+	})
+
+	const textClass = computed((): string => {
+		const cls: string[] = ['ms-rolling-number__text', 'ms-rolling-number__text--' + normSize.value]
+		if (props.tone != 'default') {
+			cls.push('ms-rolling-number__text--tone-' + props.tone)
+		}
+		return cls.join(' ')
+	})
+
+	function inferDecimalsOf(num: number): number {
+		const safe = safeNum(num)
+		if (safe == 0) return 0
+		const clean = Number(safe.toPrecision(12))
+		const s = clean.toString()
+		const eIdx = s.indexOf('e') >= 0 ? s.indexOf('e') : s.indexOf('E')
+		if (eIdx >= 0) {
+			const mantissa = s.slice(0, eIdx)
+			const exp = parseInt(s.slice(eIdx + 1), 10)
+			const dot = mantissa.indexOf('.')
+			const fracLen = dot >= 0 ? mantissa.length - dot - 1 : 0
+			const total = fracLen - (Number.isFinite(exp) ? exp : 0)
+			return total > 0 ? Math.min(10, total) : 0
+		}
+		const dot = s.indexOf('.')
+		if (dot < 0) return 0
+		return Math.min(10, s.length - dot - 1)
+	}
+
+	function digitCount(): number {
+		if (Number.isFinite(props.decimals) && props.decimals >= 0) {
+			return Math.min(20, Math.max(0, Math.floor(props.decimals)))
+		}
+		const dv = inferDecimalsOf(props.value)
+		const ds = inferDecimalsOf(props.start)
+		return dv > ds ? dv : ds
+	}
+
+	function isCurrencyPrefix(prefix: string): boolean {
+		const p = prefix.trim()
+		return (
+			p == '¥' ||
+			p == '￥' ||
+			p == '$' ||
+			p == '€' ||
+			p == '£' ||
+			p == 'HK$' ||
+			p == 'US$' ||
+			p == 'RMB'
+		)
+	}
+
+	function formatNum(n: number): string {
+		const d = digitCount()
+		const valid = safeNum(n)
+		const safe = Math.abs(valid) < 1e-12 ? 0 : valid
+		let raw = safe.toFixed(d)
+		const isNeg = raw.startsWith('-')
+		if (isNeg) {
+			let allZero = true
+			for (let i = 1; i < raw.length; i++) {
+				const ch = raw.charAt(i)
+				if (ch != '0' && ch != '.') {
+					allZero = false
+					break
+				}
+			}
+			if (allZero) {
+				raw = raw.substring(1)
+			}
+		}
+		const neg = raw.startsWith('-')
+		const unsigned = neg ? raw.substring(1) : raw
+		const parts = unsigned.split('.')
+		let intPart = parts[0]
+		if (props.grouping) {
+			const sep = props.thousandSeparator.length > 0 ? props.thousandSeparator : ','
+			let withSep = ''
+			let count = 0
+			for (let i = intPart.length - 1; i >= 0; i--) {
+				withSep = intPart.charAt(i) + withSep
+				count++
+				if (count % 3 == 0 && i > 0) {
+					withSep = sep + withSep
+				}
+			}
+			intPart = withSep
+		}
+		const decSep = props.decimalSeparator.length > 0 ? props.decimalSeparator : '.'
+		const absFormatted = parts.length > 1 ? intPart + decSep + parts[1] : intPart
+		if (!neg) {
+			return props.prefix + absFormatted + props.suffix
+		}
+		if (props.prefix.length == 0) {
+			return '-' + absFormatted + props.suffix
+		}
+		const beforePrefix =
+			props.signPosition == 'before-prefix' ||
+			(props.signPosition == 'auto' && isCurrencyPrefix(props.prefix))
+		if (beforePrefix) {
+			return '-' + props.prefix + absFormatted + props.suffix
+		}
+		return props.prefix + '-' + absFormatted + props.suffix
+	}
+
+	const text = computed((): string => {
+		return formatNum(props.mode == 'roll' ? rollDisplay.value : display.value)
+	})
+
+	const rollDigits = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+	const rollSlots = computed((): RollCharSlot[] => {
+		const str = text.value
+		const len = str.length
+		const out: RollCharSlot[] = [] as RollCharSlot[]
+		for (let i = 0; i < len; i++) {
+			const ch = str.charAt(i)
+			const code = ch.charCodeAt(0)
+			const isDigit = code >= 48 && code <= 57
+			// 从右向左定 key（按数位对齐），位数增长（如 99 -> 100）时个位/十位滚筒不错位重建
+			const posFromRight = len - 1 - i
+			out.push({
+				key: 'r-' + posFromRight.toString() + '-' + (isDigit ? 'd' : ch),
+				isDigit: isDigit,
+				char: ch,
+				digit: isDigit ? code - 48 : 0,
+			} as RollCharSlot)
+		}
+		return out
+	})
+
+	const rollCellStyle = computed((): Record<string, string | number> => {
+		const h = rollHeightPx.value.toString() + 'px'
+		return { height: h, lineHeight: h }
+	})
+
+	const resolvedAriaLabel = computed((): string => {
+		return props.ariaLabel.length > 0 ? props.ariaLabel : formatNum(targetVal)
+	})
+
+	function rollTrackStyle(digit: number): Record<string, string | number> {
+		const y = -(digit * rollHeightPx.value)
+		return {
+			transform: 'translateY(' + y.toString() + 'px)',
+			'transition-duration': rollDurMs.value.toString() + 'ms',
+		}
+	}
+
+	function clearTimer(): void {
+		if (timer != -1) {
+			clearTimeout(timer)
+			timer = -1
+		}
+		if (rollStartTimer != -1) {
+			clearTimeout(rollStartTimer)
+			rollStartTimer = -1
+		}
+		// #ifdef WEB
+		if (rafId != 0) {
+			try {
+				cancelAnimationFrame(rafId)
+			} catch (_e) {}
+			rafId = 0
+		}
+		// #endif
+	}
+
+	function disconnectObserver(): void {
+		if (io != null) {
+			try {
+				io.disconnect()
+			} catch (_e) {}
+			io = null
+		}
+	}
+
+	function syncA11yRest(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'text',
+			'aria-live': 'off',
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : formatNum(targetVal),
+		})
+	}
+
+	function snapTo(v: number): void {
+		const safe = safeNum(v)
+		clearTimer()
+		animating = false
+		rollDurMs.value = 0
+		display.value = safe
+		rollDisplay.value = safe
+		fromVal = safe
+		emit('change', safe)
+		syncA11yRest()
+	}
+
+	function scheduleFrame(cb: () => void): void {
+		// #ifdef WEB
+		if (typeof requestAnimationFrame == 'function') {
+			rafId = requestAnimationFrame(() => {
+				rafId = 0
+				cb()
+			})
+			return
+		}
+		// #endif
+		timer = setTimeout(() => {
+			timer = -1
+			cb()
+		}, 16)
+	}
+
+	function tweenTo(target: number, customDur: number = -1): void {
+		clearTimer()
+		paused = false
+		const safeTarget = safeNum(target)
+		targetVal = safeTarget
+		if (!props.animated || msConfig.reducedMotion.value) {
+			snapTo(safeTarget)
+			emit('complete')
+			return
+		}
+		if (props.mode == 'roll') {
+			const begin = safeNum(fromVal)
+			const delta = safeTarget - begin
+			const dur = customDur >= 0 ? customDur : props.duration > 0 ? props.duration : 0
+			remainDur = dur
+			if (dur <= 0 || delta == 0) {
+				snapTo(safeTarget)
+				emit('complete')
+				return
+			}
+			animating = true
+			rollDurMs.value = 0
+			emit('start')
+			// 先绘制一帧起始位（含新位宽），下一帧再设 transition-duration 与终值，保证首次挂载与增位均有真滚筒过渡
+			rollStartTimer = setTimeout(() => {
+				rollStartTimer = -1
+				if (isDestroy || paused) {
+					animating = false
+					return
+				}
+				rollDurMs.value = dur
+				rollDisplay.value = safeTarget
+				display.value = safeTarget
+				fromVal = safeTarget
+				emit('change', safeTarget)
+				timer = setTimeout(() => {
+					timer = -1
+					if (isDestroy || paused) return
+					animating = false
+					syncA11yRest()
+					emit('complete')
+				}, dur)
+			}, 24)
+			return
+		}
+		const begin = safeNum(fromVal)
+		const delta = safeTarget - begin
+		const dur = customDur >= 0 ? customDur : props.duration > 0 ? props.duration : 0
+		remainDur = dur
+		if (dur == 0 || delta == 0) {
+			snapTo(safeTarget)
+			emit('complete')
+			return
+		}
+		animating = true
+		emit('start')
+		const t0 = Date.now()
+		const step = (): void => {
+			if (isDestroy || paused) {
+				animating = false
+				return
+			}
+			const elapsed = Date.now() - t0
+			remainDur = dur - elapsed > 0 ? dur - elapsed : 0
+			const t = elapsed < dur ? elapsed / dur : 1.0
+			const p = 1.0 - (1.0 - t) * (1.0 - t)
+			const cur = t >= 1.0 ? safeTarget : begin + delta * p
+			fromVal = cur
+			display.value = cur
+			emit('change', cur)
+			if (t >= 1.0) {
+				animating = false
+				syncA11yRest()
+				emit('complete')
+				return
+			}
+			scheduleFrame(step)
+		}
+		step()
+	}
+
+	function play(): void {
+		const s = safeNum(props.start)
+		fromVal = s
+		display.value = s
+		rollDisplay.value = s
+		tweenTo(props.value)
+	}
+
+	function pause(): void {
+		if (!animating || paused) return
+		if (props.mode == 'roll' && rollStartTimer == -1) {
+			// roll 模式 CSS 滚筒过渡已提交终值，直接收口完成而不误报暂停态
+			clearTimer()
+			animating = false
+			rollDurMs.value = 0
+			syncA11yRest()
+			emit('complete')
+			return
+		}
+		paused = true
+		animating = false
+		rollDurMs.value = 0
+		clearTimer()
+		emit('pause')
+	}
+
+	function resume(): void {
+		if (!paused) return
+		paused = false
+		emit('resume')
+		tweenTo(targetVal, remainDur > 0 ? remainDur : props.duration)
+	}
+
+	function stop(): void {
+		const wasActive = animating || paused
+		paused = false
+		snapTo(targetVal)
+		if (wasActive) {
+			emit('stop')
+			emit('complete')
+		}
+	}
+
+	function reset(): void {
+		paused = false
+		snapTo(props.start)
+	}
+
+	function getValue(): number {
+		return props.mode == 'roll' ? rollDisplay.value : display.value
+	}
+
+	function getFormattedValue(): string {
+		return text.value
+	}
+
+	function isAnimating(): boolean {
+		return animating
+	}
+
+	function setupVisibilityObserver(): void {
+		disconnectObserver()
+		if (isDestroy || !props.playOnVisible || visibleTriggered) return
+		const proxy = instance?.proxy
+		if (proxy == null || typeof uni.createIntersectionObserver != 'function') {
+			visibleTriggered = true
+			if (safeNum(props.value) != safeNum(props.start)) tweenTo(props.value)
+			return
+		}
+		try {
+			// #ifdef MP
+			const mpScope = (proxy as any).$scope
+			io =
+				mpScope != null && typeof mpScope.createIntersectionObserver == 'function'
+					? mpScope.createIntersectionObserver()
+					: uni.createIntersectionObserver(proxy)
+			// #endif
+			// #ifndef MP
+			io = uni.createIntersectionObserver(proxy)
+			// #endif
+			io.relativeToViewport({ bottom: 0 }).observe('.ms-rolling-number', (res: any) => {
+				if (isDestroy || visibleTriggered) return
+				const ratio = res != null && typeof res.intersectionRatio == 'number' ? res.intersectionRatio : 0
+				if (ratio > 0) {
+					visibleTriggered = true
+					disconnectObserver()
+					play()
+				}
+			})
+		} catch (_e) {
+			visibleTriggered = true
+			if (safeNum(props.value) != safeNum(props.start)) tweenTo(props.value)
+		}
+	}
+
+	defineExpose({
+		play,
+		pause,
+		resume,
+		stop,
+		reset,
+		getValue,
+		getFormattedValue,
+		isAnimating,
+	})
+
+	watch(
+		(): number => props.value,
+		(next: number) => {
+			if (props.playOnVisible && !visibleTriggered) {
+				targetVal = safeNum(next)
+				return
+			}
+			tweenTo(next)
+		},
+	)
+
+	watch(
+		(): boolean => props.animated,
+		(next: boolean) => {
+			if (!next && animating) {
+				// 关闭动画直接落定终值并完成，不误发 stop 事件
+				paused = false
+				snapTo(targetVal)
+				emit('complete')
+			}
+		},
+	)
+
+	watch(() => props.ariaLabel, () => syncA11yRest())
+
+	onMounted(() => {
+		// #ifdef WEB
+		refreshScaleFlag()
+		if (typeof MutationObserver != 'undefined' && typeof document != 'undefined' && document.documentElement != null) {
+			scaleObserver = new MutationObserver(() => refreshScaleFlag())
+			scaleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+		}
+		// #endif
+		syncA11yRest()
+		if (!props.animated) {
+			const v = safeNum(props.value)
+			fromVal = v
+			display.value = v
+			rollDisplay.value = v
+			return
+		}
+		if (!props.autoPlay) {
+			const v = safeNum(props.start)
+			fromVal = v
+			display.value = v
+			rollDisplay.value = v
+			return
+		}
+		if (props.playOnVisible) {
+			const s = safeNum(props.start)
+			fromVal = s
+			display.value = s
+			rollDisplay.value = s
+			nextTick(() => setupVisibilityObserver())
+			return
+		}
+		const s = safeNum(props.start)
+		fromVal = s
+		display.value = s
+		rollDisplay.value = s
+		if (safeNum(props.value) != s) {
+			tweenTo(props.value)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearTimer()
+		disconnectObserver()
+		// #ifdef WEB
+		if (scaleObserver != null) {
+			scaleObserver.disconnect()
+			scaleObserver = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'text', 'aria-live': 'off', 'aria-label': resolvedAriaLabel }) }" :class="rootClass">
+		<slot :value="display" :formatted-value="text">
+			<view v-if="mode == 'roll'" class="ms-rolling-number__roll-row">
+				<template v-for="slotItem in rollSlots" :key="slotItem.key">
+					<view v-if="slotItem.isDigit" class="ms-rolling-number__wheel" :style="rollCellStyle">
+						<view class="ms-rolling-number__track" :style="rollTrackStyle(slotItem.digit)">
+							<text
+								v-for="d in rollDigits"
+								:key="d"
+								:class="textClass + ' ms-rolling-number__wheel-char'"
+								:style="rollCellStyle"
+							>{{ d }}</text>
+						</view>
+					</view>
+					<text v-else :class="textClass">{{ slotItem.char }}</text>
+				</template>
+			</view>
+			<text v-else :class="textClass">{{ text }}</text>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-rolling-number {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-rolling-number__roll-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-rolling-number__wheel {
+		overflow: hidden;
+		align-items: center;
+	}
+
+	.ms-rolling-number__track {
+		flex-direction: column;
+		align-items: center;
+		flex-shrink: 0;
+		transition-property: transform;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-rolling-number__wheel-char {
+		text-align: center;
+		flex-shrink: 0;
+	}
+
+	.ms-rolling-number__text {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+		/* #ifdef APP */
+		font-family: monospace;
+		/* #endif */
+	}
+
+	.ms-rolling-number__text--xs {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.25;
+	}
+
+	.ms-rolling-number__text--sm {
+		font-size: var(--ms-font-2xl, #{$ms-rolling-number-fs-sm});
+		line-height: 1.25;
+	}
+
+	.ms-rolling-number__text--md {
+		font-size: var(--ms-font-4xl, #{$ms-rolling-number-fs-md});
+		line-height: 1.25;
+	}
+
+	.ms-rolling-number__text--lg {
+		font-size: var(--ms-font-hero, #{$ms-rolling-number-fs-lg});
+		line-height: 1.25;
+	}
+
+	.ms-rolling-number__text--xl {
+		font-size: var(--ms-font-giant, #{$ms-rolling-number-fs-xl});
+		line-height: 1.25;
+	}
+
+	.ms-rolling-number__text--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-rolling-number__text--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-rolling-number__text--tone-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-rolling-number__text--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

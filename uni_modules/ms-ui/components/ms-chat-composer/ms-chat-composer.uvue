@@ -1,0 +1,788 @@
+<script setup lang="ts">
+	import { getMsSafeArea } from '../../common/safe-area'
+	import { useKeyboard } from '../../common/keyboard'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+	import { msActiveFontScaleLg, msPlaceholderStyle } from '../../common/brand'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * AI 智能对话输入底栏：
+	 * - Web 真实 scrollHeight 自适应增高 + App/MP 原生行高封顶防无限撑高；
+	 * - 全端键盘高度与安全区自动避让、hold-keyboard 防发消息收键盘、微信小程序关闭顶部完成条；
+	 * - 支持 #top / #prefix / #suffix / #toolbar 插槽、Enter 发送 / Shift+Enter 换行、字数上限提示与 44px 触控热区。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsChatComposer',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 输入框双向绑定值 */
+		modelValue?: string
+		/** 占位提示文案 */
+		placeholder?: string
+		/** 是否正在流式生成（显示停止按钮） */
+		streaming?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 最大字符长度 */
+		maxlength?: number
+		/** 是否显示字数统计（默认 false；传入 true 或接近 maxlength 时显示） */
+		showCount?: boolean
+		/** 发送后是否自动清空输入框 */
+		clearOnSend?: boolean
+		/** 自动聚焦 */
+		autoFocus?: boolean
+		/** 点击发送/停止时是否保持键盘不收起（App/小程序） */
+		holdKeyboard?: boolean
+		/** 桌面 Web 是否启用 Enter 发送、Shift+Enter 换行 */
+		enterToSend?: boolean
+		/** 底部安全区适配 */
+		safeAreaInsetBottom?: boolean
+		/** 是否自动避让软键盘 */
+		keyboardAvoid?: boolean
+		/** 是否显示顶部分割线 */
+		bordered?: boolean
+		/** 发送/停止时是否触发触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		placeholder: '问点什么…',
+		streaming: false,
+		disabled: false,
+		maxlength: 2000,
+		showCount: false,
+		clearOnSend: false,
+		autoFocus: false,
+		holdKeyboard: true,
+		enterToSend: true,
+		safeAreaInsetBottom: true,
+		keyboardAvoid: true,
+		bordered: true,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'send', 'stop', 'focus', 'blur'])
+	const msConfig = useMsConfig()
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '问点什么…', 'askSomething'))
+	const slots = useSlots()
+	const hasPrefixSlot = computed((): boolean => slots['prefix'] != null)
+	const hasSuffixSlot = computed((): boolean => slots['suffix'] != null)
+	const hasToolbarSlot = computed((): boolean => slots['toolbar'] != null)
+
+	const rootRef = ref<UniElement | null>(null)
+	const inputWrapRef = ref<UniElement | null>(null)
+	const inputRef = ref<UniElement | null>(null)
+	const actionRef = ref<UniElement | null>(null)
+	const safeBottom = ref(getMsSafeArea().bottom)
+	const winSize = useWindowSize()
+	const kb = useKeyboard()
+	const innerValue = ref(props.modelValue)
+	const focused = ref(false)
+	const MIN_INPUT_H = 34
+	const MAX_INPUT_H = 120
+	const measuredHeight = ref(MIN_INPUT_H)
+	let isDestroyed = false
+	// #ifdef APP
+	let cachedInputWidth = 0
+	// #endif
+	// #ifdef WEB
+	let attachedTextarea: HTMLTextAreaElement | null = null
+	// #endif
+
+	const canSend = computed((): boolean => {
+		return !props.disabled && !props.streaming && innerValue.value.trim().length > 0
+	})
+
+	const showCounter = computed((): boolean => {
+		if (props.maxlength <= 0) return false
+		if (props.showCount) return true
+		return innerValue.value.length >= Math.floor(props.maxlength * 0.9)
+	})
+
+	const isNearLimit = computed((): boolean => {
+		return props.maxlength > 0 && innerValue.value.length >= props.maxlength
+	})
+
+	/** 非 Web 端关闭系统上推时才用内置 kb.height 避让；Web 端 kb.height 恒为 0，保持 adjustPosition=true 交由浏览器处理 */
+	const nativeAdjustPosition = computed((): boolean => {
+		// #ifdef WEB
+		return true
+		// #endif
+		// #ifndef WEB
+		return !props.keyboardAvoid
+		// #endif
+	})
+
+	/** App 原生 auto-height 会与 max-height 冲突，仅在 MP-WEIXIN 开启 auto-height，App 与 Web 由 measuredHeight 精确封顶 */
+	const useNativeAutoHeight = computed((): boolean => {
+		// #ifdef MP-WEIXIN
+		return true
+		// #endif
+		// #ifndef MP-WEIXIN
+		return false
+		// #endif
+	})
+
+	/** 蒸汽 textarea placeholder-style 禁止使用 CSS 变量，通过 brand 桥接动态跟随亮暗主题与适老化大字 */
+	const placeholderStyle = computed((): string => {
+		return msPlaceholderStyle(16, '', 22)
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-chat-composer', 'custom-class']
+		if (props.bordered) {
+			parts.push('ms-chat-composer--bordered')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		let bottomPad = 8
+		// 仅依赖 kb.height > 0 避免 Android/iOS 上 focus/blur 与键盘事件时序错位引发闪跳
+		if (props.keyboardAvoid && kb.height.value > 0) {
+			bottomPad = kb.height.value + 8
+		} else if (props.safeAreaInsetBottom && safeBottom.value > 0) {
+			bottomPad = safeBottom.value + 8
+		}
+		style['padding-bottom'] = bottomPad.toString() + 'px'
+		return style
+	})
+
+	const inputWrapStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP
+		const h = Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, measuredHeight.value))
+		style['height'] = h.toString() + 'px'
+		// #endif
+		return style
+	})
+
+	const inputStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifndef MP-WEIXIN
+		const h = Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, measuredHeight.value))
+		style['height'] = h.toString() + 'px'
+		// #endif
+		return style
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-chat-composer__box']
+		if (focused.value) {
+			parts.push('ms-chat-composer__box--focused')
+		} else if (!props.disabled) {
+			parts.push('ms-chat-composer__box--hoverable')
+		}
+		if (props.disabled) {
+			parts.push('ms-chat-composer__box--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	const sendBtnClass = computed((): string => {
+		if (props.disabled) {
+			return 'ms-chat-composer__action-circle ms-chat-composer__action--idle ms-chat-composer__action--disabled'
+		}
+		if (props.streaming) {
+			return 'ms-chat-composer__action-circle ms-chat-composer__action--stop'
+		}
+		if (canSend.value) {
+			return 'ms-chat-composer__action-circle ms-chat-composer__action--ready'
+		}
+		return 'ms-chat-composer__action-circle ms-chat-composer__action--idle'
+	})
+
+	function findWebTextarea(): HTMLTextAreaElement | null {
+		// #ifdef WEB
+		const raw = inputRef.value as any
+		const dom = raw != null && raw.$el != null ? raw.$el : raw
+		if (dom instanceof HTMLTextAreaElement) return dom
+		if (dom instanceof HTMLElement) {
+			const inner = dom.querySelector('textarea')
+			if (inner instanceof HTMLTextAreaElement) return inner
+		}
+		// #endif
+		return null
+	}
+
+	/** Web 端真实读取 textarea/placeholder 的 scrollHeight + 外层盒内边距自适应增高，彻底避免多行文本与占位符被裁切 */
+	function syncWebHeight(): void {
+		// #ifdef WEB
+		if (isDestroyed) return
+		const ta = attachedTextarea != null ? attachedTextarea : findWebTextarea()
+		if (ta == null) return
+		const raw = inputRef.value as any
+		const wrapper = raw != null && raw.$el instanceof HTMLElement ? (raw.$el as HTMLElement) : (raw instanceof HTMLElement ? raw : null)
+		let padY = 0
+		if (wrapper != null && wrapper != ta) {
+			const cs = window.getComputedStyle(wrapper)
+			const pt = parseFloat(cs.paddingTop)
+			const pb = parseFloat(cs.paddingBottom)
+			padY = (Number.isFinite(pt) ? pt : 0) + (Number.isFinite(pb) ? pb : 0)
+		}
+		if (innerValue.value.length == 0) {
+			let needH = MIN_INPUT_H
+			if (wrapper != null) {
+				const ph = wrapper.querySelector('.uni-textarea-placeholder')
+				if (ph instanceof HTMLElement) {
+					const prevPhH = ph.style.height
+					const prevPhB = ph.style.bottom
+					ph.style.height = 'auto'
+					ph.style.bottom = 'auto'
+					const phH = Math.ceil(ph.scrollHeight + padY)
+					ph.style.height = prevPhH
+					ph.style.bottom = prevPhB
+					if (phH > needH) needH = phH
+				}
+			}
+			measuredHeight.value = Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, needH))
+			return
+		}
+		const prevH = ta.style.height
+		ta.style.height = '0px'
+		const sh = ta.scrollHeight
+		ta.style.height = prevH
+		const clamped = Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, Math.ceil(sh + padY)))
+		measuredHeight.value = clamped
+		// #endif
+	}
+
+	const actionAriaLabel = computed((): string => {
+		return props.streaming ? msConfig.t('a11yStopGenerate', '停止生成') : msConfig.t('a11ySendMessage', '发送消息')
+	})
+
+	const actionDisabled = computed((): boolean => {
+		return props.disabled || (!props.streaming && !canSend.value)
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(actionRef.value, {
+			role: 'button',
+			'aria-label': actionAriaLabel.value,
+			'aria-disabled': actionDisabled.value ? 'true' : 'false',
+			tabindex: actionDisabled.value ? '-1' : '0',
+		})
+	}
+
+	function onActionKeydown(evt: any): void {
+		if (actionDisabled.value) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onActionTap()
+		}
+	}
+
+	function onInput(event: UniInputEvent): void {
+		const val = event.detail.value
+		innerValue.value = val
+		emit('update:modelValue', val)
+		// #ifdef WEB
+		nextTick(() => syncWebHeight())
+		// #endif
+	}
+
+	function onLineChange(event: any): void {
+		// #ifdef APP
+		if (event != null && event.detail != null) {
+			const lineCount = typeof event.detail.lineCount == 'number' ? event.detail.lineCount : 1
+			const rawH = typeof event.detail.height == 'number' && event.detail.height > 0 ? event.detail.height + 12 : lineCount * 22 + 12
+			const fallbackW = cachedInputWidth > 60 ? cachedInputWidth : Math.max(160, winSize.width.value - 136)
+			const estH = estimateAppHeight(innerValue.value, fallbackW)
+			measuredHeight.value = Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, Math.ceil(Math.max(rawH, estH))))
+		}
+		// #endif
+	}
+
+	function onFocus(event: any): void {
+		focused.value = true
+		emit('focus', event)
+	}
+
+	function onBlur(event: any): void {
+		focused.value = false
+		emit('blur', event)
+	}
+
+	function onActionTap(): void {
+		if (props.disabled) {
+			return
+		}
+		if (props.streaming) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			emit('stop')
+			return
+		}
+		const text = innerValue.value.trim()
+		if (text.length == 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('send', text)
+		if (props.clearOnSend) {
+			innerValue.value = ''
+			emit('update:modelValue', '')
+			measuredHeight.value = MIN_INPUT_H
+		}
+	}
+
+	function onConfirm(): void {
+		if (canSend.value) {
+			onActionTap()
+		}
+	}
+
+	// #ifdef APP
+	function estimateAppHeight(text: string, widthPx: number): number {
+		if (text.length == 0) return MIN_INPUT_H
+		const scaleFactor = msActiveFontScaleLg.value ? 1.18 : 1
+		const fontSize = 16 * scaleFactor
+		const lineH = fontSize * 1.45
+		const usableW = Math.max(80, widthPx - 44)
+		const paragraphs = text.split('\n')
+		let totalLines = 0
+		for (let i = 0; i < paragraphs.length; i++) {
+			const p = paragraphs[i]
+			if (p.length == 0) {
+				totalLines += 1
+				continue
+			}
+			let visualW = 0
+			for (let j = 0; j < p.length; j++) {
+				const code = p.charCodeAt(j)
+				visualW += code > 255 ? fontSize * 1.06 : fontSize * 0.6
+			}
+			totalLines += Math.max(1, Math.ceil(visualW / usableW))
+		}
+		if (totalLines <= 1) return MIN_INPUT_H
+		return Math.min(MAX_INPUT_H, Math.max(MIN_INPUT_H, Math.ceil(totalLines * lineH + 22)))
+	}
+
+	function syncAppHeight(measureDom: boolean): void {
+		const text = innerValue.value
+		if (text.length == 0) {
+			measuredHeight.value = MIN_INPUT_H
+			return
+		}
+		const fallbackW = cachedInputWidth > 60 ? cachedInputWidth : Math.max(160, winSize.width.value - 136)
+		measuredHeight.value = estimateAppHeight(text, fallbackW)
+		if (!measureDom) return
+		const el = inputWrapRef.value ?? inputRef.value
+		if (el == null || typeof el.getBoundingClientRectAsync != 'function') return
+		el.getBoundingClientRectAsync()
+			.then((rect: any) => {
+				if (isDestroyed || rect == null) return
+				const w = typeof rect.width == 'number' ? rect.width : 0
+				if (w > 60) {
+					cachedInputWidth = w
+					measuredHeight.value = estimateAppHeight(innerValue.value, w)
+				}
+			})
+			.catch(() => {})
+	}
+	// #endif
+
+	// #ifdef WEB
+	function onTextareaKeyDown(evt: KeyboardEvent): void {
+		if (!props.enterToSend || props.disabled) return
+		if (evt.key == 'Enter' && !evt.shiftKey && !evt.isComposing) {
+			evt.preventDefault()
+			if (canSend.value) {
+				onActionTap()
+			}
+		}
+	}
+	// #endif
+
+	function clear(): void {
+		innerValue.value = ''
+		emit('update:modelValue', '')
+		measuredHeight.value = MIN_INPUT_H
+	}
+
+	function blur(): void {
+		focused.value = false
+		// #ifndef WEB
+		uni.hideKeyboard()
+		// #endif
+		// #ifdef WEB
+		if (attachedTextarea != null) {
+			attachedTextarea.blur()
+		}
+		// #endif
+	}
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString() + ':' + (msActiveFontScaleLg.value ? '1' : '0'),
+		() => {
+			if (!isDestroyed) {
+				safeBottom.value = getMsSafeArea().bottom
+				// #ifdef APP
+				nextTick(() => syncAppHeight(true))
+				// #endif
+				// #ifdef WEB
+				nextTick(() => syncWebHeight())
+				// #endif
+			}
+		},
+	)
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (innerValue.value != next) {
+				innerValue.value = next
+			}
+		},
+	)
+
+	watch(
+		(): string => innerValue.value,
+		(next: string) => {
+			if (next.length == 0) {
+				measuredHeight.value = MIN_INPUT_H
+			}
+			// #ifdef APP
+			syncAppHeight(cachedInputWidth <= 60)
+			// #endif
+			// #ifdef WEB
+			nextTick(() => syncWebHeight())
+			// #endif
+			syncA11y()
+		},
+		{ immediate: true },
+	)
+
+	watch(
+		(): string => (props.streaming ? '1' : '0') + ':' + (props.disabled ? '1' : '0') + ':' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		isDestroyed = false
+		syncA11y()
+		// #ifdef APP
+		nextTick(() => {
+			if (!isDestroyed) {
+				syncAppHeight(true)
+			}
+		})
+		// #endif
+		// #ifdef WEB
+		nextTick(() => {
+			if (isDestroyed) return
+			const ta = findWebTextarea()
+			if (ta != null) {
+				attachedTextarea = ta
+				attachedTextarea.addEventListener('keydown', onTextareaKeyDown)
+				syncWebHeight()
+			}
+		})
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		// #ifdef WEB
+		if (attachedTextarea != null) {
+			attachedTextarea.removeEventListener('keydown', onTextareaKeyDown)
+			attachedTextarea = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		clear,
+		blur,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<slot name="top" />
+		<view :class="boxClass">
+			<view v-if="hasPrefixSlot" class="ms-chat-composer__prefix">
+				<slot name="prefix" />
+			</view>
+			<view ref="inputWrapRef" class="ms-chat-composer__input-wrap" :style="inputWrapStyle">
+				<textarea
+					ref="inputRef"
+					class="ms-chat-composer__input"
+					:style="inputStyle"
+					:value="innerValue"
+					:placeholder="_i18nPlaceholder"
+					:placeholder-style="placeholderStyle"
+					:disabled="disabled"
+					:focus="autoFocus"
+					:maxlength="maxlength"
+					:auto-height="useNativeAutoHeight"
+					:adjust-position="nativeAdjustPosition"
+					:hold-keyboard="holdKeyboard"
+					:show-confirm-bar="false"
+					confirm-type="send"
+					@input="onInput"
+					@linechange="onLineChange"
+					@focus="onFocus"
+					@blur="onBlur"
+					@confirm="onConfirm"
+				/>
+			</view>
+			<view v-if="hasSuffixSlot" class="ms-chat-composer__suffix">
+				<slot name="suffix" />
+			</view>
+			<view
+				:ref="(el: any) => { actionRef = el; bindMsA11y(el, { role: 'button', tabindex: actionDisabled ? -1 : 0, 'aria-label': actionAriaLabel, 'aria-disabled': actionDisabled ? 'true' : 'false' }) }"
+				class="ms-chat-composer__action-hit"
+				:hover-class="canSend || streaming ? 'ms-chat-composer__action--pressed' : 'none'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onActionTap"
+				@keydown="onActionKeydown"
+			>
+				<view :class="sendBtnClass">
+					<view v-if="streaming" class="ms-chat-composer__stop-sq" />
+					<ms-icon
+						v-else
+						name="arrow-up"
+						size="md"
+						:tone="canSend ? 'on-primary' : 'tertiary'"
+						:pressable="false"
+					/>
+				</view>
+			</view>
+		</view>
+		<view v-if="hasToolbarSlot || showCounter" class="ms-chat-composer__foot">
+			<view class="ms-chat-composer__toolbar">
+				<slot name="toolbar" />
+			</view>
+			<text
+				v-if="showCounter"
+				:class="isNearLimit ? 'ms-chat-composer__count ms-chat-composer__count--limit' : 'ms-chat-composer__count'"
+			>
+				{{ innerValue.length }}/{{ maxlength }}
+			</text>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-chat-composer {
+		flex-direction: column;
+		width: 100%;
+		padding-top: $ms-space-2;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-4;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+	}
+
+	.ms-chat-composer--bordered {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-chat-composer__box {
+		flex-direction: row;
+		align-items: flex-end;
+		width: 100%;
+		padding-top: $ms-space-1;
+		padding-right: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-sheet;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		box-sizing: border-box;
+	}
+
+	.ms-chat-composer__box--focused {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	/* #ifdef WEB */
+	.ms-chat-composer__box--hoverable:hover {
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+	/* #endif */
+
+	.ms-chat-composer__box--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-chat-composer__prefix {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		margin-right: $ms-space-1;
+	}
+
+	.ms-chat-composer__suffix {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		margin-right: $ms-space-1;
+	}
+
+	.ms-chat-composer__input-wrap {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		justify-content: center;
+	}
+
+	.ms-chat-composer__input {
+		width: 100%;
+		/* #ifdef APP */
+		height: 100%;
+		/* #endif */
+		min-height: 34px;
+		max-height: 120px;
+		padding-top: 6px;
+		padding-bottom: 6px;
+		padding-right: $ms-space-2;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+		box-sizing: border-box;
+	}
+
+	/** 44×44px 触控热区，内部居中 34×34px 视觉圆钮 */
+	.ms-chat-composer__action-hit {
+		width: 44px;
+		height: 44px;
+		margin-top: -5px;
+		margin-bottom: -5px;
+		margin-right: -4px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	/* #ifdef WEB */
+	.ms-chat-composer__action-hit:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -5px;
+	}
+	/* #endif */
+
+	.ms-chat-composer__action-circle {
+		width: 34px;
+		height: 34px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: background-color, opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-chat-composer__action--ready {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-chat-composer__action--ready:hover,
+	.ms-chat-composer__action--stop:hover {
+		opacity: 0.88;
+	}
+	/* #endif */
+
+	.ms-chat-composer__action--stop {
+		background-color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-chat-composer__action--idle {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-chat-composer__action--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-chat-composer__action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-chat-composer__stop-sq {
+		width: 11px;
+		height: 11px;
+		border-radius: 2px;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-chat-composer__foot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-chat-composer__toolbar {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-chat-composer__count {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		flex-shrink: 0;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-chat-composer__count--limit {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

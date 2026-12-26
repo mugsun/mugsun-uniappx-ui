@@ -1,0 +1,250 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">验证码输入</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-code-input</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">分格输入短信验证码或支付密码，支持占位符与自动收尾。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外观与占位</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">填充风格</text>
+				<ms-code-input v-model="vFill" skin="fill" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">描边风格 · 占位线</text>
+					<ms-code-input v-model="vOutline" skin="outline" place-shape="line" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">下划线风格</text>
+					<ms-code-input id="probe-code-underline" v-model="vUnderline" skin="underline" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">圆点占位</text>
+					<ms-code-input v-model="vDot" place-shape="dot" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">密码、错误态与通栏</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">密码掩码</text>
+				<ms-code-input v-model="vPassword" password />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">六位平分宽度</text>
+					<ms-code-input v-model="vSix" :length="6" block @complete="onComplete" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">校验错误态</text>
+					<ms-code-input id="probe-code-error" v-model="vError" error />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">尺寸档位（小 · 中 · 大）</text>
+					<ms-code-input id="probe-code-sm" model-value="12" size="sm" />
+					<view class="demo-gap-t">
+						<ms-code-input model-value="56" size="lg" />
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">禁用态</text>
+					<ms-code-input model-value="12" disabled />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷聚焦与清空</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view id="probe-code-input">
+					<ms-code-input ref="ctrlCode" v-model="probeValue" @change="onProbeChange" @complete="onComplete" />
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-code-focus" size="sm" theme="primary" @click="onCtrlFocus">聚焦</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-code-clear" size="sm" variant="outline" @click="onCtrlClear">清空</ms-button>
+						</view>
+					</view>
+				</view>
+				<text id="demo-code-status" class="demo-ci-note">当前输入：{{ probeValue || '未输入' }} · 最近完成：{{ completed }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">配合安全键盘（支付密码）</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell
+						id="probe-code-pay"
+						title="支付密码验证"
+						:note="payStatus"
+						arrow
+						:bordered="false"
+						@click="openPayKeyboard"
+					/>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-keyboard
+			v-model="payCode"
+			v-model:visible="payKbVisible"
+			type="number"
+			title="请输入 6 位支付密码"
+			:digit="false"
+			:show-preview="false"
+			:max-len="6"
+			@confirm="onPayConfirm"
+			@close="onPayClose"
+			@cancel="onPayClose"
+		>
+			<template #top>
+				<view class="demo-pay-box">
+					<ms-code-input
+						ref="payCodeRef"
+						v-model="payCode"
+						:length="6"
+						password
+						block
+						:use-system-keyboard="false"
+						@complete="onPayComplete"
+					/>
+				</view>
+			</template>
+		</ms-keyboard>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const vFill = ref('34')
+	const vOutline = ref('12')
+	const vUnderline = ref('56')
+	const vDot = ref('')
+	const vPassword = ref('678')
+	const vSix = ref('12345')
+	const vError = ref('9876')
+	const probeValue = ref('')
+	const payCode = ref('')
+	const payKbVisible = ref(false)
+	const payStatus = ref('点击输入 6 位密码')
+	const completed = ref('无')
+	const lastClick = ref('')
+	const ctrlCode = ref<MsCodeInputComponentPublicInstance | null>(null)
+	const payCodeRef = ref<MsCodeInputComponentPublicInstance | null>(null)
+
+	function onComplete(value: string): void {
+		completed.value = value
+	}
+
+	function openPayKeyboard(): void {
+		payCode.value = ''
+		payKbVisible.value = true
+		nextTick(() => {
+			payCodeRef.value?.focus()
+		})
+	}
+
+	function onPayClose(): void {
+		payCodeRef.value?.blur()
+	}
+
+	function onPayComplete(value: string): void {
+		payCodeRef.value?.blur()
+		payKbVisible.value = false
+		payStatus.value = '已录满 6 位'
+		lastClick.value = 'ms-code-input pay ' + value
+	}
+
+	function onPayConfirm(value: string): void {
+		payStatus.value = value.length == 6 ? '已确认 6 位' : '当前已输 ' + value.length.toString() + ' 位'
+	}
+
+	function onProbeChange(value: string): void {
+		lastClick.value = 'ms-code-input ' + value
+	}
+
+	function onCtrlFocus(): void {
+		ctrlCode.value?.focus()
+		lastClick.value = 'ms-code-input focus'
+	}
+
+	function onCtrlClear(): void {
+		ctrlCode.value?.clear()
+		lastClick.value = 'ms-code-input clear'
+	}
+
+	function codeInputTap(): void {
+		probeValue.value = '1234'
+		lastClick.value = 'ms-code-input 1234'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			codeInputTap: (): void => codeInputTap(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-ci-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-pay-box {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+	}
+</style>

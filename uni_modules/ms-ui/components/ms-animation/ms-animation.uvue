@@ -1,0 +1,611 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	/**
+	 * 预设进/出场动效：持有 UniAnimation 原生实例支持可打断重播、stop/reset/replay 与真实 onfinish 回调；
+	 * 支持 show 条件显隐驱动（自动串联入场挂载与退场卸载）及 revealOnScroll 进视口自动触发；
+	 * 播完自动清理恒等 transform 防止劫持子孙 position: fixed 与常驻合成层。
+	 *
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsAnimation',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type AnimName =
+		| 'fade-in'
+		| 'fade-out'
+		| 'zoom-in'
+		| 'zoom-out'
+		| 'left-in'
+		| 'left-out'
+		| 'right-in'
+		| 'right-out'
+		| 'up-in'
+		| 'up-out'
+		| 'down-in'
+		| 'down-out'
+
+	type AnimEase =
+		| 'linear'
+		| 'ease'
+		| 'ease-in'
+		| 'ease-out'
+		| 'ease-in-out'
+		| 'spring'
+
+	type FramePair = {
+		fromOpacity: string
+		fromTransform: string
+		toOpacity: string
+		toTransform: string
+	}
+
+	type Props = {
+		/** 动效名称 */
+		name?: AnimName
+		/** 时长（ms） */
+		duration?: number
+		/** 延迟（ms） */
+		delay?: number
+		/** 缓动档位 */
+		ease?: AnimEase
+		/** 滑入/滑出位移距离（px） */
+		offset?: number
+		/** 缩放起止比例 */
+		scale?: number
+		/** 播放次数（支持 Infinity 循环） */
+		iterations?: number
+		/** 是否自动播放 */
+		autoPlay?: boolean
+		/** 是否播放中（可 v-model:playing） */
+		playing?: boolean
+		/** 可选条件显隐模式：传入布尔值后自动串联入场挂载与退场卸载 */
+		show?: boolean | null
+		/** 隐藏后是否卸载节点（仅 show 模式生效） */
+		destroyOnHide?: boolean
+		/** 未自动播放的入场动画是否首帧隐藏，避免首次 play() 先露后闪 */
+		initialHidden?: boolean
+		/** 滚动进入视口时自动播放一次（IntersectionObserver） */
+		revealOnScroll?: boolean
+		/** 是否占满父容器宽度 */
+		block?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		name: 'fade-in',
+		duration: 300,
+		delay: 0,
+		ease: 'ease-out',
+		offset: 24,
+		scale: 0.85,
+		iterations: 1,
+		autoPlay: false,
+		playing: false,
+		show: null,
+		destroyOnHide: true,
+		initialHidden: false,
+		revealOnScroll: false,
+		block: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['before-play', 'complete', 'cancel', 'update:playing'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const IDENT = 'translateX(0px) translateY(0px) scale(1)'
+
+	const showControlled = computed((): boolean => props.show != null)
+	const mountedNode = ref<boolean>(props.show == null ? true : props.show == true || !props.destroyOnHide)
+	const hiddenDisplay = ref<boolean>(props.show != null && props.show == false && !props.destroyOnHide)
+
+	let busy = false
+	let isDestroy = false
+	let playSeq = 0
+	let delayTimer = -1
+	let endTimer = -1
+	let activeAnim: UniAnimation | null = null
+	let ioObserver: UniNamespace.IntersectionObserver | null = null
+	let revealedOnce = false
+	// #ifdef MP
+	let settleTimer = -1
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-animation', 'custom-class']
+		if (props.block) parts.push('ms-animation--block')
+		if (hiddenDisplay.value) parts.push('ms-animation--hidden')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	function isEnterName(n: string): boolean {
+		return n.endsWith('-in')
+	}
+
+	function pairedName(base: AnimName, entering: boolean): AnimName {
+		const root = base.replace(/-in$|-out$/, '')
+		return (root + (entering ? '-in' : '-out')) as AnimName
+	}
+
+	function resolveEasing(ease: AnimEase): string {
+		if (ease == 'linear') return 'linear'
+		if (ease == 'ease') return 'ease'
+		if (ease == 'ease-in') return 'ease-in'
+		if (ease == 'ease-in-out') return 'ease-in-out'
+		if (ease == 'spring') {
+			// #ifdef APP-HARMONY
+			return 'cubic-bezier(0.22, 1, 0.36, 1)'
+			// #endif
+			// #ifndef APP-HARMONY
+			return 'cubic-bezier(0.34, 1.36, 0.64, 1)'
+			// #endif
+		}
+		return 'ease-out'
+	}
+
+	function pairFor(name: string): FramePair {
+		const dist = props.offset > 0 ? props.offset : 24
+		const sc = props.scale > 0 && props.scale < 2 ? props.scale : 0.85
+		const slide = dist.toString() + 'px'
+		const left = 'translateX(-' + slide + ') translateY(0px) scale(1)'
+		const right = 'translateX(' + slide + ') translateY(0px) scale(1)'
+		const up = 'translateX(0px) translateY(' + slide + ') scale(1)'
+		const down = 'translateX(0px) translateY(-' + slide + ') scale(1)'
+		const zoom = 'translateX(0px) translateY(0px) scale(' + sc.toString() + ')'
+		if (name == 'fade-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: IDENT }
+		if (name == 'zoom-in') return { fromOpacity: '0', fromTransform: zoom, toOpacity: '1', toTransform: IDENT }
+		if (name == 'zoom-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: zoom }
+		if (name == 'left-in') return { fromOpacity: '0', fromTransform: left, toOpacity: '1', toTransform: IDENT }
+		if (name == 'left-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: left }
+		if (name == 'right-in') return { fromOpacity: '0', fromTransform: right, toOpacity: '1', toTransform: IDENT }
+		if (name == 'right-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: right }
+		if (name == 'up-in') return { fromOpacity: '0', fromTransform: up, toOpacity: '1', toTransform: IDENT }
+		if (name == 'up-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: up }
+		if (name == 'down-in') return { fromOpacity: '0', fromTransform: down, toOpacity: '1', toTransform: IDENT }
+		if (name == 'down-out') return { fromOpacity: '1', fromTransform: IDENT, toOpacity: '0', toTransform: down }
+		return { fromOpacity: '0', fromTransform: IDENT, toOpacity: '1', toTransform: IDENT }
+	}
+
+	const shouldStartAtFrom = computed((): boolean => {
+		if (msConfig.reducedMotion.value) return false
+		if (props.autoPlay || props.playing) return true
+		if (props.show == true) return true
+		if ((props.initialHidden || props.revealOnScroll) && isEnterName(props.name)) return true
+		return false
+	})
+
+	const firstPair = pairFor(props.show != null ? pairedName(props.name, props.show == true) : props.name)
+	const initialStyle = ref<string>(
+		shouldStartAtFrom.value ? 'opacity:' + firstPair.fromOpacity + ';transform:' + firstPair.fromTransform : '',
+	)
+	const pendingShowEnter = ref<boolean>(false)
+	const initialPending = ref<boolean>(shouldStartAtFrom.value)
+
+	const boundStyle = computed((): string => {
+		// #ifdef MP
+		return initialStyle.value
+		// #endif
+		// #ifndef MP
+		if (pendingShowEnter.value) {
+			const p = pairFor(pairedName(props.name, true))
+			return 'opacity:' + p.fromOpacity + ';transform:' + p.fromTransform
+		}
+		if (initialPending.value) {
+			return 'opacity:' + firstPair.fromOpacity + ';transform:' + firstPair.fromTransform
+		}
+		return ''
+		// #endif
+	})
+
+	function cancelNativeAnim(): void {
+		if (activeAnim != null) {
+			try {
+				activeAnim.onfinish = null
+				activeAnim.cancel()
+			} catch (_) {}
+			activeAnim = null
+		}
+	}
+
+	function clearTimers(): void {
+		if (delayTimer != -1) {
+			clearTimeout(delayTimer)
+			delayTimer = -1
+		}
+		if (endTimer != -1) {
+			clearTimeout(endTimer)
+			endTimer = -1
+		}
+		// #ifdef MP
+		if (settleTimer != -1) {
+			clearTimeout(settleTimer)
+			settleTimer = -1
+		}
+		// #endif
+	}
+
+	function clearTransitionProps(style: any): void {
+		style.setProperty('transition-property', '')
+		style.setProperty('transition-duration', '')
+		style.setProperty('transition-timing-function', '')
+	}
+
+	function applyRestingStyle(el: UniElement | null, pair: FramePair): void {
+		const clearTf = pair.toTransform == IDENT
+		// #ifdef MP
+		initialStyle.value = clearTf
+			? 'opacity:' + pair.toOpacity
+			: 'opacity:' + pair.toOpacity + ';transform:' + pair.toTransform
+		return
+		// #endif
+		// #ifndef MP
+		pendingShowEnter.value = false
+		initialPending.value = false
+		if (el == null || el.style == null) return
+		clearTransitionProps(el.style)
+		el.style.setProperty('opacity', pair.toOpacity)
+		el.style.setProperty('transform', clearTf ? '' : pair.toTransform)
+		// #endif
+	}
+
+	function putFromState(el: UniElement | null, pair: FramePair): void {
+		// #ifdef MP
+		initialStyle.value =
+			'transition-property:none;transition-duration:0ms;opacity:' +
+			pair.fromOpacity +
+			';transform:' +
+			pair.fromTransform
+		return
+		// #endif
+		// #ifndef MP
+		if (el == null || el.style == null) return
+		el.style.setProperty('opacity', pair.fromOpacity)
+		el.style.setProperty('transform', pair.fromTransform)
+		// #endif
+	}
+
+	function finishPlay(seq: number, pair: FramePair, onDone?: () => void): void {
+		if (isDestroy || seq != playSeq) return
+		clearTimers()
+		cancelNativeAnim()
+		applyRestingStyle(rootRef.value, pair)
+		busy = false
+		emit('update:playing', false)
+		emit('complete')
+		if (onDone != null) onDone()
+	}
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function runAnimate(seq: number, targetName: AnimName, onDone?: () => void): void {
+		afterRender(() => {
+			if (isDestroy || seq != playSeq) return
+			const el = rootRef.value
+			const pair = pairFor(targetName)
+			const dur = msConfig.reducedMotion.value ? 0 : props.duration > 0 ? props.duration : 0
+			const iters = props.iterations == Infinity || props.iterations > 1 ? props.iterations : 1
+			if (el == null || dur == 0) {
+				finishPlay(seq, pair, onDone)
+				return
+			}
+
+			// #ifdef MP
+			putFromState(el, pair)
+			settleTimer = setTimeout(() => {
+				settleTimer = -1
+				if (isDestroy || seq != playSeq) return
+				initialStyle.value =
+					'transition-property:opacity,transform;transition-duration:' +
+					dur.toString() +
+					'ms;transition-timing-function:' +
+					resolveEasing(props.ease) +
+					';opacity:' +
+					pair.toOpacity +
+					';transform:' +
+					pair.toTransform
+			}, 24)
+			endTimer = setTimeout(() => {
+				endTimer = -1
+				finishPlay(seq, pair, onDone)
+			}, 24 + dur + 20)
+			// #endif
+
+			// #ifndef MP
+			cancelNativeAnim()
+			// 先落位目标终态再启动原生动画：杜绝动画结束瞬间或 cancel() 时闪回 opacity:0
+			applyRestingStyle(el, pair)
+			let startedNative = false
+			try {
+				if (typeof (el as any).animate == 'function') {
+					const animOpt: UniAnimationOption = {
+						duration: dur,
+						easing: resolveEasing(props.ease),
+						iterations: iters,
+					} as UniAnimationOption
+					const anim = el.animate(
+						[
+							{ opacity: pair.fromOpacity, transform: pair.fromTransform } as UniAnimationKeyframe,
+							{ opacity: pair.toOpacity, transform: pair.toTransform } as UniAnimationKeyframe,
+						] as UniAnimationKeyframe[],
+						animOpt,
+					)
+					if (anim != null) {
+						activeAnim = anim
+						startedNative = true
+						if (iters != Infinity) {
+							anim.onfinish = () => {
+								if (isDestroy || seq != playSeq) return
+								if (endTimer != -1) {
+									clearTimeout(endTimer)
+									endTimer = -1
+								}
+								// 异步离开原生 onfinish 回调，避免 HarmonyOS UniAnimation 持锁重入 cancel() 死锁
+								endTimer = setTimeout(() => {
+									endTimer = -1
+									finishPlay(seq, pair, onDone)
+								}, 0)
+							}
+						}
+					}
+				}
+			} catch (_) {
+				startedNative = false
+			}
+			if (!startedNative) {
+				finishPlay(seq, pair, onDone)
+				return
+			}
+			if (iters != Infinity) {
+				const totalDur = dur * iters
+				endTimer = setTimeout(() => {
+					endTimer = -1
+					finishPlay(seq, pair, onDone)
+				}, totalDur + 36)
+			}
+			// #endif
+		})
+	}
+
+	function executePlay(targetName: AnimName, force: boolean, useDelay: boolean, onDone?: () => void): boolean {
+		if (isDestroy) return false
+		if (busy && !force) return false
+		clearTimers()
+		cancelNativeAnim()
+		playSeq = playSeq + 1
+		const seq = playSeq
+		busy = true
+		emit('before-play')
+		if (!props.playing) {
+			emit('update:playing', true)
+		}
+		const del = !msConfig.reducedMotion.value && useDelay && props.delay > 0 ? props.delay : 0
+		if (del > 0) {
+			afterRender(() => {
+				if (isDestroy || seq != playSeq) return
+				if (rootRef.value != null) {
+					putFromState(rootRef.value, pairFor(targetName))
+				}
+			})
+			delayTimer = setTimeout(() => {
+				delayTimer = -1
+				if (!isDestroy && seq == playSeq) {
+					runAnimate(seq, targetName, onDone)
+				}
+			}, del)
+		} else {
+			runAnimate(seq, targetName, onDone)
+		}
+		return true
+	}
+
+	function play(force: boolean = false): boolean {
+		return executePlay(props.name, force, true)
+	}
+
+	function replay(): boolean {
+		return executePlay(props.name, true, true)
+	}
+
+	function stop(): void {
+		if (!busy && activeAnim == null) return
+		playSeq = playSeq + 1
+		clearTimers()
+		cancelNativeAnim()
+		busy = false
+		emit('update:playing', false)
+		emit('cancel')
+	}
+
+	function reset(): void {
+		playSeq = playSeq + 1
+		clearTimers()
+		cancelNativeAnim()
+		busy = false
+		const el = rootRef.value
+		const pair = pairFor(props.name)
+		if (props.initialHidden && isEnterName(props.name)) {
+			if (el != null) putFromState(el, pair)
+		} else {
+			applyRestingStyle(el, {
+				fromOpacity: '1',
+				fromTransform: IDENT,
+				toOpacity: '1',
+				toTransform: IDENT,
+			})
+		}
+		if (props.playing) {
+			emit('update:playing', false)
+		}
+	}
+
+	function disconnectRevealObserver(): void {
+		if (ioObserver != null) {
+			try {
+				ioObserver.disconnect()
+			} catch (_) {}
+			ioObserver = null
+		}
+	}
+
+	function setupRevealObserver(): void {
+		disconnectRevealObserver()
+		if (!props.revealOnScroll || revealedOnce || isDestroy || instance == null || instance.proxy == null) return
+		try {
+			// #ifdef MP
+			const mpScope = (instance.proxy as any).$scope
+			const ob =
+				mpScope != null && typeof mpScope.createIntersectionObserver == 'function'
+					? mpScope.createIntersectionObserver()
+					: uni.createIntersectionObserver(instance.proxy)
+			// #endif
+			// #ifndef MP
+			const ob = uni.createIntersectionObserver(instance.proxy)
+			// #endif
+			ob.relativeToViewport({ bottom: 0 }).observe('.ms-animation', (res: any) => {
+				if (isDestroy || revealedOnce) return
+				if (res != null && res.intersectionRatio > 0) {
+					revealedOnce = true
+					disconnectRevealObserver()
+					executePlay(props.name, true, true)
+				}
+			})
+			ioObserver = ob
+		} catch (_) {
+			revealedOnce = true
+			executePlay(props.name, true, true)
+		}
+	}
+
+	defineExpose({
+		play,
+		replay,
+		stop,
+		reset,
+	})
+
+	watch(
+		(): boolean => props.playing,
+		(next: boolean) => {
+			if (next) {
+				executePlay(props.name, false, true)
+			} else if (busy) {
+				stop()
+			}
+		},
+	)
+
+	watch(
+		(): string => props.name + '|' + props.ease,
+		() => {
+			if (!showControlled.value && (props.playing || busy)) {
+				executePlay(props.name, true, true)
+			}
+		},
+	)
+
+	watch(
+		(): boolean | null => props.show,
+		(next: boolean | null) => {
+			if (next == null) return
+			if (next) {
+				const enterName = pairedName(props.name, true)
+				const enterPair = pairFor(enterName)
+				pendingShowEnter.value = true
+				// #ifdef MP
+				putFromState(null, enterPair)
+				// #endif
+				mountedNode.value = true
+				hiddenDisplay.value = false
+				executePlay(enterName, true, true)
+			} else {
+				if (!mountedNode.value || hiddenDisplay.value) return
+				executePlay(pairedName(props.name, false), true, false, () => {
+					if (props.show == false) {
+						if (props.destroyOnHide) {
+							mountedNode.value = false
+						} else {
+							hiddenDisplay.value = true
+						}
+					}
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		// #ifndef MP
+		if (shouldStartAtFrom.value && rootRef.value != null) {
+			putFromState(rootRef.value, firstPair)
+		}
+		// #endif
+		if (showControlled.value) {
+			if (props.show == true) {
+				mountedNode.value = true
+				hiddenDisplay.value = false
+				executePlay(pairedName(props.name, true), true, true)
+			}
+			return
+		}
+		if (props.revealOnScroll) {
+			setupRevealObserver()
+			return
+		}
+		if (props.autoPlay || props.playing) {
+			executePlay(props.name, true, true)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		playSeq = playSeq + 1
+		clearTimers()
+		cancelNativeAnim()
+		disconnectRevealObserver()
+		busy = false
+	})
+</script>
+
+<template>
+	<view
+		v-if="mountedNode"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { 'aria-hidden': hiddenDisplay ? 'true' : undefined }) }"
+		:class="rootClass"
+		:style="boundStyle"
+	>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-animation {
+		flex-direction: column;
+		opacity: 1;
+	}
+
+	.ms-animation--block {
+		width: 100%;
+	}
+
+	.ms-animation--hidden {
+		display: none;
+	}
+</style>

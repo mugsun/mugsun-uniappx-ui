@@ -1,0 +1,1376 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msNextTick } from '../../common/next-tick'
+	import { cancelMsAnim } from '../../common/dom-util'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+	/**
+	 * 索引列表：侧栏按实测高度自适应缩放键高（26 字母零裁切、触摸精准映射），
+	 * 滚动同步采用预建组偏移表 O(log G) 二分查找，App/Web 始终保留原生 <list-view> 虚拟化回收。
+	 * cite: unielement.md#animate
+	 */
+	defineOptions({
+		name: 'MsIndexbar',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type IndexRow = {
+		index: string
+		label: string
+		disabled: boolean
+		rowIndex: number
+		anchor: boolean
+		raw: Record<string, any>
+	}
+
+	type IndexGroup = {
+		index: string
+		title: string
+		groupIndex: number
+		rows: IndexRow[]
+	}
+
+	type IndexKey = {
+		key: string
+		label: string
+	}
+
+	type GroupOffset = {
+		index: string
+		offset: number
+	}
+
+	type Props = {
+		/** 扁平行：{ index, label, disabled }，index 相同者归一组 */
+		items?: Record<string, any>[]
+		/** 当前激活索引字符，空取首组 */
+		current?: string
+		/** 侧栏字符表：{ key, label }，空则由 items 去重推导 */
+		indexList?: Record<string, any>[]
+		/** 容器高 px（蒸汽禁百分比高） */
+		height?: number
+		/** 拖动侧栏时显示大字气泡 */
+		showTip?: boolean
+		/** 是否渲染分组头 */
+		showAnchor?: boolean
+		/** 是否启用分组头吸顶（仅 showAnchor=true 时生效） */
+		sticky?: boolean
+		/** 单行逻辑估算高度（px），自定义行槽时用于滚动反推校准 */
+		itemHeight?: number
+		/** 分组头逻辑估算高度（px），自定义头槽时用于滚动反推校准 */
+		anchorHeight?: number
+		/** 空态提示文案 */
+		emptyText?: string
+		/** 切换字母或点击列表行时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): Record<string, any>[] => [] as Record<string, any>[],
+		current: '',
+		indexList: (): Record<string, any>[] => [] as Record<string, any>[],
+		height: 360,
+		showTip: true,
+		showAnchor: true,
+		sticky: true,
+		itemHeight: 44,
+		anchorHeight: 28,
+		emptyText: '暂无数据',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'select', 'click', 'update:current'])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const slots = useSlots()
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+
+	const hasTopSlot = computed((): boolean => slots['top'] != null)
+	const isEmpty = computed((): boolean => props.items.length == 0)
+
+	const rootRef = ref<UniElement | null>(null)
+	const barRef = ref<UniElement | null>(null)
+	const tipRef = ref<UniElement | null>(null)
+	const topSlotRef = ref<UniElement | null>(null)
+	const topHeight = ref(0)
+	// #ifdef MP-WEIXIN || APP
+	const scrollTopVal = ref(0)
+	// #endif
+	const jumpScrollTop = ref(0)
+	const barTop = ref(0)
+	const barHeight = ref(0)
+	const activeKey = ref('')
+	const scrollTarget = ref('')
+	const dragging = ref(false)
+	const tipMounted = ref(false)
+	const tipTop = ref(0)
+	const idPrefix = 'msib-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
+	let tipHideTimer = -1
+	let tipSettleTimer = -1
+	let tipAnimSeq = 0
+	let tipLeaving = false
+	const TIP_FADE_MS = 160
+	const TIP_HOLD_MS = 280
+	let isDestroy = false
+	let jumpSeq = 0
+	// #ifdef MP-WEIXIN
+	const tipFadeJob = mpFadeJob()
+	// #endif
+	const suppressScroll = ref(false)
+	const SUPPRESS_SCROLL_MS = 260
+	let suppressTimer = -1
+	let barMeasured = false
+	let touchY = 0
+	let touchSeq = 0
+	const CLICK_AFTER_TOUCH_MS = 400
+	let touchPicked = false
+	let touchPickAt = 0
+	// #ifdef WEB
+	let webBarDragging = false
+	let attachedBarDom: HTMLElement | null = null
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-indexbar', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function tipElId(): string {
+		return idPrefix + '-tip'
+	}
+
+	function clearTipHideTimer(): void {
+		if (tipHideTimer != -1) {
+			clearTimeout(tipHideTimer)
+			tipHideTimer = -1
+		}
+	}
+
+	let tipAnim: UniAnimation | null = null
+
+	function clearTipSettleTimer(): void {
+		tipAnim = cancelMsAnim(tipAnim)
+		if (tipSettleTimer != -1) {
+			clearTimeout(tipSettleTimer)
+			tipSettleTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(tipFadeJob)
+		// #endif
+	}
+
+	function animateTipOpacity(from: number, to: number, then: (() => void) | null): void {
+		tipAnimSeq = tipAnimSeq + 1
+		const seq = tipAnimSeq
+		clearTipSettleTimer()
+		if (msConfig.reducedMotion.value) {
+			msNextTick(() => {
+				if (isDestroy || seq != tipAnimSeq) return
+				// #ifndef MP-WEIXIN
+				const el = tipRef.value != null ? tipRef.value : uni.getElementById(tipElId())
+				const st = el != null ? el.style : null
+				if (st != null) {
+					st.setProperty('opacity', to.toString())
+				}
+				// #endif
+				if (then != null) then()
+			}, instance)
+			return
+		}
+		// #ifdef MP-WEIXIN
+		msNextTick(() => {
+			if (isDestroy || seq != tipAnimSeq) return
+			const el = uni.getElementById(tipElId())
+			if (el == null) {
+				if (then != null) then()
+				return
+			}
+			mpFadePlay(tipFadeJob, el, [from.toString(), to.toString()], TIP_FADE_MS, 'ease-out', true, () => {
+				if (!isDestroy && seq == tipAnimSeq && then != null) {
+					then()
+				}
+			})
+		}, instance)
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			if (isDestroy || seq != tipAnimSeq) return
+			const el = tipRef.value != null ? tipRef.value : uni.getElementById(tipElId())
+			if (el == null) {
+				if (then != null) then()
+				return
+			}
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', from.toString())
+			}
+			tipAnim = cancelMsAnim(tipAnim)
+			tipAnim = el.animate(
+				[
+					{ opacity: from.toString() } as UniAnimationKeyframe,
+					{ opacity: to.toString() } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[],
+				{
+					duration: TIP_FADE_MS,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					fill: 'forwards',
+				} as UniAnimationOption,
+			)
+			clearTipSettleTimer()
+			tipSettleTimer = setTimeout(() => {
+				tipSettleTimer = -1
+				if (isDestroy || seq != tipAnimSeq) return
+				const again = tipRef.value != null ? tipRef.value : uni.getElementById(tipElId())
+				const againStyle = again != null ? again.style : null
+				if (againStyle != null) {
+					againStyle.setProperty('opacity', to.toString())
+				}
+				if (then != null) then()
+			}, TIP_FADE_MS + 24)
+		})
+		// #endif
+	}
+
+	function showTipBubble(): void {
+		if (!props.showTip) return
+		clearTipHideTimer()
+		const wasMounted = tipMounted.value
+		tipMounted.value = true
+		if (!wasMounted || tipLeaving) {
+			tipLeaving = false
+			animateTipOpacity(0, 1, null)
+		}
+	}
+
+	function scheduleHideTip(): void {
+		if (!props.showTip) {
+			tipMounted.value = false
+			return
+		}
+		clearTipHideTimer()
+		tipHideTimer = setTimeout(() => {
+			tipHideTimer = -1
+			if (isDestroy) return
+			tipLeaving = true
+			animateTipOpacity(1, 0, () => {
+				tipLeaving = false
+				tipMounted.value = false
+			})
+		}, TIP_HOLD_MS)
+	}
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : ('' + value)
+	}
+
+	function readBoolean(row: Record<string, any>, key: string): boolean {
+		const value = row[key]
+		return value == null ? false : (value as boolean)
+	}
+
+	/** 合并同 index 分组，避免非连续重复字母造成重复段无法跳转 */
+	const groups = computed((): IndexGroup[] => {
+		const out: IndexGroup[] = []
+		const groupMap = new Map<string, IndexGroup>()
+		for (let i = 0; i < props.items.length; i++) {
+			const row = props.items[i]
+			const idx = readString(row, 'index')
+			let g = groupMap.get(idx)
+			const isFirst = g == null
+			if (g == null) {
+				const rawTitle = readString(row, 'groupTitle')
+				g = {
+					index: idx,
+					title: rawTitle.length > 0 ? rawTitle : idx,
+					groupIndex: out.length,
+					rows: [] as IndexRow[],
+				} as IndexGroup
+				groupMap.set(idx, g)
+				out.push(g)
+			}
+			g.rows.push({
+				index: idx,
+				label: readString(row, 'label'),
+				disabled: readBoolean(row, 'disabled'),
+				rowIndex: i,
+				anchor: isFirst,
+				raw: row,
+			} as IndexRow)
+		}
+		return out
+	})
+
+	/** 预建各组起始偏移表，onListScroll 用 O(log G) 二分查找彻底取代 O(N) 扫描 */
+	const groupOffsets = computed((): GroupOffset[] => {
+		const out: GroupOffset[] = []
+		const anchorPart = props.showAnchor ? (props.anchorHeight > 0 ? props.anchorHeight : 28) : 1
+		const rowPart = props.itemHeight > 0 ? props.itemHeight : 44
+		let offset = topHeight.value
+		const list = groups.value
+		for (let i = 0; i < list.length; i++) {
+			out.push({ index: list[i].index, offset })
+			offset = offset + anchorPart + list[i].rows.length * rowPart
+		}
+		return out
+	})
+
+	const useNativeSticky = computed((): boolean => {
+		// #ifdef MP-WEIXIN
+		return false
+		// #endif
+		// #ifndef MP-WEIXIN
+		return props.sticky && props.showAnchor
+		// #endif
+	})
+
+	// #ifdef APP || MP-WEIXIN
+	const topVisibleGroup = computed((): IndexGroup | null => {
+		const list = groups.value
+		const table = groupOffsets.value
+		if (list.length == 0 || table.length == 0) return null
+		const top = scrollTopVal.value
+		let lo = 0
+		let hi = table.length - 1
+		let ans = 0
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1
+			if (table[mid].offset <= top + 2) {
+				ans = mid
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		return ans >= 0 && ans < list.length ? list[ans] : list[0]
+	})
+	// #endif
+
+	// #ifdef APP
+	const showAndroidStickyBar = computed((): boolean => {
+		return props.sticky && props.showAnchor && topVisibleGroup.value != null && scrollTopVal.value > topHeight.value + 1
+	})
+	// #endif
+
+	// #ifdef MP-WEIXIN
+	const showMpStickyBar = computed((): boolean => {
+		return props.sticky && props.showAnchor && topVisibleGroup.value != null && scrollTopVal.value > topHeight.value + 1
+	})
+	// #endif
+
+	const keys = computed((): IndexKey[] => {
+		const out: IndexKey[] = []
+		if (props.indexList.length > 0) {
+			for (let i = 0; i < props.indexList.length; i++) {
+				const row = props.indexList[i]
+				const key = readString(row, 'key')
+				const label = readString(row, 'label')
+				out.push({ key, label: label.length > 0 ? label : key })
+			}
+			return out
+		}
+		const list = groups.value
+		for (let i = 0; i < list.length; i++) {
+			const idx = list[i].index
+			if (idx.length > 0) {
+				out.push({ key: idx, label: idx })
+			}
+		}
+		return out
+	})
+
+	/** 气泡展示对应侧栏 label（如 key="hot"、label="热" 时展示 "热" 而非 "hot"） */
+	const activeKeyLabel = computed((): string => {
+		const list = keys.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].key == activeKey.value) {
+				return list[i].label
+			}
+		}
+		return activeKey.value
+	})
+
+	/** 侧栏键高按实测高度自适应缩放：键少时放宽至 24px 给适老化大字留足呼吸，26 字母自动压至 ~13px 零裁切 */
+	const effectiveKeySize = computed((): number => {
+		const count = keys.value.length
+		if (count <= 0) {
+			return 22
+		}
+		const availH = Math.max(120, (barHeight.value > 0 ? barHeight.value : props.height) - 8)
+		const fit = Math.floor(availH / count)
+		if (fit >= 24) return 24
+		if (fit < 11) return 11
+		return fit
+	})
+
+	const keyItemStyle = computed((): Record<string, string | number> => {
+		const s = effectiveKeySize.value
+		return {
+			width: s.toString() + 'px',
+			height: s.toString() + 'px',
+		}
+	})
+
+	const keyFontStyle = computed((): Record<string, string | number> => {
+		const s = effectiveKeySize.value
+		if (s >= 22) return {}
+		if (s >= 16) {
+			return {
+				'font-size': '11px',
+				'line-height': s.toString() + 'px',
+			}
+		}
+		const fs = Math.max(9, s - 3)
+		return {
+			'font-size': fs.toString() + 'px',
+			'line-height': s.toString() + 'px',
+		}
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => ({
+		height: props.height.toString() + 'px',
+	}))
+
+	const tipStyle = computed((): Record<string, string | number> => ({
+		transform: 'translateY(' + tipTop.value.toString() + 'px)',
+	}))
+
+	function groupAnchorId(groupIndex: number): string {
+		return idPrefix + '-g-' + groupIndex.toString()
+	}
+
+	function findGroupAnchorId(index: string): string {
+		const list = groups.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].index == index) {
+				return groupAnchorId(list[i].groupIndex)
+			}
+		}
+		return ''
+	}
+
+	function keyClass(item: IndexKey): string {
+		return item.key == activeKey.value
+			? 'ms-indexbar__key ms-indexbar__key--active'
+			: 'ms-indexbar__key'
+	}
+
+	function keyTextClass(item: IndexKey): string {
+		return item.key == activeKey.value
+			? 'ms-indexbar__key-text ms-indexbar__key-text--active'
+			: 'ms-indexbar__key-text'
+	}
+
+	function rowClass(row: IndexRow): string {
+		return row.disabled ? 'ms-indexbar__row ms-indexbar__row--disabled' : 'ms-indexbar__row ms-indexbar__row--interactive'
+	}
+
+	function rowTextClass(row: IndexRow): string {
+		return row.disabled
+			? 'ms-indexbar__row-text ms-indexbar__row-text--disabled'
+			: 'ms-indexbar__row-text'
+	}
+
+	function rowHoverClass(row: IndexRow): string {
+		return row.disabled ? 'none' : 'ms-indexbar__row--pressed'
+	}
+
+	function setActive(next: string): void {
+		if (next.length == 0 || next == activeKey.value) return
+		activeKey.value = next
+		emit('update:current', next)
+		emit('change', next)
+	}
+
+	function clearSuppressTimer(): void {
+		if (suppressTimer != -1) {
+			clearTimeout(suppressTimer)
+			suppressTimer = -1
+		}
+	}
+
+	// #ifdef APP
+	function findGroupOffset(index: string): number {
+		const table = groupOffsets.value
+		for (let i = 0; i < table.length; i++) {
+			if (table[i].index == index) {
+				return table[i].offset
+			}
+		}
+		return 0
+	}
+	// #endif
+
+	function jumpTo(index: string): boolean {
+		const target = findGroupAnchorId(index)
+		if (target.length == 0) {
+			return false
+		}
+		suppressScroll.value = true
+		scrollTarget.value = ''
+		jumpSeq = jumpSeq + 1
+		const seq = jumpSeq
+		// #ifdef APP
+		const targetOffset = findGroupOffset(index)
+		if (jumpScrollTop.value == targetOffset) {
+			jumpScrollTop.value = targetOffset == 0 ? 1 : targetOffset - 1
+		}
+		// #endif
+		msNextTick(() => {
+			if (isDestroy || seq != jumpSeq) return
+			// #ifdef APP
+			jumpScrollTop.value = targetOffset
+			scrollTopVal.value = targetOffset
+			// #endif
+			// #ifndef APP
+			scrollTarget.value = target
+			// #endif
+		}, instance)
+		clearSuppressTimer()
+		suppressTimer = setTimeout(() => {
+			suppressTimer = -1
+			suppressScroll.value = false
+		}, SUPPRESS_SCROLL_MS)
+		return true
+	}
+
+	async function measureTop(): Promise<void> {
+		if (!hasTopSlot.value) {
+			topHeight.value = 0
+			return
+		}
+		// #ifdef MP-WEIXIN
+		if (instance == null || instance.proxy == null) return
+		await new Promise<void>((resolve) => {
+			uni
+				.createSelectorQuery()
+				.in(instance.proxy)
+				.select('.ms-indexbar__top')
+				.boundingClientRect((rect: any) => {
+					if (!isDestroy && rect != null && rect.height != null) {
+						topHeight.value = (rect.height as number) > 0 ? (rect.height as number) : 0
+					}
+					resolve()
+				})
+				.exec()
+		})
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = topSlotRef.value
+		if (el == null) return
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (!isDestroy) {
+				topHeight.value = rect.height > 0 ? rect.height : 0
+			}
+		} catch (_e) {}
+		// #endif
+	}
+
+	async function measure(): Promise<void> {
+		// #ifdef MP-WEIXIN
+		if (instance == null || instance.proxy == null) return
+		await new Promise<void>((resolve) => {
+			uni
+				.createSelectorQuery()
+				.in(instance.proxy)
+				.select('.ms-indexbar__bar')
+				.boundingClientRect((rect: any) => {
+					if (!isDestroy && rect != null) {
+						if (rect.top != null) barTop.value = rect.top as number
+						if (rect.height != null) barHeight.value = rect.height as number
+					}
+					resolve()
+				})
+				.exec()
+		})
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = barRef.value
+		if (el == null) return
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (!isDestroy) {
+				barTop.value = rect.top
+				barHeight.value = rect.height
+			}
+		} catch (_e) {}
+		// #endif
+	}
+
+	function positionTipAt(pos: number): void {
+		const list = keys.value
+		if (list.length == 0) return
+		const keySize = effectiveKeySize.value
+		const TIP_SIZE = 48
+		const h = barHeight.value > 0 ? barHeight.value : props.height
+		const used = keySize * list.length
+		const inset = h > used ? (h - used) / 2 : 0
+		let top = Math.round(inset + pos * keySize + keySize / 2 - TIP_SIZE / 2)
+		const maxTop = h - TIP_SIZE - 6
+		if (top < 6) top = 6
+		if (maxTop >= 6 && top > maxTop) top = maxTop
+		tipTop.value = top
+		// #ifndef MP-WEIXIN
+		const el = tipRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('transform', 'translateY(' + top.toString() + 'px)')
+		}
+		// #endif
+	}
+
+	function keyAt(clientY: number): IndexKey | null {
+		const list = keys.value
+		if (list.length == 0 || barHeight.value <= 0) return null
+		const keySize = effectiveKeySize.value
+		const used = keySize * list.length
+		const inset = barHeight.value > used ? (barHeight.value - used) / 2 : 0
+		let pos = Math.floor((clientY - barTop.value - inset) / keySize)
+		if (pos < 0) pos = 0
+		if (pos > list.length - 1) pos = list.length - 1
+		positionTipAt(pos)
+		return list[pos]
+	}
+
+	function pick(item: IndexKey): void {
+		const changed = item.key != activeKey.value
+		emit('select', item.key)
+		activeKey.value = item.key
+		emit('update:current', item.key)
+		emit('change', item.key)
+		if (changed && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		jumpTo(item.key)
+	}
+
+	function onKeyTap(item: IndexKey, pos: number): void {
+		if (Date.now() - touchPickAt < CLICK_AFTER_TOUCH_MS) return
+		positionTipAt(pos)
+		pick(item)
+		showTipBubble()
+		scheduleHideTip()
+	}
+
+	function pickByTouch(always: boolean): void {
+		const hit = keyAt(touchY)
+		if (hit == null) return
+		if (always || hit.key != activeKey.value) {
+			touchPicked = true
+			touchPickAt = Date.now()
+			pick(hit)
+		}
+	}
+
+	function onBarTouchStart(event: UniTouchEvent): void {
+		if (event.touches.length == 0) return
+		if (typeof (event as any).preventDefault == 'function') {
+			try {
+				if ((event as any).cancelable != false) event.preventDefault()
+			} catch (_e) {}
+		}
+		dragging.value = true
+		barMeasured = false
+		touchPicked = false
+		touchY = event.touches[0].clientY
+		touchSeq = touchSeq + 1
+		const seq = touchSeq
+		if (barHeight.value > 0) {
+			keyAt(touchY)
+		}
+		showTipBubble()
+		measure().then(() => {
+			if (isDestroy || seq != touchSeq) return
+			barMeasured = true
+			pickByTouch(true)
+		})
+	}
+
+	function onBarTouchMove(event: UniTouchEvent): void {
+		if (!dragging.value || event.touches.length == 0) return
+		if (typeof (event as any).preventDefault == 'function') {
+			try {
+				if ((event as any).cancelable != false) event.preventDefault()
+			} catch (_e) {}
+		}
+		touchY = event.touches[0].clientY
+		if (barMeasured) {
+			pickByTouch(false)
+		}
+	}
+
+	function onBarTouchEnd(): void {
+		dragging.value = false
+		if (touchPicked) {
+			touchPickAt = Date.now()
+		}
+		scheduleHideTip()
+	}
+
+	// #ifdef WEB
+	function detachWebBarWin(): void {
+		window.removeEventListener('mousemove', onWebBarMouseMove)
+		window.removeEventListener('mouseup', onWebBarMouseUp)
+	}
+
+	function onWebBarMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0) return
+		evt.preventDefault()
+		webBarDragging = true
+		dragging.value = true
+		barMeasured = false
+		touchY = evt.clientY
+		touchSeq = touchSeq + 1
+		const seq = touchSeq
+		showTipBubble()
+		detachWebBarWin()
+		window.addEventListener('mousemove', onWebBarMouseMove)
+		window.addEventListener('mouseup', onWebBarMouseUp)
+		measure().then(() => {
+			if (isDestroy || seq != touchSeq) return
+			barMeasured = true
+			pickByTouch(true)
+		})
+	}
+
+	function onWebBarMouseMove(evt: MouseEvent): void {
+		if (!webBarDragging) return
+		evt.preventDefault()
+		touchY = evt.clientY
+		if (barMeasured) {
+			pickByTouch(false)
+		}
+	}
+
+	function onWebBarMouseUp(): void {
+		if (!webBarDragging) return
+		webBarDragging = false
+		dragging.value = false
+		detachWebBarWin()
+		touchPickAt = Date.now()
+		scheduleHideTip()
+	}
+	// #endif
+
+	/** O(log G) 二分查找滚动命中组；非 MP 端绝不写响应式 scrollTopVal */
+	function onListScroll(event: UniScrollEvent): void {
+		const top = event.detail.scrollTop
+		// #ifdef MP-WEIXIN || APP
+		scrollTopVal.value = top
+		// #endif
+		if (suppressScroll.value || dragging.value) {
+			return
+		}
+		const table = groupOffsets.value
+		if (table.length == 0) return
+		let lo = 0
+		let hi = table.length - 1
+		let ans = 0
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1
+			if (table[mid].offset <= top + 2) {
+				ans = mid
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+		setActive(table[ans].index)
+	}
+
+	function onRowTap(row: IndexRow): void {
+		if (row.disabled) return
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click', {
+			index: row.index,
+			label: row.label,
+			rowIndex: row.rowIndex,
+		})
+	}
+
+	function onRowKeydown(evt: any, row: IndexRow): void {
+		if (row.disabled) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onRowTap(row)
+		}
+	}
+
+	function onKeyKeydown(evt: any, item: IndexKey, pos: number): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onKeyTap(item, pos)
+			return
+		}
+		if (key == 'ArrowDown' || key == 'ArrowUp') {
+			const list = keys.value
+			if (list.length == 0) return
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			const nextPos = key == 'ArrowDown' ? Math.min(list.length - 1, pos + 1) : Math.max(0, pos - 1)
+			onKeyTap(list[nextPos], nextPos)
+			// #ifdef WEB
+			if (attachedBarDom != null) {
+				const keyEls = attachedBarDom.querySelectorAll('.ms-indexbar__key')
+				const nextEl = keyEls[nextPos]
+				if (nextEl instanceof HTMLElement) {
+					nextEl.focus()
+				}
+			}
+			// #endif
+		}
+	}
+
+	function scrollToIndex(index: string): void {
+		if (index.length == 0 || findGroupAnchorId(index).length == 0) {
+			return
+		}
+		activeKey.value = index
+		emit('update:current', index)
+		emit('change', index)
+		jumpTo(index)
+	}
+
+	function getCurrent(): string {
+		return activeKey.value
+	}
+
+	defineExpose({ scrollToIndex, getCurrent })
+
+	function syncCurrent(): void {
+		if (props.current.length > 0) {
+			activeKey.value = props.current
+			return
+		}
+		const list = keys.value
+		if (list.length > 0 && activeKey.value.length == 0) {
+			activeKey.value = list[0].key
+		}
+	}
+
+	watch(
+		(): string => props.current,
+		(next: string) => {
+			const external = next.length > 0 && next != activeKey.value
+			syncCurrent()
+			if (external) {
+				jumpTo(next)
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure()
+			measureTop()
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msConfig.t('a11yIndexbar', '索引列表') })
+		},
+	)
+
+	onMounted(() => {
+		syncCurrent()
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msConfig.t('a11yIndexbar', '索引列表') })
+		measure()
+		// #ifdef WEB
+		const rawEl = barRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedBarDom = domEl
+			attachedBarDom.addEventListener('mousedown', onWebBarMouseDown)
+		}
+		// #endif
+		msNextTick(() => {
+			if (isDestroy) return
+			measureTop()
+			const firstKey = groups.value.length > 0 ? groups.value[0].index : ''
+			if (props.current.length > 0 && props.current != firstKey) {
+				jumpTo(props.current)
+			}
+		}, instance)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		tipAnimSeq = tipAnimSeq + 1
+		clearTipHideTimer()
+		clearTipSettleTimer()
+		clearSuppressTimer()
+		// #ifdef MP-WEIXIN
+		mpFadeStop(tipFadeJob)
+		// #endif
+		// #ifdef WEB
+		webBarDragging = false
+		detachWebBarWin()
+		if (attachedBarDom != null) {
+			attachedBarDom.removeEventListener('mousedown', onWebBarMouseDown)
+			attachedBarDom = null
+		}
+		// #endif
+	})
+
+	syncCurrent()
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view v-if="isEmpty" class="ms-indexbar__empty">
+			<slot name="empty">
+				<text class="ms-indexbar__empty-text" flatten>{{ _i18nEmptyText }}</text>
+			</slot>
+		</view>
+
+		<view v-else class="ms-indexbar__list-wrap" :style="rootStyle">
+			<!-- #ifndef MP-WEIXIN -->
+			<list-view
+				class="ms-indexbar__list"
+				:style="rootStyle"
+				direction="vertical"
+				:scroll-top="jumpScrollTop"
+				:scroll-into-view="scrollTarget"
+				:show-scrollbar="false"
+				:bounces="false"
+				@scroll="onListScroll"
+			>
+				<list-item v-if="hasTopSlot" :type="1">
+					<view ref="topSlotRef" class="ms-indexbar__top">
+						<slot name="top" :current="activeKey" />
+					</view>
+				</list-item>
+				<template v-if="useNativeSticky">
+					<sticky-section
+						v-for="group in groups"
+						:key="group.groupIndex"
+						:preload="true"
+						:push-pinned-header="true"
+					>
+						<sticky-header :id="groupAnchorId(group.groupIndex)">
+							<view class="ms-indexbar__anchor">
+								<slot
+									name="header"
+									:index="group.index"
+									:title="group.title"
+									:active="group.index == activeKey"
+								>
+									<text class="ms-indexbar__anchor-text" flatten>{{ group.title }}</text>
+								</slot>
+							</view>
+						</sticky-header>
+						<list-item
+							v-for="row in group.rows"
+							:key="row.rowIndex"
+							:type="2"
+						>
+							<view
+								:class="rowClass(row)"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: row.disabled ? -1 : 0, 'aria-disabled': row.disabled ? 'true' : 'false' })"
+								:hover-class="rowHoverClass(row)"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onRowTap(row)"
+								@keydown="(e: any) => onRowKeydown(e, row)"
+							>
+								<slot
+									:item="row.raw"
+									:index="row.index"
+									:rowIndex="row.rowIndex"
+									:current="activeKey"
+								>
+									<text :class="rowTextClass(row)" flatten>{{ row.label }}</text>
+								</slot>
+							</view>
+						</list-item>
+					</sticky-section>
+				</template>
+				<template v-else>
+					<template v-for="group in groups" :key="group.groupIndex">
+						<list-item :id="groupAnchorId(group.groupIndex)" :type="3">
+							<view v-if="showAnchor" class="ms-indexbar__anchor">
+								<slot
+									name="header"
+									:index="group.index"
+									:title="group.title"
+									:active="group.index == activeKey"
+								>
+									<text class="ms-indexbar__anchor-text" flatten>{{ group.title }}</text>
+								</slot>
+							</view>
+							<view v-else class="ms-indexbar__anchor-hidden" />
+						</list-item>
+						<list-item
+							v-for="row in group.rows"
+							:key="row.rowIndex"
+							:type="2"
+						>
+							<view
+								:class="rowClass(row)"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: row.disabled ? -1 : 0, 'aria-disabled': row.disabled ? 'true' : 'false' })"
+								:hover-class="rowHoverClass(row)"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onRowTap(row)"
+								@keydown="(e: any) => onRowKeydown(e, row)"
+							>
+								<slot
+									:item="row.raw"
+									:index="row.index"
+									:rowIndex="row.rowIndex"
+									:current="activeKey"
+								>
+									<text :class="rowTextClass(row)" flatten>{{ row.label }}</text>
+								</slot>
+							</view>
+						</list-item>
+					</template>
+				</template>
+			</list-view>
+			<!-- #ifdef APP -->
+			<view v-if="showAndroidStickyBar && topVisibleGroup != null" class="ms-indexbar__sticky-overlay">
+				<view class="ms-indexbar__anchor">
+					<slot
+						name="header"
+						:index="topVisibleGroup.index"
+						:title="topVisibleGroup.title"
+						:active="topVisibleGroup.index == activeKey"
+					>
+						<text class="ms-indexbar__anchor-text" flatten>{{ topVisibleGroup.title }}</text>
+					</slot>
+				</view>
+			</view>
+			<!-- #endif -->
+			<!-- #endif -->
+
+			<!-- #ifdef MP-WEIXIN -->
+			<scroll-view
+				class="ms-indexbar__list"
+				:style="rootStyle"
+				direction="vertical"
+				:scroll-into-view="scrollTarget"
+				:show-scrollbar="false"
+				:bounces="false"
+				@scroll="onListScroll"
+			>
+				<view v-if="hasTopSlot" ref="topSlotRef" class="ms-indexbar__top">
+					<slot name="top" :current="activeKey" />
+				</view>
+				<view v-for="group in groups" :key="group.groupIndex" class="ms-indexbar__group">
+					<view
+						v-if="showAnchor"
+						:id="groupAnchorId(group.groupIndex)"
+						class="ms-indexbar__anchor"
+					>
+						<slot
+							name="header"
+							:index="group.index"
+							:title="group.title"
+							:active="group.index == activeKey"
+						>
+							<text class="ms-indexbar__anchor-text" flatten>{{ group.title }}</text>
+						</slot>
+					</view>
+					<view
+						v-else
+						:id="groupAnchorId(group.groupIndex)"
+						class="ms-indexbar__anchor-hidden"
+					/>
+					<view
+						v-for="row in group.rows"
+						:key="row.rowIndex"
+						:class="rowClass(row)"
+						:hover-class="rowHoverClass(row)"
+						:hover-start-time="0"
+						:hover-stay-time="100"
+						@click="onRowTap(row)"
+					>
+						<slot
+							:item="row.raw"
+							:index="row.index"
+							:rowIndex="row.rowIndex"
+							:current="activeKey"
+						>
+							<text :class="rowTextClass(row)" flatten>{{ row.label }}</text>
+						</slot>
+					</view>
+				</view>
+			</scroll-view>
+			<view v-if="showMpStickyBar && topVisibleGroup != null" class="ms-indexbar__sticky-overlay">
+				<view class="ms-indexbar__anchor">
+					<slot
+						name="header"
+						:index="topVisibleGroup.index"
+						:title="topVisibleGroup.title"
+						:active="true"
+					>
+						<text class="ms-indexbar__anchor-text" flatten>{{ topVisibleGroup.title }}</text>
+					</slot>
+				</view>
+			</view>
+			<!-- #endif -->
+		</view>
+
+		<view
+			v-if="!isEmpty"
+			ref="barRef"
+			class="ms-indexbar__bar"
+			:style="rootStyle"
+			@touchstart="onBarTouchStart"
+			@touchmove.stop="onBarTouchMove"
+			@touchend="onBarTouchEnd"
+			@touchcancel="onBarTouchEnd"
+		>
+			<view
+				v-for="(item, keyIdx) in keys"
+				:key="item.key"
+				:class="keyClass(item)"
+				:style="keyItemStyle"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-current': item.key == activeKey ? 'true' : undefined })"
+				hover-class="ms-indexbar__key--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onKeyTap(item, keyIdx)"
+				@keydown="(e: any) => onKeyKeydown(e, item, keyIdx)"
+			>
+				<text :class="keyTextClass(item)" :style="keyFontStyle">{{ item.label }}</text>
+			</view>
+		</view>
+
+		<view v-if="showTip && tipMounted" ref="tipRef" :id="tipElId()" class="ms-indexbar__tip" :style="tipStyle">
+			<text class="ms-indexbar__tip-text" flatten>{{ activeKeyLabel }}</text>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-indexbar {
+		position: relative;
+		flex-direction: row;
+		width: 100%;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-indexbar__empty {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-5;
+	}
+
+	.ms-indexbar__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-indexbar__list-wrap {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-indexbar__list {
+		flex: 1;
+		width: 100%;
+	}
+
+	.ms-indexbar__top {
+		width: 100%;
+	}
+
+	.ms-indexbar__sticky-overlay {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		z-index: 2;
+		pointer-events: none;
+	}
+
+	.ms-indexbar__group {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-indexbar__anchor {
+		min-height: $ms-indexbar-anchor-height;
+		justify-content: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-indexbar__anchor-hidden {
+		height: 1px;
+		width: 100%;
+	}
+
+	.ms-indexbar__anchor-text {
+		font-size: var(--ms-font-sm, #{$ms-indexbar-anchor-font});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-indexbar__row {
+		min-height: $ms-indexbar-row-min-height;
+		justify-content: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-indexbar__row--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	/* #ifdef WEB */
+	.ms-indexbar__row--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-indexbar__row--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-indexbar__row--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-indexbar__row-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.3;
+	}
+
+	.ms-indexbar__row-text--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-indexbar__bar {
+		position: relative;
+		z-index: 5;
+		width: 28px;
+		flex-shrink: 0;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		user-select: none;
+		touch-action: none;
+		/* #endif */
+	}
+
+	.ms-indexbar__key {
+		width: $ms-indexbar-key-size;
+		height: $ms-indexbar-key-size;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-indexbar__key--active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-indexbar__key--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-indexbar__key:hover {
+		opacity: 0.85;
+	}
+
+	.ms-indexbar__key:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-indexbar__key-text {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-xs, #{$ms-indexbar-key-font});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		line-height: 1.1;
+	}
+
+	.ms-indexbar__key-text--active {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-indexbar__tip {
+		position: absolute;
+		top: 0;
+		z-index: 10;
+		right: $ms-indexbar-tip-right;
+		width: $ms-indexbar-tip-size;
+		height: $ms-indexbar-tip-size;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-md;
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.ms-indexbar__tip-text {
+		font-size: var(--ms-font-3xl, #{$ms-indexbar-tip-font});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

@@ -1,0 +1,672 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+	import PickerCityPanel, { type RegionColumn, type RegionNode } from './picker-city-panel.uvue'
+	import { DEFAULT_CHINA_REGIONS } from './china-regions'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsPickerCity',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 区划数据（支持扁平 {value,label,parent} 或嵌套 {value,label,children}；未传时内置开箱中国省市区数据；显式传 [] 进入空态） */
+		options?: Record<string, any>[] | null
+		/** 当前值（兼容 v-model:value） */
+		value?: string[]
+		/** 当前值（兼容默认 v-model） */
+		modelValue?: string[] | null
+		/** 省市区级数（支持 1–4 级：省 / 省市 / 省市区 / 省市区街道） */
+		level?: number
+		/** 是否显示 */
+		visible?: boolean
+		/** 标题 */
+		title?: string
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 确认按钮文案 */
+		confirmText?: string
+		/** 分隔符 */
+		separator?: string
+		/** 单项高度（px） */
+		itemHeight?: number
+		/** 每列可视条目数 */
+		visibleItemCount?: number
+		/** 是否包在弹出层内 */
+		usePopup?: boolean
+		/** 是否禁用：拦截触发点击、open()、visible 拉起与内嵌滚轮改值 */
+		disabled?: boolean
+		/** 一行表单标题（未提供自定义默认槽时渲染内置 ms-cell 触发行） */
+		fieldLabel?: string
+		/** 一行表单未选占位文案 */
+		placeholder?: string
+		/** 内置触发行是否显示底部分割线（置于卡片末行时传 false） */
+		bordered?: boolean
+		/** 是否显示头部操作栏 */
+		header?: boolean
+		/** 弹层层级（默认 960，低于顶层 dialogPage） */
+		zIndex?: number
+		/** 滚轮切换与确认时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		options: null,
+		value: (): string[] => [] as string[],
+		modelValue: null,
+		level: 3,
+		visible: false,
+		title: '选择地区',
+		cancelText: '取消',
+		confirmText: '确定',
+		separator: ' / ',
+		itemHeight: 44,
+		visibleItemCount: 5,
+		usePopup: true,
+		disabled: false,
+		fieldLabel: '',
+		placeholder: '请选择',
+		bordered: true,
+		header: true,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits([
+		'update:visible',
+		'update:value',
+		'update:modelValue',
+		'pick',
+		'change',
+		'confirm',
+		'cancel',
+		'close',
+	])
+	const msConfig = useMsConfig()
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '选择地区', 'selectRegion'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '请选择', 'select'))
+
+	const triggerRef = ref<UniElement | null>(null)
+	const currentVal = computed((): string[] => {
+		return props.modelValue != null ? props.modelValue! : props.value
+	})
+
+	const innerVisible = ref<boolean>(props.visible && !_effDisabled.value)
+	const picking = ref(false)
+	let isDestroyed = false
+	/** iOS 蒸汽防重入锁：上级切换导致下级列长变化时，屏蔽 iOS 滚轮回弹产生的瞬时错位 change */
+	let pickLockUntil = 0
+	let bounceTimer = -1
+	let pickTimer = -1
+	let pendingConfirm = false
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-picker-city-root', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function readString(row: Record<string, any>, key: string): string {
+		const raw = row[key]
+		return raw == null ? '' : String(raw)
+	}
+
+	/** 支持 1–4 级（省 / 省市 / 省市区 / 省市区街道） */
+	const depth = computed((): number => {
+		if (props.level <= 1) {
+			return 1
+		}
+		if (props.level >= 4) {
+			return 4
+		}
+		return Math.floor(props.level)
+	})
+
+	/** 兼容扁平 { value, label, parent } 与嵌套 { value, label, children } 树，并一次性建 O(1) Map 索引 */
+	const childrenMap = computed((): Map<string, RegionNode[]> => {
+		const map = new Map<string, RegionNode[]>()
+		const appendNode = (parent: string, value: string, label: string): void => {
+			if (value.length == 0) {
+				return
+			}
+			let bucket = map.get(parent)
+			if (bucket == null) {
+				bucket = [] as RegionNode[]
+				map.set(parent, bucket)
+			}
+			bucket.push({ value: value, label: label, parent: parent } as RegionNode)
+		}
+		const walkTree = (rows: Record<string, any>[], inheritedParent: string): void => {
+			for (let i = 0; i < rows.length; i++) {
+				const row = rows[i]
+				if (row == null) {
+					continue
+				}
+				const val = readString(row, 'value').length > 0 ? readString(row, 'value') : readString(row, 'code')
+				const label = readString(row, 'label').length > 0 ? readString(row, 'label') : readString(row, 'name')
+				const explicitParent = row['parent'] != null ? String(row['parent']) : ''
+				const parent = inheritedParent.length > 0 ? inheritedParent : explicitParent
+				appendNode(parent, val, label)
+				const kids = row['children']
+				if (Array.isArray(kids) && kids.length > 0) {
+					walkTree(kids as Record<string, any>[], val)
+				}
+			}
+		}
+		if (props.options == null) {
+			for (let i = 0; i < DEFAULT_CHINA_REGIONS.length; i++) {
+				const r = DEFAULT_CHINA_REGIONS[i]
+				appendNode(r.parent, r.value, r.label)
+			}
+		} else {
+			walkTree(props.options!, '')
+		}
+		return map
+	})
+
+	function childrenOf(parent: string): RegionNode[] {
+		const list = childrenMap.value.get(parent)
+		return list != null ? list : ([] as RegionNode[])
+	}
+
+	/** 各列选中下标（草稿） */
+	const draft = ref<number[]>([] as number[])
+
+	function columnsFor(indexes: number[]): RegionColumn[] {
+		const cols: RegionColumn[] = [] as RegionColumn[]
+		let parent = ''
+		for (let c = 0; c < depth.value; c++) {
+			const items = childrenOf(parent)
+			cols.push({ column: c, items: items } as RegionColumn)
+			if (items.length == 0) {
+				break
+			}
+			let picked = c < indexes.length ? indexes[c] : 0
+			if (picked >= items.length || picked < 0) {
+				picked = 0
+			}
+			parent = items[picked].value
+		}
+		return cols
+	}
+
+	const columns = computed((): RegionColumn[] => {
+		return columnsFor(draft.value)
+	})
+
+	function indexesFromValues(values: string[]): number[] {
+		const indexes: number[] = [] as number[]
+		let parent = ''
+		for (let c = 0; c < depth.value; c++) {
+			const items = childrenOf(parent)
+			if (items.length == 0) {
+				break
+			}
+			let picked = 0
+			if (c < values.length) {
+				for (let i = 0; i < items.length; i++) {
+					if (items[i].value == values[c]) {
+						picked = i
+						break
+					}
+				}
+			}
+			indexes.push(picked)
+			parent = items[picked].value
+		}
+		return indexes
+	}
+
+	function resolveTuple(indexes: number[], cols: RegionColumn[]): { values: string[]; label: string } {
+		const values: string[] = []
+		const labels: string[] = []
+		for (let c = 0; c < cols.length; c++) {
+			const items = cols[c].items
+			if (items.length == 0) {
+				break
+			}
+			let picked = c < indexes.length ? indexes[c] : 0
+			if (picked >= items.length || picked < 0) {
+				picked = 0
+			}
+			values.push(items[picked].value)
+			labels.push(items[picked].label)
+		}
+		return { values: values, label: labels.join(props.separator) }
+	}
+
+	function syncDraft(): void {
+		draft.value = indexesFromValues(currentVal.value)
+	}
+
+	/** 禁用态滚轮拖动两步回弹，避免视觉停留在拖走的位置 */
+	function syncWheelWithBounce(target: number[]): void {
+		if (bounceTimer != -1) {
+			clearTimeout(bounceTimer)
+			bounceTimer = -1
+		}
+		const nudge = target.slice()
+		if (nudge.length > 0) {
+			nudge[0] = nudge[0] == 0 ? 1 : 0
+		}
+		draft.value = nudge
+		bounceTimer = setTimeout(() => {
+			bounceTimer = -1
+			if (!isDestroyed) {
+				draft.value = target.slice()
+			}
+		}, 32)
+	}
+
+	const isEmpty = computed((): boolean => {
+		return columns.value.length == 0 || columns.value[0].items.length == 0
+	})
+
+	const displayLabel = computed((): string => {
+		if (isEmpty.value || currentVal.value.length == 0) {
+			return ''
+		}
+		const idx = indexesFromValues(currentVal.value)
+		return resolveTuple(idx, columnsFor(idx)).label
+	})
+
+	const triggerClass = computed((): string => {
+		return _effDisabled.value
+			? 'ms-picker-city__trigger ms-picker-city__trigger--disabled'
+			: 'ms-picker-city__trigger'
+	})
+
+	const slotValue = computed((): string[] => currentVal.value.slice())
+
+	function clearPickTimer(): void {
+		if (pickTimer != -1) {
+			clearTimeout(pickTimer)
+			pickTimer = -1
+		}
+	}
+
+	function onPickStart(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		picking.value = true
+		clearPickTimer()
+		pickTimer = setTimeout(() => {
+			pickTimer = -1
+			if (!isDestroyed) {
+				onPickEnd()
+			}
+		}, 1200)
+	}
+
+	function onPickEnd(): void {
+		clearPickTimer()
+		picking.value = false
+		if (pendingConfirm) {
+			pendingConfirm = false
+			onConfirm()
+		}
+	}
+
+	function onPickChange(event: UniPickerViewChangeEvent): void {
+		if (_effDisabled.value) {
+			syncWheelWithBounce(indexesFromValues(currentVal.value))
+			return
+		}
+		if (Date.now() < pickLockUntil) {
+			return
+		}
+		const raw = event.detail.value
+		const next: number[] = [] as number[]
+		for (let i = 0; i < raw.length; i++) {
+			let v = raw[i]
+			if (Number.isNaN(v) || v < 0) {
+				v = 0
+			}
+			next.push(v)
+		}
+		let changed = -1
+		for (let i = 0; i < next.length; i++) {
+			const before = i < draft.value.length ? draft.value[i] : 0
+			if (next[i] != before) {
+				changed = i
+				break
+			}
+		}
+		const cascadeReset = changed > -1 && changed < next.length - 1
+		if (changed > -1) {
+			for (let i = changed + 1; i < next.length; i++) {
+				next[i] = 0
+			}
+		}
+		const resolvedCols = columnsFor(next)
+		for (let i = 0; i < next.length && i < resolvedCols.length; i++) {
+			const maxLen = resolvedCols[i].items.length
+			if (maxLen == 0 || next[i] >= maxLen) {
+				next[i] = 0
+			}
+		}
+		if (cascadeReset) {
+			// #ifdef APP-IOS
+			pickLockUntil = Date.now() + 180
+			// #endif
+		}
+		draft.value = next
+		if (changed > -1 && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const resolved = resolveTuple(next, resolvedCols)
+		emit('pick', resolved.values, resolved.label)
+		emit('change', resolved.values, resolved.label)
+		_formField.notifyChange()
+	}
+
+	function setPanelVisible(open: boolean): void {
+		if (open == innerVisible.value) {
+			return
+		}
+		innerVisible.value = open
+		emit('update:visible', open)
+		if (!open) {
+			picking.value = false
+			pendingConfirm = false
+			emit('close')
+		}
+	}
+
+	function close(): void {
+		if (props.usePopup) {
+			setPanelVisible(false)
+		}
+	}
+
+	function onCancel(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		clearPickTimer()
+		picking.value = false
+		pendingConfirm = false
+		syncDraft()
+		emit('cancel')
+		close()
+	}
+
+	function onConfirm(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		if (picking.value) {
+			// 惯性滚轮尚未落稳时延迟至 pickend 自动提交，防止错配旧省/新市
+			pendingConfirm = true
+			return
+		}
+		if (isEmpty.value) {
+			close()
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const resolved = resolveTuple(draft.value, columns.value)
+		emit('update:value', resolved.values)
+		emit('update:modelValue', resolved.values)
+		emit('confirm', resolved.values, resolved.label)
+		_formField.notifyChange()
+		close()
+	}
+
+	const wheelMounted = ref(false)
+
+	function onPopupClosed(): void {
+		if (props.usePopup && !innerVisible.value) {
+			wheelMounted.value = false
+		}
+	}
+
+	watch(
+		(): boolean => innerVisible.value,
+		(open: boolean) => {
+			if (open) {
+				nextTick(() => {
+					if (innerVisible.value) {
+						wheelMounted.value = true
+					}
+				})
+			}
+		},
+		{ immediate: true },
+	)
+
+	function onTriggerTap(): void {
+		if (!props.usePopup || _effDisabled.value) {
+			return
+		}
+		syncDraft()
+		setPanelVisible(true)
+	}
+
+	function onPopupVisible(open: boolean): void {
+		if (!open) {
+			syncDraft()
+			close()
+		}
+	}
+
+	watch(
+		(): boolean => props.visible,
+		(shown: boolean) => {
+			if (shown && _effDisabled.value) {
+				innerVisible.value = false
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = shown
+			if (shown) {
+				syncDraft()
+			}
+		},
+	)
+
+	watch(
+		(): string => currentVal.value.join(','),
+		() => {
+			if (!props.usePopup || !innerVisible.value) {
+				syncDraft()
+			}
+		},
+	)
+
+	watch(
+		(): number => childrenMap.value.size + depth.value * 100000,
+		() => {
+			syncDraft()
+		},
+	)
+
+	watch(
+		(): Record<string, any>[] | null => props.options,
+		() => {
+			syncDraft()
+		},
+		{ deep: true },
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(triggerRef.value, {
+			role: 'button',
+			tabindex: _effDisabled.value ? null : '0',
+			'aria-label': props.fieldLabel.length > 0 ? props.fieldLabel : _i18nTitle.value,
+			'aria-disabled': _effDisabled.value ? 'true' : null,
+		})
+	}
+
+	watch(
+		(): string => (_effDisabled.value ? '1' : '0') + '|' + props.fieldLabel + '|' + props.title + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearPickTimer()
+		if (bounceTimer != -1) {
+			clearTimeout(bounceTimer)
+			bounceTimer = -1
+		}
+	})
+
+	syncDraft()
+
+	const { height: winHeight } = useWindowSize()
+	const effectiveVisibleCount = computed((): number => {
+		if (winHeight.value < 460 && props.visibleItemCount > 3) {
+			return 3
+		}
+		return props.visibleItemCount
+	})
+
+	defineExpose({
+		getLabel(): string {
+			return resolveTuple(draft.value, columns.value).label
+		},
+		getValues(): string[] {
+			return resolveTuple(draft.value, columns.value).values
+		},
+		confirm: onConfirm,
+		cancel: onCancel,
+		open: onTriggerTap,
+		close,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view
+			v-if="usePopup"
+			ref="triggerRef"
+			:class="triggerClass"
+			@click="onTriggerTap"
+			@keydown.enter.prevent="onTriggerTap"
+			@keydown.space.prevent="onTriggerTap"
+		>
+			<slot :label="displayLabel" :value="slotValue" :disabled="_effDisabled">
+				<ms-cell
+					v-if="fieldLabel.length > 0"
+					:title="fieldLabel"
+					:note="displayLabel.length > 0 ? displayLabel : _i18nPlaceholder"
+					:disabled="_effDisabled"
+					:bordered="bordered"
+					arrow
+				/>
+			</slot>
+		</view>
+		<ms-popup
+			v-if="usePopup"
+			:visible="innerVisible"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPopupVisible"
+			@closed="onPopupClosed"
+		>
+			<PickerCityPanel
+				:inline="false"
+				:mount-wheel="wheelMounted"
+				:disabled="_effDisabled"
+				:header="header"
+				:title="_i18nTitle"
+				:cancel-text="_i18nCancelText"
+				:confirm-text="_i18nConfirmText"
+				:is-empty="isEmpty"
+				:picking="picking"
+				:columns="columns"
+				:draft="draft"
+				:item-height="itemHeight"
+				:visible-item-count="effectiveVisibleCount"
+				@pick-change="onPickChange"
+				@pick-start="onPickStart"
+				@pick-end="onPickEnd"
+				@cancel="onCancel"
+				@confirm="onConfirm"
+			/>
+		</ms-popup>
+		<PickerCityPanel
+			v-else
+			:inline="true"
+			:disabled="_effDisabled"
+			:header="header"
+			:title="_i18nTitle"
+			:cancel-text="_i18nCancelText"
+			:confirm-text="_i18nConfirmText"
+			:is-empty="isEmpty"
+			:picking="picking"
+			:columns="columns"
+			:draft="draft"
+			:item-height="itemHeight"
+			:visible-item-count="effectiveVisibleCount"
+			@pick-change="onPickChange"
+			@pick-start="onPickStart"
+			@pick-end="onPickEnd"
+			@cancel="onCancel"
+			@confirm="onConfirm"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-picker-city-root {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-picker-city__trigger {
+		width: 100%;
+		flex-direction: column;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-picker-city__trigger:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+		border-radius: inherit;
+	}
+	/* #endif */
+
+	.ms-picker-city__trigger--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+</style>

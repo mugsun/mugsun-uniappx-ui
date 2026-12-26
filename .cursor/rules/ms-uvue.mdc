@@ -1,0 +1,13 @@
+---
+description: ms-ui / uni-app x 5.39 蒸汽模式 uvue 约束
+globs: "**/*.uvue"
+alwaysApply: false
+---
+
+# uvue + 蒸汽模式约束（HBuilderX ≥ 5.38 / 推荐 5.39）
+
+- **脚本**：仅 `<script setup lang="ts">`（标准 TS）；禁 `UTSJSONObject` / `UTSAndroid` / `UTSiOS`；数据项用 `Record<string, any>`；空值一律 `== null` / `!= null`（`===`/`!==` 由 `systemic-audit` 拦截）。
+- **样式与布局**：Flex 布局，仅单类 `.class` / `.a, .b`（BEM）；`defineOptions({ styleIsolation: 'isolated', externalClasses: ['custom-class'] })`；截断按端分写（App `:max-lines` + `ellipsis`，Web/MP `-webkit-line-clamp`）。
+- **主题变量**：`page {}` + `.ms-theme-dark` 切换；明暗两套同一变量颜色格式一致；组件只消费 `var(--ms-*, #{$ms-*})` 且不引入 `theme.ts`。
+- **交互与动效**：`hover-class` 配 `:hover-start-time="0"`；仅过渡 GPU 属性（`transform`/`opacity`/颜色），静止降级修饰类置于动效类之后。
+- **自动校验**：绝大部分编码红线已固化至 `npm run verify`（AST 48 项 + `theme-check` + `truncate-check` + `undefined-classes` + `ref-in-for` + `lifecycle-audit --strict`）。

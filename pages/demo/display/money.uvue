@@ -1,0 +1,218 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">金额</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-money</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">精准截断展示货币金额，支持千分位、语义色与中文大写。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认与格式</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-money :value="1568.39" />
+				<view class="demo-subsection">
+					<ms-money id="probe-money" :value="15568.39" thousand size="lg" />
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-money :value="1568" symbol="$" />
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-money :value="88" symbol="积分" symbol-position="right" tone="primary" />
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">语义色与尺寸</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-money-align">
+					<view class="demo-wrap-cell">
+						<ms-money :value="1288.5" thousand tone="success" size="lg" />
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-money :value="-86.2" thousand tone="danger" size="md" />
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-money :value="9.9" size="sm" tone="primary" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">中文大写与动态切换</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-money :value="moneyValue" thousand :digit="4" size="lg" tone="primary" />
+				<view class="demo-money-cn-line">
+					<ms-money id="probe-money-cn" :value="moneyValue" :digit="4" show-cn />
+				</view>
+				<view class="demo-subsection">
+					<ms-button id="probe-money-toggle" size="sm" theme="primary" @click="toggleMoney">切换金额</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">隐私脱敏、原价划线与进位</text>
+			</view>
+			<ms-sheet id="demo-section-privacy" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<view class="demo-money-row">
+						<ms-money id="probe-money-mask" :value="68420.5" thousand :mask="masked" size="lg" tone="primary" />
+						<view class="demo-wrap demo-money-actions">
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-money-mask-btn" size="sm" variant="outline" @click="masked = !masked">
+									{{ masked ? (demoLocale == 'en-US' ? 'Show Balance' : '显示余额') : (demoLocale == 'en-US' ? 'Hide Balance' : '隐藏余额') }}
+								</ms-button>
+							</view>
+							<view class="demo-wrap-cell">
+								<ms-button id="probe-money-locale-btn" size="sm" variant="outline" @click="toggleLocale">
+									{{ demoLocale == 'en-US' ? '切换中文' : 'English' }}
+								</ms-button>
+							</view>
+						</view>
+						<view class="demo-money-pair demo-money-overflow">
+							<text class="demo-money-hint">{{ demoLocale == 'en-US' ? 'Overflow: ' : '超限兜底：' }}</text>
+							<ms-money id="probe-money-overflow" value="9999999999999999" show-cn />
+						</view>
+					</view>
+				</ms-config-provider>
+				<view class="demo-subsection">
+					<view class="demo-wrap demo-money-align">
+						<view class="demo-wrap-cell">
+							<ms-money :value="199" size="lg" tone="danger" />
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-money id="probe-money-strike" :value="299" size="sm" line-through />
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-money :value="128.5" show-sign tone="success" size="md" />
+						</view>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap demo-money-align">
+						<view class="demo-wrap-cell demo-money-pair">
+							<text class="demo-money-hint">截断：</text>
+							<ms-money :value="12.349" :digit="2" size="sm" />
+						</view>
+						<view class="demo-wrap-cell demo-money-pair">
+							<text class="demo-money-hint">四舍五入：</text>
+							<ms-money id="probe-money-round" :value="12.349" :digit="2" round size="sm" tone="primary" />
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const moneyValue = ref(1568.3984)
+	const masked = ref(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'ms-money locale ' + demoLocale.value
+	}
+
+	function toggleMoney(): void {
+		if (moneyValue.value == 1568.3984) {
+			moneyValue.value = 1548.36
+		} else {
+			moneyValue.value = 1568.3984
+		}
+		lastClick.value = 'ms-money toggle'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			moneyToggle(): void {
+				toggleMoney()
+			},
+			getMoneyValue(): number {
+				return moneyValue.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-money-align {
+		align-items: flex-end;
+	}
+
+	.demo-money-cn-line {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-money-row {
+		flex-direction: column;
+	}
+
+	.demo-money-actions {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-money-pair {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-money-overflow {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-money-hint {
+		margin-right: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

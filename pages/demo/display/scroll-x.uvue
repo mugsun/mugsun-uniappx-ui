@@ -1,0 +1,272 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">横向滚动</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-scroll-x</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">带底部进度指示条的横向滚动容器，支持快捷定位、键盘左右滚动与触边反馈。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认样式</text>
+			</view>
+			<ms-sheet id="demo-section-default" radius="lg" padding="md" class="demo-section">
+				<ms-scroll-x>
+					<ms-scroll-x-item
+						v-for="(item, idx) in serviceEntries"
+						:key="'def-' + item.label"
+						:last="idx == serviceEntries.length - 1"
+					>
+						<view class="demo-tile">
+							<ms-icon :name="item.icon" size="md" tone="primary" :pressable="false" />
+							<text class="demo-tile-text">{{ item.label }}</text>
+						</view>
+					</ms-scroll-x-item>
+				</ms-scroll-x>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">按钮联动平滑滚动</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<ms-scroll-x id="probe-scroll-ctrl" ref="ctrlScroll" scroll-with-animation @scroll="onScroll">
+					<ms-scroll-x-item
+						v-for="(item, idx) in quickEntries"
+						:key="item.label"
+						:last="idx == quickEntries.length - 1"
+					>
+						<view class="demo-tile">
+							<ms-icon :name="item.icon" size="md" tone="primary" :pressable="false" />
+							<text class="demo-tile-text">{{ item.label }}</text>
+						</view>
+					</ms-scroll-x-item>
+				</ms-scroll-x>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-scroll-end" size="sm" theme="primary" @click="onScrollToEnd">滚到右侧</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-scroll-start" size="sm" variant="outline" @click="onScrollToStart">回到起点</ms-button>
+						</view>
+					</view>
+					<text id="demo-scroll-status" class="demo-result">{{ scrollStatus }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">紧凑间距与通栏对称留白</text>
+			</view>
+			<ms-sheet id="demo-section-layout" radius="lg" padding="md" class="demo-section">
+				<ms-scroll-x gap="sm" :indicator="false">
+					<ms-scroll-x-item
+						v-for="item in filterTags"
+						:key="'sm-' + item"
+						clickable
+						custom-class="demo-chip-host"
+						:aria-label="item"
+						@click="onSelectTag(item)"
+					>
+						<view :class="selectedTag == item ? 'demo-chip demo-chip--active' : 'demo-chip'">
+							<text :class="selectedTag == item ? 'demo-chip-text demo-chip-text--active' : 'demo-chip-text'">{{ item }}</text>
+						</view>
+					</ms-scroll-x-item>
+				</ms-scroll-x>
+				<text id="probe-scrollx-tag-status" class="demo-result">当前筛选：{{ selectedTag }} · 通栏选中：{{ selectedInsetTag }}</text>
+			</ms-sheet>
+			<view class="demo-card-gap">
+				<ms-sheet id="demo-section-inset" radius="lg" padding="none" class="demo-section demo-section--flush">
+					<view class="demo-scroll-inset-wrap">
+						<ms-scroll-x gap="lg" inset :indicator="false">
+							<ms-scroll-x-item
+								v-for="item in filterTags"
+								:key="'lg-' + item"
+								clickable
+								custom-class="demo-chip-host"
+								:aria-label="item"
+								@click="onSelectInsetTag(item)"
+							>
+								<view :class="selectedInsetTag == item ? 'demo-chip demo-chip--active' : 'demo-chip'">
+									<text :class="selectedInsetTag == item ? 'demo-chip-text demo-chip-text--active' : 'demo-chip-text'">{{ item }}</text>
+								</view>
+							</ms-scroll-x-item>
+						</ms-scroll-x>
+					</view>
+				</ms-sheet>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-scroll-x">
+				<ms-scroll-x :indicator="false" @scroll="onScroll">
+					<ms-scroll-x-item last>
+						<view class="demo-chip">
+							<text class="demo-chip-text">探针</text>
+						</view>
+					</ms-scroll-x-item>
+				</ms-scroll-x>
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type QuickEntry = {
+		label: string
+		icon: string
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const serviceEntries: QuickEntry[] = [
+		{ label: '钱包账单', icon: 'wallet' },
+		{ label: '发票报销', icon: 'receipt' },
+		{ label: '日程安排', icon: 'calendar' },
+		{ label: '附近探索', icon: 'compass' },
+		{ label: '安全保障', icon: 'shield-checkmark' },
+		{ label: '在线客服', icon: 'headset' },
+	]
+	const quickEntries: QuickEntry[] = [
+		{ label: '精选推荐', icon: 'star-line' },
+		{ label: '新品首发', icon: 'flashlight-line' },
+		{ label: '限时秒杀', icon: 'time-line' },
+		{ label: '会员专享', icon: 'gift-line' },
+		{ label: '我的订单', icon: 'document-text' },
+		{ label: '消息中心', icon: 'notifications' },
+	]
+	const filterTags = ['全部', '效率工具', '金融服务', '智能出行', '影音娱乐', '开发者'] as string[]
+	const selectedTag = ref('全部')
+	const selectedInsetTag = ref('效率工具')
+	const scrollStatus = ref('点击按钮或滑动卡片，观察底部指示条实时联动')
+	const lastClick = ref('')
+	const ctrlScroll = ref<MsScrollXComponentPublicInstance | null>(null)
+
+	function onScroll(): void {
+		lastClick.value = 'ms-scroll-x scroll'
+	}
+
+	function onScrollToEnd(): void {
+		ctrlScroll.value?.scrollToEnd()
+		lastClick.value = 'ms-scroll-x scrollToEnd'
+		scrollStatus.value = '已平滑滚至最右侧'
+	}
+
+	function onScrollToStart(): void {
+		ctrlScroll.value?.scrollToStart()
+		lastClick.value = 'ms-scroll-x scrollToStart'
+		scrollStatus.value = '已平滑回到起点'
+	}
+
+	function onSelectTag(tag: string): void {
+		selectedTag.value = tag
+		lastClick.value = 'ms-scroll-x tag:' + tag
+	}
+
+	function onSelectInsetTag(tag: string): void {
+		selectedInsetTag.value = tag
+		lastClick.value = 'ms-scroll-x inset-tag:' + tag
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			scrollTap: (): void => onScroll(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-scroll-inset-wrap {
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-4;
+	}
+
+	.demo-tile {
+		min-width: 84px;
+		min-height: 76px;
+		padding: $ms-space-2 $ms-space-2;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-tile-text {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.demo-chip-host {
+		border-radius: $ms-radius-pill;
+	}
+
+	.demo-chip {
+		min-height: 36px;
+		margin-top: 0;
+		margin-right: 0;
+		margin-bottom: 0;
+		margin-left: 0;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-chip--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.demo-chip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+	}
+
+	.demo-chip-text--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+</style>

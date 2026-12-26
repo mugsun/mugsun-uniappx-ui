@@ -1,0 +1,307 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">步进器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-stepper</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">通过加减按钮或直接输入在范围内调整数值，支持长按连加与小数步长。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外观风格</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-st-stack">
+					<view class="demo-st-item demo-st-item--first">
+						<text class="demo-st-caption">默认圆形</text>
+						<ms-stepper v-model="vRound" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">填充方块</text>
+						<ms-stepper v-model="vFilled" theme="filled" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">极简描边</text>
+						<ms-stepper v-model="vOutline" theme="outline" />
+					</view>
+					<view class="demo-st-item demo-st-item--last">
+						<text class="demo-st-caption">朴素无底</text>
+						<ms-stepper v-model="vPlain" theme="plain" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">步长与小数</text>
+			</view>
+			<ms-sheet id="demo-section-step" radius="lg" padding="md" class="demo-section">
+				<view class="demo-st-stack">
+					<view class="demo-st-item demo-st-item--first">
+						<text class="demo-st-caption">步长 5</text>
+						<ms-stepper v-model="vStep" :step="5" :max="50" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">小数 0.1</text>
+						<ms-stepper id="probe-decimal-stepper" v-model="vDecimal" :step="0.1" :precision="1" :min="0" :max="10" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">范围 0–1</text>
+						<ms-stepper id="probe-over-stepper" v-model="vOver" :min="0" :max="1" @overlimit="onOverlimit" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">购物车模式</text>
+						<ms-stepper id="probe-cart-stepper" v-model="vCart" :min="0" :max="9" auto-hide-minus />
+					</view>
+					<view class="demo-st-item demo-st-item--last">
+						<text class="demo-st-caption">异步校验</text>
+						<ms-stepper id="probe-async-stepper" v-model="vAsync" :min="1" :max="5" :before-change="onBeforeAsync" @change="onAsyncChange" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">三种尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-st-stack">
+					<view class="demo-st-item demo-st-item--first">
+						<text class="demo-st-caption">小号</text>
+						<ms-stepper v-model="vSize" size="sm" />
+					</view>
+					<view class="demo-st-item">
+						<text class="demo-st-caption">中号</text>
+						<ms-stepper v-model="vSize" size="md" />
+					</view>
+					<view class="demo-st-item demo-st-item--last">
+						<text class="demo-st-caption">大号</text>
+						<ms-stepper v-model="vSize" size="lg" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用与限制</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-st-stack">
+					<view class="demo-st-item demo-st-item--first">
+						<text class="demo-st-caption">禁用输入</text>
+						<ms-stepper v-model="vLock" disable-input />
+					</view>
+					<view class="demo-st-item demo-st-item--last">
+						<text class="demo-st-caption">整体禁用</text>
+						<ms-stepper :model-value="3" disabled />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">焦点事件与键盘避让</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<view class="demo-st-stack">
+					<view class="demo-st-item demo-st-item--first demo-st-item--last">
+						<text class="demo-st-caption">焦点与键盘避让</text>
+						<ms-stepper
+							v-model="vKb"
+							:min="0"
+							:max="20"
+							:adjust-position="adjustPosOn"
+							:cursor-spacing="20"
+							@focus="onStepperFocus"
+							@blur="onStepperBlur"
+							@keyboardheightchange="onKeyboardHeightChange"
+						/>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" @click="toggleAutoMount">
+							{{ showAutoStepper ? '隐藏自动聚焦' : '展开自动聚焦' }}
+						</ms-button>
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleAdjustPos">
+							键盘上推：{{ adjustPosOn ? '开' : '关' }}
+						</ms-button>
+					</view>
+				</view>
+				<view v-if="showAutoStepper" class="demo-subsection">
+					<view class="demo-st-stack">
+						<view class="demo-st-item demo-st-item--first">
+							<text class="demo-st-caption">自动聚焦</text>
+							<ms-stepper v-model="vAuto" auto-focus />
+						</view>
+						<view class="demo-st-item demo-st-item--last">
+							<text class="demo-st-caption">禁输拦截</text>
+							<ms-stepper v-model="vAutoBlocked" auto-focus disable-input />
+						</view>
+					</view>
+				</view>
+				<text class="demo-result">
+					聚焦 {{ focusCount }} 次 · 失焦 {{ blurCount }} 次 · 当前值 {{ vKb }} · 键盘高度 {{ keyboardHeight }}px
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-stepper" class="demo-st-item">
+				<ms-stepper v-model="probeValue" @change="onProbeChange" />
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const vRound = ref(3)
+	const vFilled = ref(3)
+	const vOutline = ref(3)
+	const vPlain = ref(3)
+	const vStep = ref(10)
+	const vDecimal = ref(1.5)
+	const vOver = ref(0)
+	const vCart = ref(0)
+	const vAsync = ref(1)
+	const vSize = ref(3)
+	const vLock = ref(2)
+	const vKb = ref(5)
+	const vAuto = ref(2)
+	const vAutoBlocked = ref(2)
+	const showAutoStepper = ref(false)
+	const adjustPosOn = ref(true)
+	const focusCount = ref(0)
+	const blurCount = ref(0)
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+	const probeValue = ref(1)
+	const lastClick = ref('')
+
+	function onProbeChange(value: number): void {
+		lastClick.value = 'ms-stepper ' + value.toString()
+	}
+
+	function onOverlimit(dir: string): void {
+		lastClick.value = 'ms-stepper overlimit ' + dir
+		showMsToast(dir == 'plus' ? '已达上限 1' : '已达下限 0')
+	}
+
+	function onBeforeAsync(next: number): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			setTimeout(() => {
+				resolve(next <= 5)
+			}, 260)
+		})
+	}
+
+	function onAsyncChange(val: number): void {
+		lastClick.value = 'ms-stepper async ' + val.toString()
+	}
+
+	function onStepperFocus(): void {
+		focusCount.value = focusCount.value + 1
+		lastClick.value = 'ms-stepper focus'
+	}
+
+	function onStepperBlur(): void {
+		blurCount.value = blurCount.value + 1
+		lastClick.value = 'ms-stepper blur ' + vKb.value.toString()
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function toggleAutoMount(): void {
+		showAutoStepper.value = !showAutoStepper.value
+		lastClick.value = 'ms-stepper autoFocus ' + (showAutoStepper.value ? 'mount' : 'unmount')
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+		lastClick.value = 'ms-stepper adjustPosition ' + (adjustPosOn.value ? 'on' : 'off')
+	}
+
+	function stepperTap(): void {
+		probeValue.value = probeValue.value + 1
+		lastClick.value = 'ms-stepper ' + probeValue.value.toString()
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			stepperTap: (): void => stepperTap(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-st-stack {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.demo-st-item {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		width: 100%;
+	}
+
+	.demo-st-item--first {
+		padding-top: 0;
+	}
+
+	.demo-st-item--last {
+		border-bottom-width: 0;
+		padding-bottom: 0;
+	}
+
+	.demo-st-caption {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-right: $ms-space-3;
+	}
+</style>

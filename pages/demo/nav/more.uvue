@@ -1,0 +1,141 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">内容折叠</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-more</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">长内容超出高度时自动折叠，点击操作条展开全文。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-more id="probe-more" v-model:opened="baseOpened" @change="onBaseChange">
+					<ms-paragraph :content="longText" />
+				</ms-more>
+				<view class="demo-subsection">
+					<ms-more id="probe-more-short">
+						<ms-paragraph :content="shortText" />
+					</ms-more>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">收起高度与自定义操作</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-more v-model:opened="smOpened" collapsed-size="sm" @change="onSmChange">
+					<ms-paragraph :content="longText" />
+				</ms-more>
+				<view class="demo-subsection">
+					<ms-more
+						id="probe-more-custom"
+						v-model:opened="customOpened"
+						:collapsed-height="96"
+						:show-icon="false"
+						@change="onCustomChange"
+					>
+						<ms-paragraph :content="longText" />
+						<template #action>
+							<ms-button size="sm" theme="primary" variant="text">
+								{{ customOpened ? '收起全文' : '查看全文' }}
+							</ms-button>
+						</template>
+					</ms-more>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用状态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-more id="probe-more-disabled" :opened="false" disabled expand-text="暂不可展开" @click="onDisabledLeak" @change="onDisabledLeak">
+					<ms-paragraph :content="longText" />
+				</ms-more>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const longText =
+		'MS-UI 是一套面向 uni-app x 的组件库，同一份代码可以运行在 Android、iOS、Web 和微信小程序上。组件默认跟随亮色和暗色主题，颜色、圆角、间距都来自同一组设计变量，改一处就能全局生效。这段文字用来演示内容较长时的收起效果：收起时只露出开头几行，点击下方的操作条查看完整内容。'
+
+	const shortText = '内容不超过收起高度时原样显示，不出现展开按钮。'
+
+	const baseOpened = ref(false)
+	const smOpened = ref(false)
+	const customOpened = ref(false)
+	const lastClick = ref('none')
+
+	function onBaseChange(opened: boolean): void {
+		baseOpened.value = opened
+		lastClick.value = 'ms-more change ' + (opened ? 'open' : 'close')
+	}
+
+	function onSmChange(opened: boolean): void {
+		smOpened.value = opened
+		lastClick.value = 'ms-more sm ' + (opened ? 'open' : 'close')
+	}
+
+	function onCustomChange(opened: boolean): void {
+		customOpened.value = opened
+		lastClick.value = 'ms-more custom ' + (opened ? 'open' : 'close')
+	}
+
+	function onDisabledLeak(): void {
+		lastClick.value = 'disabled-leak'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			moreTap(): void {
+				onBaseChange(!baseOpened.value)
+			},
+			getMoreOpened(): boolean {
+				return baseOpened.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

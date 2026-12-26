@@ -1,0 +1,1299 @@
+<script setup lang="ts">
+	/**
+	 * 高性能虚拟列表：
+	 * - 窗口偏移采用 GPU 合成层 transform: translateY(...)（零布局重排）；
+	 * - #sticky 吸顶槽全程单一持久节点悬浮位移，彻底消除跨吸顶阈值时销毁重建导致的焦点/状态丢失 Bug；
+	 * - 空态保留 #top 与 #sticky 槽（筛选 0 结果不丢失筛选栏）；
+	 * - 支持超长数据虚拟高度压缩（突破单元素最大高度限制）、下拉刷新、LRU 局部行缓存裁剪、全端 16ms 节流与 useWindowSize 全端重测。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msPrimaryHex } from '../../common/brand'
+	import { useWindowSize } from '../../common/window'
+	// #ifdef WEB
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+
+	defineOptions({
+		name: 'MsVirtualList',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	const MAX_SCROLL_HEIGHT = 1500000
+
+	type VirtualRow = {
+		rowKey: string
+		title: string
+		desc: string
+		index: number
+		rowClass: string
+		style: Record<string, any>
+	}
+
+	type Props = {
+		/** 条目列表 */
+		items?: Record<string, any>[]
+		/** 单项高度（px） */
+		itemHeight?: number
+		/** 可视区大约条数 */
+		visibleCount?: number
+		/** 可视区外缓冲条数 */
+		buffer?: number
+		/** 是否开启虚拟列表 */
+		virtual?: boolean
+		/** 标题字段名 */
+		titleKey?: string
+		/** 描述字段名 */
+		descKey?: string
+		/** 主键字段名 */
+		keyField?: string
+		/** 空态文案 */
+		emptyText?: string
+		/** 触底加载中；为 true 时展示底栏并抑制重复 scrolltolower */
+		loading?: boolean
+		/** 已无更多；底栏展示 finishedText */
+		finished?: boolean
+		/** 加载中文案 */
+		loadingText?: string
+		/** 没有更多文案 */
+		finishedText?: string
+		/** 距底多少 px 触发 scrolltolower */
+		lowerThreshold?: number
+		/** 是否渲染触底状态底栏 */
+		showLoadMore?: boolean
+		/** 是否按父容器实测高度自适应视口 */
+		fitContainer?: boolean
+		/** 透传原生 scroll-view 的 show-scrollbar */
+		showScrollbar?: boolean
+		/** 是否启用下拉刷新 */
+		refresherEnabled?: boolean
+		/** 下拉刷新状态 */
+		refresherTriggered?: boolean
+		/** Android 蒸汽下拉刷新指示器颜色（默认跟随当前品牌主色） */
+		refresherColor?: string
+		/** 点击行项时是否触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): Record<string, any>[] => [] as Record<string, any>[],
+		itemHeight: 56,
+		visibleCount: 5,
+		buffer: 8,
+		virtual: true,
+		titleKey: 'title',
+		descKey: 'desc',
+		keyField: 'id',
+		emptyText: '暂无数据',
+		loading: false,
+		finished: false,
+		loadingText: '加载中…',
+		finishedText: '没有更多了',
+		lowerThreshold: 50,
+		showLoadMore: false,
+		fitContainer: false,
+		showScrollbar: false,
+		refresherEnabled: false,
+		refresherTriggered: false,
+		refresherColor: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['item-click', 'range-change', 'scrolltolower', 'scroll', 'refresherrefresh'])
+	const msConfig = useMsConfig()
+
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
+	const _i18nFinishedText = computed((): string => msConfig.tDefault(props.finishedText, '没有更多了', 'noMore'))
+	const _i18nListLabel = computed((): string => msConfig.t('a11yVirtualList', '虚拟列表'))
+	const resolvedRefresherColor = computed((): string => (props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex()))
+
+	const slots = useSlots()
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+
+	const rootRef = ref<UniElement | null>(null)
+	const scrollRef = ref<UniElement | null>(null)
+	const topRef = ref<UniElement | null>(null)
+	const stickyRef = ref<UniElement | null>(null)
+	const bottomRef = ref<UniElement | null>(null)
+
+	const hasTopSlot = computed((): boolean => slots['top'] != null)
+	const hasStickySlot = computed((): boolean => slots['sticky'] != null)
+	const hasBottomSlot = computed((): boolean => slots['bottom'] != null)
+	// #ifdef APP-HARMONY
+	const hmWindowCount = ref<number>(64)
+	function syncHmWindowCount(neededIndex: number): void {
+		const total = props.items.length
+		if (total <= 0) {
+			hmWindowCount.value = 0
+			return
+		}
+		const target = Math.min(total, Math.max(64, neededIndex + 48))
+		if (target > hmWindowCount.value) {
+			hmWindowCount.value = target
+		}
+	}
+	// #endif
+
+	function baseBufferSize(): number {
+		const raw = props.buffer > 0 ? props.buffer : 8
+		// #ifdef APP
+		return raw < 24 ? 24 : raw
+		// #endif
+		// #ifndef APP
+		return raw < 8 ? 8 : raw
+		// #endif
+	}
+
+	function trailBufferSize(): number {
+		const base = baseBufferSize()
+		// #ifdef APP
+		return Math.max(12, Math.floor(base * 0.5))
+		// #endif
+		// #ifndef APP
+		return base
+		// #endif
+	}
+
+	const measuredViewportH = ref<number>(0)
+	const topHeight = ref<number>(0)
+	const stickyHeight = ref<number>(0)
+	const bottomHeight = ref<number>(0)
+
+	const anchorRow = ref<number>(0)
+	const scrollDir = ref<string>('down')
+	const leadBuffer = ref<number>(baseBufferSize())
+	const trailBuffer = ref<number>(trailBufferSize())
+	const stickyPinned = ref<boolean>(false)
+	const stickyOffsetY = ref<number>(0)
+	const stickyReady = ref<boolean>(false)
+	const compressedScrollY = ref<number>(0)
+	const scrollTarget = ref<number>(0)
+	const lowerLock = ref<boolean>(false)
+
+	let lowerTimer = -1
+	let scrollFrameTimer = -1
+	let scrollSettleTimer = -1
+	let pendingScrollTop = -1
+	let lastRawScrollTop = 0
+	let lastApplyAt = 0
+	let ignoreScrollUntil = 0
+	let scrollSeq = 0
+	let unmounted = false
+
+	const rowCache = new Map<string, VirtualRow>()
+	let cachedRowHeight = -1
+	let cachedRowStyle: Record<string, any> = {}
+
+	function clearLowerTimer(): void {
+		if (lowerTimer != -1) {
+			clearTimeout(lowerTimer)
+			lowerTimer = -1
+		}
+	}
+
+	function clearScrollFrameTimer(): void {
+		if (scrollFrameTimer != -1) {
+			clearTimeout(scrollFrameTimer)
+			scrollFrameTimer = -1
+		}
+	}
+
+	function clearScrollSettleTimer(): void {
+		if (scrollSettleTimer != -1) {
+			clearTimeout(scrollSettleTimer)
+			scrollSettleTimer = -1
+		}
+	}
+
+	const rowHeight = computed((): number => {
+		return props.itemHeight > 0 ? props.itemHeight : 56
+	})
+
+	const fallbackViewportHeight = computed((): number => {
+		const count = props.visibleCount > 0 ? props.visibleCount : 5
+		return count * rowHeight.value
+	})
+
+	const viewportHeight = computed((): number => {
+		if (props.fitContainer && measuredViewportH.value > 0) {
+			return measuredViewportH.value
+		}
+		return fallbackViewportHeight.value
+	})
+
+	const visibleRows = computed((): number => {
+		const rows = Math.ceil(viewportHeight.value / rowHeight.value)
+		return rows > 0 ? rows : 1
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-virtual-list']
+		if (props.fitContainer) {
+			parts.push('ms-virtual-list--fit')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const viewportStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.fitContainer) {
+			style['height'] = '100%'
+		} else {
+			style['height'] = fallbackViewportHeight.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const stickyHolderStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (stickyHeight.value > 0) {
+			style['height'] = stickyHeight.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const stickyFloatStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {
+			transform: 'translateY(' + Math.round(stickyOffsetY.value).toString() + 'px)',
+		}
+		if (hasTopSlot.value && !stickyReady.value) {
+			style['opacity'] = 0
+		}
+		return style
+	})
+
+	const footerVisible = computed((): boolean => {
+		if (!props.showLoadMore || props.items.length == 0) {
+			return false
+		}
+		return props.loading || props.finished
+	})
+
+	const footerHeight = computed((): number => {
+		return footerVisible.value ? 44 : 0
+	})
+
+	const rawListHeight = computed((): number => {
+		return props.items.length * rowHeight.value
+	})
+
+	/** 超大列表虚拟高度压缩比（如 10 万行压缩在 150 万 px 以内，突破引擎单元素高度上限） */
+	const heightScale = computed((): number => {
+		const raw = rawListHeight.value
+		if (!props.virtual || raw <= MAX_SCROLL_HEIGHT) {
+			return 1
+		}
+		return MAX_SCROLL_HEIGHT / raw
+	})
+
+	const compressedListHeight = computed((): number => {
+		return Math.round(rawListHeight.value * heightScale.value)
+	})
+
+	const totalHeight = computed((): number => {
+		return topHeight.value + stickyHeight.value + compressedListHeight.value + footerHeight.value + bottomHeight.value
+	})
+
+	const startIndex = computed((): number => {
+		if (!props.virtual || props.items.length == 0) {
+			return 0
+		}
+		const topBuf = scrollDir.value == 'up' ? leadBuffer.value : trailBuffer.value
+		const raw = anchorRow.value - topBuf
+		return raw > 0 ? raw : 0
+	})
+
+	const endIndex = computed((): number => {
+		const last = props.items.length - 1
+		if (!props.virtual || props.items.length == 0) {
+			return last
+		}
+		const bottomBuf = scrollDir.value == 'down' ? leadBuffer.value : trailBuffer.value
+		const raw = anchorRow.value + visibleRows.value + bottomBuf
+		return raw < last ? raw : last
+	})
+
+	/** 窗口顶部偏移像素：常规直接用 startIndex * rowHeight；超大列表高度压缩时按视口相对偏移精确定位 */
+	const windowOffsetY = computed((): number => {
+		if (!props.virtual) {
+			return 0
+		}
+		if (heightScale.value >= 1) {
+			return startIndex.value * rowHeight.value
+		}
+		const cy = compressedScrollY.value
+		const maxCompressedScroll = Math.max(0, compressedListHeight.value - viewportHeight.value)
+		const maxRawScroll = Math.max(0, rawListHeight.value - viewportHeight.value)
+		const progress = maxCompressedScroll > 0 ? Math.min(1, Math.max(0, cy / maxCompressedScroll)) : 0
+		const realY = progress * maxRawScroll
+		const anchorPixelInReal = startIndex.value * rowHeight.value
+		const y = Math.round(cy - (realY - anchorPixelInReal))
+		return y > 0 ? y : 0
+	})
+
+	/** 正常文档流上下占位：彻底告别 position:absolute + transform 在鸿蒙 ArkUI <scroll-view> 中的布局剔除与高度锁死白屏 */
+	const topSpacerStyle = computed((): Record<string, string | number> => {
+		return {
+			height: windowOffsetY.value.toString() + 'px',
+		}
+	})
+
+	const bottomSpacerStyle = computed((): Record<string, string | number> => {
+		if (!props.virtual) {
+			return { height: '0px' }
+		}
+		const renderedCount = props.items.length > 0 ? endIndex.value - startIndex.value + 1 : 0
+		const renderedH = renderedCount * rowHeight.value
+		const remain = compressedListHeight.value - windowOffsetY.value - renderedH
+		return {
+			height: (remain > 0 ? remain : 0).toString() + 'px',
+		}
+	})
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : '' + value
+	}
+
+	function sharedRowStyle(): Record<string, string | number> {
+		const h = rowHeight.value
+		if (cachedRowHeight != h) {
+			cachedRowHeight = h
+			cachedRowStyle = { height: h.toString() + 'px' }
+			rowCache.clear()
+		}
+		return cachedRowStyle
+	}
+
+	/** 局部淘汰最旧缓存条目（避免超 400 条整池清空引起的周期性抖动） */
+	function trimRowCache(): void {
+		if (rowCache.size <= 400) {
+			return
+		}
+		let toDrop = rowCache.size - 280
+		const keys = rowCache.keys()
+		let step = keys.next()
+		while (!step.done && toDrop > 0) {
+			rowCache.delete(step.value)
+			toDrop = toDrop - 1
+			step = keys.next()
+		}
+	}
+
+	const renderRows = computed((): VirtualRow[] => {
+		const rows: VirtualRow[] = [] as VirtualRow[]
+		if (props.items.length == 0) {
+			rowCache.clear()
+			return rows
+		}
+		const from = startIndex.value
+		const to = endIndex.value
+		const style = sharedRowStyle()
+		trimRowCache()
+		const lastItemIdx = props.items.length - 1
+		for (let i = from; i <= to; i++) {
+			const row = props.items[i]
+			const rawKey = readString(row, props.keyField)
+			const rowKey = rawKey.length > 0 ? rawKey : 'vl-' + i.toString()
+			const title = readString(row, props.titleKey)
+			const desc = readString(row, props.descKey)
+			const rowClass = i == lastItemIdx ? 'ms-virtual-list__row ms-virtual-list__row--last' : 'ms-virtual-list__row'
+			const cached = rowCache.get(rowKey)
+			if (
+				cached != null &&
+				cached.index == i &&
+				cached.title == title &&
+				cached.desc == desc &&
+				cached.rowClass == rowClass &&
+				cached.style == style
+			) {
+				rows.push(cached)
+			} else {
+				const nextRow: VirtualRow = {
+					rowKey: rowKey,
+					title: title,
+					desc: desc,
+					index: i,
+					rowClass: rowClass,
+					style: style,
+				} as VirtualRow
+				rowCache.set(rowKey, nextRow)
+				rows.push(nextRow)
+			}
+		}
+		return rows
+	})
+
+	// #ifdef APP-HARMONY
+	/** 鸿蒙蒸汽渐进追加窗口：不动态改写 topSpacer 高度（避开 ArkUI scroll-view 布局冻结白屏）也不嵌套 list-view，快滑 4000px/s 零白屏且容器高度精准 */
+	const harmonyProgressiveRows = computed((): VirtualRow[] => {
+		const rows: VirtualRow[] = [] as VirtualRow[]
+		const total = props.items.length
+		if (total == 0) {
+			return rows
+		}
+		const limit = hmWindowCount.value < total ? hmWindowCount.value : total
+		const style = sharedRowStyle()
+		const lastItemIdx = total - 1
+		for (let i = 0; i < limit; i++) {
+			const row = props.items[i]
+			const rawKey = readString(row, props.keyField)
+			const rowKey = rawKey.length > 0 ? rawKey : 'vl-' + i.toString()
+			const title = readString(row, props.titleKey)
+			const desc = readString(row, props.descKey)
+			const rowClass = i == lastItemIdx ? 'ms-virtual-list__row ms-virtual-list__row--last' : 'ms-virtual-list__row'
+			rows.push({
+				rowKey: rowKey,
+				title: title,
+				desc: desc,
+				index: i,
+				rowClass: rowClass,
+				style: style,
+			} as VirtualRow)
+		}
+		return rows
+	})
+
+	watch(
+		(): number => props.items.length,
+		(n: number) => {
+			hmWindowCount.value = n > 0 ? Math.min(n, 64) : 0
+		},
+		{ immediate: true },
+	)
+	// #endif
+
+	const windowData = computed((): Record<string, any>[] => {
+		const list: Record<string, any>[] = [] as Record<string, any>[]
+		if (props.items.length == 0) {
+			return list
+		}
+		const from = startIndex.value
+		const to = endIndex.value
+		for (let i = from; i <= to; i++) {
+			list.push(props.items[i])
+		}
+		return list
+	})
+
+	const isEmpty = computed((): boolean => props.items.length == 0)
+
+	const footerText = computed((): string => (props.loading ? _i18nLoadingText.value : _i18nFinishedText.value))
+
+	const emptyBoxStyle = computed((): Record<string, string | number> => {
+		const avail = viewportHeight.value - topHeight.value - stickyHeight.value - bottomHeight.value
+		const h = avail > 140 ? avail : 140
+		return { minHeight: h.toString() + 'px' }
+	})
+
+	function updateStickyPosition(rawScrollTop: number): void {
+		if (!hasStickySlot.value) {
+			return
+		}
+		// rawScrollTop < 0（下拉刷新回弹）时保持与 #top 同步下移，避免冻结盖住 #top
+		const offset = topHeight.value - rawScrollTop
+		const nextY = offset > 0 ? Math.round(offset) : 0
+		if (nextY != stickyOffsetY.value) {
+			stickyOffsetY.value = nextY
+			// #ifndef MP-WEIXIN
+			const stickyEl = stickyRef.value
+			if (stickyEl != null && stickyEl.style != null) {
+				try {
+					stickyEl.style.setProperty('transform', 'translateY(' + nextY.toString() + 'px)')
+				} catch (_e) {
+					/* ignore */
+				}
+			}
+			// #endif
+		}
+		const pinned = topHeight.value > 0 ? rawScrollTop >= topHeight.value : rawScrollTop > 0
+		if (pinned != stickyPinned.value) {
+			stickyPinned.value = pinned
+		}
+	}
+
+	function applyScrollQuantized(clamped: number): void {
+		lastApplyAt = Date.now()
+		const delta = clamped - lastRawScrollTop
+		lastRawScrollTop = clamped
+		const dir = delta < 0 ? 'up' : delta > 0 ? 'down' : scrollDir.value
+		const baseOffset = topHeight.value
+		const compressedY = clamped > baseOffset ? clamped - baseOffset : 0
+		let realY = compressedY
+		if (heightScale.value < 1) {
+			compressedScrollY.value = compressedY
+			const maxCompressedScroll = Math.max(0, compressedListHeight.value - viewportHeight.value)
+			const maxRawScroll = Math.max(0, rawListHeight.value - viewportHeight.value)
+			const progress = maxCompressedScroll > 0 ? Math.min(1, Math.max(0, compressedY / maxCompressedScroll)) : 0
+			realY = progress * maxRawScroll
+		}
+		const maxAnchor = Math.max(0, props.items.length - visibleRows.value)
+		const rawAnchor = Math.floor(realY / rowHeight.value)
+		const nextAnchor = rawAnchor > maxAnchor ? maxAnchor : rawAnchor
+
+		// 速度自适应缓冲：App 端静止起手即预铺 >=24 行（>1400px 跑道），急滑大跨度动态前瞻 36 行，根治 120Hz 首帧与快滑白屏
+		const baseBuf = baseBufferSize()
+		const trailBuf = trailBufferSize()
+		const absDelta = Math.abs(delta)
+		let fastLead = baseBuf
+		// #ifdef APP
+		fastLead = absDelta >= viewportHeight.value * 0.45 ? Math.max(baseBuf + 12, 36) : absDelta >= rowHeight.value * 2 ? Math.max(baseBuf + 6, 30) : baseBuf
+		// #endif
+		// #ifndef APP
+		fastLead = absDelta >= viewportHeight.value * 0.45 ? Math.max(baseBuf + 10, 18) : absDelta >= rowHeight.value * 2 ? Math.max(baseBuf + 5, 13) : baseBuf
+		// #endif
+		const prevStart = startIndex.value
+		const prevEnd = endIndex.value
+
+		if (
+			nextAnchor != anchorRow.value ||
+			dir != scrollDir.value ||
+			fastLead != leadBuffer.value ||
+			trailBuf != trailBuffer.value
+		) {
+			anchorRow.value = nextAnchor
+			scrollDir.value = dir
+			leadBuffer.value = fastLead
+			trailBuffer.value = trailBuf
+		}
+
+		if (startIndex.value != prevStart || endIndex.value != prevEnd) {
+			emit('range-change', startIndex.value, endIndex.value)
+		}
+		// #ifdef APP-HARMONY
+		syncHmWindowCount(nextAnchor + visibleRows.value)
+		// #endif
+
+		emit('scroll', { scrollTop: Math.round(clamped), direction: dir } as Record<string, any>)
+	}
+
+	function onScroll(e: UniScrollEvent): void {
+		const next = e.detail.scrollTop
+		const max = totalHeight.value - viewportHeight.value
+		let clamped = next < 0 ? 0 : next
+		if (max > 0 && clamped > max) {
+			clamped = max
+		}
+		// 传原始 next（含负值回弹）以与 #top 同步位移
+		updateStickyPosition(next < max || max <= 0 ? next : max)
+
+		// 过滤 scrollToIndex/resetScroll 程序化滚动回声，防止误判滚动方向反转
+		if (Date.now() < ignoreScrollUntil) {
+			lastRawScrollTop = clamped
+			return
+		}
+
+		// 首帧与高速跨屏位移立即同步刷新，小步滚动保持 16ms 尾沿合批，彻底消除快滑期间白屏
+		const now = Date.now()
+		const jumpDelta = Math.abs(clamped - lastRawScrollTop)
+		if (jumpDelta >= viewportHeight.value * 0.4 || (scrollFrameTimer == -1 && now - lastApplyAt >= 16)) {
+			clearScrollFrameTimer()
+			pendingScrollTop = -1
+			applyScrollQuantized(clamped)
+			return
+		}
+		pendingScrollTop = clamped
+		if (scrollFrameTimer == -1) {
+			scrollFrameTimer = setTimeout(() => {
+				scrollFrameTimer = -1
+				if (unmounted || pendingScrollTop < 0) {
+					return
+				}
+				const target = pendingScrollTop
+				pendingScrollTop = -1
+				applyScrollQuantized(target)
+			}, 16)
+		}
+	}
+
+	function onScrollToLower(): void {
+		if (props.finished || props.loading || lowerLock.value || props.items.length == 0) {
+			return
+		}
+		lowerLock.value = true
+		emit('scrolltolower')
+		clearLowerTimer()
+		lowerTimer = setTimeout(() => {
+			lowerTimer = -1
+			if (!unmounted && !props.loading) {
+				lowerLock.value = false
+			}
+		}, 320)
+	}
+
+	function onRefresherRefresh(): void {
+		emit('refresherrefresh')
+	}
+
+	function measureSizes(): void {
+		// #ifdef MP-WEIXIN
+		if (instance == null || instance!.proxy == null) {
+			return
+		}
+		const query = uni.createSelectorQuery().in(instance!.proxy)
+		query.select('.ms-virtual-list').boundingClientRect()
+		query.select('.ms-virtual-list__top').boundingClientRect()
+		query.select('.ms-virtual-list__sticky-float').boundingClientRect()
+		query.select('.ms-virtual-list__bottom').boundingClientRect()
+		query.exec((ret) => {
+			if (unmounted || ret == null) {
+				return
+			}
+			const rootRect = ret[0] as Record<string, any> | null
+			if (rootRect != null && rootRect['height'] != null) {
+				const h = Math.round(rootRect['height'] as number)
+				if (h > 0) {
+					measuredViewportH.value = h
+				}
+			}
+			const topRect = ret[1] as Record<string, any> | null
+			topHeight.value = topRect != null && topRect['height'] != null ? Math.round(topRect['height'] as number) : 0
+			const stickyRect = ret[2] as Record<string, any> | null
+			stickyHeight.value = stickyRect != null && stickyRect['height'] != null ? Math.round(stickyRect['height'] as number) : 0
+			const bottomRect = ret[3] as Record<string, any> | null
+			bottomHeight.value = bottomRect != null && bottomRect['height'] != null ? Math.round(bottomRect['height'] as number) : 0
+			stickyReady.value = true
+			updateStickyPosition(lastRawScrollTop)
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		const rootEl = rootRef.value
+		if (rootEl != null) {
+			rootEl
+				.getBoundingClientRectAsync()
+				?.then((rect) => {
+					if (!unmounted && rect != null) {
+						const h = Math.round(rect.height)
+						if (h > 0) {
+							measuredViewportH.value = h
+						}
+					}
+				})
+				.catch(() => {})
+		}
+		const topEl = topRef.value
+		if (topEl != null) {
+			topEl
+				.getBoundingClientRectAsync()
+				?.then((rect) => {
+					if (!unmounted && rect != null) {
+						topHeight.value = Math.round(rect.height)
+						stickyReady.value = true
+						updateStickyPosition(lastRawScrollTop)
+					}
+				})
+				.catch(() => {
+					if (!unmounted) {
+						stickyReady.value = true
+					}
+				})
+		} else {
+			topHeight.value = 0
+			stickyReady.value = true
+		}
+		const stickyEl = stickyRef.value
+		if (stickyEl != null) {
+			stickyEl
+				.getBoundingClientRectAsync()
+				?.then((rect) => {
+					if (!unmounted && rect != null) {
+						stickyHeight.value = Math.round(rect.height)
+						updateStickyPosition(lastRawScrollTop)
+					}
+				})
+				.catch(() => {})
+		} else {
+			stickyHeight.value = 0
+		}
+		const bottomEl = bottomRef.value
+		if (bottomEl != null) {
+			bottomEl
+				.getBoundingClientRectAsync()
+				?.then((rect) => {
+					if (!unmounted && rect != null) {
+						bottomHeight.value = Math.round(rect.height)
+					}
+				})
+				.catch(() => {})
+		} else {
+			bottomHeight.value = 0
+		}
+		// #endif
+	}
+
+	function refreshSize(): void {
+		nextTick(() => {
+			if (!unmounted) {
+				measureSizes()
+			}
+		})
+	}
+
+	function applyScrollTarget(target: number): void {
+		scrollSeq = scrollSeq + 1
+		const seq = scrollSeq
+		ignoreScrollUntil = Date.now() + 90
+		// #ifndef MP-WEIXIN
+		const rawEl = scrollRef.value as any
+		if (rawEl != null) {
+			let scrollEl: any = rawEl
+			// #ifdef WEB
+			if (typeof rawEl.querySelector == 'function') {
+				const inner = rawEl.querySelector('.uni-scroll-view')
+				if (inner != null) scrollEl = inner
+			}
+			// #endif
+			try {
+				if (typeof scrollEl.scrollTo == 'function') {
+					scrollEl.scrollTo({ top: target, behavior: 'auto' })
+				} else {
+					scrollEl.scrollTop = target
+				}
+				scrollTarget.value = target
+				return
+			} catch (_e) {
+				/* 回退到响应式 scrollTop 驱动 */
+			}
+		}
+		// #endif
+		scrollTarget.value = target > 0 ? target - 1 : 1
+		clearScrollSettleTimer()
+		scrollSettleTimer = setTimeout(() => {
+			scrollSettleTimer = -1
+			if (!unmounted && seq == scrollSeq) {
+				scrollTarget.value = target
+			}
+		}, 16)
+	}
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			refreshSize()
+		},
+	)
+
+	watch(
+		(): boolean => props.loading,
+		(v: boolean) => {
+			if (!v) {
+				lowerLock.value = false
+			}
+		},
+	)
+
+	// 监听数组引用与首尾键变化（解决等长新列表替换时不重置缓存的 Bug）
+	watch(
+		(): string => {
+			const list = props.items
+			const len = list.length
+			if (len == 0) {
+				return '0'
+			}
+			const first = readString(list[0], props.keyField)
+			const last = readString(list[len - 1], props.keyField)
+			return len.toString() + '|' + first + '|' + last
+		},
+		(nextSig: string, prevSig: string) => {
+			if (props.items.length == 0) {
+				clearScrollFrameTimer()
+				pendingScrollTop = -1
+				lastRawScrollTop = 0
+				compressedScrollY.value = 0
+				stickyPinned.value = false
+				stickyOffsetY.value = topHeight.value
+				rowCache.clear()
+				anchorRow.value = 0
+				applyScrollTarget(0)
+				return
+			}
+			if (prevSig == '0') {
+				refreshSize()
+			} else if (nextSig != prevSig) {
+				rowCache.clear()
+				if (anchorRow.value >= props.items.length) {
+					anchorRow.value = 0
+					lastRawScrollTop = 0
+					applyScrollTarget(0)
+				}
+			}
+		},
+	)
+
+	watch(
+		(): number => props.buffer,
+		() => {
+			leadBuffer.value = baseBufferSize()
+			trailBuffer.value = trailBufferSize()
+		},
+	)
+
+	function onRowTap(rowKey: string, index: number): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('item-click', rowKey, index)
+	}
+
+	function onRowKeyDown(evt: any, rowKey: string, index: number): void {
+		const key = evt != null ? String(evt.key ?? '') : ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			onRowTap(rowKey, index)
+		}
+	}
+
+	function scrollToIndex(index: number): void {
+		if (unmounted || index < 0 || index >= props.items.length) {
+			return
+		}
+		clearScrollFrameTimer()
+		pendingScrollTop = -1
+		const maxRawScroll = Math.max(0, rawListHeight.value - viewportHeight.value)
+		const rawPos = Math.min(index * rowHeight.value, maxRawScroll)
+		let compressedTarget = rawPos
+		if (heightScale.value < 1) {
+			const maxCompressedScroll = Math.max(0, compressedListHeight.value - viewportHeight.value)
+			compressedTarget = maxRawScroll > 0 ? Math.round(Math.min(1, rawPos / maxRawScroll) * maxCompressedScroll) : 0
+			compressedScrollY.value = compressedTarget
+		} else {
+			compressedScrollY.value = 0
+		}
+		const target = topHeight.value + compressedTarget
+		const prevStart = startIndex.value
+		const prevEnd = endIndex.value
+		scrollDir.value = target < lastRawScrollTop ? 'up' : 'down'
+		lastRawScrollTop = target
+		const clampedAnchor = Math.floor(rawPos / rowHeight.value)
+		anchorRow.value = clampedAnchor
+		// #ifdef APP-HARMONY
+		syncHmWindowCount(clampedAnchor + visibleRows.value)
+		// #endif
+		const stableBuf = baseBufferSize()
+		leadBuffer.value = stableBuf
+		trailBuffer.value = stableBuf
+		updateStickyPosition(target)
+		applyScrollTarget(target)
+		if (startIndex.value != prevStart || endIndex.value != prevEnd) {
+			emit('range-change', startIndex.value, endIndex.value)
+		}
+	}
+
+	function resetScroll(): void {
+		if (unmounted) {
+			return
+		}
+		clearScrollFrameTimer()
+		pendingScrollTop = -1
+		const prevStart = startIndex.value
+		const prevEnd = endIndex.value
+		lastRawScrollTop = 0
+		compressedScrollY.value = 0
+		anchorRow.value = 0
+		scrollDir.value = 'up'
+		const stableBuf = baseBufferSize()
+		leadBuffer.value = stableBuf
+		trailBuffer.value = stableBuf
+		updateStickyPosition(0)
+		applyScrollTarget(0)
+		if (startIndex.value != prevStart || endIndex.value != prevEnd) {
+			emit('range-change', startIndex.value, endIndex.value)
+		}
+	}
+
+	function getRange(): Record<string, any> {
+		return { start: startIndex.value, end: endIndex.value }
+	}
+
+	// #ifdef WEB
+	function syncVirtualListWebA11y(): void {
+		const root = rootRef.value
+		syncMsA11y(root, { role: 'list', 'aria-label': _i18nListLabel.value })
+		syncMsWebA11ySel(root, '.ms-virtual-list__row', { role: 'listitem', tabindex: '0' })
+	}
+
+	watch(
+		(): string => _i18nListLabel.value,
+		syncVirtualListWebA11y,
+	)
+	onUpdated(syncVirtualListWebA11y)
+	// #endif
+
+	onMounted(() => {
+		// #ifdef WEB
+		syncVirtualListWebA11y()
+		// #endif
+		refreshSize()
+	})
+
+	onBeforeUnmount(() => {
+		unmounted = true
+		clearLowerTimer()
+		clearScrollFrameTimer()
+		clearScrollSettleTimer()
+		rowCache.clear()
+	})
+
+	defineExpose({
+		scrollToIndex,
+		resetScroll,
+		getRange,
+		refreshSize,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<!-- #ifdef APP-ANDROID -->
+		<scroll-view
+			ref="scrollRef"
+			class="ms-virtual-list__scroll"
+			:style="viewportStyle"
+			direction="vertical"
+			:scroll-top="scrollTarget"
+			:show-scrollbar="showScrollbar"
+			:lower-threshold="lowerThreshold"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			:android-refresher-color="resolvedRefresherColor"
+			@scroll="onScroll"
+			@scrolltolower="onScrollToLower"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<view v-if="hasTopSlot" ref="topRef" class="ms-virtual-list__top">
+				<slot name="top" />
+			</view>
+			<view v-if="hasStickySlot" class="ms-virtual-list__sticky-holder" :style="stickyHolderStyle" />
+
+			<view v-if="!isEmpty" class="ms-virtual-list__phantom">
+				<view class="ms-virtual-list__spacer" :style="topSpacerStyle" />
+				<view class="ms-virtual-list__window">
+					<slot
+						:data="windowData"
+						:startIndex="startIndex"
+						:endIndex="endIndex"
+					>
+						<view
+							v-for="(row, slotIdx) in renderRows"
+							:key="'vl-slot-' + slotIdx"
+							:class="row.rowClass"
+							:style="row.style"
+							hover-class="ms-virtual-list__row--hover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRowTap(row.rowKey, row.index)"
+							@keydown="(e: any) => onRowKeyDown(e, row.rowKey, row.index)"
+						>
+							<text class="ms-virtual-list__title">{{ row.title }}</text>
+							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+						</view>
+					</slot>
+				</view>
+				<view class="ms-virtual-list__spacer" :style="bottomSpacerStyle" />
+			</view>
+
+			<!-- 空态保留在 scroll-view 内，确保 #top 与 #sticky 筛选栏永不消失 -->
+			<view v-else class="ms-virtual-list__empty" :style="emptyBoxStyle">
+				<slot name="empty">
+					<ms-empty size="sm" :description="_i18nEmptyText" />
+				</slot>
+			</view>
+
+			<view v-if="footerVisible" class="ms-virtual-list__footer">
+				<ms-loading v-if="loading" size="xs" :text="_i18nLoadingText" />
+				<text v-else class="ms-virtual-list__footer-text">{{ footerText }}</text>
+			</view>
+			<view v-if="hasBottomSlot" ref="bottomRef" class="ms-virtual-list__bottom">
+				<slot name="bottom" />
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+		<!-- #ifdef APP-HARMONY -->
+		<scroll-view
+			ref="scrollRef"
+			class="ms-virtual-list__scroll"
+			:style="viewportStyle"
+			direction="vertical"
+			:scroll-top="scrollTarget"
+			:show-scrollbar="showScrollbar"
+			:lower-threshold="lowerThreshold"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			@scroll="onScroll"
+			@scrolltolower="onScrollToLower"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<view v-if="hasTopSlot" ref="topRef" class="ms-virtual-list__top">
+				<slot name="top" />
+			</view>
+			<view v-if="hasStickySlot" class="ms-virtual-list__sticky-holder" :style="stickyHolderStyle" />
+
+			<view v-if="!isEmpty" class="ms-virtual-list__phantom">
+				<view class="ms-virtual-list__window">
+					<slot
+						:data="windowData"
+						:startIndex="startIndex"
+						:endIndex="endIndex"
+					>
+						<view
+							v-for="row in harmonyProgressiveRows"
+							:key="row.rowKey"
+							:class="row.rowClass"
+							:style="row.style"
+							hover-class="ms-virtual-list__row--hover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRowTap(row.rowKey, row.index)"
+						>
+							<text class="ms-virtual-list__title">{{ row.title }}</text>
+							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+						</view>
+					</slot>
+				</view>
+			</view>
+
+			<view v-else class="ms-virtual-list__empty" :style="emptyBoxStyle">
+				<slot name="empty">
+					<ms-empty size="sm" :description="_i18nEmptyText" />
+				</slot>
+			</view>
+
+			<view v-if="footerVisible" class="ms-virtual-list__footer">
+				<ms-loading v-if="loading" size="xs" :text="_i18nLoadingText" />
+				<text v-else class="ms-virtual-list__footer-text">{{ footerText }}</text>
+			</view>
+			<view v-if="hasBottomSlot" ref="bottomRef" class="ms-virtual-list__bottom">
+				<slot name="bottom" />
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+		<!-- #ifdef APP-IOS || WEB || MP-WEIXIN -->
+		<scroll-view
+			ref="scrollRef"
+			class="ms-virtual-list__scroll"
+			:style="viewportStyle"
+			direction="vertical"
+			:scroll-top="scrollTarget"
+			:show-scrollbar="showScrollbar"
+			:lower-threshold="lowerThreshold"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			@scroll="onScroll"
+			@scrolltolower="onScrollToLower"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<view v-if="hasTopSlot" ref="topRef" class="ms-virtual-list__top">
+				<slot name="top" />
+			</view>
+			<view v-if="hasStickySlot" class="ms-virtual-list__sticky-holder" :style="stickyHolderStyle" />
+
+			<view v-if="!isEmpty" class="ms-virtual-list__phantom">
+				<view class="ms-virtual-list__spacer" :style="topSpacerStyle" />
+				<view class="ms-virtual-list__window">
+					<slot
+						:data="windowData"
+						:startIndex="startIndex"
+						:endIndex="endIndex"
+					>
+						<view
+							v-for="(row, slotIdx) in renderRows"
+							:key="'vl-slot-' + slotIdx"
+							:class="row.rowClass"
+							:style="row.style"
+							hover-class="ms-virtual-list__row--hover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onRowTap(row.rowKey, row.index)"
+							@keydown="(e: any) => onRowKeyDown(e, row.rowKey, row.index)"
+						>
+							<text class="ms-virtual-list__title">{{ row.title }}</text>
+							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+						</view>
+					</slot>
+				</view>
+				<view class="ms-virtual-list__spacer" :style="bottomSpacerStyle" />
+			</view>
+
+			<!-- 空态保留在 scroll-view 内，确保 #top 与 #sticky 筛选栏永不消失 -->
+			<view v-else class="ms-virtual-list__empty" :style="emptyBoxStyle">
+				<slot name="empty">
+					<ms-empty size="sm" :description="_i18nEmptyText" />
+				</slot>
+			</view>
+
+			<view v-if="footerVisible" class="ms-virtual-list__footer">
+				<ms-loading v-if="loading" size="xs" :text="_i18nLoadingText" />
+				<text v-else class="ms-virtual-list__footer-text">{{ footerText }}</text>
+			</view>
+			<view v-if="hasBottomSlot" ref="bottomRef" class="ms-virtual-list__bottom">
+				<slot name="bottom" />
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+
+		<!-- 单一持久吸顶槽：滚过阈值绝不卸载重建，保留输入框焦点与 Tabs 状态 -->
+		<view
+			v-if="hasStickySlot"
+			ref="stickyRef"
+			:class="stickyPinned ? 'ms-virtual-list__sticky-float ms-virtual-list__sticky-float--pinned' : 'ms-virtual-list__sticky-float'"
+			:style="stickyFloatStyle"
+		>
+			<slot name="sticky" :pinned="stickyPinned" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-virtual-list {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-virtual-list--fit {
+		height: 100%;
+		flex: 1;
+	}
+
+	.ms-virtual-list__scroll {
+		width: 100%;
+	}
+
+	.ms-virtual-list__top,
+	.ms-virtual-list__bottom {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-virtual-list__sticky-holder {
+		width: 100%;
+	}
+
+	.ms-virtual-list__sticky-float {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		z-index: 10;
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-virtual-list__sticky-float--pinned {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-virtual-list__phantom {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-virtual-list__spacer {
+		width: 100%;
+		flex-shrink: 0;
+	}
+
+	.ms-virtual-list__window {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-virtual-list__row {
+		width: 100%;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		flex-direction: column;
+		justify-content: center;
+		box-sizing: border-box;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-virtual-list__row--last {
+		border-bottom-width: 0;
+	}
+
+	/* #ifdef WEB */
+	.ms-virtual-list__row:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-virtual-list__row:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-virtual-list__row--hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-virtual-list__title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-virtual-list__desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-virtual-list__footer {
+		width: 100%;
+		height: 44px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-virtual-list__footer-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-virtual-list__empty {
+		width: 100%;
+		min-height: 140px;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-5;
+		box-sizing: border-box;
+	}
+
+	.ms-virtual-list__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

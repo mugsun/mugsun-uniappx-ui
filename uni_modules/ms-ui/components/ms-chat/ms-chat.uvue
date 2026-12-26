@@ -1,0 +1,948 @@
+<script setup lang="ts">
+	import { msT, msTDefault } from '../../common/i18n'
+
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { msActiveDark, msPrimaryHex } from '../../common/brand'
+	import MsChatRow from './chat-row.uvue'
+	import type { ChatRowData } from './chat-row.uvue'
+
+	/**
+	 * 对话消息列表（蒸汽模式）：
+	 * - 抽离单一消息行子组件消除三端模板重复，App 端原生 list-view 细粒度分型复用 + scroll-anchoring；
+	 * - 支持 Markdown、思考折叠、图片预览、system/tool 提示、流式节流滚底、下拉加载历史与长按操作菜单。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/list-view.html · scroll-view.html · api/set-clipboard-data.md
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsChat',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 消息列表 */
+		messages?: Record<string, any>[]
+		/** 气泡布局：both（左右双侧）/ left（全左） */
+		layout?: string
+		/** 样式变体：base / outline / text */
+		variant?: string
+		/** 是否倒序渲染（最新在顶部） */
+		reverse?: boolean
+		/** 加载中文案 */
+		loadingText?: string
+		/** 错误文案 */
+		errorText?: string
+		/** 空列表文案 */
+		emptyText?: string
+		/** 是否显示消息操作区 */
+		showActions?: boolean
+		/** 操作项列表（支持逗号字符串或字符串数组） */
+		actions?: string | string[]
+		/** 高度：number（px）或 CSS 高度串（如 '100%' / '60vh'）；0 表示非滚动铺展 */
+		height?: number | string
+		/** 是否自动跟随新消息/流式输出滚动 */
+		autoScroll?: boolean
+		/** 是否开启下拉刷新加载历史消息 */
+		refresherEnabled?: boolean
+		/** 下拉刷新状态 */
+		refresherTriggered?: boolean
+		/** 正文是否允许长按划选复制 */
+		selectable?: boolean
+		/** 长按气泡是否自动弹出原生操作菜单（复制） */
+		longpressActionSheet?: boolean
+		/** Android 蒸汽下拉刷新指示器颜色（留空自动跟随当前品牌主色） */
+		refresherColor?: string
+		/** 操作栏、思考折叠与回底按钮是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		messages: (): Record<string, any>[] => [] as Record<string, any>[],
+		layout: 'both',
+		variant: 'base',
+		reverse: false,
+		loadingText: '正在思考…',
+		errorText: '生成失败，点击重试',
+		emptyText: '暂无对话',
+		showActions: true,
+		actions: 'copy,retry,good,bad',
+		height: 0,
+		autoScroll: true,
+		refresherEnabled: false,
+		refresherTriggered: false,
+		refresherColor: '',
+		selectable: true,
+		longpressActionSheet: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const _i18nLoadingText = computed((): string => msTDefault(props.loadingText, '正在思考…', 'thinking'))
+	const _i18nErrorText = computed((): string => msTDefault(props.errorText, '生成失败，点击重试', 'generateErrorRetry'))
+	const _i18nEmptyText = computed((): string => msTDefault(props.emptyText, '暂无对话', 'emptyChat'))
+
+	const emit = defineEmits([
+		'message-click',
+		'message-longpress',
+		'retry',
+		'action',
+		'thinking-toggle',
+		'refresh',
+		'scrolltoupper',
+		'copy-fail',
+	])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const hasAvatarSlot = computed((): boolean => slots['avatar'] != null)
+	const hasBubbleFooterSlot = computed((): boolean => slots['bubble-footer'] != null)
+	const hasActionsSlot = computed((): boolean => slots['actions'] != null)
+	const resolvedRefresherColor = computed((): string => {
+		return props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex(msActiveDark.value)
+	})
+
+	const rootRef = ref<UniElement | null>(null)
+	const scrollRef = ref<UniElement | null>(null)
+	const winSize = useWindowSize()
+
+	const scrollTop = ref(0)
+	const scrollTarget = ref('')
+	const userScrolledUp = ref(false)
+	const idPrefix = 'mschat-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
+	const topAnchorId = idPrefix + '-top'
+	const bottomAnchorId = idPrefix + '-bottom'
+
+	let containerHeight = 320
+	let maxObservedScrollH = 0
+	let scrollSeq = 0
+	let programmaticScroll = false
+	let progScrollTimer = -1
+	let throttleScrollTimer = -1
+	let lastAutoScrollAt = 0
+	let isDestroy = false
+
+	/** 为缺少 id 的消息对象分配稳定身份，避免顶部前插历史消息时 openThinking/feedbackMap 串行 */
+	const fallbackKeyMap = new WeakMap<object, string>()
+	let fallbackKeySeq = 1
+
+	const openThinking = ref<Record<string, boolean>>({} as Record<string, boolean>)
+	const copiedRow = ref('')
+	const feedbackMap = ref<Record<string, string>>({} as Record<string, string>)
+	let copyTimer = -1
+	let copySeq = 0
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-chat', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const isEmpty = computed((): boolean => props.messages.length == 0)
+
+	const useScroll = computed((): boolean => {
+		if (typeof props.height == 'number') {
+			return props.height > 0
+		}
+		const s = props.height.trim()
+		return s.length > 0 && s != '0' && s != '0px' && s != 'auto'
+	})
+
+	const scrollStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (typeof props.height == 'number') {
+			if (props.height > 0) {
+				style['height'] = props.height.toString() + 'px'
+			}
+		} else {
+			const s = props.height.trim()
+			if (s.length > 0 && s != '0' && s != '0px' && s != 'auto') {
+				style['height'] = /^\d+$/.test(s) ? s + 'px' : s
+			}
+		}
+		return style
+	})
+
+	/** 平板/宽屏限宽保证长文阅读舒适度，窄屏按视口比例留出头像与边距 */
+	const maxBubbleWidth = computed((): number => {
+		const w = winSize.width.value > 0 ? winSize.width.value : 390
+		if (w >= 768) return 560
+		return Math.max(200, Math.round(w * 0.76))
+	})
+
+	function str(row: Record<string, any>, key: string): string {
+		const v = row[key]
+		if (v == null) return ''
+		return '' + v!
+	}
+
+	function extractImages(src: Record<string, any>): string[] {
+		const out: string[] = []
+		const imgs = src['images']
+		if (Array.isArray(imgs)) {
+			for (let i = 0; i < imgs.length; i++) {
+				const u = imgs[i]
+				if (typeof u == 'string' && u.length > 0) out.push(u)
+			}
+		}
+		const single = src['image']
+		if (typeof single == 'string' && single.length > 0 && out.indexOf(single) < 0) {
+			out.push(single)
+		}
+		return out
+	}
+
+	function stableRowKey(src: Record<string, any>, idStr: string): string {
+		if (idStr.length > 0) return idStr
+		let k = fallbackKeyMap.get(src)
+		if (k == null) {
+			k = 'anon-' + (fallbackKeySeq++).toString()
+			fallbackKeyMap.set(src, k)
+		}
+		return k
+	}
+
+	const rows = computed((): ChatRowData[] => {
+		const out: ChatRowData[] = []
+		const total = props.messages.length
+		for (let i = 0; i < total; i++) {
+			const at = props.reverse ? total - 1 - i : i
+			const src = props.messages[at]
+			let role = str(src, 'role')
+			if (role != 'assistant' && role != 'system' && role != 'tool') {
+				role = 'user'
+			}
+			let format = str(src, 'format')
+			if (format != 'markdown') {
+				format = 'text'
+			}
+			const idStr = str(src, 'id')
+			out.push({
+				index: at,
+				key: stableRowKey(src, idStr),
+				id: idStr,
+				role,
+				text: str(src, 'text'),
+				format,
+				name: str(src, 'name'),
+				avatar: str(src, 'avatar'),
+				datetime: str(src, 'datetime'),
+				status: str(src, 'status'),
+				thinking: str(src, 'thinking'),
+				images: extractImages(src),
+				raw: src,
+			} as ChatRowData)
+		}
+		return out
+	})
+
+	const actionList = computed((): string[] => {
+		const raw = props.actions
+		const parts = Array.isArray(raw) ? raw : raw.split(',')
+		const out: string[] = []
+		for (let i = 0; i < parts.length; i++) {
+			const p = String(parts[i]).trim()
+			if (p.length > 0) {
+				out.push(p)
+			}
+		}
+		return out
+	})
+
+	/** App list-view 按消息结构分型复用，提升原生视图回收池命中率 */
+	function listItemType(row: ChatRowData): number {
+		if (row.role == 'system' || row.role == 'tool') return 6
+		if (row.status == 'pending') return 4
+		if (row.status == 'error') return 5
+		if (row.role == 'user') return 1
+		if (row.format == 'markdown') return 3
+		return 2
+	}
+
+	function onToggleThinking(row: ChatRowData): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const k = row.key
+		const wasOpen = openThinking.value[k] == true
+		const next: Record<string, boolean> = {}
+		const keys = Object.keys(openThinking.value)
+		for (let i = 0; i < keys.length; i++) {
+			next[keys[i]] = openThinking.value[keys[i]]
+		}
+		next[k] = !wasOpen
+		openThinking.value = next
+		emit('thinking-toggle', { index: row.index, collapsed: wasOpen })
+	}
+
+	function onBubbleClick(row: ChatRowData): void {
+		if (row.status == 'error') {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emit('retry', { index: row.index })
+			return
+		}
+		emit('message-click', { index: row.index, role: row.role, text: row.text, id: row.id })
+	}
+
+	function onBubbleLongPress(row: ChatRowData): void {
+		emit('message-longpress', { index: row.index, role: row.role, text: row.text, id: row.id })
+		if (!props.longpressActionSheet || row.text.length == 0) return
+		if (props.haptic) msConfig.triggerHaptic('medium')
+		uni.showActionSheet({
+			itemList: [msT('copyMessage', '复制消息')],
+			success: (res) => {
+				if (res.tapIndex == 0) {
+					copyRowText(row)
+				}
+			},
+		})
+	}
+
+	function onImageTap(row: ChatRowData, imgIdx: number): void {
+		if (row.images.length == 0) return
+		const cur = row.images[imgIdx] != null ? row.images[imgIdx] : row.images[0]
+		uni.previewImage({ current: cur, urls: row.images })
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function copyRowText(row: ChatRowData): void {
+		const k = row.key
+		uni.setClipboardData({
+			data: row.text,
+			showToast: false,
+			success: () => {
+				if (isDestroy) return
+				copySeq = copySeq + 1
+				const seq = copySeq
+				copiedRow.value = k
+				clearCopyTimer()
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					if (!isDestroy && seq == copySeq) {
+						copiedRow.value = ''
+					}
+				}, 1500)
+			},
+			fail: (err) => {
+				if (!isDestroy) emit('copy-fail', err)
+			},
+		})
+	}
+
+	function onAction(row: ChatRowData, name: string): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const k = row.key
+		if (name == 'copy') {
+			copyRowText(row)
+		}
+		if (name == 'good' || name == 'bad') {
+			const nextMap: Record<string, string> = {}
+			const keys = Object.keys(feedbackMap.value)
+			for (let i = 0; i < keys.length; i++) {
+				nextMap[keys[i]] = feedbackMap.value[keys[i]]
+			}
+			nextMap[k] = nextMap[k] == name ? '' : name
+			feedbackMap.value = nextMap
+		}
+		if (name == 'retry') {
+			emit('retry', { index: row.index })
+		}
+		emit('action', { index: row.index, name, text: row.text, id: row.id })
+	}
+
+	function clearProgScrollTimer(): void {
+		if (progScrollTimer != -1) {
+			clearTimeout(progScrollTimer)
+			progScrollTimer = -1
+		}
+	}
+
+	function clearThrottleScrollTimer(): void {
+		if (throttleScrollTimer != -1) {
+			clearTimeout(throttleScrollTimer)
+			throttleScrollTimer = -1
+		}
+	}
+
+	function applyEdgeScroll(): void {
+		if (!useScroll.value || isDestroy) return
+		programmaticScroll = true
+		scrollSeq = scrollSeq + 1
+		const seq = scrollSeq
+		const targetAnchor = props.reverse ? topAnchorId : bottomAnchorId
+
+		// #ifndef MP-WEIXIN
+		// 非小程序端可用 scrollTop + scrollIntoView 校准，避免硬编码 99998 上限
+		if (props.reverse) {
+			scrollTop.value = seq % 2 == 0 ? 0 : 1
+		} else {
+			const targetY = Math.max(maxObservedScrollH + 20000, 1000000) + (seq % 2)
+			scrollTop.value = targetY
+		}
+		// #endif
+		scrollTarget.value = ''
+		nextTick(() => {
+			if (!isDestroy && seq == scrollSeq && !userScrolledUp.value) {
+				scrollTarget.value = targetAnchor
+			}
+		})
+		clearProgScrollTimer()
+		progScrollTimer = setTimeout(() => {
+			progScrollTimer = -1
+			programmaticScroll = false
+		}, 200)
+	}
+
+	function scrollToBottom(): void {
+		if (!useScroll.value || isDestroy) return
+		userScrolledUp.value = false
+		applyEdgeScroll()
+	}
+
+	/** 流式输出 120ms 节流滚底，避免每个 token 都触发 nextTick + 双重定时器风暴 */
+	function scheduleStreamScroll(): void {
+		if (!props.autoScroll || !useScroll.value || userScrolledUp.value || isDestroy) return
+		const now = Date.now()
+		const elapsed = now - lastAutoScrollAt
+		if (elapsed >= 120) {
+			lastAutoScrollAt = now
+			nextTick(() => {
+				if (!isDestroy && !userScrolledUp.value) {
+					applyEdgeScroll()
+				}
+			})
+			return
+		}
+		if (throttleScrollTimer != -1) return
+		throttleScrollTimer = setTimeout(() => {
+			throttleScrollTimer = -1
+			if (!isDestroy && !userScrolledUp.value) {
+				lastAutoScrollAt = Date.now()
+				applyEdgeScroll()
+			}
+		}, 120 - elapsed)
+	}
+
+	function onToBottomTap(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		scrollToBottom()
+	}
+
+	function onToBottomKeydown(evt: any): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onToBottomTap()
+	}
+
+	function onChatScroll(event: UniScrollEvent): void {
+		const detail = event.detail
+		const top = detail.scrollTop
+		const sh = detail.scrollHeight
+		if (sh > maxObservedScrollH) {
+			maxObservedScrollH = sh
+		}
+		if (programmaticScroll) return
+		if (props.reverse) {
+			userScrolledUp.value = top > 80
+			return
+		}
+		// 用距底部真实距离判定，彻底规避 iOS 底部橡皮筋回弹误判弹出「回到底部」
+		if (sh > 0 && containerHeight > 0) {
+			const distBottom = sh - top - containerHeight
+			userScrolledUp.value = distBottom > 80
+		}
+	}
+
+	function onChatScrollLower(): void {
+		if (!props.reverse) {
+			userScrolledUp.value = false
+		}
+	}
+
+	function onChatScrollUpper(): void {
+		if (props.reverse) {
+			userScrolledUp.value = false
+		}
+		emit('scrolltoupper')
+	}
+
+	function onChatScrollEnd(event: UniScrollEvent): void {
+		const wasProgrammatic = programmaticScroll
+		clearProgScrollTimer()
+		programmaticScroll = false
+		if (wasProgrammatic) return
+		const detail = event.detail
+		if (detail == null) return
+		const top = detail.scrollTop
+		const sh = detail.scrollHeight
+		if (sh > maxObservedScrollH) {
+			maxObservedScrollH = sh
+		}
+		if (props.reverse) {
+			userScrolledUp.value = top > 80
+		} else if (sh > 0 && containerHeight > 0) {
+			userScrolledUp.value = sh - top - containerHeight > 80
+		}
+	}
+
+	function onRefresherRefresh(): void {
+		emit('refresh')
+	}
+
+	function measureContainer(): void {
+		if (typeof props.height == 'number' && props.height > 0) {
+			containerHeight = props.height
+			return
+		}
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? instance.proxy : null
+		const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+		query
+			.select('.ms-chat__scroll')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (!isDestroy && ret != null && ret.length > 0 && ret[0] != null) {
+					const h = (ret[0] as NodeInfo).height
+					if (h != null && h > 0) containerHeight = h
+				}
+			})
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = scrollRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((r: DOMRect) => {
+					if (!isDestroy && r.height > 0) containerHeight = r.height
+				})
+				.catch(() => {})
+		}
+		// #endif
+	}
+
+	const streamWatchKey = computed((): string => {
+		const n = props.messages.length
+		if (n == 0) return '0:0:0:'
+		const latest = props.reverse ? props.messages[0] : props.messages[n - 1]
+		return (
+			n.toString() +
+			':' +
+			str(latest, 'text').length.toString() +
+			':' +
+			str(latest, 'thinking').length.toString() +
+			':' +
+			str(latest, 'status')
+		)
+	})
+
+	// #ifdef APP-HARMONY
+	const hmListReady = ref(true)
+	let hmListTimer = -1
+	function clearHmListTimer(): void {
+		if (hmListTimer != -1) {
+			clearTimeout(hmListTimer)
+			hmListTimer = -1
+		}
+	}
+	function kickHmListLayout(): void {
+		clearHmListTimer()
+		hmListReady.value = false
+		hmListTimer = setTimeout(() => {
+			hmListTimer = -1
+			if (!isDestroy) {
+				hmListReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+
+	const listFlowStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		style['paddingBottom'] = hmListReady.value ? '0px' : '1px'
+		// #endif
+		return style
+	})
+
+	watch(
+		(): string => streamWatchKey.value,
+		() => {
+			scheduleStreamScroll()
+			// #ifdef APP-HARMONY
+			kickHmListLayout()
+			// #endif
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measureContainer()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		measureContainer()
+		syncMsA11y(rootRef.value, { role: 'log', 'aria-live': 'polite', 'aria-label': msT('a11yChatList', '对话消息列表') })
+		// 非 App 端补齐首屏初始滚底（与 App list-view initial-scroll-bottom 对齐）
+		// #ifndef APP
+		if (useScroll.value && props.autoScroll && !props.reverse && props.messages.length > 0) {
+			nextTick(() => {
+				if (!isDestroy) applyEdgeScroll()
+			})
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		copySeq = copySeq + 1
+		scrollSeq = scrollSeq + 1
+		clearProgScrollTimer()
+		clearThrottleScrollTimer()
+		clearCopyTimer()
+		// #ifdef APP-HARMONY
+		clearHmListTimer()
+		// #endif
+	})
+
+	defineExpose({
+		scrollToBottom,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<!-- #ifdef APP -->
+		<list-view
+			v-if="useScroll"
+			ref="scrollRef"
+			class="ms-chat__scroll"
+			:style="scrollStyle"
+			direction="vertical"
+			:show-scrollbar="false"
+			:bounces="refresherEnabled"
+			:scroll-top="scrollTop"
+			:scroll-into-view="scrollTarget"
+			:scroll-anchoring="true"
+			:initial-scroll-bottom="!reverse"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			:android-refresher-color="resolvedRefresherColor"
+			@scroll="onChatScroll"
+			@scrollend="onChatScrollEnd"
+			@scrolltolower="onChatScrollLower"
+			@scrolltoupper="onChatScrollUpper"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<list-item :type="7">
+				<view :id="topAnchorId" class="ms-chat__sentinel" />
+			</list-item>
+			<list-item v-if="isEmpty" :type="0">
+				<slot name="empty">
+					<text class="ms-chat__empty" flatten>{{ _i18nEmptyText }}</text>
+				</slot>
+			</list-item>
+			<list-item v-for="(row, ri) in rows" :key="row.key" :type="listItemType(row)">
+				<MsChatRow
+					:row="row"
+					:is-last="ri == rows.length - 1"
+					:layout="layout"
+					:variant="variant"
+					:loading-text="_i18nLoadingText"
+					:error-text="_i18nErrorText"
+					:show-actions="showActions"
+					:action-list="actionList"
+					:thinking-open="openThinking[row.key] == true"
+					:copied="copiedRow == row.key"
+					:feedback="feedbackMap[row.key] ?? ''"
+					:selectable="selectable"
+					:max-bubble-width="maxBubbleWidth"
+					:has-avatar-slot="hasAvatarSlot"
+					:has-bubble-footer-slot="hasBubbleFooterSlot"
+					:has-actions-slot="hasActionsSlot"
+					@toggle-thinking="onToggleThinking"
+					@bubble-click="onBubbleClick"
+					@bubble-longpress="onBubbleLongPress"
+					@action="onAction"
+					@image-tap="onImageTap"
+				>
+					<template v-if="hasAvatarSlot" #avatar="sp">
+						<slot name="avatar" :message="sp.message" :index="sp.index" :role="sp.role" />
+					</template>
+					<template v-if="hasBubbleFooterSlot" #bubble-footer="sp">
+						<slot name="bubble-footer" :message="sp.message" :index="sp.index" :role="sp.role" />
+					</template>
+					<template v-if="hasActionsSlot" #actions="sp">
+						<slot name="actions" :message="sp.message" :index="sp.index" />
+					</template>
+				</MsChatRow>
+			</list-item>
+			<list-item :type="7">
+				<view :id="bottomAnchorId" class="ms-chat__sentinel" />
+			</list-item>
+		</list-view>
+		<!-- #endif -->
+
+		<!-- #ifdef WEB -->
+		<scroll-view
+			v-if="useScroll"
+			ref="scrollRef"
+			class="ms-chat__scroll"
+			:style="scrollStyle"
+			direction="vertical"
+			:show-scrollbar="false"
+			:bounces="refresherEnabled"
+			:scroll-top="scrollTop"
+			:scroll-into-view="scrollTarget"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			@scroll="onChatScroll"
+			@scrollend="onChatScrollEnd"
+			@scrolltolower="onChatScrollLower"
+			@scrolltoupper="onChatScrollUpper"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<view :id="topAnchorId" class="ms-chat__sentinel" />
+			<slot v-if="isEmpty" name="empty">
+				<text class="ms-chat__empty" flatten>{{ _i18nEmptyText }}</text>
+			</slot>
+			<MsChatRow
+				v-for="(row, ri) in rows"
+				:key="row.key"
+				:row="row"
+				:is-last="ri == rows.length - 1"
+				:layout="layout"
+				:variant="variant"
+				:loading-text="_i18nLoadingText"
+				:error-text="_i18nErrorText"
+				:show-actions="showActions"
+				:action-list="actionList"
+				:thinking-open="openThinking[row.key] == true"
+				:copied="copiedRow == row.key"
+				:feedback="feedbackMap[row.key] ?? ''"
+				:selectable="selectable"
+				:max-bubble-width="maxBubbleWidth"
+				:has-avatar-slot="hasAvatarSlot"
+				:has-bubble-footer-slot="hasBubbleFooterSlot"
+				:has-actions-slot="hasActionsSlot"
+				@toggle-thinking="onToggleThinking"
+				@bubble-click="onBubbleClick"
+				@bubble-longpress="onBubbleLongPress"
+				@action="onAction"
+				@image-tap="onImageTap"
+			>
+				<template v-if="hasAvatarSlot" #avatar="sp">
+					<slot name="avatar" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasBubbleFooterSlot" #bubble-footer="sp">
+					<slot name="bubble-footer" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasActionsSlot" #actions="sp">
+					<slot name="actions" :message="sp.message" :index="sp.index" />
+				</template>
+			</MsChatRow>
+			<view :id="bottomAnchorId" class="ms-chat__sentinel" />
+		</scroll-view>
+		<!-- #endif -->
+
+		<!-- #ifdef MP-WEIXIN -->
+		<scroll-view
+			v-if="useScroll"
+			class="ms-chat__scroll"
+			:style="scrollStyle"
+			direction="vertical"
+			:bounces="refresherEnabled"
+			:scroll-into-view="scrollTarget"
+			:refresher-enabled="refresherEnabled"
+			:refresher-triggered="refresherTriggered"
+			@scroll="onChatScroll"
+			@scrollend="onChatScrollEnd"
+			@scrolltolower="onChatScrollLower"
+			@scrolltoupper="onChatScrollUpper"
+			@refresherrefresh="onRefresherRefresh"
+		>
+			<view :id="topAnchorId" class="ms-chat__sentinel" />
+			<slot v-if="isEmpty" name="empty">
+				<text class="ms-chat__empty" flatten>{{ _i18nEmptyText }}</text>
+			</slot>
+			<MsChatRow
+				v-for="(row, ri) in rows"
+				:key="row.key"
+				:row="row"
+				:is-last="ri == rows.length - 1"
+				:layout="layout"
+				:variant="variant"
+				:loading-text="_i18nLoadingText"
+				:error-text="_i18nErrorText"
+				:show-actions="showActions"
+				:action-list="actionList"
+				:thinking-open="openThinking[row.key] == true"
+				:copied="copiedRow == row.key"
+				:feedback="feedbackMap[row.key] ?? ''"
+				:selectable="selectable"
+				:max-bubble-width="maxBubbleWidth"
+				:has-avatar-slot="hasAvatarSlot"
+				:has-bubble-footer-slot="hasBubbleFooterSlot"
+				:has-actions-slot="hasActionsSlot"
+				@toggle-thinking="onToggleThinking"
+				@bubble-click="onBubbleClick"
+				@bubble-longpress="onBubbleLongPress"
+				@action="onAction"
+				@image-tap="onImageTap"
+			>
+				<template v-if="hasAvatarSlot" #avatar="sp">
+					<slot name="avatar" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasBubbleFooterSlot" #bubble-footer="sp">
+					<slot name="bubble-footer" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasActionsSlot" #actions="sp">
+					<slot name="actions" :message="sp.message" :index="sp.index" />
+				</template>
+			</MsChatRow>
+			<view :id="bottomAnchorId" class="ms-chat__sentinel" />
+		</scroll-view>
+		<!-- #endif -->
+
+		<view v-if="!useScroll" class="ms-chat__list" :style="listFlowStyle">
+			<slot v-if="isEmpty" name="empty">
+				<text class="ms-chat__empty" flatten>{{ _i18nEmptyText }}</text>
+			</slot>
+			<MsChatRow
+				v-for="(row, ri) in rows"
+				:key="row.key"
+				:row="row"
+				:is-last="ri == rows.length - 1"
+				:layout="layout"
+				:variant="variant"
+				:loading-text="_i18nLoadingText"
+				:error-text="_i18nErrorText"
+				:show-actions="showActions"
+				:action-list="actionList"
+				:thinking-open="openThinking[row.key] == true"
+				:copied="copiedRow == row.key"
+				:feedback="feedbackMap[row.key] ?? ''"
+				:selectable="selectable"
+				:max-bubble-width="maxBubbleWidth"
+				:has-avatar-slot="hasAvatarSlot"
+				:has-bubble-footer-slot="hasBubbleFooterSlot"
+				:has-actions-slot="hasActionsSlot"
+				@toggle-thinking="onToggleThinking"
+				@bubble-click="onBubbleClick"
+				@bubble-longpress="onBubbleLongPress"
+				@action="onAction"
+				@image-tap="onImageTap"
+			>
+				<template v-if="hasAvatarSlot" #avatar="sp">
+					<slot name="avatar" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasBubbleFooterSlot" #bubble-footer="sp">
+					<slot name="bubble-footer" :message="sp.message" :index="sp.index" :role="sp.role" />
+				</template>
+				<template v-if="hasActionsSlot" #actions="sp">
+					<slot name="actions" :message="sp.message" :index="sp.index" />
+				</template>
+			</MsChatRow>
+		</view>
+
+		<view
+			v-if="useScroll && userScrolledUp"
+			class="ms-chat__to-bottom"
+			:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': reverse ? msT('backToTop', '回到顶部') : msT('backToBottom', '回到底部') })"
+			hover-class="ms-chat__to-bottom--pressed"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onToBottomTap"
+			@keydown="onToBottomKeydown"
+		>
+			<text class="ms-chat__to-bottom-text" flatten>{{ reverse ? msT('backToTop', '回到顶部') : msT('backToBottom', '回到底部') }}</text>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-chat {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-chat__list {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-chat__to-bottom {
+		position: absolute;
+		z-index: 4;
+		right: $ms-space-3;
+		bottom: $ms-space-3;
+		height: 36px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-right: 14px;
+		padding-left: 14px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-md;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-chat__to-bottom--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-chat__to-bottom:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-chat__to-bottom-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-chat__scroll {
+		width: 100%;
+	}
+
+	.ms-chat__sentinel {
+		width: 100%;
+		height: 1px;
+	}
+
+	.ms-chat__empty {
+		font-size: var(--ms-font-md, #{$ms-chat-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		padding: 16px 0;
+	}
+</style>

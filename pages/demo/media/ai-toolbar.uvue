@@ -1,0 +1,184 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">AI 快捷工具条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-ai-toolbar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">一键触发重写、翻译、润色与总结，支持运行中加载反馈与折行布局。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态与多语言</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-ai-toolbar id="probe-ai-toolbar-default" />
+				</ms-config-provider>
+				<view class="demo-wrap demo-gap-t">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-ai-toolbar-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '英文 EN' : '中文' }}</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">交互执行与加载态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-ai-toolbar
+					id="probe-ai-toolbar-run"
+					:active-key="activeKey"
+					:loading-key="loadingKey"
+					@select="onSelect"
+				>
+					<template #suffix>
+						<view
+							id="probe-ai-toolbar-reset"
+							class="demo-ai-reset"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': '重置' })"
+							hover-class="demo-ai-reset--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onReset"
+							@keydown="onResetKeydown"
+						>
+							<ms-icon name="refresh" size="sm" tone="secondary" :pressable="false" />
+						</view>
+					</template>
+				</ms-ai-toolbar>
+				<text id="probe-ai-toolbar-result" class="demo-result">{{ resultText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷指令配置</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-ai-toolbar :items="quickPrompts" :active-key="quickActiveKey" @select="onQuick" />
+				<text class="demo-result">{{ quickResultText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多行折行、紧凑尺寸与禁用态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-ai-toolbar :items="quickPrompts" :scrollable="false" size="sm" :active-key="quickActiveKey" @select="onQuick" />
+				<view class="demo-subsection">
+					<ms-ai-toolbar :disabled="true" />
+				</view>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { bindMsA11y } from '@/uni_modules/ms-ui/common/a11y'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const activeKey = ref('polish')
+	const loadingKey = ref('')
+	const resultText = ref('当前已选中「润色」，点击任意动作体验运行中加载反馈')
+	const quickPrompts = ['生成标题', '提炼要点', '转成表格', '检查错别字']
+	const quickActiveKey = ref('')
+	const quickResultText = ref('点击上方快捷指令立即选中')
+	let runTimer = -1
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function onReset(): void {
+		if (runTimer != -1) {
+			clearTimeout(runTimer)
+			runTimer = -1
+		}
+		loadingKey.value = ''
+		activeKey.value = ''
+		resultText.value = '已重置，请选择一项 AI 快捷动作'
+	}
+
+	function onResetKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onReset()
+		}
+	}
+
+	function onSelect(item: { key: string; label: string }): void {
+		activeKey.value = ''
+		loadingKey.value = item.key
+		resultText.value = '正在执行「' + item.label + '」...'
+		if (runTimer != -1) {
+			clearTimeout(runTimer)
+		}
+		runTimer = setTimeout(() => {
+			runTimer = -1
+			loadingKey.value = ''
+			activeKey.value = item.key
+			resultText.value = '已完成「' + item.label + '」处理'
+		}, 600)
+	}
+
+	function onQuick(item: { key: string; label: string }): void {
+		quickActiveKey.value = item.key
+		quickResultText.value = '已选中快捷指令：' + item.label
+	}
+
+	onBeforeUnmount(() => {
+		if (runTimer != -1) {
+			clearTimeout(runTimer)
+			runTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-ai-reset {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		transition-property: background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.demo-ai-reset:hover {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-ai-reset:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.demo-ai-reset--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

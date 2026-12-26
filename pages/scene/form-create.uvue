@@ -1,0 +1,1406 @@
+<template>
+	<view :class="pageClass">
+		<ms-page
+			surface="page"
+			:show-navbar="false"
+			:scrollable="true"
+			:scroll-into-view="jumpTarget"
+			:scroll-with-animation="true"
+			:safe-area-inset-bottom="true"
+			:keyboard-avoid="true"
+		>
+			<!-- 提交成功以后，表单换成结果 -->
+			<view v-if="submitted" id="fc-done" class="fc-done">
+				<ms-result theme="success" title="提交成功" description="信息已经收到，结果会发到你的手机上。" />
+				<view class="fc-done-card">
+					<ms-cell-group theme="card">
+						<ms-cell id="fc-done-name" title="姓名" :note="fullName" />
+						<ms-cell title="手机号" :note="phoneMasked" />
+						<ms-cell title="生日" :note="birthday" />
+						<ms-cell id="fc-done-meet" title="面谈日期" :note="meetDate" />
+					</ms-cell-group>
+				</view>
+				<view class="fc-done-action">
+					<ms-button id="fc-again" theme="primary" block @click="onAgain">再填一份</ms-button>
+				</view>
+			</view>
+
+			<view v-else class="fc-pane">
+				<!-- 进度：七项必填填了几项 -->
+				<view class="fc-sec">
+					<ms-cell-group theme="card">
+						<ms-cell id="fc-progress" :title="progressTitle" description="带 * 必填，其余可稍后再补" :bordered="false">
+							<template #note>
+								<ms-button id="fc-sample" theme="light" size="sm" @click="onFillSample">填入示例</ms-button>
+							</template>
+						</ms-cell>
+						<view class="fc-meter">
+							<ms-progress
+								id="fc-fill"
+								:percentage="percent"
+								:status="doneCount == REQUIRED_TOTAL ? 'success' : 'default'"
+								:label="false"
+							/>
+						</view>
+					</ms-cell-group>
+				</view>
+
+				<!-- 上次存过草稿：告诉用户已经恢复，并给一个清空的入口 -->
+				<view v-if="draftTip.length > 0" class="fc-block">
+					<ms-alert id="fc-draft-tip" theme="primary" icon="time-outline" :closable="false" action="清空" @action="onClearDraft">{{
+						draftTip
+					}}</ms-alert>
+				</view>
+
+				<!-- 每一组是一个 ms-cell-group：组头、圆角卡片、组尾说明、最后一行不画线都由它做；
+				     表单项放在组里会自己带左右留白，里面的输入框也会自己收起边框 -->
+				<ms-form
+					label-align="left"
+					:label-width="76"
+					:validate-tick="validateTick"
+					:reset-tick="resetTick"
+					@validate="onValidate"
+					@error="onError"
+				>
+					<!-- 一、基本信息：输入框、单选、日期选择、地区选择、专用键盘 -->
+					<view id="fc-sec-basic" class="fc-sec">
+						<ms-cell-group theme="card" title="基本信息" footer="证件号用专用键盘输入，确定时会校验格式。">
+							<ms-form-item label="姓名" name="name" :value="fullName" required :min="NAME_MIN" message="姓名至少 2 个字">
+								<ms-input id="fc-name" v-model="fullName" placeholder="和证件上的一致" :maxlength="20" clearable />
+							</ms-form-item>
+							<ms-form-item label="性别" name="gender" :value="gender">
+								<ms-radio-group id="fc-gender" v-model="gender" horizontal>
+									<ms-radio value="male" label="男" />
+									<ms-radio value="female" label="女" />
+									<ms-radio value="secret" label="保密" />
+								</ms-radio-group>
+							</ms-form-item>
+							<!-- 点一下去选的行：值、占位文字、箭头、按压态都由表单项画，页面只给文字和点击以后做什么 -->
+							<ms-form-item
+								id="fc-row-birth"
+								label="生日"
+								name="birthday"
+								:value="birthday"
+								required
+								message="请选择生日"
+								placeholder="请选择"
+								arrow
+								@click="onOpenBirth"
+							/>
+							<ms-form-item
+								id="fc-row-region"
+								label="所在地区"
+								name="region"
+								:value="regionLabel"
+								placeholder="请选择"
+								arrow
+								@click="onOpenRegion"
+							/>
+							<ms-form-item
+								id="fc-row-idcard"
+								label="证件号"
+								name="idcard"
+								:value="idcard"
+								:error-message="idcardMessage"
+								placeholder="选填"
+								arrow
+								@click="onOpenIdcard"
+							/>
+						</ms-cell-group>
+					</view>
+
+					<!-- 二、账号与验证：数字输入、验证码输入、邮箱校验、密码输入 -->
+					<view id="fc-sec-account" class="fc-sec">
+						<ms-cell-group theme="card" title="账号与验证">
+							<!-- 行尾的「获取验证码」是表单项的 action：倒数期间换文字并置灰 -->
+							<ms-form-item
+								id="fc-row-phone"
+								label="手机号"
+								name="phone"
+								:value="phone"
+								required
+								rule="phone"
+								message="请填写 11 位手机号"
+								:action="codeText"
+								:action-disabled="codeWait > 0"
+								@action="onSendCode"
+							>
+								<ms-input id="fc-phone" v-model="phone" type="number" placeholder="手机号" :maxlength="11" />
+							</ms-form-item>
+							<ms-form-item
+								id="fc-row-code"
+								label="验证码"
+								name="code"
+								:value="smsCode"
+								required
+								:min="CODE_LENGTH"
+								message="请输入 6 位验证码"
+								:help="codeTip"
+								label-align="top"
+							>
+								<ms-code-input id="fc-code" v-model="smsCode" :length="CODE_LENGTH" block />
+							</ms-form-item>
+							<ms-form-item label="邮箱" name="email" :value="email" rule="email" message="邮箱格式不对">
+								<ms-input id="fc-email" v-model="email" placeholder="选填" :maxlength="40" clearable />
+							</ms-form-item>
+							<ms-form-item label="登录密码" name="password" :value="password" :min="PASSWORD_MIN" message="密码至少 6 位">
+								<ms-input id="fc-password" v-model="password" type="password" placeholder="选填，至少 6 位" :maxlength="20" />
+							</ms-form-item>
+						</ms-cell-group>
+					</view>
+
+					<!-- 三～七屏外分组：延后一帧挂载，彻底消除进页首帧白屏卡顿 -->
+					<view v-if="tailReady">
+					<!-- 三、工作信息：级联选择、搜索选择、滚轮选择、动作面板、步进器、分段选择、滑块 -->
+					<view id="fc-sec-work" class="fc-sec">
+						<ms-cell-group theme="card" title="工作信息">
+							<ms-form-item id="fc-row-trade" label="行业" name="trade" :value="tradeLabel" placeholder="请选择" arrow @click="onOpenTrade" />
+							<ms-form-item id="fc-row-org" label="所在单位" name="org" :value="orgLabel" placeholder="搜索并选择" arrow @click="onOpenOrg" />
+							<ms-form-item id="fc-row-job" label="职位类型" name="job" :value="jobLabel" placeholder="请选择" arrow @click="onOpenJob" />
+							<ms-form-item id="fc-row-degree" label="最高学历" name="degree" :value="degreeLabel" placeholder="请选择" arrow @click="onOpenDegree" />
+							<!-- 开关、步进器、评分这类控件靠右放：content-align="right" -->
+							<ms-form-item label="工作年限" name="years" :value="yearsText" content-align="right">
+								<ms-stepper id="fc-years" v-model="years" :min="0" :max="YEARS_MAX" />
+							</ms-form-item>
+							<ms-form-item label="工作方式" name="mode" :value="modeLabel">
+								<ms-segmented id="fc-mode" :value="modeIndex" :options="modeOptions" block size="sm" @change="onModeChange" />
+							</ms-form-item>
+							<ms-form-item label="期望月薪" name="salary" :value="salaryText" label-align="top">
+								<ms-slider
+									id="fc-salary"
+									range
+									v-model:rangeValue="salary"
+									:min="SALARY_MIN"
+									:max="SALARY_MAX"
+									:step="1"
+									label
+									unit="K"
+								/>
+							</ms-form-item>
+						</ms-cell-group>
+					</view>
+
+					<!-- 四、兴趣与技能：多选、可选标签、标签输入、评分、颜色选择 -->
+					<view id="fc-sec-skill" class="fc-sec">
+						<ms-cell-group theme="card" title="兴趣与技能" :footer="SKILL_FOOT">
+							<ms-form-item label="兴趣" name="hobby" :value="hobbyMark" label-align="top">
+								<ms-checkbox-group id="fc-hobby" v-model="hobbies" horizontal :max="HOBBY_MAX">
+									<ms-checkbox value="read" label="阅读" />
+									<ms-checkbox value="sport" label="运动" />
+									<ms-checkbox value="music" label="音乐" />
+									<ms-checkbox value="travel" label="旅行" />
+									<ms-checkbox value="photo" label="摄影" />
+									<ms-checkbox value="food" label="美食" />
+								</ms-checkbox-group>
+							</ms-form-item>
+							<ms-form-item label="关注方向" name="tags" :value="tagMark" label-align="top">
+								<view class="fc-chips">
+									<view v-for="(tagName, tagIndex) in tagChoices" :key="tagName" class="fc-chip-cell">
+										<ms-tag
+											:id="'fc-tag-' + tagIndex"
+											checkable
+											:checked="tagFlags[tagIndex]"
+											:theme="tagFlags[tagIndex] ? 'primary' : 'default'"
+											variant="light"
+											shape="round"
+											size="lg"
+											@change="onTagChange(tagIndex)"
+										>{{ tagName }}</ms-tag>
+									</view>
+								</view>
+							</ms-form-item>
+							<ms-form-item label="技能标签" name="skills" :value="skillMark" label-align="top">
+								<ms-input-tag id="fc-skills" v-model="skills" :max-count="SKILL_MAX" placeholder="输入后回车添加" />
+							</ms-form-item>
+							<ms-form-item label="熟练程度" name="rate" :value="rateText" content-align="right">
+								<ms-rate id="fc-rate" v-model="skillRate" clearable />
+							</ms-form-item>
+							<ms-form-item label="名片颜色" name="color" :value="cardColor" label-align="top">
+								<ms-color-picker id="fc-color" v-model="cardColor" type="base" />
+							</ms-form-item>
+						</ms-cell-group>
+					</view>
+
+					<!-- 五、日程：周选择条、日历（区间） -->
+					<view id="fc-sec-date" class="fc-sec">
+						<ms-cell-group theme="card" title="日程">
+							<ms-form-item label="面谈日期" name="meet" :value="meetDate" label-align="top">
+								<ms-weekbar id="fc-meet" v-model="meetDate" />
+							</ms-form-item>
+							<!-- 显示的文字和拿去校验的值不一样时，显示的文字从 text 传 -->
+							<ms-form-item
+								id="fc-row-stay"
+								label="到岗时间"
+								name="stay"
+								:value="stayRange"
+								:text="stayLabel"
+								placeholder="选一段日期"
+								arrow
+								@click="onOpenStay"
+							/>
+						</ms-cell-group>
+					</view>
+
+					<!-- 六、材料与确认：上传、签名板、滑动验证。这三项也是表单项，必填星号和错误文案跟别的项一样 -->
+					<view id="fc-sec-proof" class="fc-sec">
+						<ms-cell-group theme="card" title="材料与确认" footer="照片和签名不随草稿保存。">
+							<ms-form-item
+								id="fc-row-photos"
+								label="证件照"
+								name="photos"
+								:value="photoMark"
+								required
+								message="至少上传 1 张证件照"
+								label-align="top"
+							>
+								<ms-upload id="fc-upload" v-model:fileList="photos" :max="PHOTO_MAX" :column="4" />
+							</ms-form-item>
+							<ms-form-item
+								id="fc-row-sign"
+								label="手写签名"
+								name="sign"
+								:value="signMark"
+								required
+								message="请先签名"
+								action="重写"
+								:action-disabled="!signed"
+								label-align="top"
+								@action="onClearSign"
+							>
+								<ms-sign-board id="fc-sign" ref="signRef" placeholder="在这里写下你的名字" @end="onSignEnd" />
+							</ms-form-item>
+							<ms-form-item
+								id="fc-row-verify"
+								label="安全验证"
+								name="verify"
+								:value="verifyMark"
+								required
+								message="请先完成滑动验证"
+								label-align="top"
+							>
+								<ms-slide-verify id="fc-verify" ref="verifyRef" @success="onVerified" />
+							</ms-form-item>
+						</ms-cell-group>
+					</view>
+
+					<!-- 七、补充说明：多行输入、提及、开关 -->
+					<view id="fc-sec-more" class="fc-sec">
+						<ms-cell-group theme="card" title="补充说明">
+							<ms-form-item label="自我介绍" name="intro" :value="intro" label-align="top">
+								<ms-textarea
+									id="fc-intro"
+									v-model="intro"
+									placeholder="做过什么、擅长什么、想做什么"
+									:maxlength="200"
+									indicator
+									auto-height
+								/>
+							</ms-form-item>
+							<ms-form-item label="推荐小组" name="referrer" :value="referrer" label-align="top">
+								<ms-mention id="fc-referrer" v-model="referrer" :options="teams" placeholder="输入 @ 选择推荐你的小组" />
+							</ms-form-item>
+							<ms-form-item label="接收通知" name="notice" :value="noticeMark" content-align="right">
+								<ms-switch id="fc-notice" v-model="notice" />
+							</ms-form-item>
+						</ms-cell-group>
+					</view>
+					</view>
+				</ms-form>
+
+				<view v-if="tailReady" id="fc-sec-agree" class="fc-block">
+					<view class="fc-agree">
+						<ms-checkbox id="fc-agree" v-model="agreed" label="我已阅读并同意" />
+						<view class="fc-agree-link">
+							<ms-link id="fc-terms" content="《信息使用说明》" @click="onOpenTerms" />
+						</view>
+					</view>
+					<text v-if="agreeError" id="fc-agree-error" class="fc-agree-error">请先勾选同意信息使用说明</text>
+				</view>
+			</view>
+
+			<template #footer>
+				<!-- 操作栏交由 ms-page #footer 统一管理安全区与键盘避让 -->
+				<view v-if="!submitted" id="fc-bar" class="fc-bar">
+					<view class="fc-bar-side">
+						<ms-button id="fc-draft" theme="default" variant="outline" block @click="onSaveDraft">存草稿</ms-button>
+					</view>
+					<view class="fc-bar-main">
+						<ms-button id="fc-submit" theme="primary" block :loading="submitting" @click="onSubmit">提交</ms-button>
+					</view>
+				</view>
+			</template>
+		</ms-page>
+
+		<!-- 弹出来选的几个组件按需惰性挂载，首帧零负担 -->
+		<ms-picker-date
+			v-if="birthMounted"
+			:visible="birthOpen"
+			:value="birthday"
+			mode="date"
+			title="选择生日"
+			:start-year="BIRTH_FROM"
+			:end-year="thisYear"
+			@update:visible="onBirthVisible"
+			@confirm="onBirthConfirm"
+		/>
+		<ms-picker-city
+			v-if="regionMounted"
+			:visible="regionOpen"
+			:options="regions"
+			:value="regionValue"
+			title="所在地区"
+			@update:visible="onRegionVisible"
+			@confirm="onRegionConfirm"
+		/>
+		<ms-keyboard v-if="idcardMounted" v-model="idcard" v-model:visible="idcardOpen" type="idcard" title="证件号" @confirm="onIdcardConfirm" />
+		<ms-cascader
+			v-if="tradeMounted"
+			:visible="tradeOpen"
+			:options="trades"
+			:value="tradeValue"
+			title="选择行业"
+			@update:visible="onTradeVisible"
+			@change="onTradeChange"
+		/>
+		<ms-picker-selected
+			v-if="orgMounted"
+			:visible="orgOpen"
+			:options="orgs"
+			:value="orgValue"
+			:multiple="false"
+			title="所在单位"
+			placeholder="搜索单位名称"
+			@update:visible="onOrgVisible"
+			@confirm="onOrgConfirm"
+		/>
+		<ms-picker
+			v-if="jobMounted"
+			:visible="jobOpen"
+			:options="jobOptions"
+			:value="jobValue"
+			title="职位类型"
+			@update:visible="onJobVisible"
+			@confirm="onJobConfirm"
+		/>
+		<ms-action-sheet
+			v-if="degreeMounted"
+			:visible="degreeOpen"
+			:items="degreeItems"
+			description="最高学历"
+			@update:visible="onDegreeVisible"
+			@select="onDegreeSelect"
+		/>
+		<ms-calendar
+			v-if="stayMounted"
+			:visible="stayOpen"
+			:value="stayRange"
+			type="range"
+			title="可到岗时间"
+			:min-date="today"
+			:max-date="lastDay"
+			@update:visible="onStayVisible"
+			@confirm="onStayConfirm"
+		/>
+		<!-- 说明全文：看完可以直接点「同意并继续」 -->
+		<ms-popup v-if="termsMounted" :visible="termsOpen" placement="bottom" title="信息使用说明" close-btn @update:visible="onTermsVisible">
+			<view>
+				<text class="fc-terms-text">1. 你填写的信息只用于这一次登记，不会用到别的地方。</text>
+				<text class="fc-terms-text">2. 证件号、验证码和密码不会存进草稿，照片和签名也不会。</text>
+				<text class="fc-terms-text">3. 提交以后想修改或删除，可以随时联系我们。</text>
+				<view class="fc-terms-action">
+					<ms-button id="fc-terms-ok" theme="primary" block @click="onAgreeTerms">同意并继续</ms-button>
+				</view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	/** 草稿在本地存储里的键 */
+	const DRAFT_KEY = 'ms-demo-form-draft-all'
+	/** 草稿存成一个字符串：各项用这个键盘打不出来的字符隔开，一共 DRAFT_FIELDS 项 */
+	const DRAFT_SEP = '\u001f'
+	/** 一项里有好几个值（比如技能标签）时，值和值之间用这个字符隔开 */
+	const DRAFT_SUB = '\u001e'
+	const DRAFT_FIELDS = 27
+	/** 必填项：姓名、生日、手机号、验证码、证件照、手写签名、安全验证 */
+	const REQUIRED_TOTAL = 7
+	const NAME_MIN = 2
+	const PHONE_LENGTH = 11
+	const CODE_LENGTH = 6
+	/** 发过验证码以后要等几秒才能再发 */
+	const CODE_WAIT = 60
+	const PASSWORD_MIN = 6
+	const PHOTO_MAX = 3
+	const TAG_MAX = 3
+	const HOBBY_MAX = 3
+	const SKILL_MAX = 5
+	const YEARS_MAX = 40
+	/** 期望月薪的范围，单位是千 */
+	const SALARY_MIN = 5
+	const SALARY_MAX = 50
+	const BIRTH_FROM = 1950
+	/** 到岗时间最远可以选到几天以后 */
+	const STAY_DAYS = 90
+	/** 示例里「提交」要等多久（毫秒），换成真接口后删掉 */
+	const SUBMIT_MS = 900
+	/** 名片颜色没选时用这个 */
+	const CARD_COLOR = '#0579ff'
+	/** 操作栏上下的留白，底部再加上安全区 */
+	const BAR_PAD = 10
+
+	/** 「兴趣与技能」这一组下面的说明 */
+	const SKILL_FOOT = '兴趣和关注方向最多各选 ' + TAG_MAX.toString() + ' 个，技能标签最多 ' + SKILL_MAX.toString() + ' 个。'
+
+	const jobs: string[] = ['产品', '设计', '研发', '测试', '运营', '市场', '行政', '其他']
+	const degrees: string[] = ['高中及以下', '大专', '本科', '硕士', '博士']
+	const modes: string[] = ['全职', '兼职', '自由职业']
+	const tagChoices: string[] = ['界面设计', '前端开发', '小程序', '数据分析', '项目管理', '内容运营']
+	/** 「推荐小组」输入 @ 时的候选 */
+	const teams: string[] = ['设计组', '研发组', '运营组', '市场组', '行政组']
+
+	/** 地区、行业这种有上下级的数据：每一项写明自己的上一级，最上面一级的上一级是空串 */
+	function node(value: string, label: string, parent: string): Record<string, any> {
+		return { value: value, label: label, parent: parent } as Record<string, any>
+	}
+
+	/** 示例只放了几个地区，真用时换成后端给的完整数据 */
+	const regions: Record<string, any>[] = [
+		node('11', '北京市', ''),
+		node('1101', '北京城区', '11'),
+		node('110101', '东城区', '1101'),
+		node('110105', '朝阳区', '1101'),
+		node('110108', '海淀区', '1101'),
+		node('31', '上海市', ''),
+		node('3101', '上海城区', '31'),
+		node('310101', '黄浦区', '3101'),
+		node('310104', '徐汇区', '3101'),
+		node('310115', '浦东新区', '3101'),
+		node('33', '浙江省', ''),
+		node('3301', '杭州市', '33'),
+		node('330106', '西湖区', '3301'),
+		node('330108', '滨江区', '3301'),
+		node('330110', '余杭区', '3301'),
+		node('3302', '宁波市', '33'),
+		node('330203', '海曙区', '3302'),
+		node('330212', '鄞州区', '3302'),
+		node('44', '广东省', ''),
+		node('4401', '广州市', '44'),
+		node('440104', '越秀区', '4401'),
+		node('440106', '天河区', '4401'),
+		node('4403', '深圳市', '44'),
+		node('440304', '福田区', '4403'),
+		node('440305', '南山区', '4403'),
+	] as Record<string, any>[]
+
+	const trades: Record<string, any>[] = [
+		node('it', '互联网', ''),
+		node('it-soft', '软件开发', 'it'),
+		node('it-game', '游戏', 'it'),
+		node('it-ai', '人工智能', 'it'),
+		node('make', '制造业', ''),
+		node('make-car', '汽车', 'make'),
+		node('make-device', '电子设备', 'make'),
+		node('edu', '教育', ''),
+		node('edu-school', '学校', 'edu'),
+		node('edu-train', '职业培训', 'edu'),
+		node('media', '文化传媒', ''),
+		node('media-design', '设计', 'media'),
+		node('media-film', '影视', 'media'),
+	] as Record<string, any>[]
+
+	function org(id: string, name: string): Record<string, any> {
+		return { id: id, name: name } as Record<string, any>
+	}
+
+	/** 「所在单位」的候选：选项多的时候用搜索选择。名字都是编的 */
+	const orgs: Record<string, any>[] = [
+		org('1', 'Mugsun 设计工作室'),
+		org('2', 'MS-UI 开源社区'),
+		org('3', '像素工坊'),
+		org('4', '山野笔记编辑部'),
+		org('5', '慢门影像'),
+		org('6', '周末手作社'),
+		org('7', '一人食研究所'),
+		org('8', '木头与线工作室'),
+	] as Record<string, any>[]
+
+	/** 选择器要的选项：只有一列 */
+	function pickerOptions(labels: string[]): Record<string, any>[] {
+		const list: Record<string, any>[] = []
+		for (let index = 0; index < labels.length; index++) {
+			list.push({ column: 0, label: labels[index], value: labels[index] } as Record<string, any>)
+		}
+		return list
+	}
+
+	/** 分段选择、动作面板要的选项：只用到文字 */
+	function labelOptions(labels: string[]): Record<string, any>[] {
+		const list: Record<string, any>[] = []
+		for (let index = 0; index < labels.length; index++) {
+			list.push({ label: labels[index] } as Record<string, any>)
+		}
+		return list
+	}
+
+	function noTags(): boolean[] {
+		const flags: boolean[] = []
+		for (let index = 0; index < tagChoices.length; index++) {
+			flags.push(false)
+		}
+		return flags
+	}
+
+	function pad2(value: number): string {
+		return value < 10 ? '0' + value.toString() : value.toString()
+	}
+
+	/** 从今天算起几天以后是哪一天，写成 2026-03-10 这样 */
+	function dayAfter(days: number): string {
+		const date = new Date()
+		date.setDate(date.getDate() + days)
+		return date.getFullYear().toString() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate())
+	}
+
+	const today = dayAfter(0)
+	const lastDay = dayAfter(STAY_DAYS)
+	const thisYear = new Date().getFullYear()
+
+	const jobOptions: Record<string, any>[] = pickerOptions(jobs)
+	const degreeItems: Record<string, any>[] = labelOptions(degrees)
+	const modeOptions: Record<string, any>[] = labelOptions(modes)
+
+	const pageClass = computed((): string => {
+		return msThemeClass('fc-page')
+	})
+
+	/* —— 表单的值 —— */
+	const fullName = ref('')
+	const gender = ref('secret')
+	const birthday = ref('')
+	const regionValue = ref<string[]>([] as string[])
+	const regionLabel = ref('')
+	const idcard = ref('')
+	const phone = ref('')
+	const smsCode = ref('')
+	const email = ref('')
+	const password = ref('')
+	const tradeValue = ref('')
+	const tradeLabel = ref('')
+	const orgValue = ref<string[]>([] as string[])
+	const orgLabel = ref('')
+	/** 还没选时是 -1 */
+	const jobIndex = ref(-1)
+	const degreeIndex = ref(-1)
+	const years = ref(1)
+	const modeIndex = ref(0)
+	const salary = ref<number[]>([10, 20] as number[])
+	const hobbies = ref<string[]>([] as string[])
+	const tagFlags = ref<boolean[]>(noTags())
+	const skills = ref<string[]>([] as string[])
+	const skillRate = ref(0)
+	const cardColor = ref(CARD_COLOR)
+	const meetDate = ref(today)
+	/** 起止两天，中间用逗号隔开；没选时是空串 */
+	const stayRange = ref('')
+	const photos = ref<Record<string, any>[]>([])
+	const intro = ref('')
+	const referrer = ref('')
+	const notice = ref(true)
+	const signed = ref(false)
+	const verified = ref(false)
+	const agreed = ref(false)
+
+	/* —— 页面状态 —— */
+	const validateTick = ref(0)
+	const resetTick = ref(0)
+	const idcardError = ref(false)
+	const agreeError = ref(false)
+	const submitting = ref(false)
+	const submitted = ref(false)
+	const birthOpen = ref(false)
+	const regionOpen = ref(false)
+	const idcardOpen = ref(false)
+	const tradeOpen = ref(false)
+	const orgOpen = ref(false)
+	const jobOpen = ref(false)
+	const degreeOpen = ref(false)
+	const stayOpen = ref(false)
+	const termsOpen = ref(false)
+	/** 还要等几秒才能再发验证码；0 表示现在就能发 */
+	const codeWait = ref(0)
+	const codeSent = ref(false)
+	const jumpTarget = ref('')
+	const draftTip = ref('')
+	const signRef = ref<MsSignBoardComponentPublicInstance | null>(null)
+	const verifyRef = ref<MsSlideVerifyComponentPublicInstance | null>(null)
+
+	/** 点了「提交」、正在等表单校验的结果 */
+	let waitingResult = false
+	let submitTimer = 0
+	let codeTimer = 0
+
+	const jobLabel = computed((): string => {
+		return jobIndex.value >= 0 ? jobs[jobIndex.value] : ''
+	})
+
+	const degreeLabel = computed((): string => {
+		return degreeIndex.value >= 0 ? degrees[degreeIndex.value] : ''
+	})
+
+	const modeLabel = computed((): string => {
+		return modes[modeIndex.value]
+	})
+
+	/** 选择器打开时停在哪一项：没选过就停在第一项 */
+	const jobValue = computed((): number[] => {
+		return [jobIndex.value >= 0 ? jobIndex.value : 0]
+	})
+
+	const phoneOk = computed((): boolean => {
+		return phone.value.length == PHONE_LENGTH && phone.value.startsWith('1')
+	})
+
+	/** 结果页上的手机号：中间四位打星号 */
+	const phoneMasked = computed((): string => {
+		if (phone.value.length != PHONE_LENGTH) {
+			return phone.value
+		}
+		return phone.value.substring(0, 3) + '****' + phone.value.substring(7)
+	})
+
+	/** 发过验证码以后，在验证码下面说一句发到哪了 */
+	const codeTip = computed((): string => {
+		return codeSent.value ? '已发送到 ' + phoneMasked.value : ''
+	})
+
+	const codeText = computed((): string => {
+		return codeWait.value > 0 ? codeWait.value.toString() + ' 秒后重发' : '获取验证码'
+	})
+
+	const tagCount = computed((): number => {
+		let count = 0
+		for (let index = 0; index < tagFlags.value.length; index++) {
+			if (tagFlags.value[index]) {
+				count = count + 1
+			}
+		}
+		return count
+	})
+
+	/* 表单项只认字符串：不是字符串的值在这里换一下 */
+	const yearsText = computed((): string => {
+		return years.value.toString()
+	})
+
+	const salaryText = computed((): string => {
+		if (salary.value.length < 2) {
+			return ''
+		}
+		return salary.value[0].toString() + 'K – ' + salary.value[1].toString() + 'K'
+	})
+
+	const hobbyMark = computed((): string => {
+		return hobbies.value.length.toString()
+	})
+
+	const tagMark = computed((): string => {
+		return tagCount.value.toString()
+	})
+
+	const skillMark = computed((): string => {
+		return skills.value.length.toString()
+	})
+
+	const rateText = computed((): string => {
+		return skillRate.value.toString()
+	})
+
+	const noticeMark = computed((): string => {
+		return notice.value ? '1' : '0'
+	})
+
+	/* 照片、签名、滑动验证也交给表单项校验：有了就给一个非空的值，没有就是空串 */
+	const photoMark = computed((): string => {
+		return photos.value.length > 0 ? photos.value.length.toString() : ''
+	})
+
+	const signMark = computed((): string => {
+		return signed.value ? '1' : ''
+	})
+
+	const verifyMark = computed((): string => {
+		return verified.value ? '1' : ''
+	})
+
+	/** 证件号的格式由专用键盘校验，结果从这里交给表单项显示 */
+	const idcardMessage = computed((): string => {
+		return idcardError.value ? '证件号格式不对，请检查一下' : ''
+	})
+
+	/** 到岗时间显示成「03-10 至 03-18」：去掉年份 */
+	const stayLabel = computed((): string => {
+		const days = stayRange.value.split(',')
+		if (days.length < 2) {
+			return stayRange.value
+		}
+		return days[0].substring(5) + ' 至 ' + days[1].substring(5)
+	})
+
+	const doneCount = computed((): number => {
+		let count = 0
+		if (fullName.value.length >= NAME_MIN) {
+			count = count + 1
+		}
+		if (birthday.value.length > 0) {
+			count = count + 1
+		}
+		if (phoneOk.value) {
+			count = count + 1
+		}
+		if (smsCode.value.length == CODE_LENGTH) {
+			count = count + 1
+		}
+		if (photos.value.length > 0) {
+			count = count + 1
+		}
+		if (signed.value) {
+			count = count + 1
+		}
+		if (verified.value) {
+			count = count + 1
+		}
+		return count
+	})
+
+	const progressTitle = computed((): string => {
+		const left = REQUIRED_TOTAL - doneCount.value
+		return left == 0 ? '必填项都填好了' : '还差 ' + left.toString() + ' 项必填'
+	})
+
+	/** 进度条走到百分之几 */
+	const percent = computed((): number => {
+		return Math.round((doneCount.value * 100) / REQUIRED_TOTAL)
+	})
+
+	function tip(text: string): void {
+		showMsToast(text)
+	}
+
+	/** 滚到某一组。连着两次滚到同一组时值没变，滚动区不会动：先清空，下一拍再写回 */
+	function jumpTo(id: string): void {
+		jumpTarget.value = ''
+		nextTick(() => {
+			jumpTarget.value = id
+		})
+	}
+
+	/** 字段名对应到它所在的组 */
+	function groupOf(name: string): string {
+		if (name == 'phone' || name == 'code' || name == 'email' || name == 'password') {
+			return 'fc-sec-account'
+		}
+		if (name == 'photos' || name == 'sign' || name == 'verify') {
+			return 'fc-sec-proof'
+		}
+		return 'fc-sec-basic'
+	}
+
+	function nowText(): string {
+		const now = new Date()
+		return pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()) + ' ' + pad2(now.getHours()) + ':' + pad2(now.getMinutes())
+	}
+
+	/** 读一个整数：不是数字、或者不在 0 到 size - 1 之间时用 fallback */
+	function readIndex(text: string, size: number, fallback: number): number {
+		const value = parseInt(text)
+		if (isNaN(value) || value < 0 || value >= size) {
+			return fallback
+		}
+		return value
+	}
+
+	/** 把草稿里的一项切成好几个值；空串切出来是空数组 */
+	function readList(text: string): string[] {
+		if (text.length == 0) {
+			return [] as string[]
+		}
+		return text.split(DRAFT_SUB)
+	}
+
+	function stopCodeTimer(): void {
+		if (codeTimer != 0) {
+			clearInterval(codeTimer)
+			codeTimer = 0
+		}
+	}
+
+	function clearForm(): void {
+		fullName.value = ''
+		gender.value = 'secret'
+		birthday.value = ''
+		regionValue.value = [] as string[]
+		regionLabel.value = ''
+		idcard.value = ''
+		phone.value = ''
+		smsCode.value = ''
+		email.value = ''
+		password.value = ''
+		tradeValue.value = ''
+		tradeLabel.value = ''
+		orgValue.value = [] as string[]
+		orgLabel.value = ''
+		jobIndex.value = -1
+		degreeIndex.value = -1
+		years.value = 1
+		modeIndex.value = 0
+		salary.value = [10, 20] as number[]
+		hobbies.value = [] as string[]
+		tagFlags.value = noTags()
+		skills.value = [] as string[]
+		skillRate.value = 0
+		cardColor.value = CARD_COLOR
+		meetDate.value = today
+		stayRange.value = ''
+		photos.value = [] as Record<string, any>[]
+		intro.value = ''
+		referrer.value = ''
+		notice.value = true
+		agreed.value = false
+		signed.value = false
+		verified.value = false
+		signRef.value?.clear()
+		verifyRef.value?.reset()
+		stopCodeTimer()
+		codeWait.value = 0
+		codeSent.value = false
+		idcardError.value = false
+		agreeError.value = false
+		// 表单项上的错误文案一起清掉
+		resetTick.value = resetTick.value + 1
+	}
+
+	/** 一键填满，试用时不用一项一项敲。签名、滑动验证、勾选同意要用户自己来 */
+	function onFillSample(): void {
+		tailReady.value = true
+		fullName.value = 'Mugsun'
+		gender.value = 'secret'
+		birthday.value = '1996-05-20'
+		regionValue.value = ['33', '3301', '330106'] as string[]
+		regionLabel.value = '浙江省 / 杭州市 / 西湖区'
+		phone.value = '13800138000'
+		smsCode.value = '135790'
+		email.value = 'ms-ui@example.com'
+		tradeValue.value = 'it-soft'
+		tradeLabel.value = '互联网 / 软件开发'
+		orgValue.value = ['1'] as string[]
+		orgLabel.value = 'Mugsun 设计工作室'
+		jobIndex.value = 1
+		degreeIndex.value = 2
+		years.value = 5
+		modeIndex.value = 0
+		salary.value = [15, 25] as number[]
+		hobbies.value = ['read', 'photo'] as string[]
+		const flags = noTags()
+		flags[0] = true
+		flags[2] = true
+		tagFlags.value = flags
+		skills.value = ['UTS', 'Vue'] as string[]
+		skillRate.value = 4
+		meetDate.value = today
+		stayRange.value = dayAfter(7) + ',' + dayAfter(14)
+		photos.value = [{ url: '/static/demo-cover-coast.jpg', name: 'photo-1.png', status: 'done' } as Record<string, any>] as Record<string, any>[]
+		intro.value = '做了五年界面设计和前端开发，喜欢把复杂的流程做简单。'
+		notice.value = true
+		idcardError.value = false
+		resetTick.value = resetTick.value + 1
+	}
+
+	const tailReady = ref(false)
+	let tailTimer = 0
+	const birthMounted = ref(false)
+	const regionMounted = ref(false)
+	const idcardMounted = ref(false)
+	const tradeMounted = ref(false)
+	const orgMounted = ref(false)
+	const jobMounted = ref(false)
+	const degreeMounted = ref(false)
+	const stayMounted = ref(false)
+	const termsMounted = ref(false)
+
+	function onOpenBirth(): void {
+		birthMounted.value = true
+		birthOpen.value = true
+	}
+
+	function onBirthVisible(open: boolean): void {
+		birthOpen.value = open
+	}
+
+	function onBirthConfirm(value: string): void {
+		birthday.value = value
+	}
+
+	function onOpenRegion(): void {
+		regionMounted.value = true
+		regionOpen.value = true
+	}
+
+	function onRegionVisible(open: boolean): void {
+		regionOpen.value = open
+	}
+
+	function onRegionConfirm(values: string[], label: string): void {
+		regionValue.value = values
+		regionLabel.value = label
+	}
+
+	function onOpenIdcard(): void {
+		idcardMounted.value = true
+		idcardOpen.value = true
+	}
+
+	/** 专用键盘点确定时会把证件号校验一遍：没填不算错，填了但没通过才报 */
+	function onIdcardConfirm(value: string, pass: boolean): void {
+		idcardError.value = value.length > 0 && !pass
+	}
+
+	function onOpenTrade(): void {
+		tradeMounted.value = true
+		tradeOpen.value = true
+	}
+
+	function onTradeVisible(open: boolean): void {
+		tradeOpen.value = open
+	}
+
+	function onTradeChange(value: string, label: string): void {
+		tradeValue.value = value
+		tradeLabel.value = label
+	}
+
+	function onOpenOrg(): void {
+		orgMounted.value = true
+		orgOpen.value = true
+	}
+
+	function onOrgVisible(open: boolean): void {
+		orgOpen.value = open
+	}
+
+	function onOrgConfirm(ids: string[], labels: string[]): void {
+		orgValue.value = ids
+		orgLabel.value = labels.length > 0 ? labels[0] : ''
+	}
+
+	function onOpenJob(): void {
+		jobMounted.value = true
+		jobOpen.value = true
+	}
+
+	function onJobVisible(open: boolean): void {
+		jobOpen.value = open
+	}
+
+	function onJobConfirm(indexes: number[]): void {
+		if (indexes.length > 0) {
+			jobIndex.value = indexes[0]
+		}
+	}
+
+	function onOpenDegree(): void {
+		degreeMounted.value = true
+		degreeOpen.value = true
+	}
+
+	function onDegreeVisible(open: boolean): void {
+		degreeOpen.value = open
+	}
+
+	function onDegreeSelect(index: number): void {
+		degreeIndex.value = index
+	}
+
+	function onModeChange(index: number): void {
+		modeIndex.value = index
+	}
+
+	function onOpenStay(): void {
+		stayMounted.value = true
+		stayOpen.value = true
+	}
+
+	function onStayVisible(open: boolean): void {
+		stayOpen.value = open
+	}
+
+	function onStayConfirm(value: string): void {
+		stayRange.value = value
+	}
+
+	/** 这里接发短信的接口：示例里只开始倒数 */
+	function onSendCode(): void {
+		if (codeWait.value > 0) {
+			return
+		}
+		if (!phoneOk.value) {
+			tip('先填对手机号')
+			return
+		}
+		codeSent.value = true
+		codeWait.value = CODE_WAIT
+		stopCodeTimer()
+		codeTimer = setInterval(() => {
+			if (codeWait.value <= 1) {
+				codeWait.value = 0
+				stopCodeTimer()
+				return
+			}
+			codeWait.value = codeWait.value - 1
+		}, 1000)
+		tip('验证码已发送')
+	}
+
+	/** 标签的选中由页面管：选满了再点没选中的，不动并提示 */
+	function onTagChange(tagIndex: number): void {
+		const flags = tagFlags.value.slice()
+		if (!flags[tagIndex] && tagCount.value >= TAG_MAX) {
+			tip('最多选 ' + TAG_MAX.toString() + ' 个')
+			return
+		}
+		flags[tagIndex] = !flags[tagIndex]
+		tagFlags.value = flags
+	}
+
+	/** 写完一笔就算签过了 */
+	function onSignEnd(): void {
+		signed.value = true
+	}
+
+	function onClearSign(): void {
+		signRef.value?.clear()
+		signed.value = false
+	}
+
+	function onVerified(): void {
+		verified.value = true
+	}
+
+	function onOpenTerms(): void {
+		termsMounted.value = true
+		termsOpen.value = true
+	}
+
+	function onTermsVisible(open: boolean): void {
+		termsOpen.value = open
+	}
+
+	function onAgreeTerms(): void {
+		agreed.value = true
+		termsOpen.value = false
+	}
+
+	/** 存草稿。证件号、验证码、密码不存；照片、签名是临时文件，也不存 */
+	function onSaveDraft(): void {
+		let tags = ''
+		for (let index = 0; index < tagFlags.value.length; index++) {
+			tags = tags + (tagFlags.value[index] ? '1' : '0')
+		}
+		// 顺序和 restoreDraft 里读的顺序一致
+		const parts: string[] = [
+			fullName.value,
+			gender.value,
+			birthday.value,
+			regionValue.value.join(DRAFT_SUB),
+			regionLabel.value,
+			phone.value,
+			email.value,
+			tradeValue.value,
+			tradeLabel.value,
+			orgValue.value.join(DRAFT_SUB),
+			orgLabel.value,
+			jobIndex.value.toString(),
+			degreeIndex.value.toString(),
+			years.value.toString(),
+			modeIndex.value.toString(),
+			salary.value[0].toString(),
+			salary.value[1].toString(),
+			hobbies.value.join(DRAFT_SUB),
+			tags,
+			skills.value.join(DRAFT_SUB),
+			skillRate.value.toString(),
+			cardColor.value,
+			meetDate.value,
+			stayRange.value,
+			intro.value,
+			referrer.value,
+			(notice.value ? '1' : '0') + DRAFT_SUB + nowText(),
+		] as string[]
+		uni.setStorageSync(DRAFT_KEY, parts.join(DRAFT_SEP))
+		tip('草稿已保存')
+	}
+
+	/** 打开页面时：有草稿就恢复。段数对不上说明不是这一版存的，当没有 */
+	function restoreDraft(): void {
+		const saved = uni.getStorageSync(DRAFT_KEY)
+		if (saved == null) {
+			return
+		}
+		const parts = `${saved}`.split(DRAFT_SEP)
+		if (parts.length != DRAFT_FIELDS) {
+			return
+		}
+		fullName.value = parts[0]
+		gender.value = parts[1]
+		birthday.value = parts[2]
+		regionValue.value = readList(parts[3])
+		regionLabel.value = parts[4]
+		phone.value = parts[5]
+		email.value = parts[6]
+		tradeValue.value = parts[7]
+		tradeLabel.value = parts[8]
+		orgValue.value = readList(parts[9])
+		orgLabel.value = parts[10]
+		jobIndex.value = readIndex(parts[11], jobs.length, -1)
+		degreeIndex.value = readIndex(parts[12], degrees.length, -1)
+		years.value = readIndex(parts[13], YEARS_MAX + 1, 1)
+		modeIndex.value = readIndex(parts[14], modes.length, 0)
+		const low = readIndex(parts[15], SALARY_MAX + 1, 10)
+		const high = readIndex(parts[16], SALARY_MAX + 1, 20)
+		salary.value = [low, high] as number[]
+		hobbies.value = readList(parts[17])
+		const tags = parts[18]
+		const flags = noTags()
+		for (let index = 0; index < flags.length && index < tags.length; index++) {
+			flags[index] = tags.charAt(index) == '1'
+		}
+		tagFlags.value = flags
+		skills.value = readList(parts[19])
+		skillRate.value = readIndex(parts[20], 6, 0)
+		cardColor.value = parts[21].length > 0 ? parts[21] : CARD_COLOR
+		meetDate.value = parts[22].length > 0 ? parts[22] : today
+		stayRange.value = parts[23]
+		intro.value = parts[24]
+		referrer.value = parts[25]
+		const tail = parts[26].split(DRAFT_SUB)
+		notice.value = tail[0] != '0'
+		draftTip.value = '已恢复 ' + (tail.length > 1 ? tail[1] : '上次') + ' 存的草稿'
+	}
+
+	function onClearDraft(): void {
+		uni.removeStorageSync(DRAFT_KEY)
+		draftTip.value = ''
+		clearForm()
+	}
+
+	function onSubmit(): void {
+		if (submitting.value) {
+			return
+		}
+		tailReady.value = true
+		agreeError.value = false
+		waitingResult = true
+		// 改一下这个数，表单就把每一项校验一遍，结果从 validate / error 事件回来
+		nextTick(() => {
+			validateTick.value = validateTick.value + 1
+		})
+	}
+
+	function onValidate(passed: boolean): void {
+		if (!waitingResult) {
+			return
+		}
+		waitingResult = false
+		if (!passed) {
+			// 具体是哪一项，由 onError 处理
+			return
+		}
+		// 表单项都过了，再查不归表单管的那一项
+		if (!agreed.value) {
+			agreeError.value = true
+			jumpTo('fc-sec-agree')
+			tip('请先勾选同意信息使用说明')
+			return
+		}
+		submitting.value = true
+		submitTimer = setTimeout(() => {
+			submitTimer = 0
+			submitting.value = false
+			submitted.value = true
+			stopCodeTimer()
+			uni.removeStorageSync(DRAFT_KEY)
+			draftTip.value = ''
+		}, SUBMIT_MS)
+	}
+
+	/** 表单报来的是「字段名：文案」，取视觉顺序上的第一处：滚到它所在的组，再提示一句 */
+	function onError(text: string): void {
+		const cut = text.indexOf('：')
+		const name = cut > 0 ? text.substring(0, cut) : ''
+		const message = cut > 0 ? text.substring(cut + 1) : text
+		jumpTo(groupOf(name))
+		tip(message)
+	}
+
+	function onAgain(): void {
+		clearForm()
+		submitted.value = false
+	}
+
+	watch(
+		(): boolean => agreed.value,
+		(checked: boolean) => {
+			if (checked) {
+				agreeError.value = false
+			}
+		},
+	)
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		restoreDraft()
+		if (tailTimer != 0) {
+			clearTimeout(tailTimer)
+		}
+		tailTimer = setTimeout(() => {
+			tailTimer = 0
+			tailReady.value = true
+		}, 16)
+	})
+
+	onUnload(() => {
+		if (tailTimer != 0) {
+			clearTimeout(tailTimer)
+			tailTimer = 0
+		}
+		if (submitTimer != 0) {
+			clearTimeout(submitTimer)
+			submitTimer = 0
+		}
+		stopCodeTimer()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	/* 这一页自己写的样式只管布局：组和组的间隔、不在分组里的几块内容、底部操作栏。
+	 * 卡片、组头组尾、行的留白和分隔线、占位文字、箭头、按压态都是组件自己的 */
+	$fc-gutter: $ms-space-4;
+
+	.fc-page {
+		flex: 1;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.fc-scroll {
+		flex: 1;
+	}
+
+	.fc-pane {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-5;
+	}
+
+	/* 一组和下一组之间的间隔 */
+	.fc-sec {
+		margin-bottom: $ms-space-3;
+	}
+
+	/* 不在分组里的整块内容（草稿提示、勾选同意）：左右和分组卡片对齐 */
+	.fc-block {
+		margin-bottom: $ms-space-3;
+		padding: 0 $fc-gutter;
+	}
+
+	/* 进度条放在分组卡片里、标题行下面 */
+	.fc-meter {
+		padding: 0 $fc-gutter 14px;
+	}
+
+	/* 可选标签折行排：间距写在每个格子的右边和下边 */
+	.fc-chips {
+		flex-direction: row;
+		flex-wrap: wrap;
+	}
+
+	.fc-chip-cell {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.fc-agree {
+		flex-direction: row;
+		align-items: center;
+		padding: 0 $ms-space-1;
+	}
+
+	/* 链接组件自己是靠上对齐的：套一层，这一行才能把它和勾选框的文字对在一条线上 */
+	.fc-agree-link {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.fc-agree-error {
+		padding: 0 $ms-space-1;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	/* —— 底部操作栏 —— */
+	.fc-bar {
+		flex-direction: row;
+		align-items: center;
+		padding: 10px $fc-gutter;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.fc-bar-side {
+		width: 112px;
+		margin-right: $ms-space-3;
+	}
+
+	.fc-bar-main {
+		flex: 1;
+	}
+
+	/* —— 提交成功 —— */
+	.fc-done {
+		padding: $ms-space-5 0;
+	}
+
+	.fc-done-card {
+		margin-top: $ms-space-5;
+	}
+
+	.fc-done-action {
+		margin-top: 28px;
+		padding: 0 $fc-gutter;
+	}
+
+	.fc-terms-text {
+		margin-bottom: $ms-space-3;
+		font-size: 15px;
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.fc-terms-action {
+		margin-top: $ms-space-2;
+	}
+</style>

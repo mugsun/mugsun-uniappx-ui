@@ -1,0 +1,880 @@
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="kind != 'toast' || toastMask" :class="maskClass" @click="onMaskTap" @touchmove.stop.prevent="onNoop" />
+
+		<!-- 1. 顶层模态对话框 -->
+		<view v-if="kind == 'modal'" :class="modalCardClass" :style="modalBoxStyle">
+			<text v-if="modalTitle.length > 0" class="ms-fd__title">{{ modalTitle }}</text>
+			<scroll-view v-if="modalContent.length > 160" class="ms-fd__scroll" direction="vertical" :show-scrollbar="false">
+				<text class="ms-fd__content ms-fd__content--left">{{ modalContent }}</text>
+			</scroll-view>
+			<text v-else-if="modalContent.length > 0" class="ms-fd__content">{{ modalContent }}</text>
+			<view :class="modalFooterClass">
+				<view :class="modalConfirmClass">
+					<ms-button
+						id="ms-fd-confirm"
+						size="md"
+						:theme="modalDanger ? 'danger' : 'primary'"
+						block
+						@click="onModalConfirm"
+					>
+						{{ modalConfirmText }}
+					</ms-button>
+				</view>
+				<view v-if="modalShowCancel" :class="modalCancelClass">
+					<ms-button id="ms-fd-cancel" size="md" theme="default" variant="outline" block @click="onModalCancel">
+						{{ modalCancelText }}
+					</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<!-- 2. 顶层动作面板 -->
+		<view v-else-if="kind == 'action-sheet'" :class="sheetCardClass" :style="sheetSafeStyle">
+			<view v-if="sheetTitle.length > 0 || sheetDesc.length > 0" class="ms-fd__sheet-head">
+				<text v-if="sheetTitle.length > 0" class="ms-fd__sheet-title">{{ sheetTitle }}</text>
+				<text v-if="sheetDesc.length > 0" class="ms-fd__sheet-desc">{{ sheetDesc }}</text>
+			</view>
+			<scroll-view v-if="sheetActions.length > 6" class="ms-fd__sheet-scroll" direction="vertical" :show-scrollbar="false">
+				<view class="ms-fd__sheet-list">
+					<view
+						v-for="(item, idx) in sheetActions"
+						:key="idx"
+						:id="'ms-fd-action-' + idx.toString()"
+						:class="sheetRowClass(idx, item.disabled == true)"
+						:hover-class="item.disabled == true ? 'none' : 'ms-fd__row--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onSheetPick(idx, item.disabled == true)"
+					>
+						<text :class="sheetLabelClass(item.danger == true, item.disabled == true)">{{ item.label }}</text>
+						<text v-if="item.description != null && item.description!.length > 0" class="ms-fd__row-desc">{{
+							item.description
+						}}</text>
+					</view>
+				</view>
+			</scroll-view>
+			<view v-else class="ms-fd__sheet-list">
+				<view
+					v-for="(item, idx) in sheetActions"
+					:key="idx"
+					:id="'ms-fd-action-' + idx.toString()"
+					:class="sheetRowClass(idx, item.disabled == true)"
+					:hover-class="item.disabled == true ? 'none' : 'ms-fd__row--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSheetPick(idx, item.disabled == true)"
+				>
+					<text :class="sheetLabelClass(item.danger == true, item.disabled == true)">{{ item.label }}</text>
+					<text v-if="item.description != null && item.description!.length > 0" class="ms-fd__row-desc">{{
+						item.description
+					}}</text>
+				</view>
+			</view>
+			<view v-if="sheetShowCancel" class="ms-fd__sheet-gap" />
+			<view
+				v-if="sheetShowCancel"
+				id="ms-fd-sheet-cancel"
+				class="ms-fd__sheet-cancel"
+				hover-class="ms-fd__row--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onSheetCancel"
+			>
+				<text class="ms-fd__sheet-cancel-text">{{ sheetCancelText }}</text>
+			</view>
+		</view>
+
+		<!-- 3. 顶层阻断加载 -->
+		<view v-else-if="kind == 'loading'" :class="loadingCardClass">
+			<ms-loading size="lg" tone="inverse" :text="loadingMessage" />
+		</view>
+
+		<!-- 4. 顶层精致轻提示 -->
+		<view v-else-if="kind == 'toast'" :class="toastCardClass" @click="onToastTap">
+			<ms-loading v-if="toastType == 'loading'" size="md" tone="inverse" text="" :indicator="true" />
+			<ms-icon
+				v-else-if="toastIconName.length > 0"
+				:name="toastIconName"
+				size="md"
+				tone="inverse"
+				:pressable="false"
+			/>
+			<text
+				v-if="toastMessage.length > 0"
+				:class="toastHasPrefix ? 'ms-fd__toast-text ms-fd__toast-text--gap' : 'ms-fd__toast-text'"
+			>{{ toastMessage }}</text>
+		</view>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import {
+		closeMsFeedbackDialogSession,
+		dismissOrphanMsFeedbackDialogPage,
+		getMsFeedbackDialogSession,
+	} from '../../common/feedback'
+	import { handleMsBackPress } from '../../common/back-stack'
+	import type {
+		MsActionSheetOptionItem,
+		MsFeedbackDialogKind,
+		MsToastOptions,
+	} from '../../common/feedback'
+	import { msHaptic } from '../../common/haptic'
+	import { useSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+	import { msT } from '../../common/i18n'
+	import { msThemeClass } from '../../common/theme'
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const safeArea = useSafeArea()
+	const winSize = useWindowSize()
+	const msConfig = useMsConfig()
+	// #ifdef WEB
+	let patchedDialogHost: HTMLElement | null = null
+	let patchedDialogBody: HTMLElement | null = null
+	let webEscBound = false
+	// #endif
+
+	const sessionId = ref<string>('')
+	const kind = ref<MsFeedbackDialogKind>('modal')
+	const shown = ref<boolean>(false)
+	const closing = ref<boolean>(false)
+	let pendingModalResult = false
+	let pendingSheetResult = -1
+
+	const modalTitle = ref<string>('')
+	const modalContent = ref<string>('')
+	const modalConfirmText = ref<string>('')
+	const modalCancelText = ref<string>('')
+	const modalShowCancel = ref<boolean>(true)
+	const modalDanger = ref<boolean>(false)
+	const modalLayout = ref<'horizontal' | 'vertical'>('horizontal')
+	const modalCloseOnMask = ref<boolean>(false)
+
+	const sheetTitle = ref<string>('')
+	const sheetDesc = ref<string>('')
+	const sheetActions = ref<MsActionSheetOptionItem[]>([] as MsActionSheetOptionItem[])
+	const sheetCancelText = ref<string>('')
+	const sheetShowCancel = ref<boolean>(true)
+
+	const loadingMessage = ref<string>('')
+	const toastMessage = ref<string>('')
+	const toastType = ref<string>('text')
+	const toastDuration = ref<number>(2000)
+	const toastMask = ref<boolean>(false)
+
+	let enterTimer = -1
+	let exitTimer = -1
+	let autoCloseTimer = -1
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-fd']
+		parts.push(kind.value == 'action-sheet' ? 'ms-fd--bottom' : 'ms-fd--center')
+		if (closing.value || (kind.value == 'toast' && !toastMask.value)) {
+			parts.push('ms-fd--passthrough')
+		}
+		return msThemeClass(parts.join(' '))
+	})
+
+	const maskClass = computed((): string => {
+		if (kind.value == 'toast' && !toastMask.value) {
+			return 'ms-fd__mask ms-fd__mask--clear'
+		}
+		return shown.value ? 'ms-fd__mask ms-fd__mask--on' : 'ms-fd__mask'
+	})
+
+	const toastIconName = computed((): string => {
+		if (toastType.value == 'success') return 'check-line'
+		if (toastType.value == 'warning') return 'information-line'
+		if (toastType.value == 'error') return 'close-circle-line'
+		return ''
+	})
+
+	const toastHasPrefix = computed((): boolean => {
+		return toastType.value == 'loading' || toastIconName.value.length > 0
+	})
+
+	const toastCardClass = computed((): string => {
+		const parts: string[] = ['ms-fd__toast']
+		if (shown.value) {
+			parts.push('ms-fd__toast--on')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-fd__toast--static')
+		}
+		return parts.join(' ')
+	})
+
+	const modalCardClass = computed((): string => {
+		return shown.value ? 'ms-fd__modal ms-fd__modal--on' : 'ms-fd__modal'
+	})
+
+	const modalBoxStyle = computed((): Record<string, string | number> => {
+		const w = Math.min(304, Math.max(240, winSize.width.value - 48))
+		const st: Record<string, string | number> = {
+			width: w.toString() + 'px',
+		}
+		if (msConfig.reducedMotion.value) {
+			st['transition-duration'] = '0ms'
+		}
+		return st
+	})
+
+	const modalFooterClass = computed((): string => {
+		return modalLayout.value == 'vertical' ? 'ms-fd__footer ms-fd__footer--vertical' : 'ms-fd__footer'
+	})
+
+	const modalConfirmClass = computed((): string => {
+		if (modalLayout.value == 'vertical') {
+			return modalShowCancel.value ? 'ms-fd__act-block ms-fd__act-block--gap' : 'ms-fd__act-block'
+		}
+		return modalShowCancel.value ? 'ms-fd__act ms-fd__act--right' : 'ms-fd__act'
+	})
+
+	const modalCancelClass = computed((): string => {
+		return modalLayout.value == 'vertical' ? 'ms-fd__act-block' : 'ms-fd__act'
+	})
+
+	const sheetCardClass = computed((): string => {
+		return shown.value ? 'ms-fd__sheet ms-fd__sheet--on' : 'ms-fd__sheet'
+	})
+
+	function computeDialogBottomInset(): number {
+		return safeArea.metrics.value.bottom
+	}
+
+	const sheetSafeStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const bottomInset = computeDialogBottomInset()
+		if (bottomInset > 0) {
+			style['padding-bottom'] = bottomInset.toString() + 'px'
+		}
+		return style
+	})
+
+	const loadingCardClass = computed((): string => {
+		return shown.value ? 'ms-fd__loading ms-fd__loading--on' : 'ms-fd__loading'
+	})
+
+	function sheetRowClass(index: number, disabled: boolean): string {
+		const parts: string[] = ['ms-fd__row']
+		if (index > 0) {
+			parts.push('ms-fd__row--border')
+		}
+		if (disabled) {
+			parts.push('ms-fd__row--disabled')
+		}
+		return parts.join(' ')
+	}
+
+	function sheetLabelClass(danger: boolean, disabled: boolean): string {
+		if (disabled) {
+			return 'ms-fd__row-label ms-fd__row-label--disabled'
+		}
+		if (danger) {
+			return 'ms-fd__row-label ms-fd__row-label--danger'
+		}
+		return 'ms-fd__row-label'
+	}
+
+	function clearTimers(): void {
+		if (enterTimer != -1) {
+			clearTimeout(enterTimer)
+			enterTimer = -1
+		}
+		if (exitTimer != -1) {
+			clearTimeout(exitTimer)
+			exitTimer = -1
+		}
+		if (autoCloseTimer != -1) {
+			clearTimeout(autoCloseTimer)
+			autoCloseTimer = -1
+		}
+	}
+
+	function finish(modalResult: boolean, sheetResult: number): void {
+		if (closing.value) {
+			return
+		}
+		closing.value = true
+		pendingModalResult = modalResult
+		pendingSheetResult = sheetResult
+		shown.value = false
+		// #ifdef WEB
+		syncWebToastPassthrough(true)
+		// #endif
+		clearTimers()
+		exitTimer = setTimeout(() => {
+			exitTimer = -1
+			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
+		}, 160)
+	}
+
+	function onNoop(): void {}
+
+	function onMaskTap(): void {
+		if (kind.value == 'loading' || kind.value == 'toast') {
+			return
+		}
+		if (kind.value == 'modal') {
+			if (modalCloseOnMask.value) {
+				finish(false, -1)
+			}
+			return
+		}
+		finish(false, -1)
+	}
+
+	function onToastTap(): void {
+		if (!toastMask.value) {
+			finish(false, -1)
+		}
+	}
+
+	function onModalConfirm(): void {
+		msHaptic(modalDanger.value ? 'medium' : 'light')
+		finish(true, -1)
+	}
+
+	function onModalCancel(): void {
+		msHaptic('light')
+		finish(false, -1)
+	}
+
+	function onSheetPick(index: number, disabled: boolean): void {
+		if (disabled) {
+			return
+		}
+		const item = index >= 0 && index < sheetActions.value.length ? sheetActions.value[index] : null
+		msHaptic(item != null && item.danger == true ? 'medium' : 'light')
+		finish(false, index)
+	}
+
+	function onSheetCancel(): void {
+		msHaptic('light')
+		finish(false, -1)
+	}
+
+	// #ifdef WEB
+	function syncWebToastPassthrough(enable: boolean): void {
+		try {
+			if (!enable) {
+				if (patchedDialogHost != null) {
+					patchedDialogHost.style.pointerEvents = ''
+					patchedDialogHost = null
+				}
+				if (patchedDialogBody != null) {
+					patchedDialogBody.style.pointerEvents = ''
+					patchedDialogBody = null
+				}
+				return
+			}
+			const raw = rootRef.value as any
+			const dom = raw != null && raw.$el != null ? raw.$el : raw
+			if (dom instanceof HTMLElement) {
+				const body = dom.closest('uni-page-body') as HTMLElement | null
+				const pageHost = dom.closest('uni-page') as HTMLElement | null
+				if (body != null) {
+					body.style.pointerEvents = 'none'
+					patchedDialogBody = body
+				}
+				if (pageHost != null) {
+					pageHost.style.pointerEvents = 'none'
+					patchedDialogHost = pageHost
+				}
+			}
+		} catch (_) {}
+	}
+
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (evt.key != 'Escape') {
+			return
+		}
+		if (closing.value) {
+			clearTimers()
+			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
+			return
+		}
+		if (kind.value == 'loading') {
+			return
+		}
+		if (kind.value == 'modal' && !modalCloseOnMask.value && !modalShowCancel.value) {
+			return
+		}
+		evt.preventDefault()
+		finish(false, -1)
+	}
+
+	function bindWebEsc(enable: boolean): void {
+		try {
+			if (enable && !webEscBound) {
+				webEscBound = true
+				window.addEventListener('keydown', onWebKeyDown)
+			} else if (!enable && webEscBound) {
+				webEscBound = false
+				window.removeEventListener('keydown', onWebKeyDown)
+			}
+		} catch (_) {}
+	}
+	// #endif
+
+	function applyToastOptions(t: MsToastOptions, isUpdate: boolean): void {
+		if (exitTimer != -1) {
+			clearTimeout(exitTimer)
+			exitTimer = -1
+		}
+		if (autoCloseTimer != -1) {
+			clearTimeout(autoCloseTimer)
+			autoCloseTimer = -1
+		}
+		closing.value = false
+		toastMessage.value = t.message
+		toastType.value = t.type != null ? t.type! : 'text'
+		toastDuration.value = t.duration != null ? t.duration! : 2000
+		toastMask.value = t.mask == true
+		if (isUpdate) {
+			shown.value = true
+			// #ifdef WEB
+			syncWebToastPassthrough(!toastMask.value)
+			// #endif
+		}
+		if (toastType.value == 'success' || toastType.value == 'warning' || toastType.value == 'error') {
+			msHaptic(toastType.value == 'error' ? 'medium' : 'light')
+		}
+		if (toastDuration.value > 0 && toastType.value != 'loading') {
+			autoCloseTimer = setTimeout(() => {
+				autoCloseTimer = -1
+				finish(false, -1)
+			}, toastDuration.value)
+		}
+	}
+
+	onLoad((options: OnLoadOptions) => {
+		safeArea.refresh()
+		const rawId = options['id']
+		const id = rawId == null ? '' : rawId!.toString()
+		sessionId.value = id
+		const session = getMsFeedbackDialogSession(id)
+		if (session == null) {
+			// 会话在 dialogPage 挂载前已被提前取消/关闭（如极快 hideMsLoading）：立即自关闭防止全屏透明阻断
+			const selfPage = (instance?.proxy as any)?.$page ?? null
+			dismissOrphanMsFeedbackDialogPage(selfPage)
+			return
+		}
+		if (session.dialogPage == null) {
+			const selfPage = (instance?.proxy as any)?.$page ?? null
+			if (selfPage != null) {
+				session.dialogPage = selfPage
+			}
+		}
+		kind.value = session.kind
+		if (session.kind == 'modal' && session.modal != null) {
+			const m = session.modal!
+			modalTitle.value = m.title != null ? m.title! : msT('tip', '提示')
+			modalContent.value = m.content
+			modalConfirmText.value = m.confirmText != null ? m.confirmText! : msT('confirm', '确定')
+			modalCancelText.value = m.cancelText != null ? m.cancelText! : msT('cancel', '取消')
+			modalShowCancel.value = m.showCancel != false
+			modalDanger.value = m.confirmDanger == true
+			modalLayout.value = m.buttonLayout == 'vertical' ? 'vertical' : 'horizontal'
+			modalCloseOnMask.value = m.closeOnOverlayClick == true
+		} else if (session.kind == 'action-sheet' && session.sheet != null) {
+			const s = session.sheet!
+			sheetTitle.value = s.title != null ? s.title! : ''
+			sheetDesc.value = s.description != null ? s.description! : ''
+			sheetActions.value = s.actions
+			sheetCancelText.value = s.cancelText != null ? s.cancelText! : msT('cancel', '取消')
+			sheetShowCancel.value = s.showCancel != false
+		} else if (session.kind == 'loading') {
+			loadingMessage.value = session.loadingMessage != null && session.loadingMessage!.length > 0 ? session.loadingMessage! : msT('loading', '加载中…')
+			session.updateLoading = (msg: string): void => {
+				loadingMessage.value = msg.length > 0 ? msg : msT('loading', '加载中…')
+			}
+		} else if (session.kind == 'toast' && session.toast != null) {
+			session.updateToast = (nextOpts: MsToastOptions): void => {
+				applyToastOptions(nextOpts, true)
+			}
+			applyToastOptions(session.toast!, false)
+		}
+		// #ifdef WEB
+		bindWebEsc(true)
+		// #endif
+		enterTimer = setTimeout(() => {
+			enterTimer = -1
+			shown.value = true
+			// #ifdef WEB
+			if (kind.value == 'toast' && !toastMask.value) {
+				syncWebToastPassthrough(true)
+			}
+			// #endif
+		}, 16)
+	})
+
+	onBackPress((): boolean => {
+		if (closing.value) {
+			clearTimers()
+			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
+			return false
+		}
+		if (kind.value == 'loading') {
+			return true
+		}
+		if (kind.value == 'toast') {
+			clearTimers()
+			closing.value = true
+			closeMsFeedbackDialogSession(sessionId.value, false, -1)
+			if (handleMsBackPress()) {
+				return true
+			}
+			return false
+		}
+		if (kind.value == 'modal' && !modalCloseOnMask.value && !modalShowCancel.value) {
+			return true
+		}
+		finish(false, -1)
+		return true
+	})
+
+	onUnload(() => {
+		clearTimers()
+		// #ifdef WEB
+		bindWebEsc(false)
+		syncWebToastPassthrough(false)
+		// #endif
+		if (sessionId.value.length > 0) {
+			const session = getMsFeedbackDialogSession(sessionId.value)
+			if (session != null) {
+				session.updateToast = undefined
+				session.updateLoading = undefined
+			}
+			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
+		}
+	})
+</script>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-fd {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 9999;
+		background-color: transparent;
+	}
+
+	.ms-fd--center {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-fd--bottom {
+		flex-direction: column;
+		justify-content: flex-end;
+	}
+
+	.ms-fd--passthrough {
+		pointer-events: none;
+	}
+
+	.ms-fd__mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: 180ms;
+		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__mask--on {
+		opacity: 1;
+	}
+
+	.ms-fd__mask--clear {
+		background-color: transparent;
+		opacity: 1;
+	}
+
+	.ms-fd__modal {
+		position: relative;
+		width: $ms-popup-center-width;
+		max-height: $ms-popup-max-height;
+		padding: 24px $ms-space-5 $ms-space-5 $ms-space-5;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		flex-direction: column;
+		align-items: stretch;
+		opacity: 0;
+		transform: scale(0.92);
+		transition-property: opacity, transform;
+		transition-duration: 180ms;
+		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__modal--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-fd__title {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 24px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-fd__scroll {
+		height: 240px;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-fd__content {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-fd__content--left {
+		text-align: left;
+	}
+
+	.ms-fd__footer {
+		flex-direction: row-reverse;
+		align-items: center;
+		margin-top: $ms-space-4;
+	}
+
+	.ms-fd__footer--vertical {
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-fd__act {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-fd__act--right {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-fd__act-block {
+		width: 100%;
+	}
+
+	.ms-fd__act-block--gap {
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-fd__sheet {
+		position: relative;
+		width: 100%;
+		border-top-left-radius: $ms-radius-sheet;
+		border-top-right-radius: $ms-radius-sheet;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		overflow: hidden;
+		opacity: 0;
+		transform: translateY(36px);
+		transition-property: opacity, transform;
+		transition-duration: 220ms;
+		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__sheet--on {
+		opacity: 1;
+		transform: translateY(0px);
+	}
+
+	.ms-fd__sheet-head {
+		padding: $ms-space-4 $ms-space-4 $ms-space-3 $ms-space-4;
+		align-items: center;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-fd__sheet-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.ms-fd__sheet-desc {
+		margin-top: 4px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-fd__sheet-scroll {
+		height: 336px;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-fd__sheet-list {
+		flex-direction: column;
+	}
+
+	.ms-fd__row {
+		padding: 14px $ms-space-4;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-fd__row--border {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-fd__row--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-fd__row--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-fd__row-label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-fd__row-label--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-fd__row-label--disabled {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-fd__row-desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-fd__sheet-gap {
+		height: 8px;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.ms-fd__sheet-cancel {
+		height: 52px;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-fd__sheet-cancel-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-fd__loading {
+		position: relative;
+		min-width: 112px;
+		max-width: 220px;
+		padding: 20px 22px;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: rgba(255, 255, 255, 0.14);
+		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
+		align-items: center;
+		justify-content: center;
+		opacity: 0;
+		transform: scale(0.92);
+		transition-property: opacity, transform;
+		transition-duration: 160ms;
+		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__loading--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-fd__toast {
+		position: relative;
+		pointer-events: auto;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		max-width: 280px;
+		padding: 11px 18px;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
+		box-shadow: $ms-shadow-lg;
+		opacity: 0;
+		transform: scale(0.94);
+		transition-property: opacity, transform;
+		transition-duration: 160ms;
+		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__toast--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-fd__toast--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-fd__toast-text {
+		flex-shrink: 1;
+		min-width: 0;
+		max-width: $ms-toast-text-max;
+		white-space: normal;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		text-align: center;
+	}
+
+	.ms-fd__toast-text--gap {
+		margin-left: $ms-space-2;
+	}
+</style>

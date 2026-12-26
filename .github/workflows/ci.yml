@@ -1,0 +1,97 @@
+name: ci
+
+on:
+  push:  # 任意分支（推送规则 3.16），不加 branches 过滤
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash  # 等价 bash -eo pipefail，管道中任一步失败即失败
+
+# 非 main 分支新 push 取消同分支旧 push 运行（main 上的 push 不取消，且按 SHA 独占一组，不被排队顶掉）；按事件分组，手动/PR 运行不被 push 取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  checks:
+    name: lint / test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: 安装 PyYAML（版本钉死 + 哈希校验，只收 wheel；不用 runner 自带 python3-yaml）
+        run: |
+          python -m pip install --quiet --require-hashes --only-binary=:all: -r scripts/requirements-ci.txt
+          python -c "import yaml; print('PyYAML', yaml.__version__, yaml.__file__)"
+      - name: npm ci（冻结 lockfile，禁止安装脚本）
+        run: npm ci --ignore-scripts
+      - name: workflow 规则（SHA 钉死 / 权限 / 触发）
+        run: |
+          python scripts/test-check-workflows.py
+          python scripts/check-workflows.py
+      - name: lint：Node 脚本语法检查
+        run: |
+          git ls-files '*.mjs' '*.js' ':!:uni_modules/**' | xargs -r -n1 node --check
+          git ls-files '*.sh' | xargs -r bash -n
+          python -m py_compile scripts/*.py reference/scripts/*.py
+      - name: uni-pay 目录只许跟踪 *.example.(js|ts|json)，且不含疑似密钥
+        run: |
+          scripts/test-check-uni-pay.sh
+          scripts/check-uni-pay.sh
+      - name: 测试：webview URL 白名单
+        run: node reference/scripts/test-webview-url-allow.mjs
+      - name: 测试：图标码表、小程序内嵌字体与提交的字体文件一致
+        run: |
+          node reference/scripts/gen-icons.mjs
+          git diff --exit-code -- uni_modules/ms-ui/components/ms-icon/icons.ts uni_modules/ms-ui/styles/ms-icons-mp-face.scss
+      - name: CHANGELOG 新增行检查（基线 merge-base origin/main HEAD，main 上回退 HEAD~1）
+        run: |
+          BASE=$(scripts/changelog-base.sh "$GITHUB_REF")
+          echo "CHANGELOG 基线: $BASE"
+          python3 scripts/check-changelog.py "$BASE"
+      - name: 全量质量门禁（AST 48 项 / 负样本 / 主题 / 截断 / 生命周期 / 演示 / 状态机）
+        run: |
+          BASE=$(scripts/changelog-base.sh "$GITHUB_REF")
+          node scripts/verify-all.mjs --ci --base "$BASE"
+
+  osv:
+    name: 依赖漏洞（osv-scanner）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 安装 osv-scanner
+        if: ${{ !cancelled() }}
+        run: scripts/install-scanners.sh "$RUNNER_TEMP/bin" osv
+      - name: osv-scanner（保留退出码：1=有漏洞，>1=工具出错，均判失败）
+        if: ${{ !cancelled() }}
+        run: osv-scanner scan source -r .
+
+  gitleaks:
+    name: gitleaks 全历史
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/install-scanners.sh "$RUNNER_TEMP/bin" gitleaks
+      - run: gitleaks git --redact --no-banner -v .

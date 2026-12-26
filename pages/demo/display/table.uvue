@@ -1,0 +1,511 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">表格</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-table</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">默认带圆角外框与单像素分割线，支持排序、勾选、冻结列与底部汇总。</text>
+		</view>
+
+		<view id="demo-section-basic" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认与竖线斑马纹</text>
+			</view>
+			<view class="demo-stage">
+				<ms-table
+					id="probe-table"
+					:columns="baseColumns"
+					:data="baseData"
+					@cell-click="onCellClick"
+				/>
+			</view>
+		</view>
+
+		<view id="demo-section-sort-select" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">排序与行级禁用勾选</text>
+			</view>
+			<text class="demo-part-desc">吴八预选锁定，孙十一禁用不可选；全选仅切换其余可勾行。</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					id="probe-table-sort"
+					v-model:selected-keys="selectedKeys"
+					v-model:sort-key="sortKey"
+					v-model:sort-order="sortOrder"
+					:columns="sortColumns"
+					:data="sortData"
+					selectable
+					@sort-change="onSortChange"
+					@selection-change="onSelectionChange"
+					@cell-click="onCellClick"
+				/>
+			</view>
+			<text class="demo-table-note">已选 {{ selectedKeys.length }} 行（{{ selectedText }}） · {{ sortNote }}</text>
+		</view>
+
+		<view id="demo-section-striped" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">竖线与斑马纹</text>
+			</view>
+			<view class="demo-stage">
+				<ms-table
+					:columns="baseColumns"
+					:data="baseData"
+					stripe
+					bordered
+					@cell-click="onCellClick"
+				/>
+			</view>
+		</view>
+
+		<view id="demo-section-scroll" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多列横向滚动</text>
+			</view>
+			<view class="demo-stage">
+				<ms-table
+					:columns="scrollColumns"
+					:data="scrollData"
+					:show-scrollbar="true"
+					@cell-click="onCellClick"
+				/>
+			</view>
+		</view>
+
+		<view id="demo-section-slot" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义单元格与对齐</text>
+			</view>
+			<view class="demo-stage">
+				<ms-table :columns="slotColumns" :data="slotData" @cell-click="onCellClick">
+					<template #cell="{ row, column, value }">
+						<ms-tag
+							v-if="column.key == 'status'"
+							size="sm"
+							variant="light"
+							:theme="statusTheme(row.status)"
+						>{{ value }}</ms-tag>
+						<text v-else-if="column.key == 'amount'" class="demo-table-amount">¥{{ value }}</text>
+						<ms-button
+							v-else-if="column.key == 'action'"
+							size="xs"
+							variant="outline"
+							theme="primary"
+							@click.stop="onSlotAction(row.id)"
+						>查看</ms-button>
+						<text v-else class="demo-table-cell-text">{{ value }}</text>
+					</template>
+				</ms-table>
+			</view>
+		</view>
+
+		<view id="demo-section-fixed" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">固定表头与左右冻结列</text>
+			</view>
+			<text class="demo-subtitle">纵向滚动固定表头</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					:columns="baseColumns"
+					:data="tallData"
+					:max-height="220"
+					stripe
+					@cell-click="onCellClick"
+				/>
+			</view>
+			<text class="demo-subtitle demo-subtitle--gap">左冻姓名与右冻状态联动</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					v-model:selected-keys="fixedSelectedKeys"
+					:columns="fixedColumns"
+					:data="fixedData"
+					:max-height="220"
+					selectable
+					stripe
+					@cell-click="onCellClick"
+				>
+					<template #cell="{ row, column, value }">
+						<ms-tag
+							v-if="column.key == 'state'"
+							size="sm"
+							variant="light"
+							:theme="statusTheme(row.state)"
+						>{{ value }}</ms-tag>
+						<text v-else class="demo-table-cell-text">{{ value }}</text>
+					</template>
+				</ms-table>
+			</view>
+		</view>
+
+		<view id="demo-section-summary" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">底部固定汇总行</text>
+			</view>
+			<text class="demo-subtitle">自动数值求和</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					:columns="summaryColumns"
+					:data="summaryData"
+					:max-height="176"
+					show-summary
+					summary-text="总计"
+					bordered
+				/>
+			</view>
+			<text class="demo-subtitle demo-subtitle--gap">自定义汇总与左冻列</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					:columns="summaryFixedColumns"
+					:data="summaryData"
+					:max-height="176"
+					show-summary
+					:summary-row="customSummaryRow"
+				/>
+			</view>
+		</view>
+
+		<view id="demo-section-empty" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空态、加载态与自定义空态</text>
+				<view class="demo-row">
+					<ms-button
+						id="probe-table-loading"
+						size="xs"
+						class="demo-row-gap"
+						:variant="emptyLoading ? 'solid' : 'outline'"
+						@click="toggleEmptyLoading"
+					>
+						{{ emptyLoading ? '加载中' : '加载态' }}
+					</ms-button>
+					<ms-button
+						id="probe-table-locale"
+						size="xs"
+						class="demo-row-gap"
+						:variant="tableLocale == 'en-US' ? 'solid' : 'outline'"
+						@click="toggleTableLocale"
+					>
+						{{ tableLocale == 'en-US' ? 'EN' : '中文' }}
+					</ms-button>
+				</view>
+			</view>
+			<ms-config-provider :locale="tableLocale">
+				<view class="demo-stage">
+					<ms-table
+						id="probe-table-empty-i18n"
+						:columns="activeEmptyColumns"
+						:data="emptyData"
+						:loading="emptyLoading"
+					/>
+				</view>
+			</ms-config-provider>
+			<view class="demo-table-gap">
+				<ms-table :columns="baseColumns" :data="emptyData">
+					<template #empty>
+						<view class="demo-table-empty-slot">
+							<text class="demo-table-empty-tip">暂无符合条件的记录</text>
+							<ms-button size="xs" variant="outline" theme="primary" @click="onRefreshEmpty">刷新</ms-button>
+						</view>
+					</template>
+				</ms-table>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('none')
+	const selectedKeys = ref<string[]>(['p2'])
+	const fixedSelectedKeys = ref<string[]>(['f1'])
+	const sortKey = ref<string>('score')
+	const sortOrder = ref<string>('desc')
+	const tableLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const emptyLoading = ref<boolean>(false)
+	const emptyData = [] as Record<string, any>[]
+
+	const baseColumns = [
+		{ key: 'name', title: '姓名', width: 88 },
+		{ key: 'role', title: '角色', width: 100 },
+		{ key: 'city', title: '城市', width: 84, align: 'right' },
+	] as Record<string, any>[]
+
+	const baseColumnsEn = [
+		{ key: 'name', title: 'Name', width: 88 },
+		{ key: 'role', title: 'Role', width: 100 },
+		{ key: 'city', title: 'City', width: 84, align: 'right' },
+	] as Record<string, any>[]
+
+	const activeEmptyColumns = computed((): Record<string, any>[] => {
+		return tableLocale.value == 'en-US' ? baseColumnsEn : baseColumns
+	})
+
+	function toggleTableLocale(): void {
+		tableLocale.value = tableLocale.value == 'en-US' ? 'zh-CN' : 'en-US'
+		lastClick.value = 'locale:' + tableLocale.value
+	}
+
+	function toggleEmptyLoading(): void {
+		emptyLoading.value = !emptyLoading.value
+		lastClick.value = 'loading:' + (emptyLoading.value ? '1' : '0')
+	}
+
+	const baseData = [
+		{ id: '1', name: '成员 A', role: '产品', city: '上海' },
+		{ id: '2', name: '成员 B', role: '设计', city: '北京' },
+		{ id: '3', name: '成员 C', role: '研发', city: '杭州' },
+		{ id: '4', name: '成员 D', role: '测试', city: '深圳' },
+	] as Record<string, any>[]
+
+	const scrollColumns = [
+		{ key: 'name', title: '姓名', width: 88 },
+		{ key: 'dept', title: '部门', width: 108 },
+		{ key: 'role', title: '岗位', width: 96 },
+		{ key: 'city', title: '城市', width: 88 },
+		{ key: 'phone', title: '手机', width: 120 },
+		{ key: 'mail', title: '邮箱', width: 168 },
+	] as Record<string, any>[]
+
+	const scrollData = [
+		{
+			id: 's1',
+			name: '成员 A',
+			dept: '产品中心',
+			role: '经理',
+			city: '上海',
+			phone: '13800001111',
+			mail: 'zhang@example.com',
+		},
+		{
+			id: 's2',
+			name: '成员 B',
+			dept: '设计组',
+			role: '主设',
+			city: '北京',
+			phone: '13800002222',
+			mail: 'li@example.com',
+		},
+	] as Record<string, any>[]
+
+	const sortColumns = [
+		{ key: 'name', title: '姓名', width: 112, sortable: true },
+		{ key: 'score', title: '分数', width: 68, sortable: true, align: 'right' },
+		{ key: 'date', title: '日期', width: 100, sortable: true, align: 'right' },
+	] as Record<string, any>[]
+
+	const sortData = [
+		{ id: 'p1', name: '周七', score: '88', date: '2026-03-02' },
+		{ id: 'p2', name: '吴八 · 锁定', score: '95', date: '2026-03-10', checkable: false },
+		{ id: 'p3', name: '郑九', score: '76', date: '2026-03-05' },
+		{ id: 'p4', name: '钱十', score: '91', date: '2026-03-08' },
+		{ id: 'p5', name: '孙十一 · 禁选', score: '64', date: '2026-03-11', checkable: false },
+	] as Record<string, any>[]
+
+	const slotColumns = [
+		{ key: 'orderNo', title: '单号', width: 90 },
+		{ key: 'status', title: '状态', width: 84, align: 'center' },
+		{ key: 'amount', title: '金额', width: 96, align: 'right' },
+		{ key: 'action', title: '操作', width: 76, align: 'center' },
+	] as Record<string, any>[]
+
+	const slotData = [
+		{ id: 'o1', orderNo: 'SO-201', status: '已完成', amount: '1280.00' },
+		{ id: 'o2', orderNo: 'SO-202', status: '处理中', amount: '640.50' },
+		{ id: 'o3', orderNo: 'SO-203', status: '已取消', amount: '320.00' },
+	] as Record<string, any>[]
+
+	const tallData = [
+		{ id: 't1', name: '成员 1', role: '产品规划', city: '上海' },
+		{ id: 't2', name: '成员 2', role: '视觉设计', city: '北京' },
+		{ id: 't3', name: '成员 3', role: '前端架构', city: '杭州' },
+		{ id: 't4', name: '成员 4', role: '服务端研发', city: '深圳' },
+		{ id: 't5', name: '成员 5', role: '质量保障', city: '成都' },
+		{ id: 't6', name: '成员 6', role: '数据分析', city: '南京' },
+		{ id: 't7', name: '成员 7', role: '安全审计', city: '武汉' },
+		{ id: 't8', name: '成员 8', role: '技术支持', city: '广州' },
+	] as Record<string, any>[]
+
+	const fixedColumns = [
+		{ key: 'name', title: '姓名', width: 80, fixed: 'left' },
+		{ key: 'dept', title: '部门', width: 100 },
+		{ key: 'city', title: '城市', width: 80 },
+		{ key: 'tasks', title: '任务数', width: 80, align: 'right' },
+		{ key: 'hours', title: '工时', width: 80, align: 'right' },
+		{ key: 'state', title: '状态', width: 84, fixed: 'right', align: 'center' },
+	] as Record<string, any>[]
+
+	const fixedData = [
+		{ id: 'f1', name: '陈一', dept: '基础架构', city: '上海', tasks: 12, hours: 38, state: '已完成' },
+		{ id: 'f2', name: '林二', dept: '交互设计', city: '杭州', tasks: 9, hours: 32, state: '处理中' },
+		{ id: 'f3', name: '黄三', dept: '移动研发', city: '北京', tasks: 15, hours: 44, state: '已完成' },
+		{ id: 'f4', name: '赵四', dept: '数据平台', city: '深圳', tasks: 8, hours: 28, state: '处理中' },
+		{ id: 'f5', name: '周五', dept: '测试工程', city: '成都', tasks: 11, hours: 36, state: '已完成' },
+		{ id: 'f6', name: '吴六', dept: '运维保障', city: '广州', tasks: 6, hours: 24, state: '已取消', checkable: false },
+		{ id: 'f7', name: '徐七', dept: '文档中心', city: '南京', tasks: 10, hours: 30, state: '已完成' },
+	] as Record<string, any>[]
+
+	const summaryColumns = [
+		{ key: 'region', title: '区域', width: 88 },
+		{ key: 'orders', title: '订单量', width: 96, align: 'right' },
+		{ key: 'revenue', title: '营收(万)', width: 108, align: 'right' },
+	] as Record<string, any>[]
+
+	const summaryFixedColumns = [
+		{ key: 'region', title: '区域', width: 88, fixed: 'left' },
+		{ key: 'orders', title: '订单量', width: 100, align: 'right' },
+		{ key: 'revenue', title: '营收(万)', width: 108, align: 'right' },
+		{ key: 'growth', title: '环比', width: 96, align: 'right' },
+	] as Record<string, any>[]
+
+	const summaryData = [
+		{ id: 'r1', region: '华东', orders: 320, revenue: 128.5, growth: '+12%' },
+		{ id: 'r2', region: '华北', orders: 215, revenue: 86.2, growth: '+8%' },
+		{ id: 'r3', region: '华南', orders: 278, revenue: 104.8, growth: '+15%' },
+		{ id: 'r4', region: '西南', orders: 142, revenue: 54.0, growth: '+6%' },
+		{ id: 'r5', region: '华中', orders: 165, revenue: 62.5, growth: '+9%' },
+	] as Record<string, any>[]
+
+	const customSummaryRow: Record<string, any> = {
+		region: '全区汇总',
+		orders: '1120 单',
+		revenue: '436.0 万',
+		growth: '+10.4%',
+	}
+
+	const selectedText = computed((): string => {
+		if (selectedKeys.value.length == 0) return '无'
+		const names: string[] = []
+		for (let i = 0; i < selectedKeys.value.length; i++) {
+			const k = selectedKeys.value[i]
+			const hit = sortData.find((r) => String(r['id'] ?? '') == k)
+			names.push(hit != null && hit['name'] != null ? String(hit['name']).split(' ')[0] : k)
+		}
+		return names.join('、')
+	})
+
+	const sortNote = computed((): string => {
+		if (sortOrder.value == 'none' || sortKey.value.length == 0) {
+			return '未排序'
+		}
+		const col = sortColumns.find((c) => String(c['key'] ?? '') == sortKey.value)
+		const label = col != null && col['title'] != null ? String(col['title']) : sortKey.value
+		const dir = sortOrder.value == 'asc' ? '升序' : '降序'
+		return label + ' ' + dir
+	})
+
+	function statusTheme(status: string): string {
+		if (status == '已完成') {
+			return 'success'
+		}
+		if (status == '处理中') {
+			return 'warning'
+		}
+		return 'danger'
+	}
+
+	function onCellClick(rowKey: string, columnKey: string): void {
+		lastClick.value = 'ms-table cell ' + rowKey + ' ' + columnKey
+	}
+
+	function onSortChange(key: string, order: string): void {
+		lastClick.value = 'ms-table sort ' + key + ' ' + order
+	}
+
+	function onSelectionChange(keys: string[]): void {
+		lastClick.value = 'ms-table select ' + keys.join(',')
+	}
+
+	function onSlotAction(id: string): void {
+		lastClick.value = 'ms-table action ' + id
+	}
+
+	function onRefreshEmpty(): void {
+		lastClick.value = 'ms-table empty-refresh'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			tableTap(): void {
+				lastClick.value = 'table-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-table-gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-table-gap-sm {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-table-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-table-cell-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.demo-table-amount {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.demo-table-empty-slot {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-table-empty-tip {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-right: $ms-space-3;
+	}
+</style>

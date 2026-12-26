@@ -1,0 +1,569 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	/**
+	 * 元素显隐过渡：App/Web 走 UniElement.animate() 原生驱动（真实 onfinish + cancel 可打断平滑折返），
+	 * 小程序走规范三元 transform 列表与长属性 CSS transition；
+	 * 隐藏态用 display: none 替代 height: 0 重排；退场不叠加进场 delay；播完清理恒等 transform。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsTransition',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type TransitionName =
+		| 'fade'
+		| 'zoom'
+		| 'pop'
+		| 'slide-left'
+		| 'slide-right'
+		| 'slide-up'
+		| 'slide-down'
+	type TimingMode = 'ease-out' | 'spring' | 'ease-in-out' | 'linear'
+
+	type Props = {
+		/** 是否显示 */
+		visible?: boolean
+		/** 是否显示（兼容 v-model） */
+		modelValue?: boolean | null
+		/** 过渡预设名称 */
+		name?: TransitionName
+		/** 时长（ms） */
+		duration?: number
+		/** 延迟启动时长（ms，仅用于进场错峰，退场立即响应） */
+		delay?: number
+		/** 缓动曲线档位 */
+		timing?: TimingMode
+		/** 滑入/滑出位移偏移（px） */
+		offset?: number
+		/** 是否首次挂载即播放进场动画 */
+		appear?: boolean
+		/** 隐藏后是否卸载节点 */
+		destroyOnHide?: boolean
+		/** 隐藏时是否保留布局占位（防止行内预览/提示块显隐导致下方内容剧烈跳动） */
+		keepSpace?: boolean
+		/** 是否占满父容器宽度 */
+		block?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		name: 'fade',
+		duration: 240,
+		delay: 0,
+		timing: 'ease-out',
+		offset: 18,
+		appear: false,
+		destroyOnHide: false,
+		keepSpace: false,
+		block: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['before-enter', 'after-enter', 'before-leave', 'after-leave', 'click'])
+
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const IDENT = 'translateX(0px) translateY(0px) scale(1)'
+
+	const isShownProp = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue : props.visible
+	})
+
+	/** 'hidden' | 'entering' | 'entered' | 'leaving' */
+	const stage = ref<string>(isShownProp.value && !props.appear ? 'entered' : 'hidden')
+	const waitingDelay = ref<boolean>(false)
+	const mpAtFrom = ref<boolean>(false)
+	const mounted = ref<boolean>(false)
+	let animSeq = 0
+	let delayTimer = -1
+	let frameTimer = -1
+	let endTimer = -1
+	let finishTimer = -1
+	const msConfig = useMsConfig()
+	let activeAnim: UniAnimation | null = null
+	let isDestroy = false
+	let animStartedAt = 0
+	let animDurMs = 0
+	let animFromOp = 0
+	let animToOp = 1
+
+	const rendered = computed((): boolean => {
+		if (!props.destroyOnHide) return true
+		return stage.value != 'hidden'
+	})
+
+	function resolveEasing(mode: TimingMode): string {
+		if (mode == 'linear') return 'linear'
+		if (mode == 'ease-in-out') return 'ease-in-out'
+		if (mode == 'spring') {
+			// #ifdef APP-HARMONY
+			return 'cubic-bezier(0.22, 1, 0.36, 1)'
+			// #endif
+			// #ifndef APP-HARMONY
+			return 'cubic-bezier(0.34, 1.15, 0.64, 1)'
+			// #endif
+		}
+		return 'cubic-bezier(0.22, 1, 0.36, 1)'
+	}
+
+	/** 全预设统一三元 transform 函数列表，防止 App 蒸汽异构矩阵插值瞬切 */
+	function hiddenTransformFor(name: TransitionName): string {
+		const px = (props.offset > 0 ? props.offset : 18).toString() + 'px'
+		if (name == 'zoom') return 'translateX(0px) translateY(0px) scale(0.92)'
+		if (name == 'pop') return 'translateX(0px) translateY(6px) scale(0.95)'
+		if (name == 'slide-left') return 'translateX(-' + px + ') translateY(0px) scale(1)'
+		if (name == 'slide-right') return 'translateX(' + px + ') translateY(0px) scale(1)'
+		if (name == 'slide-up') return 'translateX(0px) translateY(' + px + ') scale(1)'
+		if (name == 'slide-down') return 'translateX(0px) translateY(-' + px + ') scale(1)'
+		return IDENT
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-transition', 'custom-class']
+		if (props.block) parts.push('ms-transition--block')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		if (stage.value == 'hidden') {
+			parts.push(props.keepSpace && !props.destroyOnHide ? 'ms-transition--hidden-space' : 'ms-transition--hidden')
+		} else if (waitingDelay.value) {
+			parts.push('ms-transition--pre-enter')
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		const dur = msConfig.reducedMotion.value ? 0 : props.duration > 0 ? props.duration : 0
+		const del = !msConfig.reducedMotion.value && stage.value == 'entering' && props.delay > 0 ? props.delay : 0
+		if (stage.value == 'entering') {
+			if (mpAtFrom.value) {
+				st['transition-property'] = 'none'
+				st['transition-duration'] = '0ms'
+				st['opacity'] = '0'
+				st['transform'] = hiddenTransformFor(props.name)
+			} else {
+				st['transition-property'] = 'opacity, transform'
+				st['transition-duration'] = dur.toString() + 'ms'
+				st['transition-delay'] = del.toString() + 'ms'
+				st['transition-timing-function'] = resolveEasing(props.timing)
+				st['opacity'] = '1'
+				st['transform'] = IDENT
+			}
+		} else if (stage.value == 'leaving') {
+			st['transition-property'] = 'opacity, transform'
+			st['transition-duration'] = dur.toString() + 'ms'
+			st['transition-delay'] = '0ms'
+			st['transition-timing-function'] = resolveEasing(props.timing)
+			st['opacity'] = '0'
+			st['transform'] = hiddenTransformFor(props.name)
+		} else if (stage.value == 'entered') {
+			st['opacity'] = '1'
+		}
+		// #endif
+		return st
+	})
+
+	function cancelActiveAnim(): void {
+		if (activeAnim != null) {
+			try {
+				activeAnim.onfinish = null
+				activeAnim.cancel()
+			} catch (_) {}
+			activeAnim = null
+		}
+	}
+
+	function clearTimers(): void {
+		if (delayTimer != -1) {
+			clearTimeout(delayTimer)
+			delayTimer = -1
+		}
+		if (frameTimer != -1) {
+			clearTimeout(frameTimer)
+			frameTimer = -1
+		}
+		if (endTimer != -1) {
+			clearTimeout(endTimer)
+			endTimer = -1
+		}
+		if (finishTimer != -1) {
+			clearTimeout(finishTimer)
+			finishTimer = -1
+		}
+	}
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function readMidFlightStart(el: UniElement, fallbackOp: string, fallbackTf: string): { op: string; tf: string } {
+		// #ifdef WEB
+		const raw = (el as any).$el != null ? (el as any).$el : el
+		if (raw instanceof HTMLElement) {
+			const cs = window.getComputedStyle(raw)
+			const op = cs.opacity && cs.opacity.length > 0 ? cs.opacity : fallbackOp
+			const tf = cs.transform && cs.transform != 'none' ? cs.transform : fallbackTf
+			return { op, tf }
+		}
+		// #endif
+		if (animDurMs > 0 && animStartedAt > 0) {
+			const elapsed = Date.now() - animStartedAt
+			const ratio = elapsed <= 0 ? 0 : elapsed >= animDurMs ? 1 : elapsed / animDurMs
+			const eased = 1 - Math.pow(1 - ratio, 3)
+			const curOp = animFromOp + (animToOp - animFromOp) * eased
+			return { op: curOp.toFixed(3), tf: fallbackTf }
+		}
+		return { op: fallbackOp, tf: fallbackTf }
+	}
+
+	function finishEnter(seq: number, fromOnFinish: boolean = false): void {
+		if (isDestroy || seq != animSeq) return
+		waitingDelay.value = false
+		clearTimers()
+		// 先落稳最终样式；onfinish 回调内严禁同步 cancel() 防止鸿蒙 ArkUI 动画线程重入卡死
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('opacity', '1')
+			el.style.setProperty('transform', '')
+		}
+		// #endif
+		if (fromOnFinish) {
+			if (activeAnim != null) {
+				try {
+					activeAnim.onfinish = null
+				} catch (_) {}
+				activeAnim = null
+			}
+		} else {
+			cancelActiveAnim()
+		}
+		stage.value = 'entered'
+		emit('after-enter')
+	}
+
+	function finishLeave(seq: number, fromOnFinish: boolean = false): void {
+		if (isDestroy || seq != animSeq) return
+		waitingDelay.value = false
+		clearTimers()
+		// 先切 hidden(display:none) 并锁定透明；onfinish 回调内严禁同步 cancel() 防止鸿蒙卡死
+		stage.value = 'hidden'
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el != null && el.style != null) {
+			el.style.setProperty('opacity', '0')
+			el.style.setProperty('transform', '')
+		}
+		// #endif
+		if (fromOnFinish) {
+			if (activeAnim != null) {
+				try {
+					activeAnim.onfinish = null
+				} catch (_) {}
+				activeAnim = null
+			}
+		} else {
+			cancelActiveAnim()
+		}
+		emit('after-leave')
+	}
+
+	function enter(): void {
+		const wasMidFlight = stage.value == 'leaving'
+		clearTimers()
+		const seq = ++animSeq
+		const dur = msConfig.reducedMotion.value ? 0 : props.duration > 0 ? props.duration : 0
+		const del = !msConfig.reducedMotion.value && !wasMidFlight && props.delay > 0 ? props.delay : 0
+		emit('before-enter')
+		stage.value = 'entering'
+
+		// #ifdef MP-WEIXIN
+		if (dur == 0 && del == 0) {
+			mpAtFrom.value = false
+			finishEnter(seq)
+			return
+		}
+		if (!wasMidFlight) {
+			mpAtFrom.value = true
+		}
+		afterRender(() => {
+			if (isDestroy || seq != animSeq) return
+			frameTimer = setTimeout(() => {
+				frameTimer = -1
+				if (isDestroy || seq != animSeq) return
+				mpAtFrom.value = false
+			}, wasMidFlight ? 0 : 24)
+			endTimer = setTimeout(() => {
+				endTimer = -1
+				finishEnter(seq)
+			}, (wasMidFlight ? 0 : 24) + dur + del + 24)
+		})
+		return
+		// #endif
+
+		// #ifndef MP-WEIXIN
+		// 解除 display:none 的同一帧必须通过 pre-enter 保持 opacity:0，杜绝首帧满亮闪现抖动
+		if (!wasMidFlight && dur > 0) {
+			waitingDelay.value = true
+		}
+		const runNativeEnter = (): void => {
+			afterRender(() => {
+				if (isDestroy || seq != animSeq) return
+				const el = rootRef.value
+				if (el == null || dur == 0) {
+					finishEnter(seq)
+					return
+				}
+				const defaultFromTf = hiddenTransformFor(props.name)
+				const start = wasMidFlight
+					? readMidFlightStart(el, '0', defaultFromTf)
+					: { op: '0', tf: defaultFromTf }
+				cancelActiveAnim()
+				if (el.style != null) {
+					el.style.setProperty('opacity', start.op)
+					el.style.setProperty('transform', start.tf)
+				}
+				waitingDelay.value = false
+				animStartedAt = Date.now()
+				animDurMs = dur
+				animFromOp = parseFloat(start.op)
+				animToOp = 1
+				try {
+					if (typeof (el as any).animate == 'function') {
+						const animOpt: any = {
+							duration: dur,
+							easing: resolveEasing(props.timing),
+							// #ifndef APP-HARMONY
+							fill: 'forwards',
+							// #endif
+						}
+						// #ifdef APP-HARMONY
+						if (el.style != null) {
+							el.style.setProperty('opacity', '1')
+							el.style.setProperty('transform', IDENT)
+						}
+						// #endif
+						const anim = el.animate(
+							[
+								{ opacity: start.op, transform: start.tf } as UniAnimationKeyframe,
+								{ opacity: '1', transform: IDENT } as UniAnimationKeyframe,
+							] as UniAnimationKeyframe[],
+							animOpt,
+						)
+						if (anim != null) {
+							activeAnim = anim
+							anim.onfinish = () => {
+								if (isDestroy || seq != animSeq) return
+								if (finishTimer != -1) {
+									clearTimeout(finishTimer)
+								}
+								finishTimer = setTimeout(() => {
+									finishTimer = -1
+									finishEnter(seq, true)
+								}, 0)
+							}
+							endTimer = setTimeout(() => {
+								endTimer = -1
+								finishEnter(seq, false)
+							}, dur + 48)
+							return
+						}
+					}
+				} catch (_) {}
+				finishEnter(seq)
+			})
+		}
+
+		if (del > 0) {
+			waitingDelay.value = true
+			afterRender(() => {
+				if (isDestroy || seq != animSeq) return
+				const el = rootRef.value
+				if (el != null && el.style != null) {
+					el.style.setProperty('opacity', '0')
+					el.style.setProperty('transform', hiddenTransformFor(props.name))
+				}
+			})
+			delayTimer = setTimeout(() => {
+				delayTimer = -1
+				if (!isDestroy && seq == animSeq) {
+					runNativeEnter()
+				}
+			}, del)
+		} else {
+			runNativeEnter()
+		}
+		// #endif
+	}
+
+	function leave(): void {
+		if (stage.value == 'hidden') return
+		waitingDelay.value = false
+		const wasMidFlight = stage.value == 'entering'
+		clearTimers()
+		const seq = ++animSeq
+		const dur = msConfig.reducedMotion.value ? 0 : props.duration > 0 ? props.duration : 0
+		emit('before-leave')
+		stage.value = 'leaving'
+
+		// #ifdef MP-WEIXIN
+		mpAtFrom.value = false
+		if (dur == 0) {
+			finishLeave(seq)
+			return
+		}
+		endTimer = setTimeout(() => {
+			endTimer = -1
+			finishLeave(seq)
+		}, dur + 24)
+		return
+		// #endif
+
+		// #ifndef MP-WEIXIN
+		afterRender(() => {
+			if (isDestroy || seq != animSeq) return
+			const el = rootRef.value
+			if (el == null || dur == 0) {
+				finishLeave(seq)
+				return
+			}
+			const toTf = hiddenTransformFor(props.name)
+			const start = wasMidFlight
+				? readMidFlightStart(el, '1', IDENT)
+				: { op: '1', tf: IDENT }
+			cancelActiveAnim()
+			// 保持当前起帧样式再启动退场动画，严禁提前设 opacity:0 导致闪灭后回弹
+			if (el.style != null) {
+				el.style.setProperty('opacity', start.op)
+				el.style.setProperty('transform', start.tf)
+			}
+			animStartedAt = Date.now()
+			animDurMs = dur
+			animFromOp = parseFloat(start.op)
+			animToOp = 0
+			try {
+				if (typeof (el as any).animate == 'function') {
+					const animOpt: any = {
+						duration: dur,
+						easing: resolveEasing(props.timing),
+						// #ifndef APP-HARMONY
+						fill: 'forwards',
+						// #endif
+					}
+					const anim = el.animate(
+						[
+							{ opacity: start.op, transform: start.tf } as UniAnimationKeyframe,
+							{ opacity: '0', transform: toTf } as UniAnimationKeyframe,
+						] as UniAnimationKeyframe[],
+						animOpt,
+					)
+					if (anim != null) {
+						activeAnim = anim
+						anim.onfinish = () => {
+							if (isDestroy || seq != animSeq) return
+							// 鸿蒙无 fill:'forwards'，在 onfinish 同步锁定透明防止次帧闪回满亮（不调用 cancel）
+							if (el.style != null) {
+								el.style.setProperty('opacity', '0')
+							}
+							if (finishTimer != -1) {
+								clearTimeout(finishTimer)
+							}
+							finishTimer = setTimeout(() => {
+								finishTimer = -1
+								finishLeave(seq, true)
+							}, 0)
+						}
+						endTimer = setTimeout(() => {
+							endTimer = -1
+							finishLeave(seq, false)
+						}, dur + 48)
+						return
+					}
+				}
+			} catch (_) {}
+			finishLeave(seq)
+		})
+		// #endif
+	}
+
+	function onRootClick(evt: any): void {
+		emit('click', evt)
+	}
+
+	watch(
+		(): boolean => isShownProp.value,
+		(next: boolean) => {
+			if (!mounted.value) return
+			if (next) enter()
+			else leave()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		if (isShownProp.value) {
+			if (props.appear) enter()
+			else stage.value = 'entered'
+		} else {
+			stage.value = 'hidden'
+		}
+		mounted.value = true
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearTimers()
+		cancelActiveAnim()
+	})
+
+	defineExpose({
+		enter,
+		leave,
+	})
+</script>
+
+<template>
+	<view v-if="rendered" ref="rootRef" :class="rootClass" :style="rootStyle" @click="onRootClick">
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-transition {
+		flex-direction: column;
+		opacity: 1;
+	}
+
+	.ms-transition--block {
+		width: 100%;
+	}
+
+	.ms-transition--hidden {
+		display: none;
+	}
+
+	.ms-transition--hidden-space {
+		opacity: 0;
+		pointer-events: none;
+	}
+
+	.ms-transition--pre-enter {
+		opacity: 0;
+		pointer-events: none;
+	}
+</style>

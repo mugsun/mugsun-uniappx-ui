@@ -1,0 +1,452 @@
+<script setup lang="ts">
+	/**
+	 * 空状态：支持空态、加载、错误、没有更多四种状态及搜索/网络/消息/无权限场景预设，支持 sm/md 尺寸与操作区。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+	import type { MsIllustrationName } from '../../common/illustration-svg'
+	import IllustrationArt from './illustration-art.uvue'
+
+	defineOptions({
+		name: 'MsEmpty',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type EmptyStatus = 'empty' | 'loading' | 'error' | 'more'
+	type EmptyPreset = '' | 'search' | 'network' | 'message' | 'permission' | 'chart' | 'graph'
+	type EmptySize = 'sm' | 'md'
+
+	type Props = {
+		/** 展示态：空 / 加载 / 错误 / 没有更多 */
+		status?: EmptyStatus
+		/** 场景预设：自动匹配矢量插画与人话文案（显式传 image / icon / title / description 时优先使用显式值） */
+		preset?: EmptyPreset
+		/** 尺寸档位：sm 适合卡片/弹层内紧凑空态，md 为标准页内空态 */
+		size?: EmptySize
+		/** 主标题（空/错误态可选） */
+		title?: string
+		/** 描述文案 */
+		description?: string
+		/** description 别名：描述文案 */
+		desc?: string
+		/** 自定义图标名（icons.ts）；留空或默认值时展示内置多层次矢量插画，传 none 隐藏图形 */
+		icon?: string
+		/** 图片地址 */
+		image?: string
+		/** 是否开启内置插画轻柔悬浮动效（自动尊重 reducedMotion） */
+		animated?: boolean
+		/** 操作文案 */
+		actionText?: string
+		/** 空态下标题和描述都没传时显示的一句话；传空串就不显示文字 */
+		emptyText?: string
+		/** 错误文案 */
+		errorText?: string
+		/** status 为 more 时的文案 */
+		moreText?: string
+		/** 加载中文案 */
+		loadingText?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		status: 'empty',
+		preset: '',
+		title: '',
+		description: '',
+		desc: '',
+		icon: 'inbox-line',
+		image: '',
+		animated: true,
+		actionText: '',
+		emptyText: '暂无数据',
+		errorText: '加载出错了',
+		moreText: '没有更多了',
+		loadingText: '加载中…',
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): EmptySize => {
+		return msConfig.resolveSize(props.size, 'md', ['sm', 'md'])
+	})
+
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nErrorText = computed((): string => msConfig.tDefault(props.errorText, '加载出错了', 'errorStateTitle'))
+	const _i18nMoreText = computed((): string => msConfig.tDefault(props.moreText, '没有更多了', 'noMore'))
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
+
+	const emit = defineEmits(['action'])
+	const rootRef = ref<UniElement | null>(null)
+
+	const slots = useSlots()
+
+	const isLoading = computed((): boolean => props.status == 'loading')
+	const isMore = computed((): boolean => props.status == 'more')
+	const isError = computed((): boolean => props.status == 'error')
+	const isEmpty = computed((): boolean => props.status == 'empty')
+
+	const showMediaBlock = computed((): boolean => {
+		return isEmpty.value || isError.value
+	})
+
+	const showImage = computed((): boolean => {
+		return showMediaBlock.value && props.image.length > 0
+	})
+
+	const resolvedIcon = computed((): string => {
+		if (props.icon.length > 0 && props.icon != 'inbox-line') {
+			return props.icon
+		}
+		if (isError.value) {
+			return 'close-circle-line'
+		}
+		if (props.preset == 'search') {
+			return 'search'
+		}
+		if (props.preset == 'network') {
+			return 'wifi'
+		}
+		if (props.preset == 'message') {
+			return 'chatbubble-ellipses'
+		}
+		if (props.preset == 'permission') {
+			return 'lock-closed'
+		}
+		return props.icon
+	})
+
+	const hasCustomIcon = computed((): boolean => {
+		return props.icon.length > 0 && props.icon != 'inbox-line' && props.icon != 'none'
+	})
+
+	const showIllustration = computed((): boolean => {
+		return showMediaBlock.value && props.image.length == 0 && props.icon != 'none' && !hasCustomIcon.value
+	})
+
+	const illustrationName = computed((): MsIllustrationName => {
+		if (isError.value) {
+			return 'error'
+		}
+		if (
+			props.preset == 'search' ||
+			props.preset == 'network' ||
+			props.preset == 'message' ||
+			props.preset == 'permission' ||
+			props.preset == 'chart' ||
+			props.preset == 'graph'
+		) {
+			return props.preset
+		}
+		return 'empty'
+	})
+
+	const artWidth = computed((): number => (effectiveSize.value == 'sm' ? 96 : 128))
+	const artHeight = computed((): number => (effectiveSize.value == 'sm' ? 86 : 116))
+
+	const showDefaultIcon = computed((): boolean => {
+		return showMediaBlock.value && props.image.length == 0 && hasCustomIcon.value
+	})
+
+	const presetDesc = computed((): string => {
+		if (props.preset == 'search') {
+			return msConfig.t('emptyMatch', '无匹配结果')
+		}
+		if (props.preset == 'network') {
+			return msConfig.t('networkError', '网络异常，请稍后重试')
+		}
+		if (props.preset == 'message') {
+			return msConfig.t('emptyChat', '暂无对话')
+		}
+		if (props.preset == 'permission') {
+			return msConfig.t('noPermission', '暂无访问权限')
+		}
+		if (props.preset == 'chart') {
+			return msConfig.t('emptyChart', '暂无图表数据')
+		}
+		if (props.preset == 'graph') {
+			return msConfig.t('emptyGraph', '暂无关系图数据')
+		}
+		return _i18nEmptyText.value
+	})
+
+	const bodyTitle = computed((): string => {
+		if (isMore.value) {
+			return ''
+		}
+		return props.title
+	})
+
+	const resolvedDesc = computed((): string => (props.description.length > 0 ? props.description : props.desc))
+
+	const bodyDesc = computed((): string => {
+		if (isError.value) {
+			if (props.errorText.length > 0 && props.errorText != '加载出错了') {
+				return _i18nErrorText.value
+			}
+			if (resolvedDesc.value.length > 0) {
+				return resolvedDesc.value
+			}
+			if (props.title.length > 0) {
+				return ''
+			}
+			return _i18nErrorText.value
+		}
+		if (isMore.value) {
+			return _i18nMoreText.value
+		}
+		if (resolvedDesc.value.length > 0 || props.title.length > 0) {
+			return resolvedDesc.value
+		}
+		return presetDesc.value
+	})
+
+	const showActionButton = computed((): boolean => {
+		if (isLoading.value || isMore.value) {
+			return false
+		}
+		return props.actionText.length > 0
+	})
+
+	/** 无按钮且无 action 插槽时不渲染操作壳，避免空 margin */
+	const showActionArea = computed((): boolean => {
+		if (isLoading.value || isMore.value) {
+			return false
+		}
+		if (showActionButton.value) {
+			return true
+		}
+		return slots['action'] != null
+	})
+
+	const iconTone = computed((): string => {
+		if (isError.value) {
+			return 'danger'
+		}
+		return 'secondary'
+	})
+
+	const rootClass = computed((): string => {
+		const base = effectiveSize.value == 'sm' ? 'ms-empty ms-empty--sm custom-class' : 'ms-empty custom-class'
+		return props.customClass.length > 0 ? base + ' ' + props.customClass : base
+	})
+
+	const iconSizeProp = computed((): string => {
+		return effectiveSize.value == 'sm' ? '24' : '32'
+	})
+
+	const imageClass = computed((): string => {
+		return effectiveSize.value == 'sm' ? 'ms-empty__image ms-empty__image--sm' : 'ms-empty__image'
+	})
+
+	const iconWrapClass = computed((): string => {
+		const parts: string[] = ['ms-empty__icon-wrap']
+		if (effectiveSize.value == 'sm') {
+			parts.push('ms-empty__icon-wrap--sm')
+		}
+		if (isError.value) {
+			parts.push('ms-empty__icon-wrap--error')
+		}
+		return parts.join(' ')
+	})
+
+	const actionClass = computed((): string => {
+		return effectiveSize.value == 'sm' ? 'ms-empty__action ms-empty__action--sm' : 'ms-empty__action'
+	})
+
+	const stageClass = computed((): string => {
+		return effectiveSize.value == 'sm' ? 'ms-empty__stage ms-empty__stage--sm' : 'ms-empty__stage'
+	})
+
+	function onAction(): void {
+		emit('action')
+	}
+
+	function syncA11y(): void {
+		const parts: string[] = []
+		if (isLoading.value) {
+			parts.push(_i18nLoadingText.value)
+		} else {
+			if (bodyTitle.value.length > 0) {
+				parts.push(bodyTitle.value)
+			}
+			if (bodyDesc.value.length > 0) {
+				parts.push(bodyDesc.value)
+			}
+		}
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-live': 'polite',
+			'aria-label': parts.join(' '),
+		})
+	}
+
+	watch(
+		() => [props.status, props.preset, bodyTitle.value, bodyDesc.value, _i18nLoadingText.value, msConfig.locale.value],
+		() => {
+			nextTick(() => {
+				syncA11y()
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="isLoading" class="ms-empty__loading">
+			<ms-loading :text="_i18nLoadingText" layout="vertical" size="md" />
+		</view>
+
+		<template v-else>
+			<view v-if="showMediaBlock" class="ms-empty__media">
+				<image
+					v-if="showImage"
+					:class="imageClass"
+					:src="image"
+					mode="aspectFit" />
+				<slot v-else name="image">
+					<view v-if="showIllustration" :class="stageClass">
+						<IllustrationArt
+							:name="illustrationName"
+							:width="artWidth"
+							:height="artHeight"
+							:animated="animated"
+						/>
+					</view>
+					<view v-else-if="showDefaultIcon" :class="iconWrapClass">
+						<ms-icon
+							:name="resolvedIcon"
+							:size="iconSizeProp"
+							:tone="iconTone"
+							:pressable="false"
+						/>
+					</view>
+				</slot>
+			</view>
+
+			<slot name="description">
+				<text v-if="bodyTitle.length > 0" class="ms-empty__title">{{ bodyTitle }}</text>
+				<text v-if="bodyDesc.length > 0" class="ms-empty__desc">{{ bodyDesc }}</text>
+			</slot>
+
+			<view v-if="showActionArea" :class="actionClass">
+				<slot name="action">
+					<ms-button
+						v-if="showActionButton"
+						:size="effectiveSize == 'sm' ? 'sm' : 'md'"
+						theme="primary"
+						@click="onAction"
+					>{{ actionText }}</ms-button>
+				</slot>
+			</view>
+		</template>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-empty {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		padding: $ms-space-4;
+	}
+
+	.ms-empty--sm {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-empty__loading {
+		flex-direction: column;
+		align-items: center;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-empty__media {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-empty__image {
+		width: $ms-empty-image-size;
+		height: $ms-empty-image-size;
+	}
+
+	.ms-empty__image--sm {
+		width: 88px;
+		height: 88px;
+	}
+
+	.ms-empty__stage {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding-top: $ms-space-1;
+	}
+
+	.ms-empty__stage--sm {
+		padding-top: 0;
+	}
+
+	.ms-empty__icon-wrap {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		width: $ms-empty-icon-size;
+		height: $ms-empty-icon-size;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-empty__icon-wrap--sm {
+		width: 48px;
+		height: 48px;
+	}
+
+	.ms-empty__icon-wrap--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-empty__title {
+		width: 100%;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		margin-top: $ms-space-2;
+	}
+
+	.ms-empty__desc {
+		width: 100%;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		margin-top: $ms-space-2;
+		line-height: 1.5;
+	}
+
+	.ms-empty__action {
+		flex-direction: column;
+		align-items: center;
+		margin-top: $ms-space-5;
+	}
+
+	.ms-empty__action--sm {
+		margin-top: $ms-space-3;
+	}
+</style>

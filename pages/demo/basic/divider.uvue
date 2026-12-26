@@ -1,0 +1,184 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">分割线</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-divider</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">分隔内容区块，支持实线、虚线与垂直方向。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与文案对齐</text>
+			</view>
+			<ms-sheet id="demo-section-plain" radius="lg" padding="md" class="demo-section">
+				<ms-divider />
+				<view class="demo-div-item">
+					<ms-divider text="左对齐" align="left" />
+				</view>
+				<view class="demo-div-item">
+					<ms-divider text="我是有底线的" align="center" />
+				</view>
+				<view class="demo-div-item">
+					<ms-divider text="右对齐" align="right" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">线型、极细线与实时切换</text>
+			</view>
+			<ms-sheet id="demo-section-dashed" radius="lg" padding="md" class="demo-section">
+				<ms-divider hairline text="极细实线" />
+				<view class="demo-div-item">
+					<ms-divider dashed text="虚线分割" />
+				</view>
+				<view class="demo-div-item">
+					<ms-divider line-style="dotted" text="点线分割" />
+				</view>
+				<view class="demo-div-item">
+					<ms-divider>
+						<ms-tag size="sm" theme="primary">精选推荐</ms-tag>
+					</ms-divider>
+				</view>
+				<view class="demo-divider-preview">
+					<ms-divider :line-style="activeStyle" :align="activeAlign" :text="previewLabel" />
+				</view>
+				<view class="demo-div-grid">
+					<view class="demo-div-cell">
+						<ms-button id="probe-style-solid" size="sm" block :variant="activeStyle == 'solid' ? 'solid' : 'outline'" @click="setStyle('solid')">实线</ms-button>
+					</view>
+					<view class="demo-div-cell">
+						<ms-button id="probe-style-dashed" size="sm" block :variant="activeStyle == 'dashed' ? 'solid' : 'outline'" @click="setStyle('dashed')">虚线</ms-button>
+					</view>
+					<view class="demo-div-cell">
+						<ms-button id="probe-style-dotted" size="sm" block :variant="activeStyle == 'dotted' ? 'solid' : 'outline'" @click="setStyle('dotted')">点线</ms-button>
+					</view>
+				</view>
+				<view class="demo-div-grid demo-gap-t">
+					<view class="demo-div-cell">
+						<ms-button id="probe-align-left" size="sm" block :variant="activeAlign == 'left' ? 'solid' : 'outline'" @click="setAlign('left')">左对齐</ms-button>
+					</view>
+					<view class="demo-div-cell">
+						<ms-button id="probe-align-center" size="sm" block :variant="activeAlign == 'center' ? 'solid' : 'outline'" @click="setAlign('center')">居中</ms-button>
+					</view>
+					<view class="demo-div-cell">
+						<ms-button id="probe-align-right" size="sm" block :variant="activeAlign == 'right' ? 'solid' : 'outline'" @click="setAlign('right')">右对齐</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">垂直分割线</text>
+			</view>
+			<ms-sheet id="demo-section-vertical" radius="lg" padding="md" class="demo-section">
+				<view class="demo-vertical-row">
+					<text class="demo-inline-text">详情</text>
+					<ms-divider layout="vertical" />
+					<text class="demo-inline-text">评论</text>
+					<ms-divider layout="vertical" dashed />
+					<text class="demo-inline-text">收藏</text>
+					<ms-divider layout="vertical" line-style="dotted" />
+					<text class="demo-inline-text">更多</text>
+				</view>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type LineStyle = 'solid' | 'dashed' | 'dotted'
+	type Align = 'left' | 'center' | 'right'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const activeStyle = ref<LineStyle>('dashed')
+	const activeAlign = ref<Align>('center')
+
+	const previewLabel = computed((): string => {
+		const sMap: Record<string, string> = { solid: '实线', dashed: '虚线', dotted: '点线' }
+		const aMap: Record<string, string> = { left: '左对齐', center: '居中', right: '右对齐' }
+		return (sMap[activeStyle.value] ?? '实线') + ' · ' + (aMap[activeAlign.value] ?? '居中')
+	})
+
+	function setStyle(s: LineStyle): void {
+		activeStyle.value = s
+	}
+
+	function setAlign(a: Align): void {
+		activeAlign.value = a
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getState: (): string => activeStyle.value + ':' + activeAlign.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-div-item {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-divider-preview {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.demo-div-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-div-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+
+	.demo-vertical-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-inline-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

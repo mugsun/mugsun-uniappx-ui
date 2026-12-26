@@ -1,0 +1,144 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">页脚</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-footer</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面底部的版权声明、协议链接与品牌标识。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">版权与链接</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-footer id="probe-footer" text="Copyright © 2026 Mugsun. All Rights Reserved" />
+				<view class="demo-subsection">
+					<ms-footer
+						id="probe-footer-link"
+						text="Copyright © 2026 Mugsun"
+						:links="multiLinks"
+						@link="onLink"
+					/>
+					<text id="demo-footer-feedback" class="demo-footer-feedback">{{ clickedName.length > 0 ? '已点击：' + clickedName : '点击上方协议链接查看交互反馈' }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">品牌与自定义插槽</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-footer
+					logo-title="Mugsun"
+					logo-icon="/static/logo.png"
+					logo-with-info
+					text="Copyright © 2026 Mugsun"
+					:links="multiLinks"
+					@link="onLink"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-footer-toggle">
+						<ms-button id="probe-footer-safe" size="sm" variant="outline" :theme="safeOn ? 'primary' : 'default'" @click="toggleSafe">
+							安全区留白：{{ safeOn ? '开' : '关' }}
+						</ms-button>
+					</view>
+					<text id="demo-footer-safe-note" class="demo-footer-feedback">{{ safeOn ? '已开启底部安全区适配（全面屏设备自动留白）' : '已关闭底部安全区适配' }}</text>
+					<ms-footer id="probe-footer-custom" :safe-area="safeOn">
+						<text class="demo-footer-custom">自定义插槽 · 服务支持 09:00–18:00</text>
+					</ms-footer>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const multiLinks = [
+		{ name: '用户协议' } as Record<string, any>,
+		{ name: '隐私政策' } as Record<string, any>,
+		{ name: '帮助中心' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const lastClick = ref('none')
+	const clickedName = ref('')
+	const safeOn = ref(true)
+
+	function toggleSafe(): void {
+		safeOn.value = !safeOn.value
+		lastClick.value = 'ms-footer safe ' + (safeOn.value ? 'on' : 'off')
+	}
+
+	function onLink(index: number): void {
+		lastClick.value = 'ms-footer link ' + index.toString()
+		if (index >= 0 && index < multiLinks.length) {
+			const row = multiLinks[index]
+			clickedName.value = row['name'] == null ? '' : (row['name'] as string)
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			footerTap(): void {
+				onLink(0)
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-footer-toggle {
+		flex-direction: row;
+		justify-content: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-footer-custom {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.demo-footer-feedback {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		margin-top: $ms-space-1;
+	}
+</style>

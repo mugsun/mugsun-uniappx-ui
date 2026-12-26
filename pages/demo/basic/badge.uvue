@@ -1,0 +1,419 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">徽标</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-badge</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于展示消息数量或状态提示。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<view class="demo-badge-grid">
+					<view class="demo-badge-col demo-badge-col--3">
+						<view class="demo-badge-stage">
+							<ms-badge dot>
+								<ms-avatar src="/static/demo-avatar-1.jpg" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">红点</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--3">
+						<view class="demo-badge-stage">
+							<ms-badge :count="5">
+								<ms-avatar src="/static/demo-avatar-2.jpg" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">数字</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--3">
+						<view class="demo-badge-stage">
+							<ms-badge label="NEW">
+								<ms-avatar src="/static/demo-avatar-3.jpg" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">文字</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">最大值与零值</text>
+			</view>
+			<ms-sheet id="demo-section-max" radius="lg" padding="md" class="demo-section">
+				<view class="demo-badge-grid">
+					<view class="demo-badge-col demo-badge-col--3">
+						<view class="demo-badge-stage">
+							<ms-badge :count="120" :max="99">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">封顶 99+</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--3">
+						<view class="demo-badge-stage">
+							<ms-badge :count="0" show-zero>
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">显示零值</text>
+					</view>
+					<view
+						id="probe-badge-inc"
+						class="demo-badge-col demo-badge-col--3 demo-badge-clickable"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: 0 })"
+						@click="incCount"
+						@keydown.enter.prevent="incCount"
+						@keydown.space.prevent="incCount"
+					>
+						<view class="demo-badge-stage">
+							<ms-badge :count="unreadCount">
+								<ms-avatar text="+" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">当前 {{ unreadCount }}</text>
+					</view>
+				</view>
+				<view class="demo-badge-btn-grid demo-row--tight">
+					<view class="demo-badge-btn-cell">
+						<ms-button id="probe-badge-dec" size="xs" variant="outline" block @click="decCount">-1</ms-button>
+					</view>
+					<view class="demo-badge-btn-cell">
+						<ms-button id="probe-badge-zero" size="xs" variant="outline" block @click="setCount(0)">清零隐藏</ms-button>
+					</view>
+				</view>
+				<view class="demo-badge-btn-grid demo-badge-btn-grid--mt">
+					<view class="demo-badge-btn-cell">
+						<ms-button id="probe-badge-ten" size="xs" variant="outline" block @click="setCount(10)">设为 10</ms-button>
+					</view>
+					<view class="demo-badge-btn-cell">
+						<ms-button id="probe-badge-cap" size="xs" variant="outline" block @click="setCount(120)">设为 120</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">主题色</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<view class="demo-badge-grid">
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge theme="danger" :count="8">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">危险</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge theme="primary" :count="8">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">主要</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge theme="success" :count="8">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">成功</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge theme="warning" :count="8">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">警告</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸、形状与偏移</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<view class="demo-badge-grid">
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge size="sm" :count="3">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">小号</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge shape="square" label="VIP">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">方形</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge :count="7" :offset="[6, 6]" bordered>
+								<ms-avatar text="M" shape="circle" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">描边偏移</text>
+					</view>
+					<view class="demo-badge-col">
+						<view class="demo-badge-stage">
+							<ms-badge dot theme="success" placement="bottom-right" :offset="[4, 4]" bordered>
+								<ms-avatar text="M" shape="circle" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">在线状态</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">独立展示与全档位尺寸</text>
+			</view>
+			<ms-sheet id="demo-section-standalone" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-badge class="demo-row-gap" :count="8" />
+					<ms-badge class="demo-row-gap" :count="120" :max="99" />
+					<ms-badge class="demo-row-gap" label="HOT" />
+					<ms-badge class="demo-row-gap" theme="primary" label="NEW" />
+					<ms-badge class="demo-row-gap" dot />
+				</view>
+				<view class="demo-row demo-row--tight">
+					<ms-badge class="demo-row-gap" size="xs" :count="3" />
+					<ms-badge class="demo-row-gap" size="sm" :count="6" />
+					<ms-badge class="demo-row-gap" size="md" :count="12" />
+					<ms-badge class="demo-row-gap" size="lg" :count="24" />
+					<ms-badge class="demo-row-gap" size="xl" :count="99" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">四象限位置与偏移</text>
+			</view>
+			<ms-sheet id="demo-section-placement" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">四角默认锚定（数字 / 圆点 / 文案）</text>
+				<view class="demo-badge-grid demo-badge-grid--wrap">
+					<view class="demo-badge-col demo-badge-col--2">
+						<view class="demo-badge-stage">
+							<ms-badge placement="top-left" label="热销" theme="warning">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">左上</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--2">
+						<view class="demo-badge-stage">
+							<ms-badge placement="top-right" :count="12">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">右上</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--2 demo-badge-col--mt">
+						<view class="demo-badge-stage">
+							<ms-badge placement="bottom-left" :count="99">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">左下</text>
+					</view>
+					<view class="demo-badge-col demo-badge-col--2 demo-badge-col--mt">
+						<view class="demo-badge-stage">
+							<ms-badge placement="bottom-right" dot theme="success">
+								<ms-avatar text="M" shape="round" />
+							</ms-badge>
+						</view>
+						<text class="demo-control-caption">右下</text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">贴合圆形头像边缘</text>
+					<view class="demo-badge-grid">
+						<view class="demo-badge-col">
+							<view class="demo-badge-stage">
+								<ms-badge placement="top-left" dot theme="primary" :offset="[6, 6]">
+									<ms-avatar text="M" shape="circle" />
+								</ms-badge>
+							</view>
+							<text class="demo-control-caption">左上偏移</text>
+						</view>
+						<view class="demo-badge-col">
+							<view class="demo-badge-stage">
+								<ms-badge placement="top-right" :count="4" :offset="[6, 6]">
+									<ms-avatar text="M" shape="circle" />
+								</ms-badge>
+							</view>
+							<text class="demo-control-caption">右上偏移</text>
+						</view>
+						<view class="demo-badge-col">
+							<view class="demo-badge-stage">
+								<ms-badge placement="bottom-left" :count="8" :offset="[6, 6]">
+									<ms-avatar text="M" shape="circle" />
+								</ms-badge>
+							</view>
+							<text class="demo-control-caption">左下偏移</text>
+						</view>
+						<view class="demo-badge-col">
+							<view class="demo-badge-stage">
+								<ms-badge placement="bottom-right" dot theme="success" :offset="[6, 6]">
+									<ms-avatar text="M" shape="circle" />
+								</ms-badge>
+							</view>
+							<text class="demo-control-caption">右下偏移</text>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-badge-count" class="demo-probe-line">{{ unreadCount }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { bindMsA11y } from '@/uni_modules/ms-ui/common/a11y'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const unreadCount = ref(5)
+
+	function incCount(): void {
+		unreadCount.value = unreadCount.value + 1
+	}
+
+	function decCount(): void {
+		unreadCount.value = unreadCount.value > 0 ? unreadCount.value - 1 : 0
+	}
+
+	function setCount(val: number): void {
+		unreadCount.value = val
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getUnreadCount: (): number => unreadCount.value,
+			incCount,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-badge-stage {
+		height: 72px;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.demo-badge-grid {
+		flex-direction: row;
+		flex-wrap: nowrap;
+		width: 100%;
+		overflow: visible;
+	}
+
+	.demo-badge-grid--wrap {
+		flex-wrap: wrap;
+	}
+
+	.demo-badge-col {
+		width: 25%;
+		align-items: center;
+		overflow: visible;
+	}
+
+	.demo-badge-col--3 {
+		width: 33.33%;
+	}
+
+	.demo-badge-col--2 {
+		width: 50%;
+	}
+
+	.demo-badge-col--mt {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-badge-clickable {
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.demo-badge-clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.demo-badge-btn-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-badge-btn-grid--mt {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-badge-btn-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+
+	.demo-row--tight {
+		margin-top: $ms-space-3;
+	}
+</style>

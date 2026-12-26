@@ -1,0 +1,302 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">磨砂</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-blur</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">磨砂效果的遮罩层。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认自适应磨砂</text>
+			</view>
+			<ms-sheet id="demo-section-default" radius="lg" padding="md" class="demo-section">
+				<view class="demo-blur-stage">
+					<image class="demo-blur-stage-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill"></image>
+					<view class="demo-blur-stage-overlay">
+						<ms-blur>
+							<text class="demo-blur-title">默认磨砂</text>
+							<text class="demo-blur-note">自动跟随当前明暗主题</text>
+						</ms-blur>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">液态玻璃材质（iOS 26 原生）</text>
+			</view>
+			<ms-sheet id="demo-section-glass" radius="lg" padding="md" class="demo-section">
+				<view class="demo-blur-stage demo-blur-stage--tall">
+					<image class="demo-blur-stage-bg demo-blur-stage-bg--tall" src="/static/demo-cover-coast.jpg" mode="aspectFill"></image>
+					<view class="demo-blur-stage-overlay">
+						<ms-blur
+							id="probe-blur-glass"
+							glass
+							:glass-style="glassStyle"
+							:interactive="glassInteractive"
+							:tint-color="glassTint"
+							:radius="12"
+							:padding="12"
+							pressable
+							@click="onGlassTap"
+						>
+							<text :class="glassStyle == 'clear' ? 'demo-blur-title demo-blur-title--clear' : 'demo-blur-title'">
+								{{ glassStyle == 'clear' ? '通透液态玻璃' : '常规液态玻璃' }}{{ glassInteractive ? ' · 可交互光泽' : '' }}
+							</text>
+							<text :class="glassStyle == 'clear' ? 'demo-blur-note demo-blur-note--clear' : 'demo-blur-note'">
+								{{ glassTint.length > 0 ? '已叠加品牌着色，iOS 26 自动呈现原生折光' : '无着色纯玻璃，随背景实时折射' }}
+							</text>
+						</ms-blur>
+					</view>
+				</view>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-glass-style" size="sm" variant="outline" theme="primary" @click="toggleGlassStyle">
+							{{ glassStyle == 'regular' ? '切至通透' : '切至常规' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-glass-interactive" size="sm" variant="outline" @click="toggleGlassInteractive">
+							{{ glassInteractive ? '关闭交互光泽' : '开启交互光泽' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-glass-tint" size="sm" variant="outline" @click="cycleGlassTint">
+							{{ glassTintLabel }}
+						</ms-button>
+					</view>
+				</view>
+				<text id="probe-blur-status" class="demo-blur-status">
+					{{ glassStyle == 'clear' ? '通透' : '常规' }} · {{ glassInteractive ? '光泽开' : '光泽关' }} · {{ glassTintLabel }} · 点击 {{ glassTapCount }} 次
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">浅色与深色</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">自适应磨砂（点击可交互）</text>
+				<view class="demo-blur-stage">
+					<image class="demo-blur-stage-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill"></image>
+					<view class="demo-blur-stage-overlay">
+						<ms-blur id="probe-blur-press" :blur="blur" pressable @click="onBlurTap">
+							<text class="demo-blur-title">默认自适应磨砂 · {{ blur }}px</text>
+							<text class="demo-blur-note">自动跟随明暗主题，支持点击反馈</text>
+						</ms-blur>
+					</view>
+				</view>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-blur" size="sm" variant="outline" theme="primary" @click="cycle">切换模糊半径</ms-button>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">深色磨砂</text>
+					<view class="demo-blur-stage">
+						<image class="demo-blur-stage-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill"></image>
+						<view class="demo-blur-stage-overlay">
+							<ms-blur :blur="blur" tint="dark" :radius="12" :opacity="0.7">
+								<text class="demo-blur-title demo-blur-title--dark">深色底衬</text>
+								<text class="demo-blur-note demo-blur-note--dark">用于图片上的说明条</text>
+							</ms-blur>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">强度与透明度</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<view class="demo-blur-stage">
+					<image class="demo-blur-stage-bg" src="/static/demo-cover-coast.jpg" mode="aspectFill"></image>
+					<view class="demo-blur-stage-overlay">
+						<ms-blur :blur="4" tint="light" :opacity="0.72" :radius="0" :padding="8">
+							<text class="demo-blur-note demo-blur-note--light">浅色固定底 · 直角</text>
+						</ms-blur>
+						<view class="demo-blur-gap"></view>
+						<ms-blur :blur="28" tint="dark" :opacity="0.75" :radius="20" :padding="10">
+							<text class="demo-blur-note demo-blur-note--dark">强模糊 28 · 大圆角 20</text>
+						</ms-blur>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const blur = ref(12)
+	const glassStyle = ref<'regular' | 'clear'>('regular')
+	const glassInteractive = ref(true)
+	const glassTintIdx = ref(0)
+	const glassTapCount = ref(0)
+
+	const glassTint = computed((): string => {
+		if (glassTintIdx.value == 1) return 'rgba(0, 122, 255, 0.22)'
+		if (glassTintIdx.value == 2) return 'rgba(52, 199, 89, 0.22)'
+		return ''
+	})
+
+	const glassTintLabel = computed((): string => {
+		if (glassTintIdx.value == 1) return '着色：湛蓝'
+		if (glassTintIdx.value == 2) return '着色：森绿'
+		return '着色：默认'
+	})
+
+	function toggleGlassStyle(): void {
+		glassStyle.value = glassStyle.value == 'regular' ? 'clear' : 'regular'
+		lastClick.value = 'ms-blur glass:' + glassStyle.value
+	}
+
+	function toggleGlassInteractive(): void {
+		glassInteractive.value = !glassInteractive.value
+		lastClick.value = 'ms-blur interactive:' + (glassInteractive.value ? 'on' : 'off')
+	}
+
+	function cycleGlassTint(): void {
+		glassTintIdx.value = (glassTintIdx.value + 1) % 3
+		lastClick.value = 'ms-blur tint:' + glassTintIdx.value.toString()
+	}
+
+	function onGlassTap(): void {
+		glassTapCount.value = glassTapCount.value + 1
+		lastClick.value = 'ms-blur glass-press:' + glassTapCount.value.toString()
+	}
+
+	function cycle(): void {
+		blur.value = blur.value == 12 ? 24 : 12
+		lastClick.value = 'ms-blur radius:' + blur.value.toString()
+	}
+
+	function onBlurTap(): void {
+		lastClick.value = 'ms-blur press'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			blurTap(): void {
+				cycle()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-blur-stage {
+		width: 100%;
+		height: 140px;
+		position: relative;
+		border-radius: $ms-radius-sheet;
+		overflow: hidden;
+	}
+
+	.demo-blur-stage--tall {
+		height: 164px;
+	}
+
+	.demo-blur-stage-bg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 140px;
+	}
+
+	.demo-blur-stage-bg--tall {
+		height: 164px;
+	}
+
+	.demo-blur-stage-overlay {
+		position: absolute;
+		left: $ms-space-2;
+		right: $ms-space-2;
+		bottom: $ms-space-2;
+		flex-direction: column;
+	}
+
+	.demo-blur-gap {
+		height: 8px;
+	}
+
+	.demo-blur-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: 500;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-blur-title--dark {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.demo-blur-title--clear {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.demo-blur-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-blur-note--clear {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		opacity: 0.94;
+	}
+
+	.demo-blur-note--light {
+		color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
+	}
+
+	.demo-blur-note--dark {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		opacity: 0.9;
+	}
+
+	.demo-blur-status {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

@@ -1,0 +1,724 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { normalizeMsTone } from '../../common/semantic'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	/**
+	 * 抽屉：复用 ms-popup 四向能力（底部自动支持跟手下滑关闭、可选 beforeClose/destroyOnClose、原生轻触觉、安全区与动态高度）。
+	 * 菜单项支持选中高亮（activeIndex）；icon pressable=false。
+	 * cite: unielement.md#animate
+	 */
+	defineOptions({
+		name: 'MsDrawer',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Placement = 'left' | 'right' | 'top' | 'bottom'
+
+	type DrawerItem = {
+		title: string
+		icon: string
+		tone: string
+		badge: string
+		disabled: boolean
+		index: number
+	}
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 弹出方向：left / right / top / bottom */
+		placement?: Placement
+		/** placement 别名：弹出方向 */
+		position?: Placement | ''
+		/** 标题 */
+		title?: string
+		/** 是否在头部右侧显示关闭按钮 */
+		showClose?: boolean
+		/** 每项支持 title / label / icon / tone / badge / disabled */
+		items?: Record<string, any>[]
+		/** 当前选中菜单下标（-1 表示不高亮） */
+		activeIndex?: number
+		/** 是否显示遮罩 */
+		showOverlay?: boolean
+		/** 点击遮罩是否关闭 */
+		closeOnOverlayClick?: boolean
+		/** closeOnOverlayClick 别名：点击遮罩是否关闭 */
+		closeOnClickOverlay?: boolean | null
+		/** 按系统返回键时是否优先关闭抽屉（默认 true） */
+		closeOnBack?: boolean
+		/** 点菜单项后是否自动关闭 */
+		closeOnSelect?: boolean
+		/** 底部抽屉是否显示顶部拖拽条（null 时底部方向自动开启） */
+		showHandle?: boolean | null
+		/** 关闭前同步/异步拦截钩子 */
+		beforeClose?: (() => Promise<boolean> | boolean) | null
+		/** 关闭后是否销毁内部节点 */
+		destroyOnClose?: boolean
+		/** 顶部是否避让状态栏安全区（null 时 top/left/right 自动开启） */
+		safeAreaInsetTop?: boolean | null
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		placement: 'right',
+		position: '',
+		title: '',
+		showClose: false,
+		items: (): Record<string, any>[] => [] as Record<string, any>[],
+		activeIndex: -1,
+		showOverlay: true,
+		closeOnOverlayClick: true,
+		closeOnClickOverlay: null,
+		closeOnBack: true,
+		closeOnSelect: true,
+		showHandle: null,
+		beforeClose: null,
+		destroyOnClose: true,
+		safeAreaInsetTop: null,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'item-click', 'overlay-click', 'close', 'open'])
+	const msConfig = useMsConfig()
+
+	const { height: winHeight } = useWindowSize()
+	const drawerRef = ref<UniElement | null>(null)
+
+	const isOpen = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue! : props.visible
+	})
+	const effectivePlacement = computed((): Placement => {
+		return props.position.length > 0 ? (props.position as Placement) : props.placement
+	})
+	const effectiveOverlayClose = computed((): boolean => {
+		return props.closeOnClickOverlay != null ? props.closeOnClickOverlay! : props.closeOnOverlayClick
+	})
+
+	const popupRef = ref<MsPopupComponentPublicInstance | null>(null)
+	const slots = useSlots()
+
+	const hasTitleSlot = computed((): boolean => {
+		return slots['title'] != null
+	})
+
+	const hasDefaultSlot = computed((): boolean => {
+		return slots['default'] != null
+	})
+
+	const hasFooterSlot = computed((): boolean => {
+		return slots['footer'] != null
+	})
+
+	const showHeader = computed((): boolean => {
+		return hasTitleSlot.value || props.title.length > 0 || props.showClose
+	})
+
+	const isVerticalPlacement = computed((): boolean => {
+		return effectivePlacement.value == 'top' || effectivePlacement.value == 'bottom'
+	})
+
+	const useScrollList = computed((): boolean => {
+		if (normalized.value.length == 0) {
+			return false
+		}
+		if (!isVerticalPlacement.value) {
+			return true
+		}
+		return normalized.value.length > 6
+	})
+
+	const listClass = computed((): string => {
+		if (isVerticalPlacement.value && !useScrollList.value) {
+			return 'ms-drawer__list-plain'
+		}
+		return 'ms-drawer__list'
+	})
+
+	const bodyClass = computed((): string => {
+		if (normalized.value.length > 0) {
+			return 'ms-drawer__body ms-drawer__body--after-list'
+		}
+		return 'ms-drawer__body'
+	})
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : (value as string)
+	}
+
+	function readBadge(row: Record<string, any>): string {
+		const value = row['badge']
+		if (value == null) {
+			return ''
+		}
+		if (typeof value == 'number') {
+			const n = value as number
+			return n > 0 ? n.toString() : ''
+		}
+		return `${value}`.trim()
+	}
+
+	const normalized = computed((): DrawerItem[] => {
+		const list: DrawerItem[] = []
+		for (let i = 0; i < props.items.length; i++) {
+			const row = props.items[i]
+			const disabled = row['disabled']
+			const rawTitle = readString(row, 'title')
+			const title = rawTitle.length > 0 ? rawTitle : readString(row, 'label')
+			const rawTone = readString(row, 'tone')
+			const tone = rawTone.length > 0 ? normalizeMsTone(rawTone, 'default') : 'default'
+			list.push({
+				title,
+				icon: readString(row, 'icon'),
+				tone,
+				badge: readBadge(row),
+				disabled: disabled == null ? false : (disabled as boolean),
+				index: i,
+			} as DrawerItem)
+		}
+		return list
+	})
+
+	const resolvedShowHandle = computed((): boolean => {
+		if (props.showHandle != null) {
+			return props.showHandle!
+		}
+		return effectivePlacement.value == 'bottom'
+	})
+
+	const headerClass = computed((): string => {
+		const parts: string[] = ['ms-drawer__header']
+		const hasHandle = effectivePlacement.value == 'bottom' && resolvedShowHandle.value
+		if (props.showClose) {
+			parts.push('ms-drawer__header--with-close')
+		}
+		if (hasHandle && props.showClose) {
+			parts.push('ms-drawer__header--after-handle-close')
+		} else if (hasHandle) {
+			parts.push('ms-drawer__header--after-handle')
+		}
+		return parts.join(' ')
+	})
+
+	function itemClass(item: DrawerItem): string {
+		const parts: string[] = ['ms-drawer__item']
+		if (item.index == props.activeIndex && !item.disabled) {
+			parts.push('ms-drawer__item--active')
+		}
+		if (item.disabled) {
+			parts.push('ms-drawer__item--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-drawer__item--no-motion')
+		}
+		return parts.join(' ')
+	}
+
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-drawer__close ms-drawer__close--no-motion' : 'ms-drawer__close'
+	})
+
+	const closeHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-drawer__close--pressed-static' : 'ms-drawer__close--pressed'
+	})
+
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+
+	function itemTitleClass(item: DrawerItem): string {
+		const parts: string[] = ['ms-drawer__item-title']
+		if (item.index == props.activeIndex && !item.disabled) {
+			parts.push('ms-drawer__item-title--active')
+		} else if (item.tone != 'default' && !item.disabled) {
+			parts.push('ms-drawer__item-title--' + item.tone)
+		}
+		return parts.join(' ')
+	}
+
+	function itemIconTone(item: DrawerItem): string {
+		if (item.index == props.activeIndex && !item.disabled) {
+			return 'primary'
+		}
+		if (item.tone != 'default' && !item.disabled) {
+			return item.tone
+		}
+		return 'secondary'
+	}
+
+	function itemHoverClass(item: DrawerItem): string {
+		if (item.disabled) {
+			return 'none'
+		}
+		return 'ms-drawer__item--pressed'
+	}
+
+	function close(): void {
+		if (popupRef.value != null) {
+			popupRef.value!.close()
+			return
+		}
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function onCloseTap(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		close()
+	}
+
+	function open(): void {
+		emit('update:visible', true)
+		emit('update:modelValue', true)
+	}
+
+	function onItemTap(item: DrawerItem): void {
+		if (item.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('item-click', item.index)
+		if (props.closeOnSelect) {
+			close()
+		}
+	}
+
+	function onPopupVisible(value: boolean): void {
+		emit('update:visible', value)
+		emit('update:modelValue', value)
+		if (!value) {
+			emit('close')
+		}
+	}
+
+	function onPopupOpen(): void {
+		emit('open')
+	}
+
+	function onOverlayClick(): void {
+		emit('overlay-click')
+	}
+
+	const drawerClass = computed((): string => {
+		const parts: string[] = ['ms-drawer', 'custom-class']
+		if (!isVerticalPlacement.value) {
+			parts.push('ms-drawer--side')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const scrollListStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const itemCount = normalized.value.length
+		const est = itemCount * 50 + 16
+		const cap = isVerticalPlacement.value
+			? Math.min(336, Math.max(180, Math.round(winHeight.value * 0.48)))
+			: Math.max(220, Math.round(winHeight.value * 0.62))
+		const h = est > 0 && est < cap ? est : cap
+		style['height'] = h.toString() + 'px'
+		return style
+	})
+
+	const footerClass = computed((): string => {
+		return effectivePlacement.value == 'bottom'
+			? 'ms-drawer__footer ms-drawer__footer--bottom'
+			: 'ms-drawer__footer'
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(drawerRef.value, {
+			role: 'region',
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yDrawer', '抽屉面板'),
+		})
+	}
+
+	watch(
+		(): string => isOpen.value.toString() + '|' + props.title + '|' + msConfig.locale.value,
+		() => {
+			if (isOpen.value) {
+				nextTick(() => {
+					syncA11y()
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		if (isOpen.value) {
+			syncA11y()
+		}
+	})
+
+	defineExpose({
+		open,
+		close,
+	})
+</script>
+
+<template>
+	<ms-popup
+		ref="popupRef"
+		:visible="isOpen"
+		:placement="effectivePlacement"
+		:body-padding="false"
+		:show-overlay="showOverlay"
+		:close-on-overlay-click="effectiveOverlayClose"
+		:close-on-back="closeOnBack"
+		:close-on-esc="effectiveOverlayClose || showClose"
+		:show-handle="resolvedShowHandle"
+		:body-swipe-to-close="!useScrollList"
+		:safe-area-inset-top="safeAreaInsetTop"
+		:before-close="beforeClose"
+		:destroy-on-close="destroyOnClose"
+		:haptic="haptic"
+		:z-index="zIndex"
+		@update:visible="onPopupVisible"
+		@overlay-click="onOverlayClick"
+		@open="onPopupOpen"
+	>
+		<view ref="drawerRef" :class="drawerClass">
+			<view v-if="showHeader" :class="headerClass">
+				<view class="ms-drawer__header-main">
+					<slot name="title">
+						<text v-if="title.length > 0" class="ms-drawer__title" :max-lines="1">{{ title }}</text>
+					</slot>
+				</view>
+				<view
+					v-if="showClose"
+					:class="closeBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+					:hover-class="closeHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onCloseTap"
+					@keydown.enter.prevent="onCloseTap"
+					@keydown.space.prevent="onCloseTap"
+				>
+					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+			<scroll-view v-if="useScrollList" :class="listClass" :style="scrollListStyle" direction="vertical" :show-scrollbar="false">
+				<view
+					v-for="item in normalized"
+					:key="item.index"
+					:class="itemClass(item)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'menuitem', tabindex: item.disabled ? -1 : 0, 'aria-disabled': item.disabled ? 'true' : undefined })"
+					:hover-class="itemHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onItemTap(item)"
+					@keydown.enter.prevent="onItemTap(item)"
+					@keydown.space.prevent="onItemTap(item)"
+				>
+					<view v-if="item.icon.length > 0" class="ms-drawer__item-icon">
+						<ms-icon
+							:name="item.icon"
+							size="md"
+							:tone="itemIconTone(item)"
+							:pressable="false"
+						/>
+					</view>
+					<text :class="itemTitleClass(item)" :max-lines="1" flatten>{{ item.title }}</text>
+					<view v-if="item.badge.length > 0" class="ms-drawer__item-badge">
+						<ms-badge :label="item.badge" standalone size="md" />
+					</view>
+				</view>
+			</scroll-view>
+			<view v-else-if="normalized.length > 0" :class="listClass">
+				<view
+					v-for="item in normalized"
+					:key="item.index"
+					:class="itemClass(item)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'menuitem', tabindex: item.disabled ? -1 : 0, 'aria-disabled': item.disabled ? 'true' : undefined })"
+					:hover-class="itemHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onItemTap(item)"
+					@keydown.enter.prevent="onItemTap(item)"
+					@keydown.space.prevent="onItemTap(item)"
+				>
+					<view v-if="item.icon.length > 0" class="ms-drawer__item-icon">
+						<ms-icon
+							:name="item.icon"
+							size="md"
+							:tone="itemIconTone(item)"
+							:pressable="false"
+						/>
+					</view>
+					<text :class="itemTitleClass(item)" :max-lines="1" flatten>{{ item.title }}</text>
+					<view v-if="item.badge.length > 0" class="ms-drawer__item-badge">
+						<ms-badge :label="item.badge" standalone size="md" />
+					</view>
+				</view>
+			</view>
+			<view v-if="hasDefaultSlot" :class="bodyClass">
+				<slot />
+			</view>
+			<view v-if="!isVerticalPlacement && hasFooterSlot" class="ms-drawer__spacer" />
+			<view v-if="hasFooterSlot" :class="footerClass">
+				<slot name="footer" />
+			</view>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-drawer {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-drawer--side {
+		flex: 1;
+		height: 100%;
+	}
+
+	.ms-drawer__spacer {
+		flex: 1;
+		min-height: 0;
+	}
+
+	.ms-drawer__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: 14px;
+		padding-right: $ms-space-4;
+		padding-bottom: 14px;
+		padding-left: $ms-space-4;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-drawer__header--with-close {
+		padding-top: 8px;
+		padding-right: $ms-space-1;
+		padding-bottom: 8px;
+	}
+
+	.ms-drawer__header--after-handle {
+		padding-top: 6px;
+		padding-bottom: 10px;
+	}
+
+	.ms-drawer__header--after-handle-close {
+		padding-top: 2px;
+		padding-bottom: 6px;
+	}
+
+	.ms-drawer__header-main {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-drawer__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-drawer__close {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		margin-left: $ms-space-1;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-drawer__close:hover {
+		opacity: 0.78;
+	}
+
+	.ms-drawer__item:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-drawer__item--active:hover {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-drawer__item--disabled:hover {
+		background-color: transparent;
+	}
+
+	.ms-drawer__close:focus-visible,
+	.ms-drawer__item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-drawer__close--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-drawer__close--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/** 菜单多于一屏时内部滚动，显式 height + overflow:hidden 确保 Android 蒸汽严格裁切不溢出到 footer */
+	.ms-drawer__list {
+		flex-direction: column;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		height: $ms-drawer-list-height;
+		overflow: hidden;
+	}
+
+	.ms-drawer__list-plain {
+		flex-direction: column;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-drawer__item {
+		flex-direction: row;
+		align-items: center;
+		height: $ms-drawer-item;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-drawer__close--no-motion,
+	.ms-drawer__item--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-drawer__item--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-drawer__item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-drawer__item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-drawer__item-icon {
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-drawer__item-title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-drawer__item-title--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-drawer__item-title--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-drawer__item-title--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-drawer__item-title--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-drawer__item-title--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-drawer__item-badge {
+		margin-left: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-drawer__body {
+		flex-direction: column;
+		padding-top: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+	}
+
+	.ms-drawer__body--after-list {
+		padding-top: $ms-space-2;
+	}
+
+	.ms-drawer__footer {
+		flex-direction: column;
+		padding-top: $ms-space-3;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-drawer__footer--bottom {
+		padding-bottom: $ms-space-3;
+	}
+</style>

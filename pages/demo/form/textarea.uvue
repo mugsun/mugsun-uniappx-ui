@@ -1,0 +1,278 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">多行输入</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-textarea</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于多行文本录入，支持不限长、自适应增高、字数统计、聚焦控制与键盘避让。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认不限制字数（可超过 140 字）</text>
+				<ms-config-provider :locale="demoLocale">
+					<ms-textarea id="probe-basic-textarea" v-model="basicVal" placeholder="请输入反馈意见（支持一键清空）" clearable />
+				</ms-config-provider>
+				<text id="demo-ta-count" class="demo-result">当前字符数：{{ basicVal.length }}</text>
+				<view class="demo-subsection">
+					<ms-textarea id="probe-filled-textarea" v-model="countVal" variant="filled" label="个人简介" placeholder="填写个人简介，最多输入 100 字" :maxlength="100" indicator clearable />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自适应高度</text>
+			</view>
+			<ms-sheet id="demo-section-auto" radius="lg" padding="md" class="demo-section">
+				<ms-textarea v-model="autoVal" placeholder="随输入内容自动增高（上限 180px）" auto-height :max-height="180" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态与禁用</text>
+			</view>
+			<ms-sheet id="demo-section-status" radius="lg" padding="md" class="demo-section">
+				<ms-textarea v-model="errVal" :status="errStatus" :tips="errTips" placeholder="至少输入 10 个字符" clearable />
+				<view class="demo-subsection">
+					<ms-textarea ref="disabledRef" model-value="禁用状态下的文案" disabled />
+				</view>
+				<view class="demo-subsection">
+					<ms-textarea ref="readonlyRef" model-value="只读仅展示，不可编辑" readonly />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷聚焦与失焦去空白</text>
+			</view>
+			<ms-sheet id="demo-section-focus" radius="lg" padding="md" class="demo-section">
+				<ms-config-provider :locale="demoLocale">
+					<ms-textarea
+						id="probe-focus-textarea"
+						ref="focusTextareaRef"
+						v-model="focusVal"
+						:focus="focusProp"
+						placeholder="支持快捷聚焦、收起与一键清空"
+						clearable
+						@clear="onCleared"
+					/>
+				</ms-config-provider>
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-ta-focus" size="sm" @click="doFocus">聚焦</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-ta-blur" size="sm" theme="default" @click="doBlur">失焦</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-clear-textarea-btn" size="sm" variant="outline" @click="doClear">清空</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-ta-locale" size="sm" variant="outline" @click="toggleLocale">{{ demoLocale == 'zh-CN' ? '英文 EN' : '中文' }}</ms-button>
+					</view>
+				</view>
+
+				<view class="demo-subsection">
+					<text class="demo-subtitle">失焦裁剪首尾空白（输入期间保留空格）</text>
+					<ms-textarea
+						id="probe-trim-textarea"
+						v-model="trimVal"
+						trim
+						placeholder="首尾输入空格后失焦查看效果"
+						@blur="onTrimBlur"
+					/>
+					<text id="demo-ta-trim-result" class="demo-result">当前值：[{{ trimVal }}]（长度 {{ trimVal.length }}）</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">键盘避让与对齐方式</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<text class="demo-sheet-hint">移动端弹出键盘时自动避让输入区，支持按光标或底边对齐。</text>
+				<ms-textarea
+					v-model="kbVal"
+					:adjust-position="adjustPosOn"
+					:cursor-spacing="24"
+					:confirm-hold="confirmHoldOn"
+					:hold-keyboard="holdKeyboardOn"
+					:adjust-keyboard-to="adjustTo"
+					placeholder="点击输入体验键盘避让与品牌色光标"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="toggleAdjustPos">
+							自动避让：{{ adjustPosOn ? '开启' : '关闭' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="toggleAdjustTo">
+							对齐：{{ adjustTo == 'cursor' ? '跟随光标' : '贴齐底边' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="toggleConfirmHold">
+							确认保持键盘：{{ confirmHoldOn ? '开启' : '关闭' }}
+						</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">占位色与主题适配</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<ms-textarea v-model="depthVal" placeholder="占位文字随明暗主题自动切换对比度" height="sm" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastAction }}</text>
+			<text id="demo-basic-val" class="demo-probe-line">{{ basicVal }}</text>
+			<text id="demo-trim-val" class="demo-probe-line">{{ trimVal }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const basicVal = ref('配送很准时，包装完好无损，下次还会回购。')
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const countVal = ref('')
+	const autoVal = ref('')
+	const errVal = ref('太短')
+	const errStatus = computed((): 'error' | 'success' => {
+		return errVal.value.trim().length >= 10 ? 'success' : 'error'
+	})
+	const errTips = computed((): string => {
+		const len = errVal.value.trim().length
+		return len >= 10 ? '已满足字数要求' : '至少输入 10 个字符（当前 ' + len.toString() + '/10）'
+	})
+	const focusVal = ref('点击下方按钮可一键聚焦、失焦或清空')
+	const focusProp = ref(false)
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+	const focusTextareaRef = ref<MsTextareaComponentPublicInstance | null>(null)
+	const disabledRef = ref<MsTextareaComponentPublicInstance | null>(null)
+	const readonlyRef = ref<MsTextareaComponentPublicInstance | null>(null)
+	const trimVal = ref('  多行输入前后带空格  ')
+	const kbVal = ref('示例光标选区与键盘避让')
+	const adjustPosOn = ref(true)
+	const confirmHoldOn = ref(false)
+	const holdKeyboardOn = ref(false)
+	const adjustTo = ref<'cursor' | 'bottom'>('cursor')
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+	const depthVal = ref('')
+	const lastAction = ref('none')
+
+	function toggleFocusProp(): void {
+		focusProp.value = !focusProp.value
+		lastAction.value = 'focus-prop:' + (focusProp.value ? 'on' : 'off')
+	}
+
+	function doFocus(): void {
+		focusTextareaRef.value?.focus()
+		lastAction.value = 'focus'
+	}
+
+	function doBlur(): void {
+		focusTextareaRef.value?.blur()
+		focusProp.value = false
+		lastAction.value = 'blur'
+	}
+
+	function doClear(): void {
+		focusTextareaRef.value?.clear()
+		lastAction.value = 'clear'
+	}
+
+	function onCleared(): void {
+		lastAction.value = 'event-clear'
+	}
+
+	function onTrimBlur(): void {
+		lastAction.value = 'trim:' + trimVal.value
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+		lastAction.value = 'adjustPosition:' + (adjustPosOn.value ? 'on' : 'off')
+	}
+
+	function toggleAdjustTo(): void {
+		adjustTo.value = adjustTo.value == 'cursor' ? 'bottom' : 'cursor'
+		lastAction.value = 'adjustKeyboardTo:' + adjustTo.value
+	}
+
+	function toggleConfirmHold(): void {
+		confirmHoldOn.value = !confirmHoldOn.value
+		lastAction.value = 'confirmHold:' + (confirmHoldOn.value ? 'on' : 'off')
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getValue: (): string => basicVal.value,
+			getTrimValue: (): string => trimVal.value,
+			getLastAction: (): string => lastAction.value,
+			doFocus,
+			doBlur,
+			doClear,
+			tryDisabledFocus: (): void => {
+				disabledRef.value?.focus()
+				readonlyRef.value?.focus()
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

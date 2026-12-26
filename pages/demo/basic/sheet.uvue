@@ -1,0 +1,153 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">容器</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-sheet</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">通用卡片面容器，支持语义底色、圆角、描边、阴影与加载遮罩。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">表面变体与修饰</text>
+			</view>
+			<view id="demo-section-default" class="demo-sheet-stack">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<ms-sheet>
+						<ms-text>默认卡片容器</ms-text>
+					</ms-sheet>
+					<ms-sheet variant="subtle" bordered radius="md" padding="sm">
+						<ms-text>浅底描边紧凑容器</ms-text>
+					</ms-sheet>
+					<ms-sheet variant="muted" radius="lg">
+						<ms-text>浅灰底面容器</ms-text>
+					</ms-sheet>
+					<ms-sheet variant="primary" radius="lg" shadow>
+						<text class="demo-on-primary">主色高亮容器</text>
+					</ms-sheet>
+				</ms-space>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">加载遮罩与点击反馈</text>
+			</view>
+			<view id="demo-section-loading" class="demo-sheet-stack">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<ms-sheet radius="lg" bordered :loading="loading">
+						<ms-text>加载中自动覆盖遮罩并拦截点击</ms-text>
+					</ms-sheet>
+					<view class="demo-row">
+						<ms-button id="probe-toggle-loading" size="sm" variant="outline" @click="toggleLoading">
+							{{ loading ? '结束加载' : '开始加载' }}
+						</ms-button>
+					</view>
+					<ms-sheet id="probe-click-sheet" radius="lg" bordered pressable @click="onSheetClick">
+						<ms-text>可点击容器 · 已点击 {{ sheetTapCount }} 次</ms-text>
+					</ms-sheet>
+					<ms-sheet radius="lg" bordered disabled>
+						<ms-text>禁用态容器（不响应点击反馈）</ms-text>
+					</ms-sheet>
+				</ms-space>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">组合示例</text>
+			</view>
+			<ms-sheet id="demo-section-compose" shadow radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-cell title="账号与安全" arrow @click="onTapItem('账号与安全')" />
+					<ms-cell title="消息通知" note="已开启" arrow @click="onTapItem('消息通知')" />
+					<ms-cell title="隐私设置" arrow :bordered="false" @click="onTapItem('隐私设置')" />
+				</ms-cell-group>
+				<view class="demo-sheet-footer">
+					<ms-button id="probe-save-btn" theme="primary" block @click="onSave">保存设置</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const loading = ref(true)
+	const lastClick = ref('none')
+	const sheetTapCount = ref(0)
+
+	function toggleLoading(): void {
+		loading.value = !loading.value
+	}
+
+	function onSheetClick(): void {
+		sheetTapCount.value = sheetTapCount.value + 1
+		lastClick.value = 'ms-sheet click:' + sheetTapCount.value.toString()
+		showMsToast('已点击容器')
+	}
+
+	function onTapItem(name: string): void {
+		lastClick.value = name
+		showMsToast(name)
+	}
+
+	function onSave(): void {
+		lastClick.value = 'saved'
+		showMsToast('设置已保存')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			sheetClick: onSheetClick,
+			getLoadingState: (): string => (loading.value ? 'loading' : 'idle'),
+			toggleSheetLoading: toggleLoading,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sheet-stack {
+		flex-direction: column;
+	}
+
+	.demo-on-primary {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+</style>

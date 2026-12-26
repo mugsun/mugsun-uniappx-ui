@@ -1,0 +1,1851 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
+	// #endif
+	import { msActiveFontScaleLg, msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../../ms-ui/common/brand'
+	import { msColorWithAlpha } from '../../../ms-ui/common/color'
+	import { attachMsThemeObserver } from '../../../ms-ui/common/theme-observer'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
+
+	defineOptions({
+		name: 'MsGraph',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 布局 */
+		layout?: 'tree' | 'force' | 'dagre' | string
+		/** 节点列表 */
+		nodes?: Record<string, any>[]
+		/** 边列表 */
+		edges?: Record<string, any>[]
+		/** 高度（px） */
+		height?: number
+		/** 是否适配视口 */
+		fitView?: boolean
+		/** 是否显示右下角缩放与复位控条 */
+		showControls?: boolean
+		/** 画布色彩主题：auto 跟随宿主 / light / dark */
+		theme?: 'auto' | 'light' | 'dark'
+		/** 空态文案 */
+		emptyText?: string
+		/** 点击节点与重置视口是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		layout: 'tree',
+		nodes: (): Record<string, any>[] => [] as Record<string, any>[],
+		edges: (): Record<string, any>[] => [] as Record<string, any>[],
+		height: 320,
+		fitView: true,
+		showControls: true,
+		theme: 'auto',
+		emptyText: '暂无节点',
+		haptic: true,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无节点', 'emptyNodes'))
+
+	const emit = defineEmits(['node-click', 'ready', 'export'])
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const canvasId = 'ms-graph-' + Math.floor(Math.random() * 100000).toString()
+
+	function resolveLivePrimaryColor(): string {
+		// #ifdef WEB
+		if (typeof getComputedStyle == 'function') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl != null && domEl instanceof Element) {
+				const live = getComputedStyle(domEl).getPropertyValue('--ms-color-primary').trim()
+				if (live.length > 0) {
+					return live
+				}
+			}
+		}
+		// #endif
+		return msPrimaryHex(cachedDarkTheme)
+	}
+
+	function colorWithAlpha(raw: string, alpha: number): string {
+		return msColorWithAlpha(raw, alpha)
+	}
+
+	function resolveCanvasFontPx(isHierarchical: boolean, cw: number): number {
+		let isLargeFont = msActiveFontScaleLg.value
+		// #ifdef WEB
+		if (typeof getComputedStyle == 'function') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl != null && domEl instanceof Element) {
+				const fs = parseFloat(getComputedStyle(domEl).getPropertyValue('--ms-font-sm').trim())
+				if (!Number.isNaN(fs) && fs >= 13.5) {
+					isLargeFont = true
+				}
+			}
+		}
+		// #endif
+		if (isLargeFont) {
+			return isHierarchical ? 12 : 13
+		}
+		return isHierarchical ? (cw < 320 ? 10 : 11) : (scale < 0.85 ? 10 : 11)
+	}
+
+	function graphPalette(): string[] {
+		return cachedDarkTheme
+			? [resolveLivePrimaryColor(), '#34d399', '#818cf8', '#fbbf24', '#fb7185', '#22d3ee']
+			: [resolveLivePrimaryColor(), '#10b981', '#6366f1', '#f59e0b', '#f43f5e', '#06b6d4']
+	}
+	const NODE_R = 18
+	const FRAME_MS = 16
+	const rootDomId = 'msgr-' + Math.floor(Math.random() * 100000000).toString() + '-root'
+
+	let ids: string[] = []
+	let labels: string[] = []
+	let nodeColors: string[] = []
+	let idIndexMap = new Map<string, number>()
+	let px: number[] = []
+	let py: number[] = []
+	let es: number[] = []
+	let et: number[] = []
+	/** 缓存当前帧树/DAG 节点卡片尺寸用于精准点击命中 */
+	let cardWCache: number[] = []
+	let cardHCache = 28
+
+	function drawRoundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+		const rr = Math.min(r, w / 2, h / 2)
+		ctx.beginPath()
+		ctx.moveTo(x + rr, y)
+		ctx.arcTo(x + w, y, x + w, y + h, rr)
+		ctx.arcTo(x + w, y + h, x, y + h, rr)
+		ctx.arcTo(x, y + h, x, y, rr)
+		ctx.arcTo(x, y, x + w, y, rr)
+		ctx.closePath()
+	}
+
+	function contrastOnHex(raw: string): string {
+		const s = raw.trim()
+		if (!s.startsWith('#')) return '#ffffff'
+		let hex = s.substring(1)
+		if (hex.length == 3) {
+			hex = hex.charAt(0) + hex.charAt(0) + hex.charAt(1) + hex.charAt(1) + hex.charAt(2) + hex.charAt(2)
+		}
+		if (hex.length < 6) return '#ffffff'
+		const r = parseInt(hex.substring(0, 2), 16)
+		const g = parseInt(hex.substring(2, 4), 16)
+		const b = parseInt(hex.substring(4, 6), 16)
+		if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#ffffff'
+		return 0.299 * r + 0.587 * g + 0.114 * b > 165 ? '#111111' : '#ffffff'
+	}
+
+	let panX = 0
+	let panY = 0
+	let scale = 1
+	let lastDrawnR = 13
+	let cachedDpr = 2
+	let cachedCanvasW = 320
+	let cachedCanvasH = 320
+	let dragging = false
+	let pinching = false
+	let pinchStartDist = 0
+	let pinchStartScale = 1
+	let pinchPivotX = 160
+	let pinchPivotY = 160
+	let lastTx = 0
+	let lastTy = 0
+	let moved = false
+	let needRelayout = true
+	let cachedDarkTheme = false
+	let readyEmitted = false
+	const exportingSnap = ref(false)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-graph', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	// 画布上下文只取一次；画布节点随 v-if 重建时作废，boardGen 加一，还在路上的请求据此丢弃
+	let boardCtx: CanvasRenderingContext2D | null = null
+	let boardEl: UniCanvasElement | null = null
+	let boardGen = 0
+	let asking = false
+	let gone = false
+	let drawTimer = -1
+	/** 已提出的重画请求里最晚的到点时刻 */
+	let drawDue = 0
+	let frameTimer = -1
+	let paintedAt = 0
+	let selectedIndex = -1
+	let stopThemeObserver: (() => void) | null = null
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+	const zoomInRef = ref<UniElement | null>(null)
+	const zoomOutRef = ref<UniElement | null>(null)
+	const fitBtnRef = ref<UniElement | null>(null)
+
+	const isEmpty = computed((): boolean => props.nodes.length == 0)
+
+	const rootStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	const canvasStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	function nodeId(i: number): string {
+		const v = props.nodes[i]['id']
+		return v == null ? i.toString() : (v as string)
+	}
+
+	function nodeLabel(i: number): string {
+		const v = props.nodes[i]['label']
+		if (v != null) {
+			return v as string
+		}
+		return nodeId(i)
+	}
+
+	function indexOfId(id: string): number {
+		const hit = idIndexMap.get(id)
+		return hit == null ? -1 : hit
+	}
+
+	function parseGraph(): void {
+		ids = []
+		labels = []
+		nodeColors = []
+		idIndexMap = new Map<string, number>()
+		px = []
+		py = []
+		for (let i = 0; i < props.nodes.length; i++) {
+			const id = nodeId(i)
+			ids.push(id)
+			idIndexMap.set(id, i)
+			labels.push(nodeLabel(i))
+			const rawColor = props.nodes[i]['color']
+			nodeColors.push(typeof rawColor == 'string' && (rawColor as string).length > 0 ? (rawColor as string) : '')
+			px.push(0)
+			py.push(0)
+		}
+		es = []
+		et = []
+		for (let i = 0; i < props.edges.length; i++) {
+			const s = props.edges[i]['source']
+			const t = props.edges[i]['target']
+			if (s == null || t == null) {
+				continue
+			}
+			const si = indexOfId(s as string)
+			const ti = indexOfId(t as string)
+			if (si >= 0 && ti >= 0) {
+				es.push(si)
+				et.push(ti)
+			}
+		}
+	}
+
+	function childrenOf(parent: number): number[] {
+		const out: number[] = []
+		for (let i = 0; i < es.length; i++) {
+			if (es[i] == parent) {
+				out.push(et[i])
+			}
+		}
+		return out
+	}
+
+	function hasIncoming(i: number): boolean {
+		for (let e = 0; e < et.length; e++) {
+			if (et[e] == i) {
+				return true
+			}
+		}
+		return false
+	}
+
+	/** 纯色亮度检测：支持 #rgb / #rrggbb / rgb(r,g,b) / rgba(...)，避免写死固定色号 */
+	function isDarkCssColor(raw: string): boolean {
+		const s = raw.trim().toLowerCase()
+		let r = 255
+		let g = 255
+		let b = 255
+		if (s.startsWith('#')) {
+			const hex = s.substring(1)
+			if (hex.length == 3) {
+				r = parseInt(hex.substring(0, 1) + hex.substring(0, 1), 16)
+				g = parseInt(hex.substring(1, 2) + hex.substring(1, 2), 16)
+				b = parseInt(hex.substring(2, 3) + hex.substring(2, 3), 16)
+			} else if (hex.length >= 6) {
+				r = parseInt(hex.substring(0, 2), 16)
+				g = parseInt(hex.substring(2, 4), 16)
+				b = parseInt(hex.substring(4, 6), 16)
+			}
+		} else if (s.startsWith('rgb')) {
+			const m = s.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/)
+			if (m != null) {
+				r = parseInt(m[1], 10)
+				g = parseInt(m[2], 10)
+				b = parseInt(m[3], 10)
+			}
+		}
+		if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
+			return false
+		}
+		return 0.299 * r + 0.587 * g + 0.114 * b < 128
+	}
+
+	function placeTree(
+		i: number,
+		left: number,
+		depth: number,
+		placed: Set<number>,
+		hGap: number,
+		vGap: number,
+	): number {
+		if (placed.has(i)) {
+			return left
+		}
+		placed.add(i)
+		const kids = childrenOf(i)
+		const unplacedKids: number[] = []
+		for (let k = 0; k < kids.length; k++) {
+			if (!placed.has(kids[k])) {
+				unplacedKids.push(kids[k])
+			}
+		}
+		if (unplacedKids.length == 0) {
+			px[i] = left + 0.5
+			py[i] = depth * vGap
+			return left + 1
+		}
+		let cursor = left
+		for (let k = 0; k < unplacedKids.length; k++) {
+			cursor = placeTree(unplacedKids[k], cursor, depth + 1, placed, hGap, vGap)
+		}
+		px[i] = (left + cursor) / 2
+		py[i] = depth * vGap
+		return cursor
+	}
+
+	function layoutTree(): void {
+		const n = ids.length
+		const roots: number[] = []
+		for (let i = 0; i < n; i++) {
+			if (!hasIncoming(i)) {
+				roots.push(i)
+			}
+		}
+		const hGap = 152
+		const vGap = 156
+		const placed = new Set<number>()
+		let left = 0
+		for (let r = 0; r < roots.length; r++) {
+			if (!placed.has(roots[r])) {
+				left = placeTree(roots[r], left, 0, placed, hGap, vGap)
+				left = left + 0.6
+			}
+		}
+		// 补排所有孤立环连通分量，避免任何节点被遗漏叠在 (0, 0)
+		for (let i = 0; i < n; i++) {
+			if (!placed.has(i)) {
+				left = placeTree(i, left, 0, placed, hGap, vGap)
+				left = left + 0.6
+			}
+		}
+		for (let i = 0; i < n; i++) {
+			px[i] = px[i] * hGap
+		}
+	}
+
+	function layoutForce(): void {
+		const n = ids.length
+		if (n == 0) {
+			return
+		}
+		const cx = 160
+		const cy = 160
+		for (let i = 0; i < n; i++) {
+			const ang = (Math.PI * 2 * i) / n
+			px[i] = cx + Math.cos(ang) * 90
+			py[i] = cy + Math.sin(ang) * 90
+		}
+		// 复用 fx/fy 数组减少 160 次分配，大节点图自适应迭代轮数避免主线程掉帧
+		const fx: number[] = []
+		const fy: number[] = []
+		for (let i = 0; i < n; i++) {
+			fx.push(0)
+			fy.push(0)
+		}
+		const iters = n > 80 ? 32 : n > 40 ? 50 : 72
+		for (let it = 0; it < iters; it++) {
+			for (let i = 0; i < n; i++) {
+				fx[i] = 0
+				fy[i] = 0
+			}
+			for (let i = 0; i < n; i++) {
+				for (let j = i + 1; j < n; j++) {
+					let dx = px[i] - px[j]
+					let dy = py[i] - py[j]
+					let dist = Math.sqrt(dx * dx + dy * dy)
+					if (dist < 1) {
+						dist = 1
+						dx = 1
+					}
+					const force = 6000 / (dist * dist)
+					const fxv = (dx / dist) * force
+					const fyv = (dy / dist) * force
+					fx[i] = fx[i] + fxv
+					fy[i] = fy[i] + fyv
+					fx[j] = fx[j] - fxv
+					fy[j] = fy[j] - fyv
+				}
+			}
+			for (let e = 0; e < es.length; e++) {
+				const a = es[e]
+				const b = et[e]
+				let dx = px[b] - px[a]
+				let dy = py[b] - py[a]
+				let dist = Math.sqrt(dx * dx + dy * dy)
+				if (dist < 1) {
+					dist = 1
+				}
+				const ideal = 100
+				const force = (dist - ideal) * 0.08
+				const fxv = (dx / dist) * force
+				const fyv = (dy / dist) * force
+				fx[a] = fx[a] + fxv
+				fy[a] = fy[a] + fyv
+				fx[b] = fx[b] - fxv
+				fy[b] = fy[b] - fyv
+			}
+			for (let i = 0; i < n; i++) {
+				fx[i] = fx[i] + (cx - px[i]) * 0.02
+				fy[i] = fy[i] + (cy - py[i]) * 0.02
+				const damp = 0.85
+				px[i] = px[i] + fx[i] * damp
+				py[i] = py[i] + fy[i] * damp
+			}
+		}
+	}
+
+	function layoutDagre(): void {
+		const n = ids.length
+		const edgeBack: boolean[] = []
+		for (let e = 0; e < es.length; e++) {
+			edgeBack.push(false)
+		}
+		const WHITE = 0
+		const GRAY = 1
+		const BLACK = 2
+		const color: number[] = []
+		for (let i = 0; i < n; i++) {
+			color.push(WHITE)
+		}
+		function dfs(u: number): void {
+			color[u] = GRAY
+			for (let e = 0; e < es.length; e++) {
+				if (es[e] != u) {
+					continue
+				}
+				const v = et[e]
+				if (color[v] == GRAY) {
+					edgeBack[e] = true
+				} else if (color[v] == WHITE) {
+					dfs(v)
+				}
+			}
+			color[u] = BLACK
+		}
+		for (let i = 0; i < n; i++) {
+			if (color[i] == WHITE) {
+				dfs(i)
+			}
+		}
+		const indeg: number[] = []
+		const layer: number[] = []
+		for (let i = 0; i < n; i++) {
+			indeg.push(0)
+			layer.push(0)
+		}
+		for (let e = 0; e < et.length; e++) {
+			if (edgeBack[e]) {
+				continue
+			}
+			indeg[et[e]] = indeg[et[e]] + 1
+		}
+		const queue: number[] = []
+		for (let i = 0; i < n; i++) {
+			if (indeg[i] == 0) {
+				queue.push(i)
+				layer[i] = 0
+			}
+		}
+		if (queue.length == 0 && n > 0) {
+			queue.push(0)
+			layer[0] = 0
+		}
+		let qi = 0
+		while (qi < queue.length) {
+			const u = queue[qi]
+			qi = qi + 1
+			for (let e = 0; e < es.length; e++) {
+				if (es[e] != u || edgeBack[e]) {
+					continue
+				}
+				const v = et[e]
+				if (layer[u] + 1 > layer[v]) {
+					layer[v] = layer[u] + 1
+				}
+				indeg[v] = indeg[v] - 1
+				if (indeg[v] == 0) {
+					queue.push(v)
+				}
+			}
+		}
+		let maxL = 0
+		for (let i = 0; i < n; i++) {
+			if (layer[i] > maxL) {
+				maxL = layer[i]
+			}
+		}
+		const counts: number[] = []
+		const cursors: number[] = []
+		for (let l = 0; l <= maxL; l++) {
+			counts.push(0)
+			cursors.push(0)
+		}
+		for (let i = 0; i < n; i++) {
+			counts[layer[i]] = counts[layer[i]] + 1
+		}
+		const hGap = 128
+		const vGap = 96
+		let maxLayerCount = 1
+		for (let l = 0; l <= maxL; l++) {
+			if (counts[l] > maxLayerCount) {
+				maxLayerCount = counts[l]
+			}
+		}
+		const centerX = (maxLayerCount * hGap) / 2
+		for (let i = 0; i < n; i++) {
+			const l = layer[i]
+			const c = counts[l]
+			const slot = cursors[l]
+			cursors[l] = slot + 1
+			// 各层均以最宽层中轴线对称居中，消除单节点层严重偏左
+			const rowW = c * hGap
+			px[i] = centerX - rowW / 2 + (slot + 0.5) * hGap
+			py[i] = l * vGap
+		}
+	}
+
+	function estimateLabelW(text: string, fontPx: number): number {
+		let w = 0
+		for (let i = 0; i < text.length; i++) {
+			const code = text.charCodeAt(i)
+			if (code > 127) {
+				w = w + fontPx
+			} else {
+				w = w + fontPx * 0.55
+			}
+		}
+		return w
+	}
+
+	function clipLabel(text: string, maxW: number, fontPx: number): string {
+		if (estimateLabelW(text, fontPx) <= maxW) {
+			return text
+		}
+		const ell = '…'
+		let t = text
+		while (t.length > 1 && estimateLabelW(t + ell, fontPx) > maxW) {
+			t = t.substring(0, t.length - 1)
+		}
+		if (t.length < text.length) {
+			return t + ell
+		}
+		return t
+	}
+
+	function runLayout(): void {
+		parseGraph()
+		if (props.layout == 'force') {
+			layoutForce()
+		} else if (props.layout == 'dagre') {
+			layoutDagre()
+		} else {
+			layoutTree()
+		}
+	}
+
+	function applyFit(cw: number, ch: number): void {
+		const n = ids.length
+		if (n == 0 || !props.fitView) {
+			scale = 1
+			panX = 0
+			panY = 0
+			return
+		}
+		let minX = px[0]
+		let maxX = px[0]
+		let minY = py[0]
+		let maxY = py[0]
+		for (let i = 1; i < n; i++) {
+			if (px[i] < minX) {
+				minX = px[i]
+			}
+			if (px[i] > maxX) {
+				maxX = px[i]
+			}
+			if (py[i] < minY) {
+				minY = py[i]
+			}
+			if (py[i] > maxY) {
+				maxY = py[i]
+			}
+		}
+		// 树/DAG 标签置于节点正下方，左右仅需留半个标签宽；力导图标签在侧边，留固定安全边距
+		minX = minX - NODE_R
+		maxX = maxX + NODE_R
+		minY = minY - NODE_R
+		maxY = maxY + NODE_R + (props.layout == 'force' ? 20 : 34)
+		const isHierarchical = props.layout == 'tree' || props.layout == 'dagre'
+		const padX = isHierarchical ? (cw < 320 ? 32 : 38) : (cw < 320 ? 48 : 56)
+		const padTop = isHierarchical ? 20 : 24
+		let padBottom = props.showControls ? 62 : (isHierarchical ? 24 : 28)
+		// #ifdef MP-WEIXIN
+		padBottom = isHierarchical ? 24 : 28
+		// #endif
+		const bw = maxX - minX
+		const bh = maxY - minY
+		const aw = Math.max(40, cw - padX * 2)
+		const ah = Math.max(40, ch - padTop - padBottom)
+		let sx = bw > 0 ? aw / bw : 1
+		let sy = bh > 0 ? ah / bh : 1
+		scale = sx < sy ? sx : sy
+		if (scale > 1.4) {
+			scale = 1.4
+		}
+		// 下限只防除零量级塌缩：宽树（如演示 8 叶组织树内容宽约 1480）按 0.45 钳住仍出界裁切，必须放行到真实 fit 比例
+		if (scale < 0.15) {
+			scale = 0.15
+		}
+		const midX = (minX + maxX) / 2
+		const midY = (minY + maxY) / 2
+		panX = cw / 2 - midX * scale
+		panY = padTop + ah / 2 - midY * scale
+	}
+
+	function worldX(i: number): number {
+		return panX + px[i] * scale
+	}
+
+	function worldY(i: number): number {
+		return panY + py[i] * scale
+	}
+
+	function refreshThemeCache(): void {
+		if (props.theme == 'dark') {
+			cachedDarkTheme = true
+			return
+		}
+		if (props.theme == 'light') {
+			cachedDarkTheme = false
+			return
+		}
+		let dark = msConfig.isDark.value
+		// #ifdef WEB
+		let bgColorStr = ''
+		if (typeof getComputedStyle == 'function') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl != null && domEl instanceof Element) {
+				const cs = getComputedStyle(domEl)
+				bgColorStr = cs.getPropertyValue('--ms-color-bg-subtle').trim() || cs.backgroundColor || ''
+			}
+		}
+		if (bgColorStr.length > 0 && bgColorStr != 'transparent' && bgColorStr != 'rgba(0, 0, 0, 0)') {
+			dark = isDarkCssColor(bgColorStr)
+		}
+		// #endif
+		cachedDarkTheme = dark
+	}
+
+	function paint(ctx: CanvasRenderingContext2D, board: UniCanvasElement): void {
+		let cw = board.offsetWidth
+		let ch = board.offsetHeight
+		if (cw <= 0) {
+			cw = winSize.width.value > 32 ? winSize.width.value - 32 : 320
+		}
+		if (ch <= 0) {
+			ch = props.height
+		}
+		cachedCanvasW = cw
+		cachedCanvasH = ch
+		const dpr = cachedDpr
+		const bufferW = Math.floor(cw * dpr)
+		const bufferH = Math.floor(ch * dpr)
+		if (board.width != bufferW) {
+			board.width = bufferW
+		}
+		if (board.height != bufferH) {
+			board.height = bufferH
+		}
+		paintedAt = Date.now()
+		const dark = cachedDarkTheme
+		const edgeColor = dark ? 'rgba(161, 161, 170, 0.42)' : 'rgba(100, 116, 139, 0.36)'
+		const textColor = dark ? '#f4f4f5' : '#18181b'
+		const canvasBg = dark ? '#18181b' : '#ffffff'
+		const cardBg = dark ? '#242428' : '#ffffff'
+		const cardBorder = dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.10)'
+		const dotGridColor = dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.055)'
+		const accentColor = resolveLivePrimaryColor()
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.scale(dpr, dpr)
+		ctx.fillStyle = canvasBg
+		ctx.fillRect(0, 0, cw, ch)
+		// 细腻画板点阵网格（对标 Figma / ReactFlow 画布）
+		ctx.fillStyle = dotGridColor
+		for (let gx = 16; gx < cw - 6; gx += 20) {
+			for (let gy = 16; gy < ch - 6; gy += 20) {
+				ctx.fillRect(gx, gy, 1.5, 1.5)
+			}
+		}
+
+		if (needRelayout) {
+			runLayout()
+			applyFit(cw, ch)
+			needRelayout = false
+		}
+
+		const n = ids.length
+		const isHierarchical = props.layout == 'tree' || props.layout == 'dagre'
+		const fontPx = resolveCanvasFontPx(isHierarchical, cw)
+		const pal = graphPalette()
+		const sx: number[] = []
+		const sy: number[] = []
+		let cxSum = 0
+		for (let i = 0; i < n; i++) {
+			sx.push(worldX(i))
+			sy.push(worldY(i))
+			cxSum = cxSum + sx[i]
+		}
+		const clusterCx = n > 0 ? cxSum / n : 0
+
+		// 计算层次模式节点卡片尺寸（含防重叠同层上限）
+		cardWCache = []
+		cardHCache = isHierarchical ? Math.max(26, fontPx + 15) : 28
+		const displayLabels: string[] = []
+		const nodeAccents: string[] = []
+		for (let i = 0; i < n; i++) {
+			const acc = nodeColors[i].length > 0 ? nodeColors[i] : pal[i % pal.length]
+			nodeAccents.push(acc)
+			if (isHierarchical) {
+				let minNeighbor = 120
+				for (let j = 0; j < n; j++) {
+					if (i == j) continue
+					if (Math.abs(sy[j] - sy[i]) <= cardHCache) {
+						const gap = Math.abs(sx[j] - sx[i]) - 8
+						if (gap < minNeighbor) minNeighbor = gap
+					}
+				}
+				const edgeCap = Math.min(sx[i] - 6, cw - sx[i] - 6) * 2
+				const capW = Math.max(44, Math.min(116, minNeighbor, edgeCap > 36 ? edgeCap : 116))
+				const dense = capW < 58
+				const labelFs = dense ? Math.max(9.5, fontPx - 1) : fontPx
+				const padTotal = dense ? 14 : 22
+				const textClipped = clipLabel(labels[i], Math.max(24, capW - padTotal), labelFs)
+				displayLabels.push(textClipped)
+				const est = estimateLabelW(textClipped, labelFs) + padTotal + 2
+				cardWCache.push(Math.max(46, Math.min(capW, est)))
+			} else {
+				displayLabels.push(labels[i])
+				cardWCache.push(0)
+			}
+		}
+
+		const rawR = NODE_R * (scale < 1 ? scale : 1)
+		const rr = isHierarchical ? Math.max(11, Math.min(15, rawR)) : (rawR < 13 ? 13 : rawR)
+		lastDrawnR = rr
+		const halfH = cardHCache / 2
+
+		// 1. 绘制平滑贝塞尔连线与精致方向箭头
+		ctx.lineCap = 'round'
+		for (let e = 0; e < es.length; e++) {
+			const a = es[e]
+			const b = et[e]
+			const activeEdge = selectedIndex >= 0 && (a == selectedIndex || b == selectedIndex)
+			ctx.lineWidth = activeEdge ? 2.2 : 1.5
+			ctx.strokeStyle = activeEdge ? accentColor : edgeColor
+			const x1 = sx[a]
+			const y1 = sy[a]
+			if (a == b) {
+				ctx.beginPath()
+				ctx.arc(x1, y1 - (isHierarchical ? halfH : rr) - 8, 9, 0, Math.PI * 2)
+				ctx.stroke()
+				continue
+			}
+			const x2 = sx[b]
+			const y2 = sy[b]
+			ctx.beginPath()
+			if (isHierarchical) {
+				if (Math.abs(y2 - y1) < 2) {
+					const dirX = x2 >= x1 ? 1 : -1
+					const sx1 = x1 + dirX * (cardWCache[a] / 2)
+					const ex2 = x2 - dirX * (cardWCache[b] / 2 + (props.layout == 'dagre' ? 6 : 0))
+					ctx.moveTo(sx1, y1)
+					ctx.lineTo(ex2, y2)
+				} else {
+					const dirY = y2 >= y1 ? 1 : -1
+					const sy1 = y1 + dirY * halfH
+					const ey2 = y2 - dirY * (halfH + (props.layout == 'dagre' ? 5 : 0))
+					const cyMid = (sy1 + ey2) / 2
+					ctx.moveTo(x1, sy1)
+					ctx.bezierCurveTo(x1, cyMid, x2, cyMid, x2, ey2)
+				}
+			} else {
+				ctx.moveTo(x1, y1)
+				ctx.lineTo(x2, y2)
+			}
+			ctx.stroke()
+
+			if (props.layout == 'dagre') {
+				const aw = 4
+				const ah = 6
+				ctx.beginPath()
+				if (Math.abs(y2 - y1) < 2) {
+					const dirX = x2 >= x1 ? 1 : -1
+					const tipX = x2 - dirX * (cardWCache[b] / 2 + 1)
+					ctx.moveTo(tipX, y2)
+					ctx.lineTo(tipX - dirX * ah, y2 - aw)
+					ctx.lineTo(tipX - dirX * ah, y2 + aw)
+				} else {
+					const dirY = y2 >= y1 ? 1 : -1
+					const tipY = y2 - dirY * (halfH + 1)
+					ctx.moveTo(x2, tipY)
+					ctx.lineTo(x2 - aw, tipY - dirY * ah)
+					ctx.lineTo(x2 + aw, tipY - dirY * ah)
+				}
+				ctx.closePath()
+				ctx.fillStyle = activeEdge ? accentColor : edgeColor
+				ctx.fill()
+			}
+		}
+
+		// 2. 绘制节点（树/DAG 为现代微高光胶囊卡片，力导向为柔光环节点+圆角标签胶囊）
+		ctx.textBaseline = 'middle'
+		if (isHierarchical) {
+			for (let i = 0; i < n; i++) {
+				const x = sx[i]
+				const y = sy[i]
+				const w = cardWCache[i]
+				const h = cardHCache
+				const bx = x - w / 2
+				const by = y - h / 2
+				const acc = nodeAccents[i]
+				const isRoot = props.layout == 'tree' && !hasIncoming(i)
+				const isSel = selectedIndex == i
+
+				if (isSel) {
+					drawRoundRect(ctx, bx - 3, by - 3, w + 6, h + 6, 11)
+					ctx.fillStyle = colorWithAlpha(accentColor, dark ? 0.24 : 0.16)
+					ctx.fill()
+				}
+
+				// 轻盈底阴影托底（跨端安全，不依赖 shadowBlur）
+				drawRoundRect(ctx, bx, by + 1.5, w, h, 8)
+				ctx.fillStyle = dark ? 'rgba(0, 0, 0, 0.35)' : 'rgba(15, 23, 42, 0.06)'
+				ctx.fill()
+
+				drawRoundRect(ctx, bx, by, w, h, 8)
+				if (isRoot) {
+					ctx.fillStyle = acc
+					ctx.fill()
+					ctx.strokeStyle = isSel ? accentColor : acc
+					ctx.lineWidth = isSel ? 2 : 1
+					ctx.stroke()
+					ctx.font = '600 ' + fontPx.toString() + 'px sans-serif'
+					ctx.fillStyle = contrastOnHex(acc)
+					ctx.textAlign = 'center'
+					ctx.fillText(displayLabels[i], x, y + 0.5)
+				} else {
+					ctx.fillStyle = isSel ? colorWithAlpha(accentColor, dark ? 0.18 : 0.08) : cardBg
+					ctx.fill()
+					ctx.strokeStyle = isSel ? accentColor : cardBorder
+					ctx.lineWidth = isSel ? 1.6 : 1
+					ctx.stroke()
+					// 左侧语义色小圆点（密集行自动收紧边距保证三字全显不省略）
+					const dense = w < 58
+					const dotR = dense ? 2.5 : 3.2
+					const dotX = bx + (dense ? 6.5 : 9)
+					const labelFs = dense ? Math.max(9.5, fontPx - 1) : fontPx
+					ctx.beginPath()
+					ctx.arc(dotX, y, dotR, 0, Math.PI * 2)
+					ctx.fillStyle = acc
+					ctx.fill()
+					ctx.font = '500 ' + labelFs.toString() + 'px sans-serif'
+					ctx.fillStyle = textColor
+					ctx.textAlign = 'center'
+					const textLeft = dotX + dotR + (dense ? 3 : 4)
+					ctx.fillText(displayLabels[i], textLeft + (bx + w - 4 - textLeft) / 2, y + 0.5)
+				}
+			}
+		} else {
+			ctx.font = '500 ' + fontPx.toString() + 'px sans-serif'
+			for (let i = 0; i < n; i++) {
+				const x = sx[i]
+				const y = sy[i]
+				const acc = nodeAccents[i]
+				// 柔和外圈光晕
+				ctx.beginPath()
+				ctx.arc(x, y, selectedIndex == i ? rr + 7 : rr + 4, 0, Math.PI * 2)
+				ctx.fillStyle = colorWithAlpha(acc, selectedIndex == i ? 0.28 : 0.14)
+				ctx.fill()
+				if (selectedIndex == i) {
+					ctx.beginPath()
+					ctx.arc(x, y, rr + 3.5, 0, Math.PI * 2)
+					ctx.strokeStyle = accentColor
+					ctx.lineWidth = 1.6
+					ctx.stroke()
+				}
+				ctx.beginPath()
+				ctx.arc(x, y, rr, 0, Math.PI * 2)
+				ctx.fillStyle = acc
+				ctx.fill()
+				ctx.strokeStyle = canvasBg
+				ctx.lineWidth = 2.2
+				ctx.stroke()
+				// 节点中央高光微点
+				ctx.beginPath()
+				ctx.arc(x, y, Math.max(2.5, rr * 0.26), 0, Math.PI * 2)
+				ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
+				ctx.fill()
+			}
+			for (let i = 0; i < n; i++) {
+				const x = sx[i]
+				const y = sy[i]
+				const placeLeft = x < clusterCx
+				let maxW = 88
+				for (let j = 0; j < n; j++) {
+					if (i == j) continue
+					const dy = sy[j] - y
+					if (dy > 16 || dy < -16) continue
+					const dx = sx[j] - x
+					if (placeLeft) {
+						if (dx >= -rr) continue
+						const room = -dx - 2 * rr - 12
+						if (room < maxW) maxW = room
+					} else {
+						if (dx <= rr + 4) continue
+						const room = dx - 2 * rr - 12
+						if (room < maxW) maxW = room
+					}
+				}
+				const edgeRoom = placeLeft ? x - rr - 12 : cw - (x + rr + 12)
+				if (edgeRoom < maxW) maxW = edgeRoom
+				if (maxW < 22) maxW = 22
+				const text = clipLabel(labels[i], maxW, fontPx)
+				const estW = Math.min(maxW + 10, Math.max(26, estimateLabelW(text, fontPx) + 14))
+				const pillH = fontPx + 10
+				const pillX = placeLeft ? x - rr - 6 - estW : x + rr + 6
+				const pillY = y - pillH / 2
+				drawRoundRect(ctx, pillX, pillY, estW, pillH, pillH / 2)
+				ctx.fillStyle = cardBg
+				ctx.fill()
+				ctx.strokeStyle = selectedIndex == i ? accentColor : cardBorder
+				ctx.lineWidth = selectedIndex == i ? 1.4 : 1
+				ctx.stroke()
+				ctx.fillStyle = textColor
+				ctx.textAlign = 'center'
+				ctx.fillText(text, pillX + estW / 2, y + 0.5)
+			}
+		}
+
+		ctx.restore()
+
+		if (!readyEmitted) {
+			readyEmitted = true
+			const payload: Record<string, any> = {}
+			payload['nodes'] = n
+			payload['edges'] = es.length
+			emit('ready', payload)
+		}
+	}
+
+	function dropBoard(): void {
+		boardCtx = null
+		boardEl = null
+		readyEmitted = false
+		boardGen++
+	}
+
+	function draw(): void {
+		if (gone || isEmpty.value) {
+			return
+		}
+		const ctx = boardCtx
+		const board = boardEl
+		if (ctx != null && board != null) {
+			paint(ctx!, board!)
+			return
+		}
+		if (asking) {
+			return
+		}
+		asking = true
+		const gen = boardGen
+		let canvasComp: any = instance!.proxy!
+		// #ifdef MP-WEIXIN
+		canvasComp = (instance!.proxy as any)?.$scope ?? instance!.proxy!
+		// #endif
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: canvasComp,
+			success: (context) => {
+				asking = false
+				if (gone) {
+					return
+				}
+				if (gen != boardGen) {
+					draw()
+					return
+				}
+				const got = context.getContext('2d')
+				if (got == null) {
+					return
+				}
+				const el = got.canvas
+				if (el == null) {
+					return
+				}
+				boardCtx = got
+				boardEl = el
+				paint(got!, el!)
+			},
+			fail: (_err) => {
+				asking = false
+			},
+		})
+	}
+
+	/** 排一次重画，到点就画，不因为后来的请求往后推；画完还有请求没到点，再按最晚的那个补画一次 */
+	function armDraw(delay: number): void {
+		drawTimer = setTimeout(() => {
+			drawTimer = -1
+			draw()
+			// 等待时长本来就是估的，差不到一帧的不再补画
+			const left = drawDue - Date.now()
+			if (left > FRAME_MS) {
+				armDraw(left)
+			}
+		}, delay)
+	}
+
+	/** 过 delay 毫秒重画一次。已经排了一次就并进去：同一时刻的多次请求只画一次，接连不断的请求也不会让画面一直等 */
+	function scheduleDraw(delay: number): void {
+		if (gone) {
+			return
+		}
+		const due = Date.now() + delay
+		if (due > drawDue) {
+			drawDue = due
+		}
+		if (drawTimer == -1) {
+			armDraw(delay)
+		}
+	}
+
+	/** 平移时的重画：一帧内最多画一次，多出来的并到这一帧末尾 */
+	function drawThrottled(): void {
+		const wait = FRAME_MS - (Date.now() - paintedAt)
+		if (wait <= 0) {
+			draw()
+			return
+		}
+		if (frameTimer == -1) {
+			frameTimer = setTimeout(() => {
+				frameTimer = -1
+				draw()
+			}, wait)
+		}
+	}
+
+	function clearDrawTimers(): void {
+		if (drawTimer != -1) {
+			clearTimeout(drawTimer)
+			drawTimer = -1
+		}
+		if (frameTimer != -1) {
+			clearTimeout(frameTimer)
+			frameTimer = -1
+		}
+	}
+
+	function hitNode(lx: number, ly: number): number {
+		const isHierarchical = props.layout == 'tree' || props.layout == 'dagre'
+		const rr = Math.max(16, lastDrawnR + 8)
+		for (let i = ids.length - 1; i >= 0; i--) {
+			const dx = lx - worldX(i)
+			const dy = ly - worldY(i)
+			if (isHierarchical && i < cardWCache.length && cardWCache[i] > 0) {
+				if (Math.abs(dx) <= cardWCache[i] / 2 + 6 && Math.abs(dy) <= cardHCache / 2 + 6) {
+					return i
+				}
+			} else if (dx * dx + dy * dy <= rr * rr) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	function setScaleAt(nextScale: number, pivotX: number, pivotY: number): void {
+		const clamped = nextScale < 0.15 ? 0.15 : nextScale > 3.5 ? 3.5 : nextScale
+		if (Math.abs(clamped - scale) < 0.001) {
+			return
+		}
+		const ratio = clamped / scale
+		panX = pivotX - (pivotX - panX) * ratio
+		panY = pivotY - (pivotY - panY) * ratio
+		scale = clamped
+		drawThrottled()
+	}
+
+	function zoomIn(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		setScaleAt(scale * 1.25, cachedCanvasW / 2, cachedCanvasH / 2)
+	}
+
+	function zoomOut(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		setScaleAt(scale / 1.25, cachedCanvasW / 2, cachedCanvasH / 2)
+	}
+
+	function emitNode(index: number): void {
+		selectedIndex = index
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		scheduleDraw(0)
+		const payload: Record<string, any> = {}
+		payload['index'] = index
+		payload['id'] = ids[index]
+		payload['label'] = labels[index]
+		emit('node-click', payload)
+	}
+
+	function selectNode(id: string): void {
+		const idx = indexOfId(id)
+		if (idx >= 0) {
+			emitNode(idx)
+		}
+	}
+
+	function clearSelection(): void {
+		selectedIndex = -1
+		scheduleDraw(0)
+	}
+
+	function exportFile(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (gone || isEmpty.value) {
+				resolve('')
+				return
+			}
+			// #ifdef APP
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el == null) {
+				resolve('')
+				return
+			}
+			// 截屏期间临时隐藏右下角浮条，保持与 Web/小程序纯画布导出一致
+			exportingSnap.value = true
+			nextTick(() => {
+				if (gone) {
+					exportingSnap.value = false
+					resolve('')
+					return
+				}
+				el.takeSnapshot({
+					format: 'png',
+					success: (res) => {
+						exportingSnap.value = false
+						const fp = gone ? '' : res.tempFilePath
+						if (fp.length > 0) {
+							emit('export', { path: fp } as Record<string, any>)
+						}
+						resolve(fp)
+					},
+					fail: () => {
+						exportingSnap.value = false
+						resolve('')
+					},
+				})
+			})
+			// #endif
+			// #ifdef WEB
+			try {
+				if (boardEl != null) {
+					const dataUrl = (boardEl as any).toDataURL('image/png') as string
+					if (dataUrl.length > 0) {
+						emit('export', { path: dataUrl } as Record<string, any>)
+					}
+					resolve(dataUrl)
+					return
+				}
+			} catch (_err) {
+				// ignore
+			}
+			resolve('')
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (boardEl == null) {
+				resolve('')
+				return
+			}
+			exportMpCanvasPng(boardEl, instance?.proxy, 'ms_graph').then((rawFp: string) => {
+				const fp = gone ? '' : rawFp
+				if (fp.length > 0) {
+					emit('export', { path: fp } as Record<string, any>)
+				}
+				resolve(fp)
+			})
+			// #endif
+			// #ifndef APP || WEB || MP-WEIXIN
+			resolve('')
+			// #endif
+		})
+	}
+
+	// #ifdef WEB
+	/** 触屏浏览器在手指抬起后会补发一组鼠标事件，这段时间内的鼠标事件不再处理，否则一次点按触发两次 */
+	const MOUSE_AFTER_TOUCH_MS = 800
+	let touchAt = 0
+	// #endif
+
+	// #ifdef APP-IOS
+	/**
+	 * iOS 屏幕最底下约 45 点（主屏指示条的手势区）里，点一下只有 click 送到元素，触摸事件不送；其它位置两种都送。
+	 * 所以两种都听，同一下点按只处理先到的那一种，另一种在这段时间内到达不再处理
+	 */
+	const SAME_TAP_MS = 400
+	let tapKind = ''
+	let tapAt = 0
+
+	function firstOfTap(kind: string): boolean {
+		const now = Date.now()
+		if (kind != tapKind && now - tapAt < SAME_TAP_MS) {
+			return false
+		}
+		tapKind = kind
+		tapAt = now
+		return true
+	}
+	// #endif
+
+	function localPoint(clientX: number, clientY: number, cb: (lx: number, ly: number) => void): void {
+		// #ifdef WEB
+		// 网页端节点查询返回的 top 从导航栏下沿算起，指针坐标从视口顶部算起，带导航栏的页面上会差一个导航栏的高度。
+		// 画布元素自己的矩形和指针坐标是同一个基准，量到的也是点按当时的位置
+		const board = boardEl
+		if (board != null) {
+			const box = board!.getBoundingClientRect()
+			cb(clientX - box.left, clientY - box.top)
+		}
+		// #endif
+		// #ifndef WEB
+		uni.createSelectorQuery()
+			.in(instance!.proxy)
+			.select('.ms-graph__canvas')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (gone || ret.length == 0 || ret[0] == null) {
+					return
+				}
+				const rect = ret[0] as Record<string, any>
+				const l = rect['left'] as number
+				const t = rect['top'] as number
+				cb(clientX - l, clientY - t)
+			})
+		// #endif
+	}
+
+	/** 按指针位置找节点，找到就报一次点击；点击空白处取消选中 */
+	function pickNode(clientX: number, clientY: number): void {
+		localPoint(clientX, clientY, (lx: number, ly: number) => {
+			const hit = hitNode(lx, ly)
+			if (hit >= 0) {
+				emitNode(hit)
+			} else if (selectedIndex >= 0) {
+				clearSelection()
+			}
+		})
+	}
+
+	function touchDist(evt: UniTouchEvent): number {
+		const t0 = evt.touches[0]
+		const t1 = evt.touches[1]
+		const dx = t1.clientX - t0.clientX
+		const dy = t1.clientY - t0.clientY
+		return Math.sqrt(dx * dx + dy * dy)
+	}
+
+	function startPinch(evt: UniTouchEvent): void {
+		pinching = true
+		dragging = false
+		moved = true
+		pinchStartDist = Math.max(10, touchDist(evt))
+		pinchStartScale = scale
+		pinchPivotX = cachedCanvasW / 2
+		pinchPivotY = cachedCanvasH / 2
+		const t0 = evt.touches[0]
+		const t1 = evt.touches[1]
+		localPoint((t0.clientX + t1.clientX) / 2, (t0.clientY + t1.clientY) / 2, (lx: number, ly: number) => {
+			pinchPivotX = lx
+			pinchPivotY = ly
+		})
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		if (evt.touches.length == 0) {
+			return
+		}
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (evt.touches.length >= 2) {
+			startPinch(evt)
+			return
+		}
+		pinching = false
+		const t = evt.touches[0]
+		dragging = true
+		moved = false
+		lastTx = t.clientX
+		lastTy = t.clientY
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		if (evt.touches.length >= 2) {
+			if (!pinching) {
+				startPinch(evt)
+				return
+			}
+			const dist = Math.max(10, touchDist(evt))
+			setScaleAt(pinchStartScale * (dist / pinchStartDist), pinchPivotX, pinchPivotY)
+			return
+		}
+		if (!dragging || evt.touches.length == 0) {
+			return
+		}
+		const t = evt.touches[0]
+		const dx = t.clientX - lastTx
+		const dy = t.clientY - lastTy
+		if (Math.abs(dx) + Math.abs(dy) > 3) {
+			moved = true
+		}
+		panX = panX + dx
+		panY = panY + dy
+		lastTx = t.clientX
+		lastTy = t.clientY
+		drawThrottled()
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (pinching) {
+			if (evt.touches.length < 2) {
+				pinching = false
+			}
+			return
+		}
+		dragging = false
+		// #ifdef APP-IOS
+		if (!firstOfTap('touch')) {
+			return
+		}
+		// #endif
+		if (moved || evt.changedTouches.length == 0) {
+			return
+		}
+		const t = evt.changedTouches[0]
+		pickNode(t.clientX, t.clientY)
+	}
+
+	function onTouchCancel(): void {
+		dragging = false
+		pinching = false
+	}
+
+	// #ifdef APP-IOS
+	function onBoardClick(evt: UniPointerEvent): void {
+		if (!firstOfTap('click')) {
+			return
+		}
+		pickNode(evt.clientX, evt.clientY)
+	}
+	// #endif
+
+	// #ifdef WEB
+	function onMouseDown(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) {
+			return
+		}
+		dragging = true
+		moved = false
+		lastTx = evt.clientX
+		lastTy = evt.clientY
+	}
+
+	function onMouseMove(evt: UniMouseEvent): void {
+		if (!dragging) {
+			return
+		}
+		const dx = evt.clientX - lastTx
+		const dy = evt.clientY - lastTy
+		if (Math.abs(dx) + Math.abs(dy) > 3) {
+			moved = true
+		}
+		panX = panX + dx
+		panY = panY + dy
+		lastTx = evt.clientX
+		lastTy = evt.clientY
+		drawThrottled()
+	}
+
+	function onMouseUp(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) {
+			return
+		}
+		dragging = false
+		if (moved) {
+			return
+		}
+		pickNode(evt.clientX, evt.clientY)
+	}
+	// #endif
+
+	// #ifdef WEB
+	function onWebWheel(evt: WheelEvent): void {
+		evt.preventDefault()
+		const factor = evt.deltaY < 0 ? 1.12 : 0.89
+		const board = boardEl
+		if (board != null) {
+			const box = board.getBoundingClientRect()
+			setScaleAt(scale * factor, evt.clientX - box.left, evt.clientY - box.top)
+		} else {
+			setScaleAt(scale * factor, cachedCanvasW / 2, cachedCanvasH / 2)
+		}
+	}
+	// #endif
+
+	function fit(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		needRelayout = true
+		panX = 0
+		panY = 0
+		scale = 1
+		draw()
+	}
+
+	/** 一个字段写进内容串：文字带引号并转义，里面有分隔符也不会和别的字段混在一起；没填记成空 */
+	function keyPart(v: any | null): string {
+		return v == null ? '' : JSON.stringify(String(v))
+	}
+
+	/** 决定布局的输入拼成一个串：布局方式、高度、节点 id、连线。串变了才重新布局，节点数没变、只换了节点或连线也能发现 */
+	function layoutKey(): string {
+		const n = props.nodes.length
+		const m = props.edges.length
+		const parts: string[] = [props.layout, props.fitView ? '1' : '0', props.height.toString(), n.toString(), m.toString()]
+		for (let i = 0; i < n; i++) {
+			parts.push(keyPart(nodeId(i)))
+		}
+		for (let i = 0; i < m; i++) {
+			parts.push(keyPart(props.edges[i]['source']) + '>' + keyPart(props.edges[i]['target']))
+		}
+		return parts.join('|')
+	}
+
+	/** 节点文字与颜色拼成一个串：只换文字或颜色不动布局 */
+	function labelKey(): string {
+		const parts: string[] = []
+		for (let i = 0; i < props.nodes.length; i++) {
+			const c = props.nodes[i]['color']
+			parts.push(keyPart(nodeLabel(i)) + ':' + keyPart(c))
+		}
+		return parts.join('|')
+	}
+
+	watch(
+		(): string => layoutKey(),
+		() => {
+			selectedIndex = -1
+			needRelayout = true
+			readyEmitted = false
+			panX = 0
+			panY = 0
+			scale = 1
+			scheduleDraw(60)
+		},
+	)
+
+	watch(
+		(): string => props.theme + '|' + (msConfig.isDark.value ? '1' : '0'),
+		() => {
+			refreshThemeCache()
+			scheduleDraw(0)
+		},
+	)
+
+	// 只换了节点文字或颜色：原地更新再重画，用户拖动后的视图保留
+	watch(
+		(): string => labelKey(),
+		() => {
+			// 同时要重新布局时，文字和颜色会跟节点表一起重建
+			if (!needRelayout && labels.length == props.nodes.length) {
+				for (let i = 0; i < labels.length; i++) {
+					labels[i] = nodeLabel(i)
+					const rawColor = props.nodes[i]['color']
+					nodeColors[i] = typeof rawColor == 'string' && (rawColor as string).length > 0 ? (rawColor as string) : ''
+				}
+			}
+			scheduleDraw(60)
+		},
+	)
+
+	watch(isEmpty, () => {
+		dropBoard()
+	})
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (!gone) {
+				needRelayout = true
+				scheduleDraw(80)
+			}
+		},
+	)
+
+	watch([msPrimaryLight, msPrimaryDark], () => {
+		if (!gone && !isEmpty.value) {
+			scheduleDraw(60)
+		}
+	})
+
+	onMounted(() => {
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null && info.pixelRatio > 0) {
+				cachedDpr = info.pixelRatio
+			}
+		} catch (_e) {
+			cachedDpr = 2
+		}
+		refreshThemeCache()
+		syncMsA11y(rootRef.value, { role: 'img', 'aria-label': msConfig.t('a11yGraph', '关系图视图') })
+		syncMsA11y(zoomInRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphZoomIn', '放大关系图') })
+		syncMsA11y(zoomOutRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphZoomOut', '缩小关系图') })
+		syncMsA11y(fitBtnRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphReset', '复位关系图视口') })
+		scheduleDraw(160)
+		stopThemeObserver = attachMsThemeObserver(
+			rootRef,
+			(res: any) => {
+				if (gone) return
+				if (props.theme == 'auto') {
+					if (res != null && (res.appTheme == 'dark' || res.osTheme == 'dark' || res.hostTheme == 'dark' || res.theme == 'dark')) {
+						cachedDarkTheme = true
+					} else if (res != null && (res.appTheme == 'light' || res.osTheme == 'light' || res.hostTheme == 'light' || res.theme == 'light')) {
+						cachedDarkTheme = false
+					} else {
+						refreshThemeCache()
+					}
+				}
+				scheduleDraw(40)
+			},
+			{ observeStyle: true },
+		)
+	})
+
+	onBeforeUnmount(() => {
+		gone = true
+		clearDrawTimers()
+		if (stopThemeObserver != null) {
+			stopThemeObserver()
+			stopThemeObserver = null
+		}
+		dropBoard()
+	})
+
+	function onCtrlKeydown(evt: any, fn: () => void): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		fn()
+	}
+
+	defineExpose({
+		redraw: draw,
+		fit: fit,
+		zoomIn,
+		zoomOut,
+		setScale: (next: number): void => {
+			setScaleAt(next, cachedCanvasW / 2, cachedCanvasH / 2)
+		},
+		selectNode,
+		clearSelection,
+		exportFile,
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': msConfig.t('a11yGraph', '关系图视图') }) }" :id="rootDomId" :class="rootClass" :style="rootStyle">
+		<!-- #ifdef WEB -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			class="ms-graph__canvas"
+			:style="canvasStyle"
+			@mousedown="onMouseDown"
+			@mousemove="onMouseMove"
+			@mouseup="onMouseUp"
+			@mouseleave="onTouchCancel"
+			@wheel="onWebWheel"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifdef APP-IOS -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			class="ms-graph__canvas"
+			:style="canvasStyle"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+			@click="onBoardClick"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifndef WEB || APP-IOS -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			class="ms-graph__canvas"
+			:style="canvasStyle"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+		<view v-if="!isEmpty && showControls && !exportingSnap" class="ms-graph__controls">
+			<view
+				:ref="(el: any) => { zoomInRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('a11yGraphZoomIn', '放大关系图') }) }"
+				class="ms-graph__ctrl-btn"
+				hover-class="ms-graph__ctrl-btn--pressed"
+				:hover-start-time="0"
+				@click.stop="zoomIn"
+				@keydown.stop="(e: any) => onCtrlKeydown(e, zoomIn)"
+			>
+				<text class="ms-graph__ctrl-text" flatten>+</text>
+			</view>
+			<view
+				:ref="(el: any) => { zoomOutRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('a11yGraphZoomOut', '缩小关系图') }) }"
+				class="ms-graph__ctrl-btn"
+				hover-class="ms-graph__ctrl-btn--pressed"
+				:hover-start-time="0"
+				@click.stop="zoomOut"
+				@keydown.stop="(e: any) => onCtrlKeydown(e, zoomOut)"
+			>
+				<text class="ms-graph__ctrl-text" flatten>−</text>
+			</view>
+			<view
+				:ref="(el: any) => { fitBtnRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('a11yGraphReset', '复位关系图视口') }) }"
+				class="ms-graph__ctrl-btn ms-graph__ctrl-btn--last"
+				hover-class="ms-graph__ctrl-btn--pressed"
+				:hover-start-time="0"
+				@click.stop="fit"
+				@keydown.stop="(e: any) => onCtrlKeydown(e, fit)"
+			>
+				<text class="ms-graph__ctrl-text" flatten>{{ msConfig.t('reset', '复位') }}</text>
+			</view>
+		</view>
+		<view v-if="isEmpty" class="ms-graph__empty-wrap">
+			<ms-empty v-if="height >= 168" size="sm" preset="graph" :description="_i18nEmptyText" />
+			<view v-else class="ms-graph__empty-compact">
+				<IllustrationArt name="graph" :width="72" :height="64" />
+				<text class="ms-graph__empty">{{ _i18nEmptyText }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-graph {
+		position: relative;
+		opacity: 1;
+		width: 100%;
+		height: $ms-graph-h;
+		flex-direction: column;
+		align-items: stretch;
+		justify-content: flex-start;
+		overflow: hidden;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-graph__canvas {
+		width: 100%;
+		/* #ifdef MP-WEIXIN */
+		flex: 1;
+		min-height: 0;
+		/* #endif */
+		/* #ifndef MP-WEIXIN */
+		height: 100%;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: grab;
+		touch-action: none;
+		/* #endif */
+	}
+
+	.ms-graph__controls {
+		/* #ifdef MP-WEIXIN */
+		width: 100%;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-end;
+		padding: 6px 10px;
+		box-sizing: border-box;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		/* #endif */
+		/* #ifndef MP-WEIXIN */
+		position: absolute;
+		right: 10px;
+		bottom: 10px;
+		flex-direction: row;
+		align-items: center;
+		padding: 3px;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		box-shadow: $ms-shadow-sm;
+		/* #endif */
+	}
+
+	.ms-graph__ctrl-btn {
+		min-width: 32px;
+		min-height: 30px;
+		padding: 2px 9px;
+		margin-right: 2px;
+		border-radius: $ms-radius-pill;
+		/* #ifdef MP-WEIXIN */
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		/* #endif */
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-graph__ctrl-btn:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-graph__ctrl-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-graph__ctrl-btn--last {
+		margin-right: 0;
+	}
+
+	.ms-graph__ctrl-btn--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-graph__ctrl-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-graph__empty-wrap {
+		flex: 1;
+		width: 100%;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-graph__empty-compact {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-graph__empty {
+		margin-left: $ms-space-2;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-sm, #{$ms-graph-fs});
+		line-height: 20px;
+		text-align: center;
+	}
+</style>

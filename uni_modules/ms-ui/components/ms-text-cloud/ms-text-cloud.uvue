@@ -1,0 +1,842 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
+	// #endif
+	/**
+	 * 词云：实测容器尺寸（修复微信小程序卡片/弹窗内裁剪）、亮/暗自适应高对比调色板、
+	 * 线性极差权重映射、点击词条高亮反馈、海报导出（exportImage / saveToAlbum）、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import {
+		computeCloudLayout,
+		type CloudLayoutOptions,
+		type CloudPalette,
+		type CloudPlacedWord,
+		type CloudRotate,
+	} from './cloud-layout'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	import { msPrimaryDark, msPrimaryHex, msPrimaryLight, msPrimaryRgba } from '../../common/brand'
+	import { parseMsHexRgb } from '../../common/color'
+	import { attachMsThemeObserver } from '../../common/theme-observer'
+	import { msTF } from '../../common/i18n'
+
+	defineOptions({
+		name: 'MsTextCloud',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type CloudTheme = 'auto' | 'light' | 'dark'
+
+	type Props = {
+		/** 数据列表 */
+		list?: Record<string, any>[]
+		/** 高度（px） */
+		height?: number
+		/** 词云最小字号（px） */
+		minFontSize?: number
+		/** 词云最大字号（px） */
+		maxFontSize?: number
+		/** 间距（px） */
+		gap?: number
+		/** 语义数据调色板：multi / brand / cool / warm */
+		palette?: CloudPalette
+		/** 词条朝向模式：none 全横排 / cross 短词横竖混排 */
+		rotate?: CloudRotate
+		/** 主题模式：auto 跟随宿主 / light / dark */
+		theme?: CloudTheme
+		/** 是否透明背景（无外框底色） */
+		transparent?: boolean
+		/** 字重 */
+		fontWeight?: string
+		/** 字体族 */
+		fontFamily?: string
+		/** 空态占位文案 */
+		emptyText?: string
+		/** 点击词条时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		height: 180,
+		minFontSize: 12,
+		maxFontSize: 30,
+		gap: 2,
+		palette: 'multi',
+		rotate: 'none',
+		theme: 'auto',
+		transparent: false,
+		fontWeight: '500',
+		fontFamily: 'sans-serif',
+		emptyText: '暂无词条',
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['complete', 'word-click', 'save'])
+
+	const instance = getCurrentInstance()
+	const canvasId = 'ms-text-cloud-' + Math.floor(Math.random() * 100000).toString()
+	const FRAME_MS = 16
+	const rootRef = ref<UniElement | null>(null)
+	const { width: winWidth, height: winHeight } = useWindowSize()
+
+	let boardCtx: CanvasRenderingContext2D | null = null
+	let boardEl: UniCanvasElement | null = null
+	let boardGen = 0
+	let asking = false
+	let gone = false
+	let drawTimer = -1
+	let drawDue = 0
+	let lastPlaced: CloudPlacedWord[] = [] as CloudPlacedWord[]
+	let lastCanvasW = 0
+	let lastCanvasH = 0
+	let activeWordIndex = -1
+	let lastBrandPrimary = ''
+	const isDarkMode = ref(false)
+	const hasPainted = ref(false)
+
+	let stopThemeObserver: (() => void) | null = null
+
+	const isEmpty = computed((): boolean => props.list.length == 0)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-text-cloud', 'custom-class']
+		if (props.transparent) {
+			parts.push('ms-text-cloud--transparent')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	const canvasClass = computed((): string => {
+		return hasPainted.value
+			? 'ms-text-cloud__canvas ms-text-cloud__canvas--ready'
+			: 'ms-text-cloud__canvas'
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无词条', 'textCloudEmpty'))
+
+	function detectDarkTheme(): boolean {
+		if (props.theme == 'dark') return true
+		if (props.theme == 'light') return false
+		// #ifdef WEB
+		try {
+			const rawEl = rootRef.value as any
+			const domEl: HTMLElement | null =
+				rawEl != null && rawEl.$el != null
+					? (rawEl.$el as HTMLElement)
+					: rawEl instanceof HTMLElement
+						? rawEl
+						: null
+			if (domEl != null && domEl.closest('.ms-theme-dark') != null) {
+				return true
+			}
+			if (domEl != null && domEl.closest('.ms-theme-light') != null) {
+				return false
+			}
+			if (document.documentElement.classList.contains('ms-theme-dark')) {
+				return true
+			}
+		} catch (_e) {}
+		return msConfig.isDark.value
+		// #endif
+		// #ifndef WEB
+		return msConfig.isDark.value
+		// #endif
+	}
+
+	watch(
+		(): boolean => msConfig.isDark.value,
+		() => {
+			refreshDarkState(true)
+		},
+	)
+
+	function hexToRgba(hex: string, alpha: number, fallback: string): string {
+		const rgb = parseMsHexRgb(hex)
+		if (rgb == null) return fallback
+		return 'rgba(' + rgb[0].toString() + ', ' + rgb[1].toString() + ', ' + rgb[2].toString() + ', ' + alpha.toString() + ')'
+	}
+
+	function refreshDarkState(repaintIfChanged: boolean): void {
+		const next = detectDarkTheme()
+		const nextBrand = resolveLivePrimaryHex(next)
+		const changed = next != isDarkMode.value || (lastBrandPrimary.length > 0 && nextBrand != lastBrandPrimary)
+		isDarkMode.value = next
+		lastBrandPrimary = nextBrand
+		if (changed && repaintIfChanged && !gone && !isEmpty.value) {
+			scheduleDraw(40)
+		}
+	}
+
+	function resolvePalette(val: string): CloudPalette {
+		if (val == 'brand' || val == 'cool' || val == 'warm') {
+			return val
+		}
+		return 'multi'
+	}
+
+	function resolveRotate(val: string): CloudRotate {
+		return val == 'cross' ? 'cross' : 'none'
+	}
+
+	function buildFontSpec(fs: number, weightOverride: string = ''): string {
+		const rawW = weightOverride.length > 0 ? weightOverride : props.fontWeight
+		const fw = rawW.length > 0 ? rawW + ' ' : ''
+		const ff = props.fontFamily.length > 0 ? props.fontFamily : 'sans-serif'
+		return fw + fs.toString() + 'px ' + ff
+	}
+
+	function syncA11y(): void {
+		let label = props.ariaLabel
+		if (label.length == 0) {
+			if (isEmpty.value) {
+				label = _i18nEmptyText.value
+			} else {
+				const preview: string[] = [] as string[]
+				const lim = props.list.length < 5 ? props.list.length : 5
+				for (let i = 0; i < lim; i++) {
+					const t = props.list[i]?.['text']
+					if (t != null && String(t).length > 0) {
+						preview.push(String(t))
+					}
+				}
+				const base = msTF('a11yTextCloudWords', { count: props.list.length }, '词云，共 {count} 个词条')
+				const sep = msConfig.locale.value == 'en-US' ? ': ' : '：'
+				const joiner = msConfig.locale.value == 'en-US' ? ', ' : '、'
+				label = base + (preview.length > 0 ? sep + preview.join(joiner) : '')
+			}
+		}
+		syncMsA11y(rootRef.value, {
+			role: 'img',
+			'aria-label': label,
+		})
+	}
+
+	function drawRoundedPill(
+		ctx: CanvasRenderingContext2D,
+		x: number,
+		y: number,
+		w: number,
+		h: number,
+		r: number,
+	): void {
+		const rr = Math.min(r, w / 2, h / 2)
+		ctx.beginPath()
+		ctx.moveTo(x + rr, y)
+		ctx.arcTo(x + w, y, x + w, y + h, rr)
+		ctx.arcTo(x + w, y + h, x, y + h, rr)
+		ctx.arcTo(x, y + h, x, y, rr)
+		ctx.arcTo(x, y, x + w, y, rr)
+		ctx.closePath()
+	}
+
+	/** 仅依据已排布的 lastPlaced 重绘（点击高亮时不重跑 O(N²) 布局） */
+	function renderPlaced(ctx: CanvasRenderingContext2D, board: UniCanvasElement, cw: number, ch: number): void {
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const bufferW = Math.floor(cw * dpr)
+		const bufferH = Math.floor(ch * dpr)
+		if (board.width != bufferW) {
+			board.width = bufferW
+		}
+		if (board.height != bufferH) {
+			board.height = bufferH
+		}
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.scale(dpr, dpr)
+		const dark = isDarkMode.value
+		if (props.transparent) {
+			ctx.clearRect(0, 0, cw, ch)
+		} else {
+			ctx.fillStyle = dark ? '#18181b' : '#ffffff'
+			ctx.fillRect(0, 0, cw, ch)
+			// 细腻极淡点阵纹理，提升数据画布质感
+			ctx.fillStyle = dark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(15, 23, 42, 0.04)'
+			for (let gx = 16; gx < cw - 8; gx += 20) {
+				for (let gy = 16; gy < ch - 8; gy += 20) {
+					ctx.fillRect(gx, gy, 1.5, 1.5)
+				}
+			}
+		}
+
+		ctx.textAlign = 'center'
+		ctx.textBaseline = 'middle'
+		const liveBrand = resolveLivePrimaryHex(dark)
+		const hasActive = activeWordIndex >= 0 && activeWordIndex < lastPlaced.length
+		for (let i = 0; i < lastPlaced.length; i++) {
+			const p = lastPlaced[i]
+			const isSelected = i == activeWordIndex
+			ctx.save()
+			if (hasActive && !isSelected) {
+				ctx.globalAlpha = 0.36
+			}
+			if (isSelected) {
+				drawRoundedPill(ctx, p.x - 6, p.y - 3, p.w + 12, p.h + 6, 8)
+				ctx.fillStyle = hexToRgba(liveBrand, dark ? 0.24 : 0.12, msPrimaryRgba(dark ? 0.24 : 0.12, dark))
+				ctx.fill()
+				ctx.strokeStyle = hexToRgba(liveBrand, dark ? 0.8 : 0.65, msPrimaryRgba(dark ? 0.8 : 0.65, dark))
+				ctx.lineWidth = 1.5
+				ctx.stroke()
+			}
+			ctx.font = buildFontSpec(p.fontSize, p.fontWeight)
+			ctx.fillStyle = p.color
+			if (p.vertical) {
+				ctx.translate(p.cx, p.cy)
+				ctx.rotate(-Math.PI / 2)
+				ctx.fillText(p.text, 0, 0)
+			} else {
+				ctx.fillText(p.text, p.cx, p.cy)
+			}
+			ctx.restore()
+		}
+		ctx.restore()
+		hasPainted.value = true
+	}
+
+	function resolveLivePrimaryHex(dark: boolean): string {
+		// #ifdef WEB
+		try {
+			const rawEl = rootRef.value as any
+			const domEl: HTMLElement | null =
+				rawEl != null && rawEl.$el != null
+					? (rawEl.$el as HTMLElement)
+					: rawEl instanceof HTMLElement
+						? rawEl
+						: document.documentElement
+			if (domEl != null && typeof window.getComputedStyle == 'function') {
+				const val = window.getComputedStyle(domEl).getPropertyValue('--ms-color-primary').trim()
+				if (val.startsWith('#') && (val.length == 4 || val.length >= 7)) {
+					return val
+				}
+			}
+		} catch (_e) {}
+		// #endif
+		return msPrimaryHex(dark)
+	}
+
+	function paintWithSize(ctx: CanvasRenderingContext2D, board: UniCanvasElement, cw: number, ch: number): void {
+		if (gone || isEmpty.value) return
+		const safeW = cw > 24 ? cw : Math.max(200, winWidth.value - 32)
+		const safeH = ch > 24 ? ch : props.height
+		lastCanvasW = safeW
+		lastCanvasH = safeH
+		refreshDarkState(false)
+
+		const options: CloudLayoutOptions = {
+			width: safeW,
+			height: safeH,
+			minFontSize: props.minFontSize,
+			maxFontSize: props.maxFontSize,
+			gap: props.gap,
+			palette: resolvePalette(props.palette),
+			rotate: resolveRotate(props.rotate),
+			dark: isDarkMode.value,
+			brandPrimary: resolveLivePrimaryHex(isDarkMode.value),
+		} as CloudLayoutOptions
+
+		const placed = computeCloudLayout(props.list, options, (text: string, fs: number): number => {
+			ctx.font = buildFontSpec(fs)
+			return ctx.measureText(text).width
+		})
+		lastPlaced = placed
+		activeWordIndex = -1
+		renderPlaced(ctx, board, safeW, safeH)
+
+		emit('complete', {
+			placed: placed.length,
+			total: props.list.length,
+		})
+	}
+
+	function measureAndPaint(ctx: CanvasRenderingContext2D, board: UniCanvasElement): void {
+		// #ifdef WEB
+		const box = board.getBoundingClientRect()
+		const w = box != null && box.width > 0 ? box.width : board.offsetWidth
+		const h = box != null && box.height > 0 ? box.height : props.height
+		paintWithSize(ctx, board, w, h)
+		// #endif
+		// #ifdef APP
+		const el = rootRef.value
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+			el.getBoundingClientRectAsync()!
+				.then((rect: DOMRect) => {
+					if (gone || boardCtx == null || boardEl == null) return
+					const w = rect.width > 2 ? rect.width - 2 : board.offsetWidth
+					const h = rect.height > 2 ? rect.height - 2 : props.height
+					paintWithSize(boardCtx!, boardEl!, w, h)
+				})
+				.catch(() => {
+					if (gone || boardCtx == null || boardEl == null) return
+					paintWithSize(boardCtx!, boardEl!, board.offsetWidth, props.height)
+				})
+		} else {
+			paintWithSize(ctx, board, board.offsetWidth, props.height)
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy != null) {
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-text-cloud')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (gone || boardCtx == null || boardEl == null) return
+					let w = 0
+					let h = props.height
+					if (ret != null && ret.length > 0 && ret[0] != null) {
+						const rect = ret[0] as Record<string, any>
+						if (typeof rect['width'] == 'number' && rect['width'] > 2) {
+							w = (rect['width'] as number) - 2
+						}
+						if (typeof rect['height'] == 'number' && rect['height'] > 2) {
+							h = (rect['height'] as number) - 2
+						}
+					}
+					paintWithSize(boardCtx!, boardEl!, w, h)
+				})
+		} else {
+			paintWithSize(ctx, board, winWidth.value - 32, props.height)
+		}
+		// #endif
+	}
+
+	function dropBoard(): void {
+		boardCtx = null
+		boardEl = null
+		boardGen++
+	}
+
+	function draw(): void {
+		if (gone || isEmpty.value) {
+			return
+		}
+		const ctx = boardCtx
+		const board = boardEl
+		if (ctx != null && board != null) {
+			measureAndPaint(ctx!, board!)
+			return
+		}
+		if (asking || instance?.proxy == null) {
+			return
+		}
+		asking = true
+		const gen = boardGen
+		let canvasComp: any = instance.proxy
+		// #ifdef MP-WEIXIN
+		canvasComp = (instance.proxy as any).$scope ?? instance.proxy
+		// #endif
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: canvasComp,
+			success: (context) => {
+				asking = false
+				if (gone) return
+				if (gen != boardGen) {
+					draw()
+					return
+				}
+				const got = context.getContext('2d')
+				if (got == null || got.canvas == null) return
+				boardCtx = got
+				boardEl = got.canvas
+				measureAndPaint(got, got.canvas)
+			},
+			fail: () => {
+				asking = false
+			},
+		})
+	}
+
+	function armDraw(delay: number): void {
+		drawTimer = setTimeout(() => {
+			drawTimer = -1
+			draw()
+			const left = drawDue - Date.now()
+			if (left > FRAME_MS) {
+				armDraw(left)
+			}
+		}, delay)
+	}
+
+	function scheduleDraw(delay: number): void {
+		if (gone) return
+		const due = Date.now() + delay
+		if (due > drawDue) {
+			drawDue = due
+		}
+		if (drawTimer == -1) {
+			armDraw(delay)
+		}
+	}
+
+	function clearDrawTimer(): void {
+		if (drawTimer != -1) {
+			clearTimeout(drawTimer)
+			drawTimer = -1
+		}
+	}
+
+	function drawKey(): string {
+		const n = props.list.length
+		const parts: string[] = [
+			props.height.toString(),
+			props.minFontSize.toString(),
+			props.maxFontSize.toString(),
+			props.gap.toString(),
+			props.palette,
+			props.rotate,
+			props.theme,
+			props.fontWeight,
+			props.fontFamily,
+			n.toString(),
+		]
+		for (let i = 0; i < n; i++) {
+			const row = props.list[i]
+			const t = row?.['text']
+			const w = row?.['weight']
+			const c = row?.['color']
+			parts.push(
+				(t == null ? '' : String(t)) +
+					':' +
+					(w == null ? '' : String(w)) +
+					':' +
+					(c == null ? '' : String(c)),
+			)
+		}
+		return parts.join('|')
+	}
+
+	function hitWordLocal(lx: number, ly: number): void {
+		for (let i = 0; i < lastPlaced.length; i++) {
+			const p = lastPlaced[i]
+			if (lx >= p.x - 3 && lx <= p.x + p.w + 3 && ly >= p.y - 3 && ly <= p.y + p.h + 3) {
+				activeWordIndex = i
+				if (boardCtx != null && boardEl != null && lastCanvasW > 0 && lastCanvasH > 0) {
+					renderPlaced(boardCtx!, boardEl!, lastCanvasW, lastCanvasH)
+				}
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				emit('word-click', {
+					text: p.text,
+					fontSize: p.fontSize,
+					color: p.color,
+					vertical: p.vertical,
+					index: i,
+				})
+				return
+			}
+		}
+		if (activeWordIndex >= 0) {
+			activeWordIndex = -1
+			if (boardCtx != null && boardEl != null && lastCanvasW > 0 && lastCanvasH > 0) {
+				renderPlaced(boardCtx!, boardEl!, lastCanvasW, lastCanvasH)
+			}
+		}
+	}
+
+	function onCanvasKeydown(evt: any): void {
+		if (lastPlaced.length == 0) return
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar' && key != 'ArrowRight' && key != 'ArrowLeft') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		let nextIdx = activeWordIndex
+		if (key == 'ArrowLeft') {
+			nextIdx = nextIdx <= 0 ? lastPlaced.length - 1 : nextIdx - 1
+		} else {
+			nextIdx = (nextIdx + 1) % lastPlaced.length
+		}
+		const p = lastPlaced[nextIdx]
+		activeWordIndex = nextIdx
+		if (boardCtx != null && boardEl != null && lastCanvasW > 0 && lastCanvasH > 0) {
+			renderPlaced(boardCtx!, boardEl!, lastCanvasW, lastCanvasH)
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('word-click', {
+			text: p.text,
+			fontSize: p.fontSize,
+			color: p.color,
+			vertical: p.vertical,
+			index: nextIdx,
+		})
+	}
+
+	function onCanvasClick(evt: UniPointerEvent): void {
+		if (lastPlaced.length == 0) {
+			return
+		}
+		const clientX = evt.clientX
+		const clientY = evt.clientY
+		// #ifdef WEB
+		if (boardEl != null) {
+			const box = boardEl!.getBoundingClientRect()
+			hitWordLocal(clientX - box.left, clientY - box.top)
+		}
+		// #endif
+		// #ifdef APP
+		const el = rootRef.value
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+			el.getBoundingClientRectAsync()!
+				.then((rect: DOMRect) => {
+					if (gone) return
+					hitWordLocal(clientX - rect.left, clientY - rect.top)
+				})
+				.catch(() => {})
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy == null) return
+		uni.createSelectorQuery()
+			.in(proxy)
+			.select('.ms-text-cloud__canvas')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (gone || ret == null || ret.length == 0 || ret[0] == null) return
+				const rect = ret[0] as Record<string, any>
+				const l = typeof rect['left'] == 'number' ? (rect['left'] as number) : 0
+				const t = typeof rect['top'] == 'number' ? (rect['top'] as number) : 0
+				hitWordLocal(clientX - l, clientY - t)
+			})
+		// #endif
+	}
+
+	function exportImage(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (gone || isEmpty.value) {
+				resolve('')
+				return
+			}
+			// #ifdef WEB
+			try {
+				resolve(boardEl != null ? boardEl.toDataURL('image/png') : '')
+			} catch (_e) {
+				resolve('')
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (boardEl == null) {
+				resolve('')
+				return
+			}
+			exportMpCanvasPng(boardEl, instance?.proxy, 'ms_text_cloud').then(resolve)
+			// #endif
+			// #ifdef APP
+			const el = rootRef.value
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => resolve(gone ? '' : res.tempFilePath),
+				fail: () => resolve(''),
+			})
+			// #endif
+		})
+	}
+
+	function saveToAlbum(filename: string = 'text-cloud.png'): Promise<boolean> {
+		return exportImage().then((filePath: string): Promise<boolean> => {
+			return new Promise<boolean>((resolve) => {
+				if (gone || filePath.length == 0) {
+					if (!gone) emit('save', { ok: false })
+					resolve(false)
+					return
+				}
+				// #ifdef WEB
+				try {
+					const link = document.createElement('a')
+					link.href = filePath
+					link.download = filename.length > 0 ? filename : 'text-cloud.png'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+					if (props.haptic) msConfig.triggerHaptic('light')
+					emit('save', { ok: true, path: filePath })
+					resolve(true)
+				} catch (_e) {
+					emit('save', { ok: false })
+					resolve(false)
+				}
+				// #endif
+				// #ifndef WEB
+				uni.saveImageToPhotosAlbum({
+					filePath: filePath,
+					success: () => {
+						if (gone) {
+							resolve(false)
+							return
+						}
+						if (props.haptic) msConfig.triggerHaptic('light')
+						emit('save', { ok: true, path: filePath })
+						resolve(true)
+					},
+					fail: (err) => {
+						if (gone) {
+							resolve(false)
+							return
+						}
+						emit('save', { ok: false, errMsg: err?.errMsg ?? '' })
+						resolve(false)
+					},
+				})
+				// #endif
+			})
+		})
+	}
+
+	watch(
+		(): string => drawKey(),
+		() => {
+			syncA11y()
+			scheduleDraw(60)
+		},
+	)
+
+	watch([winWidth, winHeight], () => {
+		if (!gone && !isEmpty.value) {
+			scheduleDraw(100)
+		}
+	})
+
+	watch(isEmpty, (empty) => {
+		lastPlaced = [] as CloudPlacedWord[]
+		activeWordIndex = -1
+		if (empty) {
+			hasPainted.value = false
+		}
+		dropBoard()
+		syncA11y()
+	})
+
+	onMounted(() => {
+		refreshDarkState(false)
+		syncA11y()
+		stopThemeObserver = attachMsThemeObserver(rootRef, () => refreshDarkState(true))
+		scheduleDraw(80)
+	})
+
+	watch([msPrimaryLight, msPrimaryDark], () => {
+		if (!gone && !isEmpty.value) {
+			scheduleDraw(40)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		gone = true
+		clearDrawTimer()
+		if (stopThemeObserver != null) {
+			stopThemeObserver()
+			stopThemeObserver = null
+		}
+		dropBoard()
+	})
+
+	defineExpose({
+		redraw: draw,
+		exportImage,
+		saveToAlbum,
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: !isEmpty ? 0 : undefined }) }" :class="rootClass" :style="rootStyle" @keydown="onCanvasKeydown">
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			:class="canvasClass"
+			@click="onCanvasClick"
+		></canvas>
+		<view v-if="isEmpty" class="ms-text-cloud__empty-box">
+			<slot name="empty">
+				<ms-empty size="sm" :description="_i18nEmptyText" />
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-text-cloud {
+		width: 100%;
+		height: $ms-text-cloud-h;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-lg;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-text-cloud:focus-visible {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	/* #endif */
+
+	.ms-text-cloud--transparent {
+		background-color: transparent;
+		border-width: 0;
+	}
+
+	.ms-text-cloud__canvas {
+		width: 100%;
+		height: 100%;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text-cloud__canvas--ready {
+		opacity: 1;
+	}
+
+	.ms-text-cloud__empty-box {
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-text-cloud__empty {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		text-align: center;
+	}
+</style>

@@ -1,0 +1,239 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">栅格列</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-col</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">24 栏栅格列，支持占比、偏移、嵌套与点击事件。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">占比与偏移</text>
+			</view>
+			<ms-sheet id="demo-section-span" radius="lg" padding="md" class="demo-section">
+				<ms-row>
+					<ms-col>
+						<view class="demo-col-block demo-col-block--dark">
+							<text class="demo-col-block-text">默认整行（24 栏）</text>
+						</view>
+					</ms-col>
+				</ms-row>
+				<view class="demo-col-gap">
+					<ms-row>
+						<ms-col :span="8">
+							<view class="demo-col-block demo-col-block--dark">
+								<text class="demo-col-block-text">8 栏</text>
+							</view>
+						</ms-col>
+						<ms-col :span="16">
+							<view class="demo-col-block demo-col-block--light">
+								<text class="demo-col-block-text demo-col-block-text--dark">16 栏</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<view class="demo-col-gap">
+					<ms-row>
+						<ms-col :span="8" :offset="4">
+							<view class="demo-col-block demo-col-block--dark">
+								<text class="demo-col-block-text">偏移 4</text>
+							</view>
+						</ms-col>
+						<ms-col :span="8" :offset="4">
+							<view class="demo-col-block demo-col-block--light">
+								<text class="demo-col-block-text demo-col-block-text--dark">偏移 4</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">间距、嵌套与点击</text>
+			</view>
+			<ms-sheet id="demo-section-gutter" radius="lg" padding="md" class="demo-section">
+				<ms-row :gutter="16">
+					<ms-col :span="8">
+						<view class="demo-col-block demo-col-block--dark">
+							<text class="demo-col-block-text">间距 16</text>
+						</view>
+					</ms-col>
+					<ms-col :span="8">
+						<view class="demo-col-block demo-col-block--light">
+							<text class="demo-col-block-text demo-col-block-text--dark">间距 16</text>
+						</view>
+					</ms-col>
+					<ms-col :span="8">
+						<view class="demo-col-block demo-col-block--dark">
+							<text class="demo-col-block-text">间距 16</text>
+						</view>
+					</ms-col>
+				</ms-row>
+				<view class="demo-col-gap">
+					<ms-row :gutter="8">
+						<ms-col :span="12">
+							<ms-row :gutter="8">
+								<ms-col :span="12">
+									<view class="demo-col-block demo-col-block--light">
+										<text class="demo-col-block-text demo-col-block-text--dark">嵌套左</text>
+									</view>
+								</ms-col>
+								<ms-col :span="12">
+									<view class="demo-col-block demo-col-block--dark">
+										<text class="demo-col-block-text">嵌套右</text>
+									</view>
+								</ms-col>
+							</ms-row>
+						</ms-col>
+						<ms-col id="demo-col-interactive" :span="12" clickable @click="onColClick">
+							<view class="demo-col-block demo-col-block--light">
+								<text class="demo-col-block-text demo-col-block-text--dark">{{ tapCount > 0 ? '已点 ' + tapCount + ' 次' : '点我触发' }}</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<text id="demo-col-result" class="demo-result">{{ tapCount > 0 ? '已触发列点击：' + tapCount.toString() + ' 次' : '点击右侧列块体验按压与点击反馈' }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹性、排序与响应式断点</text>
+			</view>
+			<ms-sheet id="demo-section-advanced" radius="lg" padding="md" class="demo-section">
+				<ms-row :gutter="8">
+					<ms-col flex="0 0 84px">
+						<view class="demo-col-block demo-col-block--dark">
+							<text class="demo-col-block-text">定宽 84px</text>
+						</view>
+					</ms-col>
+					<ms-col :flex="1">
+						<view class="demo-col-block demo-col-block--light">
+							<text class="demo-col-block-text demo-col-block-text--dark">自适应剩余宽度</text>
+						</view>
+					</ms-col>
+				</ms-row>
+				<view class="demo-col-gap">
+					<ms-row :gutter="8">
+						<ms-col :span="12" :push="12">
+							<view class="demo-col-block demo-col-block--light">
+								<text class="demo-col-block-text demo-col-block-text--dark">第 1 列（后推 12）</text>
+							</view>
+						</ms-col>
+						<ms-col :span="12" :pull="12">
+							<view class="demo-col-block demo-col-block--dark">
+								<text class="demo-col-block-text">第 2 列（前拉 12）</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+				<view class="demo-col-gap">
+					<ms-row :gutter="[8, 8]">
+						<ms-col :xs="24" :sm="12">
+							<view class="demo-col-block demo-col-block--dark">
+								<text class="demo-col-block-text">窄屏整行 · 常规半行</text>
+							</view>
+						</ms-col>
+						<ms-col :xs="24" :sm="12">
+							<view class="demo-col-block demo-col-block--light">
+								<text class="demo-col-block-text demo-col-block-text--dark">窄屏整行 · 常规半行</text>
+							</view>
+						</ms-col>
+					</ms-row>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-col">
+				<ms-row>
+					<ms-col :span="12" @click="onColClick">
+						<view class="demo-col-block demo-col-block--dark">
+							<text class="demo-col-block-text">探针列</text>
+						</view>
+					</ms-col>
+				</ms-row>
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('')
+	const tapCount = ref(0)
+
+	function onColClick(): void {
+		tapCount.value = tapCount.value + 1
+		lastClick.value = 'ms-col click'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			colTap: (): void => onColClick(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-col-gap {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-col-block {
+		min-height: 40px;
+		padding: $ms-space-2 $ms-space-1;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		box-sizing: border-box;
+	}
+
+	.demo-col-block--dark {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-col-block--light {
+		background-color: var(--ms-color-primary-light, #{$ms-color-primary-light});
+	}
+
+	.demo-col-block-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.demo-col-block-text--dark {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

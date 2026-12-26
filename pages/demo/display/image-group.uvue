@@ -1,0 +1,178 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">图片组</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-image-group</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">多图宫格展示，支持 1 至 4 列、标签叠层、超量折叠与大图预览。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认三列与列数切换</text>
+			</view>
+			<ms-sheet id="demo-section-layout" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-gap-b">
+					<view v-for="col in colOptions" :key="col" class="demo-wrap-cell">
+						<ms-button
+							size="sm"
+							:theme="activeColumns == col ? 'primary' : 'default'"
+							:variant="activeColumns == col ? 'solid' : 'outline'"
+							@click="setColumns(col)"
+						>
+							{{ col }} 列
+						</ms-button>
+					</view>
+				</view>
+				<ms-image-group
+					id="probe-image-group"
+					:list="activeList"
+					:columns="activeColumns"
+					@click="onClick"
+				/>
+				<text class="demo-result">{{ clickSummary }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标签位置与超量折叠</text>
+			</view>
+			<ms-sheet id="demo-section-label" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">图内标签</text>
+				<ms-image-group :list="listLabeled" label-mode="inset" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">图外标签</text>
+					<ms-image-group :list="listLabeled" label-mode="outer" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">超量折叠（共 6 张，展示 3 张）</text>
+					<ms-image-group :list="listMany" :max-count="3" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">角标、空态与禁用状态</text>
+			</view>
+			<ms-sheet id="demo-section-extra" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">右上角自定义角标</text>
+				<ms-image-group :list="listLabeled" :preview="false" @click="onClick">
+					<template #badge="{ index }">
+						<ms-tag size="sm" :theme="index == 0 ? 'primary' : 'default'" variant="solid">
+							{{ index == 0 ? '主图' : '图 ' + (index + 1).toString() }}
+						</ms-tag>
+					</template>
+				</ms-image-group>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">禁用状态</text>
+					<ms-image-group id="probe-image-group-disabled" :list="listLabeled" disabled />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">空列表占位</text>
+					<ms-image-group :list="emptyList" empty-text="暂无可展示图片" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const IMG1 = '/static/demo-cover-coast.jpg'
+	const IMG2 = '/static/demo-cover-city.jpg'
+	const IMG3 = '/static/demo-cover-coffee.jpg'
+
+	function row(url: string, label: string = ''): Record<string, any> {
+		const o: Record<string, any> = {}
+		o['url'] = url
+		if (label.length > 0) {
+			o['label'] = label
+		}
+		return o
+	}
+
+	const colOptions = [1, 2, 3, 4]
+	const activeColumns = ref<number>(3)
+
+	const listOne = [row(IMG2)] as Record<string, any>[]
+	const listTwo = [row(IMG2), row(IMG3)] as Record<string, any>[]
+	const listThree = [row(IMG1), row(IMG2), row(IMG3)] as Record<string, any>[]
+	const listFour = [row(IMG1), row(IMG2), row(IMG3), row(IMG2)] as Record<string, any>[]
+	const listLabeled = [row(IMG1, '封面 A'), row(IMG2, '封面 B'), row(IMG3, '封面 C')] as Record<string, any>[]
+	const listMany = [row(IMG1), row(IMG2), row(IMG3), row(IMG1), row(IMG2), row(IMG3)] as Record<string, any>[]
+	const emptyList: Record<string, any>[] = [] as Record<string, any>[]
+
+	const activeList = computed((): Record<string, any>[] => {
+		if (activeColumns.value == 1) {
+			return listOne
+		}
+		if (activeColumns.value == 2) {
+			return listTwo
+		}
+		if (activeColumns.value == 4) {
+			return listFour
+		}
+		return listThree
+	})
+
+	const lastClick = ref('none')
+	const clickSummary = ref('点击任意图片预览大图')
+
+	function setColumns(col: number): void {
+		activeColumns.value = col
+		lastClick.value = 'columns:' + col.toString()
+	}
+
+	function onClick(payload: Record<string, any>): void {
+		const index = payload['index']
+		const idxText = index == null ? '?' : (index as number).toString()
+		lastClick.value = 'ms-image-group click ' + idxText
+		clickSummary.value = '已点击第 ' + (index == null ? '?' : ((index as number) + 1).toString()) + ' 张图片'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			imageGroupTap(): void {
+				const p: Record<string, any> = {}
+				p['index'] = 0
+				onClick(p)
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

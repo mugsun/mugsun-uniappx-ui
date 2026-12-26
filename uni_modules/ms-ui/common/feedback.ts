@@ -1,0 +1,546 @@
+/**
+ * 命令式全局反馈（msToast / msLoading / msModal / msActionSheet）：
+ * 1. App（Android / iOS / HarmonyOS）与 Web 优先使用 uni.openDialogPage 打开顶层模态弹窗页，
+ *    可覆盖原生导航栏与 tabBar，并拦截 Android/HarmonyOS 返回键，无需每个页面手动挂载宿主组件；
+ * 2. 若未注册 dialogPage 路由或运行在小程序端，优先回落到当前页按需挂载的 <ms-feedback-host /> 宿主；
+ * 3. 若两者皆不可用，优雅降级为系统 uni.showToast / showModal / showActionSheet / showLoading，零配置可用。
+ */
+
+import { msT } from './i18n'
+import { msHaptic } from './haptic'
+
+export type MsToastType = 'text' | 'success' | 'warning' | 'error' | 'loading'
+
+export type MsToastOptions = {
+	message: string
+	type?: MsToastType
+	duration?: number
+	mask?: boolean
+}
+
+export type MsModalOptions = {
+	title?: string
+	content: string
+	confirmText?: string
+	cancelText?: string
+	showCancel?: boolean
+	confirmDanger?: boolean
+	buttonLayout?: 'horizontal' | 'vertical'
+	closeOnOverlayClick?: boolean
+}
+
+export type MsActionSheetOptionItem = {
+	label: string
+	description?: string
+	danger?: boolean
+	disabled?: boolean
+}
+
+export type MsActionSheetOptions = {
+	title?: string
+	description?: string
+	actions: MsActionSheetOptionItem[]
+	cancelText?: string
+	showCancel?: boolean
+}
+
+export type MsFeedbackConfig = {
+	/** 顶层 dialogPage 路径，需在宿主 pages.json 中注册并设 disableScroll: true */
+	dialogPageUrl?: string
+	/** 是否在支持的端（App / Web）优先启用 uni.openDialogPage 跨层弹窗 */
+	useDialogPage?: boolean
+}
+
+export type MsFeedbackHost = {
+	showToast: (opts: MsToastOptions) => void
+	hideToast: () => void
+	showModal: (opts: MsModalOptions) => Promise<boolean>
+	showActionSheet: (opts: MsActionSheetOptions) => Promise<number>
+}
+
+export type MsFeedbackDialogKind = 'modal' | 'action-sheet' | 'loading' | 'toast'
+
+export type MsFeedbackDialogSession = {
+	id: string
+	kind: MsFeedbackDialogKind
+	modal?: MsModalOptions
+	sheet?: MsActionSheetOptions
+	toast?: MsToastOptions
+	loadingMessage?: string
+	settled: boolean
+	dialogPage: UniPage | null
+	resolveModal?: (ok: boolean) => void
+	resolveSheet?: (index: number) => void
+	updateToast?: (opts: MsToastOptions) => void
+	updateLoading?: (message: string) => void
+}
+
+const DEFAULT_DIALOG_URL = '/uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog'
+
+let dialogPageUrl = DEFAULT_DIALOG_URL
+let dialogPageEnabled = true
+let dialogSeq = 0
+let activeLoadingSessionId = ''
+let activeToastSessionId = ''
+
+const hosts: MsFeedbackHost[] = []
+const sessions = new Map<string, MsFeedbackDialogSession>()
+
+export function configureMsFeedback(config: MsFeedbackConfig | null): void {
+	if (config == null) {
+		return
+	}
+	if (typeof config.dialogPageUrl == 'string' && config.dialogPageUrl.length > 0) {
+		dialogPageUrl = config.dialogPageUrl
+	}
+	if (config.useDialogPage != null) {
+		dialogPageEnabled = config.useDialogPage == true
+	}
+}
+
+export function registerMsFeedbackHost(host: MsFeedbackHost): void {
+	const idx = hosts.indexOf(host)
+	if (idx >= 0) {
+		hosts.splice(idx, 1)
+	}
+	hosts.push(host)
+}
+
+/** 置顶激活指定页的反馈宿主（多 TabBar 页在 onPageShow 调用，确保命令式反馈路由到当前可见页） */
+export function activateMsFeedbackHost(host: MsFeedbackHost): void {
+	registerMsFeedbackHost(host)
+}
+
+export function unregisterMsFeedbackHost(host: MsFeedbackHost): void {
+	const idx = hosts.indexOf(host)
+	if (idx >= 0) {
+		hosts.splice(idx, 1)
+	}
+}
+
+export function getMsFeedbackHostCount(): number {
+	return hosts.length
+}
+
+function activeHost(): MsFeedbackHost | null {
+	return hosts.length > 0 ? hosts[hosts.length - 1] : null
+}
+
+function nextSessionId(): string {
+	dialogSeq = dialogSeq + 1
+	return 'msfd_' + dialogSeq.toString()
+}
+
+export function getMsFeedbackDialogSession(id: string): MsFeedbackDialogSession | null {
+	return sessions.get(id) ?? null
+}
+
+export function closeMsFeedbackDialogSession(id: string, modalResult: boolean = false, sheetResult: number = -1): boolean {
+	if (activeLoadingSessionId == id) {
+		activeLoadingSessionId = ''
+	}
+	if (activeToastSessionId == id) {
+		activeToastSessionId = ''
+	}
+	const session = sessions.get(id)
+	if (session == null) {
+		return false
+	}
+	sessions.delete(id)
+	// 先关闭顶层 dialogPage 再 resolve Promise，防止调用方在 then() 中触发路由切换导致 parentPage 脱钩、弹层残留遮挡
+	// #ifdef WEB || APP
+	const page = session.dialogPage
+	session.dialogPage = null
+	if (page != null) {
+		try {
+			uni.closeDialogPage({
+				dialogPage: page,
+				fail: () => {
+					if (sessions.size == 0) {
+						try {
+							uni.closeDialogPage({})
+						} catch (_e) {
+							/* ignore */
+						}
+					}
+				},
+			})
+		} catch (_e) {
+			if (sessions.size == 0) {
+				try {
+					uni.closeDialogPage({})
+				} catch (_e2) {
+					/* ignore already closed */
+				}
+			}
+		}
+	}
+	// #endif
+	if (!session.settled) {
+		session.settled = true
+		if (session.kind == 'modal' && session.resolveModal != null) {
+			session.resolveModal!(modalResult)
+		} else if (session.kind == 'action-sheet' && session.resolveSheet != null) {
+			session.resolveSheet!(sheetResult)
+		}
+	}
+	return true
+}
+
+/** 供 dialogPage 在 onLoad 发现会话已被提前取消/关闭时立即自关闭，防止透明全屏阻断 */
+export function dismissOrphanMsFeedbackDialogPage(dialogPage: any | null): void {
+	// #ifdef WEB || APP
+	if (typeof uni == 'undefined' || typeof uni.closeDialogPage != 'function') {
+		return
+	}
+	if (dialogPage == null) {
+		if (sessions.size == 0) {
+			try {
+				uni.closeDialogPage({})
+			} catch (_e) {}
+		}
+		return
+	}
+	try {
+		uni.closeDialogPage({
+			dialogPage: dialogPage,
+			fail: () => {
+				if (sessions.size == 0) {
+					try {
+						uni.closeDialogPage({})
+					} catch (_e) {}
+				}
+			},
+		})
+	} catch (e) {
+		/* ignore already closed */
+	}
+	// #endif
+}
+
+function openDialogWithFallback(session: MsFeedbackDialogSession, fallback: () => void): void {
+	// #ifdef WEB || APP
+	if (dialogPageEnabled && dialogPageUrl.length > 0 && typeof uni != 'undefined' && typeof uni.openDialogPage == 'function') {
+		if (session.kind == 'toast') {
+			activeToastSessionId = session.id
+		} else if (session.kind == 'loading') {
+			activeLoadingSessionId = session.id
+		}
+		sessions.set(session.id, session)
+		let failed = false
+		const triggerFallback = (): void => {
+			if (failed || session.settled || !sessions.has(session.id)) {
+				return
+			}
+			failed = true
+			if (activeLoadingSessionId == session.id) {
+				activeLoadingSessionId = ''
+			}
+			if (activeToastSessionId == session.id) {
+				activeToastSessionId = ''
+			}
+			sessions.delete(session.id)
+			fallback()
+		}
+		try {
+			const sep = dialogPageUrl.indexOf('?') >= 0 ? '&' : '?'
+			const page = uni.openDialogPage({
+				url: dialogPageUrl + sep + 'id=' + session.id,
+				animationType: 'none',
+				fail: () => {
+					triggerFallback()
+				},
+			})
+			if (page == null) {
+				triggerFallback()
+				return
+			}
+			session.dialogPage = page
+			return
+		} catch (e) {
+			triggerFallback()
+			return
+		}
+	}
+	// #endif
+	fallback()
+}
+
+function calcToastDisplayUnits(text: string): number {
+	let units = 0
+	for (let i = 0; i < text.length; i++) {
+		units = units + (text.charCodeAt(i) > 127 ? 2 : 1)
+	}
+	return units
+}
+
+function showNativeOrHostToast(opts: MsToastOptions): void {
+	const msg = typeof opts.message == 'string' ? opts.message : opts.message != null ? String(opts.message) : ''
+	const normalized: MsToastOptions = { ...opts, message: msg }
+	const host = activeHost()
+	if (host != null) {
+		host.showToast(normalized)
+		return
+	}
+	if (normalized.type == 'success' || normalized.type == 'warning' || normalized.type == 'error') {
+		msHaptic(normalized.type == 'error' ? 'medium' : 'light')
+	}
+	let icon: 'success' | 'error' | 'none' = normalized.type == 'success' ? 'success' : normalized.type == 'error' ? 'error' : 'none'
+	// #ifdef MP-WEIXIN
+	// 微信小程序带图标 toast 最多显示 7 个汉字（14 显示单位），超长自动降级 icon: 'none' 避免尾部硬截断
+	if (icon != 'none' && calcToastDisplayUnits(msg) > 14) {
+		icon = 'none'
+	}
+	// #endif
+	if (typeof uni != 'undefined' && typeof uni.showToast == 'function') {
+		try {
+			uni.showToast({
+				title: msg,
+				icon: icon,
+				duration: normalized.duration != null ? normalized.duration! : 2000,
+				mask: normalized.mask == true,
+			})
+		} catch (_e) {}
+	}
+}
+
+export function msToast(input: string | MsToastOptions): void {
+	const opts: MsToastOptions =
+		input == null
+			? ({ message: '' } as MsToastOptions)
+			: typeof input == 'string'
+				? ({ message: input as string } as MsToastOptions)
+				: ({ ...input, message: typeof input.message == 'string' ? input.message : input.message != null ? String(input.message) : '' } as MsToastOptions)
+	const isBlocking = opts.mask == true
+	// #ifdef APP
+	// App 蒸汽端 uni.openDialogPage 是原生全屏弹窗层，会吞掉整屏触摸事件；
+	// 非阻断轻提示（mask !== true）严禁走 dialogPage，优先走同页宿主或原生非阻断 uni.showToast({ mask: false })
+	if (!isBlocking) {
+		if (activeToastSessionId.length > 0) {
+			closeMsFeedbackDialogSession(activeToastSessionId)
+		}
+		showNativeOrHostToast(opts)
+		return
+	}
+	// #endif
+	if (activeToastSessionId.length > 0) {
+		const existing = sessions.get(activeToastSessionId)
+		if (existing != null && !existing.settled) {
+			existing.toast = opts
+			if (existing.updateToast != null) {
+				existing.updateToast!(opts)
+			}
+			return
+		}
+		closeMsFeedbackDialogSession(activeToastSessionId)
+	}
+	const session: MsFeedbackDialogSession = {
+		id: nextSessionId(),
+		kind: 'toast',
+		toast: opts,
+		settled: false,
+		dialogPage: null,
+	}
+	openDialogWithFallback(session, () => {
+		showNativeOrHostToast(opts)
+	})
+}
+
+export function msHideToast(): void {
+	let handled = false
+	if (activeToastSessionId.length > 0) {
+		handled = closeMsFeedbackDialogSession(activeToastSessionId)
+	}
+	const host = activeHost()
+	if (host != null) {
+		host.hideToast()
+		handled = true
+	}
+	// #ifdef APP
+	try {
+		uni.hideToast()
+	} catch (_e) {}
+	// #endif
+	if (!handled && typeof uni != 'undefined' && typeof uni.hideToast == 'function') {
+		try {
+			uni.hideToast()
+		} catch (_e) {}
+	}
+}
+
+export function msLoading(message: string = ''): void {
+	const raw = typeof message == 'string' ? message : message != null ? String(message) : ''
+	const text = raw.length > 0 ? raw : msT('loading', '加载中…')
+	if (activeLoadingSessionId.length > 0) {
+		const existing = sessions.get(activeLoadingSessionId)
+		if (existing != null && !existing.settled) {
+			existing.loadingMessage = text
+			if (existing.updateLoading != null) {
+				existing.updateLoading!(text)
+			}
+			return
+		}
+		closeMsFeedbackDialogSession(activeLoadingSessionId)
+	}
+	const session: MsFeedbackDialogSession = {
+		id: nextSessionId(),
+		kind: 'loading',
+		loadingMessage: text,
+		settled: false,
+		dialogPage: null,
+	}
+	openDialogWithFallback(session, () => {
+		const host = activeHost()
+		if (host != null) {
+			host.showToast({
+				message: text,
+				type: 'loading',
+				duration: 0,
+				mask: true,
+			} as MsToastOptions)
+			return
+		}
+		if (typeof uni != 'undefined' && typeof uni.showLoading == 'function') {
+			try {
+				uni.showLoading({
+					title: text,
+					mask: true,
+				})
+			} catch (_e) {}
+		}
+	})
+}
+
+export function msHideLoading(): void {
+	if (activeLoadingSessionId.length > 0) {
+		if (closeMsFeedbackDialogSession(activeLoadingSessionId)) {
+			return
+		}
+	}
+	const host = activeHost()
+	if (host != null) {
+		host.hideToast()
+		return
+	}
+	if (typeof uni != 'undefined' && typeof uni.hideLoading == 'function') {
+		try {
+			uni.hideLoading()
+		} catch (_e) {}
+	}
+}
+
+export function msModal(input: string | MsModalOptions): Promise<boolean> {
+	const defaultTip = msT('tip', '提示')
+	const opts: MsModalOptions =
+		input == null
+			? ({ title: defaultTip, content: '', showCancel: true } as MsModalOptions)
+			: typeof input == 'string'
+				? ({ title: defaultTip, content: input as string, showCancel: true } as MsModalOptions)
+				: ({ ...input, content: typeof input.content == 'string' ? input.content : input.content != null ? String(input.content) : '' } as MsModalOptions)
+	return new Promise<boolean>((resolve) => {
+		const session: MsFeedbackDialogSession = {
+			id: nextSessionId(),
+			kind: 'modal',
+			modal: opts,
+			settled: false,
+			dialogPage: null,
+			resolveModal: resolve,
+		}
+		openDialogWithFallback(session, () => {
+			const host = activeHost()
+			if (host != null) {
+				Promise.resolve(host.showModal(opts))
+					.then((ok: boolean) => {
+						resolve(ok == true)
+					})
+					.catch(() => {
+						resolve(false)
+					})
+				return
+			}
+			if (typeof uni == 'undefined' || typeof uni.showModal != 'function') {
+				resolve(false)
+				return
+			}
+			try {
+				uni.showModal({
+					title: opts.title != null ? opts.title! : defaultTip,
+					content: opts.content,
+					showCancel: opts.showCancel != false,
+					confirmText: opts.confirmText != null ? opts.confirmText! : msT('confirm', '确定'),
+					cancelText: opts.cancelText != null ? opts.cancelText! : msT('cancel', '取消'),
+					success: (res) => {
+						resolve(res != null && res.confirm == true)
+					},
+					fail: () => {
+						resolve(false)
+					},
+				})
+			} catch (_e) {
+				resolve(false)
+			}
+		})
+	})
+}
+
+export function msActionSheet(opts: MsActionSheetOptions): Promise<number> {
+	const safeActions = opts != null && Array.isArray(opts.actions) ? opts.actions : ([] as MsActionSheetOptionItem[])
+	const safeOpts: MsActionSheetOptions =
+		opts != null ? ({ ...opts, actions: safeActions } as MsActionSheetOptions) : ({ actions: safeActions } as MsActionSheetOptions)
+	return new Promise<number>((resolve) => {
+		const session: MsFeedbackDialogSession = {
+			id: nextSessionId(),
+			kind: 'action-sheet',
+			sheet: safeOpts,
+			settled: false,
+			dialogPage: null,
+			resolveSheet: resolve,
+		}
+		openDialogWithFallback(session, () => {
+			const host = activeHost()
+			if (host != null) {
+				Promise.resolve(host.showActionSheet(safeOpts))
+					.then((idx: number) => {
+						resolve(typeof idx == 'number' ? idx : -1)
+					})
+					.catch(() => {
+						resolve(-1)
+					})
+				return
+			}
+			if (safeActions.length == 0 || typeof uni == 'undefined' || typeof uni.showActionSheet != 'function') {
+				resolve(-1)
+				return
+			}
+			const itemList: string[] = []
+			const maxNative = safeActions.length > 6 ? 6 : safeActions.length
+			for (let i = 0; i < maxNative; i++) {
+				const item = safeActions[i]
+				itemList.push(item != null && item.label != null ? String(item.label) : '')
+			}
+			try {
+				uni.showActionSheet({
+					title: safeOpts.title != null ? safeOpts.title! : '',
+					itemList: itemList,
+					success: (res) => {
+						resolve(res != null && typeof res.tapIndex == 'number' ? res.tapIndex : -1)
+					},
+					fail: () => {
+						resolve(-1)
+					},
+				})
+			} catch (_e) {
+				resolve(-1)
+			}
+		})
+	})
+}
+
+/** 推荐别名：避免在同时使用 <ms-modal> / <ms-toast> / <ms-action-sheet> / <ms-loading> 模板标签的页面触发 Vue <script setup> easycom 遮蔽 */
+export const showMsToast = msToast
+export const hideMsToast = msHideToast
+export const showMsLoading = msLoading
+export const hideMsLoading = msHideLoading
+export const showMsModal = msModal
+export const showMsActionSheet = msActionSheet
+

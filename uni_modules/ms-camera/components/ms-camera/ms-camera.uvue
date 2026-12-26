@@ -1,0 +1,776 @@
+<script setup lang="ts">
+	/**
+	 * 官方 <camera> 的增强封装：内置受控/非受控双模式（翻转与闪光灯开箱即用）+ CameraContext 复用 +
+	 * 拍照/录像/变焦/扫码节流防连震 + 取景框 #overlay 插槽 + 不支持平台选择图片降级。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/camera.html · api/create-camera-context.md
+	 */
+	import { msT } from '../../../ms-ui/common/i18n'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	// #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN
+	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
+	// #endif
+
+	defineOptions({
+		name: 'MsCamera',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 应用模式：normal（拍照/录像） / scanCode（实时扫码） */
+		mode?: 'normal' | 'scanCode'
+		/** 摄像头朝向（支持 v-model:devicePosition，也可非受控直接点翻转） */
+		devicePosition?: 'back' | 'front'
+		/** 闪光灯模式：auto / on / off / torch（支持 v-model:flash，也可非受控直接切） */
+		flash?: 'auto' | 'on' | 'off' | 'torch'
+		/** 分辨率 */
+		resolution?: 'low' | 'medium' | 'high'
+		/** 拍照画质 */
+		quality?: 'low' | 'normal' | 'high'
+		/** 高度（px） */
+		height?: number
+		/** 是否显示工具条 */
+		showToolbar?: boolean
+		/** 是否在工具条显示闪光灯切换按钮 */
+		showFlash?: boolean
+		/** 是否在工具条显示录像按钮 */
+		showRecord?: boolean
+		/** 扫码命中冷却节流（ms，避免原生每帧重复回调连震） */
+		scanCooldown?: number
+		/** 不支持相机平台（Web/鸿蒙）是否显示“选图兜底”按钮 */
+		fallbackChooseImage?: boolean
+		/** 提示文案 */
+		tip?: string
+		/** 拍照、翻转、切闪光灯与扫码命中时是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		mode: 'normal',
+		devicePosition: 'back',
+		flash: 'auto',
+		resolution: 'medium',
+		quality: 'normal',
+		height: 220,
+		showToolbar: true,
+		showFlash: true,
+		showRecord: false,
+		scanCooldown: 1200,
+		fallbackChooseImage: true,
+		tip: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'photo',
+		'error',
+		'stop',
+		'initdone',
+		'update:devicePosition',
+		'position-change',
+		'update:flash',
+		'flash-change',
+		'scancode',
+		'record-start',
+		'record-complete',
+	])
+	const msConfig = useMsConfig()
+
+	const rootRef = ref<UniElement | null>(null)
+	const innerPosition = ref<string>(props.devicePosition == 'front' ? 'front' : 'back')
+	const innerFlash = ref<string>(
+		props.flash == 'on' || props.flash == 'off' || props.flash == 'torch' ? props.flash : 'auto',
+	)
+	const recording = ref(false)
+	const recordSeconds = ref(0)
+	const errorTip = ref('')
+	const maxZoom = ref(5)
+	let recordStarting = false
+	let recordTimer = -1
+	let lastScanAt = 0
+	let isDestroyed = false
+	// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+	let cachedCtx: CameraContext | null = null
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-camera', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const safeMode = computed((): string => (props.mode == 'scanCode' ? 'scanCode' : 'normal'))
+	const safePosition = computed((): string => (innerPosition.value == 'front' ? 'front' : 'back'))
+	const safeFlash = computed((): string => {
+		const f = innerFlash.value
+		if (f == 'on' || f == 'off' || f == 'torch') {
+			return f
+		}
+		return 'auto'
+	})
+
+	const flashLabel = computed((): string => {
+		const f = safeFlash.value
+		if (f == 'on') return msT('flashOn', '闪光开')
+		if (f == 'off') return msT('flashOff', '闪光关')
+		if (f == 'torch') return msT('flashTorch', '常亮')
+		return msT('flashAuto', '自动闪光')
+	})
+
+	const safeResolution = computed((): string => {
+		if (props.resolution == 'low' || props.resolution == 'high') {
+			return props.resolution
+		}
+		return 'medium'
+	})
+
+	const safeQuality = computed((): string => {
+		if (props.quality == 'low' || props.quality == 'high') {
+			return props.quality
+		}
+		return 'normal'
+	})
+
+	// #ifdef APP-HARMONY
+	const hmFrameReady = ref(false)
+	let hmFrameTimer = -1
+	function clearHmFrameTimer(): void {
+		if (hmFrameTimer != -1) {
+			clearTimeout(hmFrameTimer)
+			hmFrameTimer = -1
+		}
+	}
+	// #endif
+
+	const frameStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		const h = props.height > 0 ? props.height : 220
+		// #ifdef APP-HARMONY
+		style['height'] = (hmFrameReady.value ? h : h + 1).toString() + 'px'
+		// #endif
+		// #ifndef APP-HARMONY
+		style['height'] = h.toString() + 'px'
+		// #endif
+		return style
+	})
+
+	function clearRecordTimer(): void {
+		if (recordTimer != -1) {
+			clearInterval(recordTimer)
+			recordTimer = -1
+		}
+	}
+
+	function startRecordTicker(): void {
+		clearRecordTimer()
+		recordSeconds.value = 0
+		recordTimer = setInterval(() => {
+			if (!isDestroyed && recording.value) {
+				recordSeconds.value = recordSeconds.value + 1
+			}
+		}, 1000)
+	}
+
+	// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+	function getCameraCtx(): CameraContext | null {
+		if (cachedCtx == null) {
+			cachedCtx = uni.createCameraContext()
+		}
+		return cachedCtx
+	}
+	// #endif
+
+	function fail(message: string): void {
+		if (isDestroyed) {
+			return
+		}
+		errorTip.value = message
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		const payload: Record<string, any> = { errMsg: message }
+		emit('error', payload)
+	}
+
+	function chooseFallbackPhoto(): void {
+		uni.chooseImage({
+			count: 1,
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				const paths = res.tempFilePaths
+				if (paths != null && paths.length > 0) {
+					errorTip.value = ''
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					emit('photo', { tempFilePath: paths[0], source: 'album' } as Record<string, any>)
+				}
+			},
+			fail: (err) => {
+				const msg = err != null && err.errMsg != null ? err.errMsg : ''
+				if (msg.indexOf('cancel') < 0) {
+					fail(msg.length > 0 ? msg : msT('chooseImageFailed', '选图失败'))
+				}
+			},
+		})
+	}
+
+	function onFallbackKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			chooseFallbackPhoto()
+		}
+	}
+
+	function takePhoto(): void {
+		errorTip.value = ''
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		const ctx = getCameraCtx()
+		if (ctx == null) {
+			fail(msT('cameraUnavailable', '相机上下文不可用'))
+			return
+		}
+		ctx.takePhoto({
+			quality: safeQuality.value,
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				emit('photo', { tempFilePath: res.tempImagePath } as Record<string, any>)
+			},
+			fail: (err) => {
+				fail(err != null && err.errMsg != null ? err.errMsg : msT('takePhotoFailed', '拍照失败'))
+			},
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN
+		if (props.fallbackChooseImage) {
+			chooseFallbackPhoto()
+			return
+		}
+		fail(msT('cameraUnsupported', '当前平台不支持相机取景'))
+		// #endif
+	}
+
+	function startRecord(): void {
+		errorTip.value = ''
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		if (recording.value || recordStarting) {
+			return
+		}
+		const ctx = getCameraCtx()
+		if (ctx == null) {
+			fail(msT('cameraUnavailable', '相机上下文不可用'))
+			return
+		}
+		recordStarting = true
+		ctx.startRecord({
+			success: () => {
+				recordStarting = false
+				if (isDestroyed) {
+					ctx.stopRecord({ success: () => {}, fail: () => {} })
+					return
+				}
+				recording.value = true
+				startRecordTicker()
+				if (props.haptic) {
+					msConfig.triggerHaptic('medium')
+				}
+				emit('record-start', {})
+			},
+			fail: (err) => {
+				recordStarting = false
+				recording.value = false
+				clearRecordTimer()
+				fail(err != null && err.errMsg != null ? err.errMsg : msConfig.t('cameraRecordStartFailed', '录像启动失败'))
+			},
+			timeoutCallback: (res) => {
+				recordStarting = false
+				if (isDestroyed) {
+					return
+				}
+				recording.value = false
+				clearRecordTimer()
+				const payload: Record<string, any> = {
+					tempVideoPath: res != null ? res.tempVideoPath ?? '' : '',
+					tempThumbPath: res != null ? res.tempThumbPath ?? '' : '',
+				}
+				emit('record-complete', payload)
+			},
+		})
+		// #endif
+		// #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN
+		fail(msConfig.t('cameraRecordUnsupported', '当前平台不支持相机录像'))
+		// #endif
+	}
+
+	function stopRecord(): void {
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		if (!recording.value && !recordStarting) {
+			return
+		}
+		const ctx = getCameraCtx()
+		recordStarting = false
+		recording.value = false
+		clearRecordTimer()
+		if (ctx == null) {
+			return
+		}
+		ctx.stopRecord({
+			success: (res) => {
+				if (isDestroyed) {
+					return
+				}
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				const payload: Record<string, any> = {
+					tempVideoPath: res != null ? res.tempVideoPath ?? '' : '',
+					tempThumbPath: res != null ? res.tempThumbPath ?? '' : '',
+				}
+				emit('record-complete', payload)
+			},
+			fail: (err) => {
+				fail(err != null && err.errMsg != null ? err.errMsg : msConfig.t('cameraRecordStopFailed', '停止录像失败'))
+			},
+		})
+		// #endif
+	}
+
+	function toggleRecord(): void {
+		if (recording.value) {
+			stopRecord()
+		} else {
+			startRecord()
+		}
+	}
+
+	function setZoom(zoom: number): void {
+		if (zoom <= 0) {
+			return
+		}
+		const clamped = zoom < 1 ? 1 : zoom > maxZoom.value ? maxZoom.value : zoom
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		const ctx = getCameraCtx()
+		if (ctx == null) {
+			return
+		}
+		ctx.setZoom({
+			zoom: clamped,
+			fail: (err) => {
+				fail(err != null && err.errMsg != null ? err.errMsg : msConfig.t('cameraZoomFailed', '变焦失败'))
+			},
+		})
+		// #endif
+	}
+
+	function flip(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const next = safePosition.value == 'back' ? 'front' : 'back'
+		innerPosition.value = next
+		emit('update:devicePosition', next)
+		emit('position-change', { devicePosition: next } as Record<string, any>)
+	}
+
+	function cycleFlash(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const order = ['auto', 'on', 'off', 'torch']
+		const idx = order.indexOf(safeFlash.value)
+		const next = order[(idx + 1) % order.length]
+		innerFlash.value = next
+		emit('update:flash', next)
+		emit('flash-change', { flash: next } as Record<string, any>)
+	}
+
+	function onInitDone(evt: any): void {
+		if (isDestroyed) {
+			return
+		}
+		const detail = evt != null ? evt.detail : null
+		if (detail != null && typeof detail.maxZoom == 'number' && (detail.maxZoom as number) > 0) {
+			maxZoom.value = detail.maxZoom as number
+		}
+		emit('initdone', { maxZoom: maxZoom.value } as Record<string, any>)
+	}
+
+	function onStop(): void {
+		if (isDestroyed) {
+			return
+		}
+		recordStarting = false
+		recording.value = false
+		clearRecordTimer()
+		emit('stop', {})
+	}
+
+	function onCameraError(evt: any): void {
+		const rawMsg = evt != null && evt.detail != null && evt.detail.errMsg != null ? String(evt.detail.errMsg) : ''
+		if (rawMsg.length > 0 && /permission|auth|deny|denied|权限/i.test(rawMsg)) {
+			fail(msConfig.t('cameraPermissionDenied', '未获得相机权限，请在系统设置中开启'))
+			return
+		}
+		fail(rawMsg.length > 0 ? rawMsg : msConfig.t('cameraError', '相机错误'))
+	}
+
+	function onScanCode(evt: any): void {
+		if (isDestroyed) {
+			return
+		}
+		const now = Date.now()
+		const cooldown = props.scanCooldown > 0 ? props.scanCooldown : 0
+		if (cooldown > 0 && now - lastScanAt < cooldown) {
+			return
+		}
+		lastScanAt = now
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const detail = evt != null ? evt.detail : null
+		const payload: Record<string, any> = {
+			result: detail != null && detail.result != null ? String(detail.result) : '',
+			type: detail != null && detail.type != null ? String(detail.type) : '',
+		}
+		emit('scancode', payload)
+	}
+
+	watch(
+		(): string => props.devicePosition,
+		(next: string) => {
+			innerPosition.value = next == 'front' ? 'front' : 'back'
+		},
+	)
+
+	watch(
+		(): string => props.flash,
+		(next: string) => {
+			innerFlash.value = next == 'on' || next == 'off' || next == 'torch' ? next : 'auto'
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msT('a11yCamera', '相机取景') })
+		// #ifdef APP-HARMONY
+		hmFrameTimer = setTimeout(() => {
+			hmFrameTimer = -1
+			if (!isDestroyed) {
+				hmFrameReady.value = true
+			}
+		}, 32)
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearRecordTimer()
+		// #ifdef APP-HARMONY
+		clearHmFrameTimer()
+		// #endif
+		if (recording.value || recordStarting) {
+			stopRecord()
+		}
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		cachedCtx = null
+		// #endif
+	})
+
+	defineExpose({
+		takePhoto,
+		startRecord,
+		stopRecord,
+		setZoom,
+		flip,
+		cycleFlash,
+		isRecording: (): boolean => recording.value,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view class="ms-camera__frame" :style="frameStyle">
+			<!-- #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN -->
+			<camera
+				class="ms-camera__view"
+				:style="frameStyle"
+				:mode="safeMode"
+				:device-position="safePosition"
+				:flash="safeFlash"
+				:resolution="safeResolution"
+				@initdone="onInitDone"
+				@stop="onStop"
+				@error="onCameraError"
+				@scancode="onScanCode"
+			></camera>
+			<slot name="overlay" />
+			<!-- #endif -->
+			<!-- #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN -->
+			<view class="ms-camera__unsupported">
+				<view class="ms-camera__unsupported-badge">
+					<IllustrationArt name="camera" :width="96" :height="86" />
+				</view>
+				<text class="ms-camera__unsupported-text" flatten>{{ msT('cameraUnsupported', '当前平台不支持相机取景') }}</text>
+				<view
+					v-if="fallbackChooseImage"
+					class="ms-camera__fallback-btn"
+					hover-class="ms-camera__btn--hover"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="chooseFallbackPhoto"
+					@keydown="onFallbackKeydown"
+				>
+					<ms-icon name="image-line" size="sm" tone="primary" :pressable="false" />
+					<text class="ms-camera__fallback-text" flatten>{{ msT('chooseFromAlbum', '从相册选择图片') }}</text>
+				</view>
+			</view>
+			<!-- #endif -->
+			<view v-if="recording" class="ms-camera__rec-badge">
+				<view class="ms-camera__rec-dot" flatten />
+				<text class="ms-camera__rec-text" flatten>REC {{ recordSeconds }}s</text>
+			</view>
+		</view>
+
+		<!-- #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN -->
+		<view v-if="showToolbar" class="ms-camera__toolbar">
+			<view
+				class="ms-camera__btn ms-camera__btn--primary"
+				hover-class="ms-camera__btn--hover"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button' })"
+				@click="takePhoto"
+			>
+				<text class="ms-camera__btn-text ms-camera__btn-text--primary" flatten>{{ msT('takePhoto', '拍照') }}</text>
+			</view>
+			<view
+				v-if="showRecord && safeMode == 'normal'"
+				:class="recording ? 'ms-camera__btn ms-camera__btn--danger' : 'ms-camera__btn'"
+				hover-class="ms-camera__btn--hover"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button' })"
+				@click="toggleRecord"
+			>
+				<text :class="recording ? 'ms-camera__btn-text ms-camera__btn-text--primary' : 'ms-camera__btn-text'" flatten>
+					{{ recording ? msT('stop', '停止') + ' ' + recordSeconds + 's' : msT('recordVideo', '录像') }}
+				</text>
+			</view>
+			<view
+				:class="showFlash ? 'ms-camera__btn' : 'ms-camera__btn ms-camera__btn--last'"
+				hover-class="ms-camera__btn--hover"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button' })"
+				@click="flip"
+			>
+				<text class="ms-camera__btn-text" flatten>{{ safePosition == 'front' ? msT('switchBackCam', '切后置') : msT('switchFrontCam', '切前置') }}</text>
+			</view>
+			<view
+				v-if="showFlash"
+				class="ms-camera__btn ms-camera__btn--last"
+				hover-class="ms-camera__btn--hover"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button' })"
+				@click="cycleFlash"
+			>
+				<text class="ms-camera__btn-text" flatten>{{ flashLabel }}</text>
+			</view>
+		</view>
+		<!-- #endif -->
+
+		<text v-if="errorTip.length > 0" class="ms-camera__error">{{ errorTip }}</text>
+		<text v-else-if="tip.length > 0" class="ms-camera__tip">{{ tip }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-camera {
+		width: 100%;
+		flex-direction: column;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-camera__frame {
+		position: relative;
+		width: 100%;
+		height: $ms-camera-h;
+		flex-direction: column;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-camera__view {
+		width: 100%;
+		height: $ms-camera-h;
+	}
+
+	.ms-camera__unsupported {
+		flex: 1;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-4;
+	}
+
+	.ms-camera__unsupported-badge {
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-camera__unsupported-text {
+		font-size: var(--ms-font-sm, #{$ms-camera-fs});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-camera__fallback-btn {
+		margin-top: $ms-space-3;
+		height: 40px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		flex-direction: row;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-camera__fallback-text {
+		margin-left: 6px;
+		font-size: var(--ms-font-sm, #{$ms-camera-fs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-camera__rec-badge {
+		position: absolute;
+		top: 10px;
+		left: 10px;
+		flex-direction: row;
+		align-items: center;
+		padding: 3px 8px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+	}
+
+	.ms-camera__rec-dot {
+		width: 7px;
+		height: 7px;
+		border-radius: 4px;
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+		margin-right: 5px;
+	}
+
+	.ms-camera__rec-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-camera__toolbar {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		padding: 8px 8px;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-camera__btn {
+		height: 40px;
+		padding: 0 14px;
+		margin-top: 3px;
+		margin-bottom: 3px;
+		margin-right: 8px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-camera__btn--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-camera__btn--danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-camera__btn--last {
+		margin-right: 0;
+	}
+
+	.ms-camera__btn--hover {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-camera__btn-text {
+		font-size: var(--ms-font-sm, #{$ms-camera-fs});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-camera__btn-text--primary {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-camera__tip {
+		font-size: var(--ms-font-sm, #{$ms-camera-fs});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding: 8px 12px;
+	}
+
+	.ms-camera__error {
+		font-size: var(--ms-font-sm, #{$ms-camera-fs});
+		line-height: 1.45;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		padding: 8px 12px;
+	}
+</style>

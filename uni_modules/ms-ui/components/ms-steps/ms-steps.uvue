@@ -1,0 +1,753 @@
+<script setup lang="ts">
+	/**
+	 * 步骤条：
+	 * - 规范方向属性 direction="horizontal|vertical"（保留 layout 兼容），严格联合类型与导出 MsStepItem；
+	 * - 安全字符串转换 String(val) 防 App 强类型异常；支持 v-model 与 v-model:current；
+	 * - 默认只读展示（显式 clickable 开启点击切换 + msHaptic 触觉），区分 finish（浅底描边勾）与 process（实心主色）层级；
+	 * - 全量样式与状态在 displayEntries 一次预派生、静态轨道与文案全量 flatten；移除失效的全局 getElementById 与 Web fill:'forwards'；
+	 * - 支持 #icon / #content / 默认插槽、水平 min-width: 0 与 scrollable 横向滚动、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsSteps',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type StepDirection = 'horizontal' | 'vertical'
+	export type StepTheme = 'default' | 'dot'
+	export type StepStatus = 'process' | 'error' | 'finish' | 'default'
+
+	export type MsStepItem = {
+		title?: string | number
+		content?: string | number
+		icon?: string
+		status?: StepStatus | ''
+	}
+
+	type DerivedStep = {
+		title: string
+		content: string
+		icon: string
+		status: StepStatus
+		index: number
+		displayIndex: number
+		isFirst: boolean
+		isLast: boolean
+		circleClass: string
+		dotClass: string
+		indexClass: string
+		titleClass: string
+		bodyClass: string
+		lineClass: string
+		leadClass: string
+		trailClass: string
+		showIcon: boolean
+		showGlyph: boolean
+		glyphName: string
+		showIndex: boolean
+		iconTone: string
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 步骤列表（每项支持 title / content / icon / status） */
+		items?: Record<string, any>[]
+		/** 当前步骤下标（兼容 v-model:current）；等于步骤数表示全部完成 */
+		current?: number
+		/** 当前步骤下标（兼容默认 v-model） */
+		modelValue?: number | null
+		/** current 指向步骤的状态 */
+		currentStatus?: StepStatus
+		/** 排列方向：horizontal / vertical（规范首选） */
+		direction?: StepDirection | ''
+		/** 兼容旧版方向属性（未传 direction 时生效） */
+		layout?: StepDirection | ''
+		/** 风格：default 序号圈 / dot 简略圆点 */
+		theme?: StepTheme
+		/** 是否允许点击步骤切换（默认 false 只读展示，防止物流/审批条被误触） */
+		clickable?: boolean | null
+		/** 兼容旧版只读开关（未传 clickable 时生效） */
+		readonly?: boolean | null
+		/** 是否倒序渲染步骤（末项置前/置顶，状态与事件下标仍按原始 items 序） */
+		reverse?: boolean
+		/** 水平步骤过多（如 >=5 步）时开启横向滚动防挤压 */
+		scrollable?: boolean
+		/** 点击切步时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): Record<string, any>[] => [] as Record<string, any>[],
+		current: 0,
+		modelValue: null,
+		currentStatus: 'process',
+		direction: '',
+		layout: '',
+		theme: 'default',
+		clickable: null,
+		readonly: null,
+		reverse: false,
+		scrollable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'click', 'update:current', 'update:modelValue'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+
+	const hasIconSlot = computed((): boolean => slots['icon'] != null)
+	const hasContentSlot = computed((): boolean => slots['content'] != null)
+	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
+
+	const activeCurrent = computed((): number => {
+		return props.modelValue != null ? props.modelValue! : props.current
+	})
+
+	const resolvedDirection = computed((): StepDirection => {
+		if (props.direction == 'vertical' || props.direction == 'horizontal') return props.direction
+		if (props.layout == 'vertical' || props.layout == 'horizontal') return props.layout
+		return 'horizontal'
+	})
+
+	const isVertical = computed((): boolean => resolvedDirection.value == 'vertical')
+	const isDot = computed((): boolean => props.theme == 'dot')
+
+	const isInteractive = computed((): boolean => {
+		if (props.clickable != null) return props.clickable
+		if (props.readonly != null) return !props.readonly
+		return false
+	})
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : String(value)
+	}
+
+	function resolveItemStatus(rawStatus: string, index: number): StepStatus {
+		if (rawStatus == 'finish' || rawStatus == 'error' || rawStatus == 'process' || rawStatus == 'default') {
+			return rawStatus
+		}
+		if (index < activeCurrent.value) return 'finish'
+		if (index == activeCurrent.value) return props.currentStatus
+		return 'default'
+	}
+
+	/** 全部状态与类名一次预派生，消除模板内每步 5–7 次重复 statusOf 计算 */
+	const displayEntries = computed((): DerivedStep[] => {
+		const len = props.items.length
+		if (len == 0) return []
+		const baseStatuses: StepStatus[] = []
+		const baseRows: { title: string; content: string; icon: string; status: StepStatus; index: number; raw: Record<string, any> }[] = []
+		for (let i = 0; i < len; i++) {
+			const row = props.items[i] != null ? props.items[i] : ({} as Record<string, any>)
+			const st = resolveItemStatus(readString(row, 'status'), i)
+			baseStatuses.push(st)
+			baseRows.push({
+				title: readString(row, 'title'),
+				content: readString(row, 'content'),
+				icon: readString(row, 'icon'),
+				status: st,
+				index: i,
+				raw: row,
+			})
+		}
+
+		const ordered = props.reverse ? baseRows.slice().reverse() : baseRows
+		const vert = isVertical.value
+		const dot = isDot.value
+
+		function edgeDone(aIdx: number, bIdx: number): boolean {
+			const lower = aIdx < bIdx ? aIdx : bIdx
+			return lower >= 0 && lower < baseStatuses.length && baseStatuses[lower] == 'finish'
+		}
+
+		const out: DerivedStep[] = []
+		for (let d = 0; d < ordered.length; d++) {
+			const cur = ordered[d]
+			const st = cur.status
+			const isFirst = d == 0
+			const isLast = d == ordered.length - 1
+
+			const circleClass = 'ms-steps__circle ms-steps__circle--' + st
+			const dotClass = 'ms-steps__dot' + (vert ? ' ms-steps__dot--vertical' : '') + ' ms-steps__dot--' + st
+			const indexClass = st == 'default' ? 'ms-steps__index ms-steps__index--default' : 'ms-steps__index ms-steps__index--active'
+			const titleClass =
+				'ms-steps__title ms-steps__title--' +
+				st +
+				(vert ? ' ms-steps__title--vertical' : ' ms-steps__title--horizontal')
+			const bodyClass = !vert
+				? 'ms-steps__body ms-steps__body--horizontal'
+				: isLast
+					? 'ms-steps__body ms-steps__body--vertical ms-steps__body--vertical-last'
+					: 'ms-steps__body ms-steps__body--vertical'
+
+			const nextEntry = d + 1 < ordered.length ? ordered[d + 1] : null
+			const prevEntry = d > 0 ? ordered[d - 1] : null
+
+			const vDone = nextEntry != null && edgeDone(cur.index, nextEntry.index)
+			const lineClass = 'ms-steps__line ms-steps__line--v ' + (vDone ? 'ms-steps__line--done' : 'ms-steps__line--idle')
+
+			const leadClass = isFirst
+				? 'ms-steps__spacer ms-steps__line--lead'
+				: 'ms-steps__line-tail ms-steps__line--half ms-steps__line--lead ' +
+					(prevEntry != null && edgeDone(prevEntry.index, cur.index) ? 'ms-steps__line--done' : 'ms-steps__line--idle')
+
+			const trailClass = isLast
+				? 'ms-steps__spacer ms-steps__line--trail'
+				: 'ms-steps__line ms-steps__line--half ms-steps__line--trail ' +
+					(nextEntry != null && edgeDone(cur.index, nextEntry.index) ? 'ms-steps__line--done' : 'ms-steps__line--idle')
+
+			const showIcon = !dot && cur.icon.length > 0
+			const showGlyph = !dot && cur.icon.length == 0 && (st == 'finish' || st == 'error')
+			const glyphName = st == 'error' ? 'close-line' : 'check-line'
+			const showIndex = !dot && cur.icon.length == 0 && st != 'finish' && st != 'error'
+
+			let iconTone = 'on-primary'
+			if (st == 'default') iconTone = 'secondary'
+			else if (st == 'finish') iconTone = 'primary'
+			else if (st == 'error') iconTone = 'on-danger'
+
+			out.push({
+				title: cur.title,
+				content: cur.content,
+				icon: cur.icon,
+				status: st,
+				index: cur.index,
+				displayIndex: d,
+				isFirst,
+				isLast,
+				circleClass,
+				dotClass,
+				indexClass,
+				titleClass,
+				bodyClass,
+				lineClass,
+				leadClass,
+				trailClass,
+				showIcon,
+				showGlyph,
+				glyphName,
+				showIndex,
+				iconTone,
+				raw: cur.raw,
+			})
+		}
+		return out
+	})
+
+	const hostClass = computed((): string => {
+		const parts: string[] = ['ms-steps-host', 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-steps']
+		parts.push(isVertical.value ? 'ms-steps--vertical' : 'ms-steps--horizontal')
+		if (!isVertical.value && props.scrollable) parts.push('ms-steps--scrollable')
+		return parts.join(' ')
+	})
+
+	const itemClass = computed((): string => {
+		const parts: string[] = ['ms-steps__item']
+		parts.push(isVertical.value ? 'ms-steps__item--vertical' : 'ms-steps__item--horizontal')
+		if (!isVertical.value && props.scrollable) parts.push('ms-steps__item--scroll')
+		if (isInteractive.value) parts.push('ms-steps__item--interactive')
+		if (msConfig.reducedMotion.value) parts.push('ms-steps__item--static')
+		return parts.join(' ')
+	})
+
+	const railClass = computed((): string => {
+		return isVertical.value ? 'ms-steps__rail ms-steps__rail--vertical' : 'ms-steps__rail ms-steps__rail--horizontal'
+	})
+
+	const contentClass = computed((): string => {
+		return isVertical.value ? 'ms-steps__desc ms-steps__desc--vertical' : 'ms-steps__desc ms-steps__desc--horizontal'
+	})
+
+	const itemHoverClass = computed((): string => {
+		return isInteractive.value ? 'ms-steps__item--pressed' : 'none'
+	})
+
+	function onTap(item: DerivedStep): void {
+		if (!isInteractive.value) return
+		emit('click', item.index)
+		if (item.index == activeCurrent.value) return
+		const prev = activeCurrent.value
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('update:current', item.index)
+		emit('update:modelValue', item.index)
+		emit('change', item.index, prev)
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'list', 'aria-label': msConfig.t('a11ySteps', '步骤条') })
+	}
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="hostClass">
+		<!-- #ifdef MP-WEIXIN -->
+		<scroll-view
+			class="ms-steps-scroll"
+			:direction="!isVertical && scrollable ? 'horizontal' : 'none'"
+			:show-scrollbar="false"
+		>
+			<view :class="rootClass">
+				<view
+					v-for="item in displayEntries"
+					:key="item.index"
+					:class="itemClass"
+					:ref="(el: any) => bindMsA11y(el, { role: isInteractive ? 'button' : 'listitem', tabindex: isInteractive ? 0 : -1, 'aria-current': item.index == activeCurrent ? 'step' : undefined })"
+					:hover-class="itemHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="120"
+					@click="onTap(item)"
+					@keydown.enter.prevent="onTap(item)"
+					@keydown.space.prevent="onTap(item)"
+				>
+					<view :class="railClass">
+						<view v-if="!isVertical" :class="item.leadClass" />
+						<view v-if="isDot" class="ms-steps__dot-wrap">
+							<view :class="item.dotClass" flatten />
+						</view>
+						<view v-else :class="item.circleClass">
+							<slot v-if="hasIconSlot" name="icon" :item="item.raw" :index="item.index" :status="item.status" />
+							<ms-icon v-else-if="item.showIcon" :name="item.icon" size="sm" :tone="item.iconTone" :pressable="false" />
+							<template v-else>
+								<view v-show="item.showGlyph" class="ms-steps__glyph-box">
+									<ms-icon :name="item.glyphName.length > 0 ? item.glyphName : 'check'" size="sm" :tone="item.iconTone" :pressable="false" />
+								</view>
+								<text v-show="item.showIndex" :class="item.indexClass">{{ item.index + 1 }}</text>
+							</template>
+						</view>
+						<view v-if="isVertical && !item.isLast" :class="item.lineClass" />
+						<view v-if="!isVertical" :class="item.trailClass" />
+					</view>
+					<view :class="item.bodyClass">
+						<slot v-if="hasContentSlot" name="content" :item="item.raw" :index="item.index" :status="item.status" />
+						<slot v-else-if="hasDefaultSlot" :item="item.raw" :index="item.index" :status="item.status" />
+						<template v-else>
+							<text :class="item.titleClass" flatten>{{ item.title }}</text>
+							<text v-if="item.content.length > 0" :class="contentClass">{{ item.content }}</text>
+						</template>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<scroll-view
+			v-if="!isVertical && scrollable"
+			class="ms-steps-scroll"
+			direction="horizontal"
+			:show-scrollbar="false"
+		>
+			<view :class="rootClass">
+				<view
+					v-for="item in displayEntries"
+					:key="item.index"
+					:class="itemClass"
+					:ref="(el: any) => bindMsA11y(el, { role: isInteractive ? 'button' : 'listitem', tabindex: isInteractive ? 0 : -1, 'aria-current': item.index == activeCurrent ? 'step' : undefined })"
+					:hover-class="itemHoverClass"
+					:hover-start-time="0"
+					:hover-stay-time="120"
+					@click="onTap(item)"
+					@keydown.enter.prevent="onTap(item)"
+					@keydown.space.prevent="onTap(item)"
+				>
+					<view :class="railClass">
+						<view :class="item.leadClass" flatten />
+						<view v-if="isDot" class="ms-steps__dot-wrap">
+							<view :class="item.dotClass" flatten />
+						</view>
+						<view v-else :class="item.circleClass">
+							<slot v-if="hasIconSlot" name="icon" :item="item.raw" :index="item.index" :status="item.status" />
+							<ms-icon v-else-if="item.showIcon" :name="item.icon" size="sm" :tone="item.iconTone" :pressable="false" />
+							<template v-else>
+								<view v-show="item.showGlyph" class="ms-steps__glyph-box">
+									<ms-icon :name="item.glyphName.length > 0 ? item.glyphName : 'check'" size="sm" :tone="item.iconTone" :pressable="false" />
+								</view>
+								<text v-show="item.showIndex" :class="item.indexClass">{{ item.index + 1 }}</text>
+							</template>
+						</view>
+						<view :class="item.trailClass" flatten />
+					</view>
+					<view :class="item.bodyClass">
+						<slot v-if="hasContentSlot" name="content" :item="item.raw" :index="item.index" :status="item.status" />
+						<slot v-else-if="hasDefaultSlot" :item="item.raw" :index="item.index" :status="item.status" />
+						<template v-else>
+							<text :class="item.titleClass" flatten>{{ item.title }}</text>
+							<text v-if="item.content.length > 0" :class="contentClass">{{ item.content }}</text>
+						</template>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+		<view v-else :class="rootClass">
+			<view
+				v-for="item in displayEntries"
+				:key="item.index"
+				:class="itemClass"
+				:ref="(el: any) => bindMsA11y(el, { role: isInteractive ? 'button' : 'listitem', tabindex: isInteractive ? 0 : -1, 'aria-current': item.index == activeCurrent ? 'step' : undefined })"
+				:hover-class="itemHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="120"
+				@click="onTap(item)"
+				@keydown.enter.prevent="onTap(item)"
+				@keydown.space.prevent="onTap(item)"
+			>
+				<view :class="railClass">
+					<view v-if="!isVertical" :class="item.leadClass" />
+					<view v-if="isDot" class="ms-steps__dot-wrap">
+						<view :class="item.dotClass" flatten />
+					</view>
+					<view v-else :class="item.circleClass">
+						<slot v-if="hasIconSlot" name="icon" :item="item.raw" :index="item.index" :status="item.status" />
+						<ms-icon v-else-if="item.showIcon" :name="item.icon" size="sm" :tone="item.iconTone" :pressable="false" />
+						<template v-else>
+							<view v-show="item.showGlyph" class="ms-steps__glyph-box">
+								<ms-icon :name="item.glyphName.length > 0 ? item.glyphName : 'check'" size="sm" :tone="item.iconTone" :pressable="false" />
+							</view>
+							<text v-show="item.showIndex" :class="item.indexClass">{{ item.index + 1 }}</text>
+						</template>
+					</view>
+					<view v-if="isVertical && !item.isLast" :class="item.lineClass" />
+					<view v-if="!isVertical" :class="item.trailClass" />
+				</view>
+				<view :class="item.bodyClass">
+					<slot v-if="hasContentSlot" name="content" :item="item.raw" :index="item.index" :status="item.status" />
+					<slot v-else-if="hasDefaultSlot" :item="item.raw" :index="item.index" :status="item.status" />
+					<template v-else>
+						<text :class="item.titleClass" flatten>{{ item.title }}</text>
+						<text v-if="item.content.length > 0" :class="contentClass">{{ item.content }}</text>
+					</template>
+				</view>
+			</view>
+		</view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-steps-host {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-steps-scroll {
+		width: 100%;
+		flex-direction: row;
+	}
+
+	.ms-steps {
+		width: 100%;
+	}
+
+	.ms-steps--horizontal {
+		flex-direction: row;
+		align-items: flex-start;
+	}
+
+	/* 水平可滚动时对齐首端不折行，防止 iOS 蒸汽横向 scroll-view 内容落到最右 */
+	.ms-steps--scrollable {
+		width: auto;
+		flex-shrink: 0;
+		align-self: flex-start;
+		justify-content: flex-start;
+		flex-wrap: nowrap;
+	}
+
+	.ms-steps--vertical {
+		flex-direction: column;
+	}
+
+	.ms-steps__item--horizontal {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-steps__item--scroll {
+		flex: none;
+		width: 96px;
+		flex-shrink: 0;
+	}
+
+	.ms-steps__item--vertical {
+		flex-direction: row;
+		align-items: stretch;
+		min-height: $ms-steps-item-min-height;
+	}
+
+	.ms-steps__item--interactive {
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-steps__item--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-steps__item--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-steps__item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-steps__item--horizontal,
+	.ms-steps__item--vertical {
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-steps__item--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-steps__rail {
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.ms-steps__rail--horizontal {
+		flex-direction: row;
+		align-self: stretch;
+	}
+
+	.ms-steps__rail--vertical {
+		flex-direction: column;
+	}
+
+	.ms-steps__circle {
+		width: $ms-steps-circle;
+		height: $ms-steps-circle;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		box-sizing: border-box;
+	}
+
+	.ms-steps__circle--default {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-steps__circle--process {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	/* 已完成态：浅主色底 + 主色细描边 + 主色对勾，与当前进行中实心圆清晰分层 */
+	.ms-steps__circle--finish {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-steps__circle--error {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-steps__glyph-box {
+		width: 16px;
+		height: 16px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-steps__index {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-steps__index--default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-steps__index--active {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	/* 固定 20px 垂直居中槽位对齐首行标题中线，避免 5px 硬编码随自定义内容漂移 */
+	.ms-steps__dot-wrap {
+		height: 20px;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-steps__dot {
+		width: $ms-steps-dot;
+		height: $ms-steps-dot;
+		border-radius: $ms-radius-pill;
+		flex-shrink: 0;
+	}
+
+	.ms-steps__dot--default {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-steps__dot--process {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-steps__dot--finish {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-steps__dot--error {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-steps__line,
+	.ms-steps__line-tail {
+		flex-shrink: 0;
+	}
+
+	.ms-steps__spacer {
+		flex: 1;
+		height: $ms-steps-line;
+	}
+
+	.ms-steps__line--half {
+		flex: 1;
+		height: $ms-steps-line;
+	}
+
+	.ms-steps__line--lead {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-steps__line--trail {
+		margin-left: $ms-space-1;
+	}
+
+	.ms-steps__line--v {
+		width: $ms-steps-line;
+		flex: 1;
+		min-height: $ms-steps-line-v-height;
+		margin-top: $ms-space-1;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-steps__line--done {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-steps__line--idle {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-steps__body {
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.ms-steps__body--horizontal {
+		align-items: center;
+		padding-top: $ms-space-2;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.ms-steps__body--vertical {
+		flex: 1;
+		padding-left: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-steps__body--vertical-last {
+		padding-bottom: 0;
+	}
+
+	.ms-steps__title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+	}
+
+	.ms-steps__title--horizontal {
+		max-width: $ms-steps-title-max;
+		text-align: center;
+		white-space: normal;
+	}
+
+	.ms-steps__title--vertical {
+		white-space: normal;
+	}
+
+	.ms-steps__title--default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-steps__title--finish {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-steps__title--process {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-steps__title--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-steps__desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: normal;
+	}
+
+	.ms-steps__desc--horizontal {
+		max-width: $ms-steps-title-max;
+		text-align: center;
+		padding-top: $ms-space-1;
+	}
+
+	.ms-steps__desc--vertical {
+		padding-top: $ms-space-1;
+	}
+</style>

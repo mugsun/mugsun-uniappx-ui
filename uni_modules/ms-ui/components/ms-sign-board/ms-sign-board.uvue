@@ -1,0 +1,1125 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
+	// #endif
+
+	/**
+	 * 手写签名板：canvas 2d + 触摸/鼠标。
+	 * 笔型：default 变速圆润 / pen 刀峰 / pencil 均匀颗粒。
+	 * 笔迹怎么算在 ink-path.ts；这里只收指针事件、调画布：一次移动算出的图形放进同一条路径，只填充一次。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/canvas.html · create-canvas-context-async.md · canvasrenderingcontext2d.md · component/common.md#unitouch
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msNextTick } from '../../common/next-tick'
+	import { useMsFormField } from '../../common/form-field'
+	import { showMsToast } from '../../common/feedback'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+	import { beginInk, extendInk, finishInk, inkDot, newInkShapes } from './ink-path'
+	import type { InkShapes, InkStroke } from './ink-path'
+
+	defineOptions({
+		name: 'MsSignBoard',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type PenType = 'default' | 'pen' | 'pencil'
+
+	/** 记录下来的原始采样点：画板内坐标 + 到达时间 */
+	type InkSample = {
+		x: number
+		y: number
+		time: number
+	}
+
+	/** 单笔完整历史记录：含笔型、笔宽、笔色与确定性种子，确保撤销/重做像素级复现 */
+	type StrokeRecord = {
+		penType: PenType
+		strokeWidth: number
+		strokeColor: string
+		seed: number
+		samples: InkSample[]
+	}
+
+	/** 测量画布位置期间到达的指针事件，测完按原顺序补做 */
+	type QueuedPointer = {
+		kind: string
+		clientX: number
+		clientY: number
+		time: number
+	}
+
+	type Props = {
+		/** 笔型：default 变速圆润 / pen 刀峰 / pencil 均匀颗粒 */
+		penType?: PenType
+		/** 基准笔宽 px */
+		strokeWidth?: number
+		/** 墨水颜色（落笔时固化到当笔，支持混色撤销重做） */
+		strokeColor?: string
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 还没落笔时画布中间的提示文字；传空串可隐藏 */
+		placeholder?: string
+		/** 是否启用操作轻触觉反馈（撤销/重做/清空/保存） */
+		haptic?: boolean
+		/** 自定义画板高度（px，<=0 时走默认令牌高度） */
+		height?: number
+		/** 画布背景色（transparent=true 时忽略） */
+		backgroundColor?: string
+		/** 是否使用透明背景导出（默认 false） */
+		transparent?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		penType: 'default',
+		strokeWidth: 8,
+		strokeColor: '#000000',
+		disabled: false,
+		placeholder: '请在此处签名',
+		haptic: true,
+		height: 0,
+		backgroundColor: '#ffffff',
+		transparent: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['start', 'end', 'clear', 'history-change'])
+	const msConfig = useMsConfig()
+	const displayPlaceholder = computed((): string => {
+		return msConfig.tDefault(props.placeholder, '请在此处签名', 'signBoardPlaceholder')
+	})
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+
+	const { width: winWidth, height: winHeight } = useWindowSize()
+	const instance = getCurrentInstance()
+	const canvasId = 'ms-sign-board-' + Math.floor(Math.random() * 100000000).toString()
+	const STROKE = '#000000'
+	const FADE_MS = 220
+	/** 铅笔：底色带与颗粒的不透明度 */
+	const BAND_ALPHA = 0.27
+	const SPECK_ALPHA = 0.4
+	const rootDomId = 'ms-sb-' + Math.floor(Math.random() * 100000000).toString()
+	let fadeDone = false
+	let fadeTimer = -1
+	let initRetryTimer = -1
+	let isDestroy = false
+	let measureSeq = 0
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	let ctx: CanvasRenderingContext2D | null = null
+	let canvasEl: UniCanvasElement | null = null
+	let left = 0
+	let top = 0
+	let cssWidth = 0
+	let cssHeight = 0
+	/** 正在写的这一笔；没在写时为 null */
+	let active: InkStroke | null = null
+	let activeSamples: InkSample[] = [] as InkSample[]
+	let activePenType: PenType = 'default'
+	let activeStrokeWidth = 8
+	let activeStrokeColor = '#000000'
+	let activeSeed = 0
+	/** 落笔后正在测量画布位置 */
+	let measuring = false
+	let queued: QueuedPointer[] = [] as QueuedPointer[]
+	/** 正在写字的那根手指；用鼠标或没在写时为 -1 */
+	let fingerId = -1
+	/** 非响应式历史栈，彻底避免数千个坐标采样点被 Vue Proxy 递归包装带来的性能与 GC 开销 */
+	let strokes: StrokeRecord[] = [] as StrokeRecord[]
+	let redoStack: StrokeRecord[] = [] as StrokeRecord[]
+	/** 落过笔没有：第一笔一落下提示就收起，清空或撤销至空后再出来 */
+	const touched = ref(false)
+
+	function resolvePenType(raw: string): PenType {
+		if (raw == 'pen' || raw == 'pencil') {
+			return raw
+		}
+		return 'default'
+	}
+
+	function canUndo(): boolean {
+		return strokes.length > 0 && active == null && !measuring
+	}
+
+	function canRedo(): boolean {
+		return redoStack.length > 0 && active == null && !measuring
+	}
+
+	function emitHistoryChange(): void {
+		const payload: Record<string, any> = {}
+		payload['canUndo'] = canUndo()
+		payload['canRedo'] = canRedo()
+		payload['lineCount'] = strokes.length
+		emit('history-change', payload)
+	}
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-sign-board']
+		if (effectiveDisabled.value) {
+			parts.push('ms-sign-board--disabled')
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-sign-board--disabled-fade')
+			}
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.height > 0) {
+			style['height'] = Math.round(props.height).toString() + 'px'
+		}
+		return style
+	})
+
+	function fillBackground(c: CanvasRenderingContext2D): void {
+		if (props.transparent) {
+			return
+		}
+		c.fillStyle = props.backgroundColor.length > 0 ? props.backgroundColor : '#ffffff'
+		// #ifdef MP-WEIXIN
+		const r = Math.min(11, cssWidth / 2, cssHeight / 2)
+		if (r > 0 && cssWidth > 0 && cssHeight > 0) {
+			c.beginPath()
+			c.moveTo(r, 0)
+			c.lineTo(cssWidth - r, 0)
+			c.quadraticCurveTo(cssWidth, 0, cssWidth, r)
+			c.lineTo(cssWidth, cssHeight - r)
+			c.quadraticCurveTo(cssWidth, cssHeight, cssWidth - r, cssHeight)
+			c.lineTo(r, cssHeight)
+			c.quadraticCurveTo(0, cssHeight, 0, cssHeight - r)
+			c.lineTo(0, r)
+			c.quadraticCurveTo(0, 0, r, 0)
+			c.closePath()
+			c.fill()
+			return
+		}
+		// #endif
+		c.fillRect(0, 0, cssWidth, cssHeight)
+	}
+
+	function drawMpPlaceholder(c: CanvasRenderingContext2D): void {
+		// #ifdef MP-WEIXIN
+		const ph = displayPlaceholder.value
+		if (ph.length == 0 || cssWidth <= 0 || cssHeight <= 0) {
+			return
+		}
+		c.save()
+		c.fillStyle = '#6e6e73'
+		c.font = '15px sans-serif'
+		c.textAlign = 'center'
+		c.textBaseline = 'middle'
+		c.fillText(ph, cssWidth / 2, cssHeight / 2, Math.max(0, cssWidth - 32))
+		c.restore()
+		// #endif
+	}
+
+	function resetSurface(c: CanvasRenderingContext2D): void {
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		c.setTransform(dpr, 0, 0, dpr, 0, 0)
+		c.clearRect(0, 0, cssWidth, cssHeight)
+		fillBackground(c)
+	}
+
+	/**
+	 * 把一次事件算出的图形画上去。
+	 * 四边形和圆进同一条路径、填充一次；铅笔另有一条半透明底色带（描边一次）和一组颗粒（填充一次）。
+	 */
+	function paint(c: CanvasRenderingContext2D, ink: InkStroke, shapes: InkShapes): void {
+		const pencil = ink.pen == 'pencil'
+		const quads = shapes.quads
+		const discs = shapes.discs
+		if (quads.length > 0 || discs.length > 0) {
+			if (pencil) {
+				c.globalAlpha = BAND_ALPHA
+			}
+			c.beginPath()
+			for (let i = 0; i + 7 < quads.length; i += 8) {
+				c.moveTo(quads[i], quads[i + 1])
+				c.lineTo(quads[i + 2], quads[i + 3])
+				c.lineTo(quads[i + 4], quads[i + 5])
+				c.lineTo(quads[i + 6], quads[i + 7])
+				c.closePath()
+			}
+			for (let i = 0; i + 2 < discs.length; i += 3) {
+				// 先移到圆的起点，否则 arc 会从上一个图形拉一条连线过来
+				c.moveTo(discs[i] + discs[i + 2], discs[i + 1])
+				// 方向显式写成顺时针，和四边形同向；官方文档给 arc 标的默认方向和 Web 标准相反，不依赖默认值
+				c.arc(discs[i], discs[i + 1], discs[i + 2], 0, Math.PI * 2, false)
+			}
+			// 同向的图形按非零环绕填充只会叠加，不会在重叠处抵消出空洞
+			c.fill('nonzero')
+		}
+		if (!pencil) {
+			return
+		}
+		const bands = shapes.bands
+		if (bands.length > 0) {
+			c.globalAlpha = BAND_ALPHA * shapes.tone
+			c.beginPath()
+			for (let i = 0; i + 5 < bands.length; i += 6) {
+				c.moveTo(bands[i], bands[i + 1])
+				c.quadraticCurveTo(bands[i + 2], bands[i + 3], bands[i + 4], bands[i + 5])
+			}
+			c.stroke()
+		}
+		const specks = shapes.specks
+		if (specks.length > 0) {
+			c.globalAlpha = SPECK_ALPHA
+			c.beginPath()
+			for (let i = 0; i + 3 < specks.length; i += 4) {
+				c.rect(specks[i], specks[i + 1], specks[i + 2], specks[i + 3])
+			}
+			c.fill()
+		}
+		// 透明度不留到下一次绘制：清除、导出、换笔型都不受影响
+		c.globalAlpha = 1
+	}
+
+	function startStroke(x: number, y: number, time: number): void {
+		const c = ctx!
+		// #ifdef MP-WEIXIN
+		if (!touched.value) {
+			resetSurface(c)
+		}
+		// #endif
+		// 种子只由「第几笔 + 落笔位置」决定，同样的输入画出同样的铅笔颗粒
+		const pen = resolvePenType(props.penType)
+		const width = props.strokeWidth > 0 ? props.strokeWidth : 8
+		const color = props.strokeColor.length > 0 ? props.strokeColor : STROKE
+		const seed = strokes.length * 7919 + Math.floor(Math.abs(x) * 13 + Math.abs(y) * 31)
+		const ink = beginInk(pen, width, x, y, time, seed)
+		active = ink
+		activePenType = pen
+		activeStrokeWidth = width
+		activeStrokeColor = color
+		activeSeed = seed
+		activeSamples = [{ x: x, y: y, time: time } as InkSample] as InkSample[]
+		let clearedRedo = false
+		if (redoStack.length > 0) {
+			redoStack = [] as StrokeRecord[]
+			clearedRedo = true
+		}
+		c.fillStyle = color
+		if (ink.pen == 'pencil') {
+			// 底色带一段接一段地描，平头才不会在接缝处叠出深色圆点
+			c.strokeStyle = color
+			c.lineWidth = ink.base
+			c.lineCap = 'butt'
+		}
+		const shapes = newInkShapes()
+		inkDot(ink, shapes)
+		paint(c, ink, shapes)
+		touched.value = true
+		emit('start')
+		if (clearedRedo) {
+			emitHistoryChange()
+		}
+	}
+
+	function moveStroke(x: number, y: number, time: number): void {
+		if (active == null || ctx == null) {
+			return
+		}
+		const shapes = newInkShapes()
+		if (!extendInk(active!, x, y, time, shapes)) {
+			return
+		}
+		activeSamples.push({ x: x, y: y, time: time } as InkSample)
+		paint(ctx!, active!, shapes)
+	}
+
+	function endStroke(): void {
+		if (active == null) {
+			return
+		}
+		if (ctx != null) {
+			const shapes = newInkShapes()
+			finishInk(active!, shapes)
+			paint(ctx!, active!, shapes)
+		}
+		active = null
+		const rec: StrokeRecord = {
+			penType: activePenType,
+			strokeWidth: activeStrokeWidth,
+			strokeColor: activeStrokeColor,
+			seed: activeSeed,
+			samples: activeSamples,
+		} as StrokeRecord
+		strokes.push(rec)
+		activeSamples = [] as InkSample[]
+		emit('end')
+		emitHistoryChange()
+	}
+
+	function replayStroke(c: CanvasRenderingContext2D, rec: StrokeRecord): void {
+		if (rec.samples.length == 0) {
+			return
+		}
+		const first = rec.samples[0]
+		const ink = beginInk(rec.penType, rec.strokeWidth, first.x, first.y, first.time, rec.seed)
+		const color = rec.strokeColor.length > 0 ? rec.strokeColor : STROKE
+		c.fillStyle = color
+		if (ink.pen == 'pencil') {
+			c.strokeStyle = color
+			c.lineWidth = ink.base
+			c.lineCap = 'butt'
+		}
+		const dotShapes = newInkShapes()
+		inkDot(ink, dotShapes)
+		paint(c, ink, dotShapes)
+		for (let i = 1; i < rec.samples.length; i++) {
+			const pt = rec.samples[i]
+			const segShapes = newInkShapes()
+			if (extendInk(ink, pt.x, pt.y, pt.time, segShapes)) {
+				paint(c, ink, segShapes)
+			}
+		}
+		const endShapes = newInkShapes()
+		finishInk(ink, endShapes)
+		paint(c, ink, endShapes)
+	}
+
+	function redrawAll(): void {
+		if (ctx == null) {
+			return
+		}
+		resetSurface(ctx!)
+		for (let i = 0; i < strokes.length; i++) {
+			replayStroke(ctx!, strokes[i])
+		}
+		touched.value = strokes.length > 0
+		if (strokes.length == 0 && active == null) {
+			drawMpPlaceholder(ctx!)
+		}
+	}
+
+	function undo(steps?: number): boolean {
+		const n = steps == null ? 1 : Math.floor(steps)
+		if (n <= 0 || active != null || measuring || strokes.length == 0) {
+			return false
+		}
+		const count = n > strokes.length ? strokes.length : n
+		for (let i = 0; i < count; i++) {
+			const popped = strokes.pop()
+			if (popped != null) {
+				redoStack.push(popped)
+			}
+		}
+		redrawAll()
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		formField.notifyChange()
+		emitHistoryChange()
+		return true
+	}
+
+	function redo(steps?: number): boolean {
+		const n = steps == null ? 1 : Math.floor(steps)
+		if (n <= 0 || active != null || measuring || redoStack.length == 0) {
+			return false
+		}
+		const count = n > redoStack.length ? redoStack.length : n
+		for (let i = 0; i < count; i++) {
+			const restored = redoStack.pop()
+			if (restored != null) {
+				strokes.push(restored)
+			}
+		}
+		redrawAll()
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		formField.notifyChange()
+		emitHistoryChange()
+		return true
+	}
+
+
+	/**
+	 * 每次落笔先重测画布位置：页面滚动后缓存的 left/top 会失效，不重测笔迹会整体偏移甚至画到画布外。
+	 * 测量是异步的，这期间到达的移动 / 抬笔先排队，测完按原顺序补做，笔速用事件到达时的时间算。
+	 */
+	function pointerDown(clientX: number, clientY: number): void {
+		if (effectiveDisabled.value || ctx == null || measuring) {
+			return
+		}
+		// 上一笔没等到抬笔事件（例如在窗口外松开鼠标）时先收尾
+		endStroke()
+		const time = Date.now()
+		measuring = true
+		const seq = ++measureSeq
+		queued = [] as QueuedPointer[]
+		uni.createSelectorQuery()
+			.in(instance!.proxy)
+			.select('.ms-sign-board__canvas')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (seq != measureSeq) {
+					return
+				}
+				if (ret.length > 0 && ret[0] != null) {
+					const box = ret[0] as NodeInfo
+					left = box.left!
+					top = box.top!
+					// #ifdef WEB
+					top = top + uni.getWindowInfo().windowTop
+					// #endif
+				}
+				measuring = false
+				const pending = queued
+				queued = [] as QueuedPointer[]
+				if (isDestroy || effectiveDisabled.value || ctx == null) {
+					return
+				}
+				startStroke(clientX - left, clientY - top, time)
+				for (let i = 0; i < pending.length; i++) {
+					const step = pending[i]
+					if (step.kind == 'move') {
+						moveStroke(step.clientX - left, step.clientY - top, step.time)
+					} else {
+						endStroke()
+					}
+				}
+			})
+	}
+
+	function pointerMove(clientX: number, clientY: number): void {
+		if (measuring) {
+			queued.push({ kind: 'move', clientX: clientX, clientY: clientY, time: Date.now() } as QueuedPointer)
+			return
+		}
+		if (active == null) {
+			return
+		}
+		// 写到一半被禁用：就地收笔，不留下「一直在写」的状态
+		if (effectiveDisabled.value) {
+			endStroke()
+			return
+		}
+		moveStroke(clientX - left, clientY - top, Date.now())
+	}
+
+	function pointerUp(): void {
+		if (measuring) {
+			queued.push({ kind: 'end', clientX: 0, clientY: 0, time: Date.now() } as QueuedPointer)
+			return
+		}
+		endStroke()
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	/** cite: component/common.md#unitouch —— identifier 在同一根手指的所有事件里保持一致 */
+	function findFinger(list: UniTouch[], id: number): UniTouch | null {
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].identifier == id) {
+				return list[i]
+			}
+		}
+		return null
+	}
+
+	// #ifdef WEB
+	/** 触屏浏览器在手指抬起后会补发一组鼠标事件，这段时间内的鼠标按下不算落笔 */
+	const MOUSE_AFTER_TOUCH_MS = 800
+	let touchAt = 0
+	// #endif
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		// 写字区域里的触摸归签名板：按下和移动时都阻止默认行为，外层的滚动容器不会跟着笔画滚。
+		// 禁用时写不了字，触摸照常交给页面
+		if (!effectiveDisabled.value && typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (active != null || measuring) {
+			// 写字的手指还在屏幕上：后来的手指（或手掌）不理会，笔迹不会在两根手指之间串线
+			if (evt.touches != null && findFinger(evt.touches, fingerId) != null) {
+				return
+			}
+			// 写字的手指已经不在了（抬笔事件丢失）：先收尾，再接受新手指
+			pointerUp()
+		}
+		if (evt.changedTouches == null || evt.changedTouches.length == 0) {
+			return
+		}
+		const t = evt.changedTouches[0]
+		fingerId = t.identifier
+		pointerDown(t.clientX, t.clientY)
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		if (effectiveDisabled.value || evt.changedTouches == null) {
+			return
+		}
+		const t = findFinger(evt.changedTouches, fingerId)
+		if (t == null) {
+			return
+		}
+		if (typeof (evt as any).stopPropagation == 'function') {
+			try {
+				evt.stopPropagation()
+			} catch (_e) {}
+		}
+		if (typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		pointerMove(t.clientX, t.clientY)
+	}
+
+	/** touchend 与 touchcancel 共用：写字的那根手指离开才算抬笔 */
+	function onTouchEnd(evt: UniTouchEvent): void {
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		if (evt.changedTouches == null || findFinger(evt.changedTouches, fingerId) == null) {
+			return
+		}
+		fingerId = -1
+		pointerUp()
+	}
+
+	// #ifdef WEB
+	function onMouseDown(evt: UniMouseEvent): void {
+		if (Date.now() - touchAt < MOUSE_AFTER_TOUCH_MS) {
+			return
+		}
+		fingerId = -1
+		pointerDown(evt.clientX, evt.clientY)
+	}
+
+	function onMouseMove(evt: UniMouseEvent): void {
+		if (fingerId != -1) {
+			return
+		}
+		pointerMove(evt.clientX, evt.clientY)
+	}
+
+	function onMouseUp(_evt: UniMouseEvent): void {
+		if (fingerId != -1) {
+			return
+		}
+		pointerUp()
+	}
+	// #endif
+
+	function clearBoard(): void {
+		measureSeq++
+		measuring = false
+		queued = [] as QueuedPointer[]
+		active = null
+		activeSamples = [] as InkSample[]
+		strokes = [] as StrokeRecord[]
+		redoStack = [] as StrokeRecord[]
+		if (ctx != null) {
+			resetSurface(ctx!)
+			drawMpPlaceholder(ctx!)
+		}
+		touched.value = false
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('clear')
+		formField.notifyChange()
+		emitHistoryChange()
+	}
+
+	function getLineCount(): number {
+		return strokes.length
+	}
+
+	function isEmpty(): boolean {
+		return strokes.length == 0
+	}
+
+	function getImage(): Record<string, any> {
+		const result: Record<string, any> = {}
+		result['width'] = Math.ceil(cssWidth)
+		result['height'] = Math.ceil(cssHeight)
+		if (canvasEl == null) {
+			result['src'] = ''
+			return result
+		}
+		// #ifdef MP-WEIXIN
+		const restoreEmptyHint = isEmpty() && ctx != null
+		if (restoreEmptyHint) {
+			resetSurface(ctx!)
+		}
+		// #endif
+		const src = canvasEl!.toDataURL('image/png')
+		// #ifdef MP-WEIXIN
+		if (restoreEmptyHint && !isDestroy && isEmpty() && active == null && ctx != null) {
+			drawMpPlaceholder(ctx!)
+		}
+		// #endif
+		result['src'] = src
+		return result
+	}
+
+	/** 导出为跨端可用的图片路径：默认空画布返回空串防误导（传入 allowEmpty=true 可强制导出空白画布） */
+	function exportFile(allowEmpty: boolean = false): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (isDestroy || (!allowEmpty && isEmpty())) {
+				resolve('')
+				return
+			}
+			// #ifdef APP
+			const el = canvasRef.value ?? uni.getElementById(canvasId)
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => {
+					resolve(res.tempFilePath)
+				},
+				fail: () => {
+					resolve('')
+				},
+			})
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (canvasEl == null) {
+				resolve('')
+				return
+			}
+			const restoreEmptyHint = isEmpty() && ctx != null
+			if (restoreEmptyHint) {
+				resetSurface(ctx!)
+			}
+			const proxy = instance != null ? instance.proxy : null
+			exportMpCanvasPng(canvasEl, proxy, 'ms_sign').then((fp: string) => {
+				if (restoreEmptyHint && !isDestroy && isEmpty() && active == null && ctx != null) {
+					drawMpPlaceholder(ctx!)
+				}
+				resolve(isDestroy ? '' : fp)
+			})
+			// #endif
+			// #ifdef WEB
+			if (canvasEl == null) {
+				resolve('')
+				return
+			}
+			resolve(canvasEl!.toDataURL('image/png'))
+			// #endif
+			// #ifndef APP || WEB || MP-WEIXIN
+			resolve('')
+			// #endif
+		})
+	}
+
+	/** 一键存相册（非 Web 调用 uni.saveImageToPhotosAlbum，Web 触发 PNG 下载） */
+	async function saveToAlbum(filename?: string): Promise<boolean> {
+		if (isEmpty()) {
+			return false
+		}
+		const filePath = await exportFile()
+		if (filePath.length == 0 || isDestroy) {
+			return false
+		}
+		// #ifdef WEB
+		try {
+			const link = document.createElement('a')
+			link.href = filePath
+			link.download = filename != null && filename.length > 0 ? filename : 'signature.png'
+			document.body.appendChild(link)
+			link.click()
+			document.body.removeChild(link)
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			return true
+		} catch (_e) {
+			return false
+		}
+		// #endif
+		// #ifndef WEB
+		return await new Promise<boolean>((resolve) => {
+			uni.saveImageToPhotosAlbum({
+				filePath: filePath,
+				success: () => {
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					resolve(true)
+				},
+				fail: () => {
+					if (props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					resolve(false)
+				},
+			})
+		})
+		// #endif
+	}
+
+	/** 一键全屏预览签名图 */
+	async function preview(): Promise<boolean> {
+		if (isEmpty()) {
+			return false
+		}
+		const filePath = await exportFile()
+		if (filePath.length == 0 || isDestroy) {
+			return false
+		}
+		uni.previewImage({
+			urls: [filePath],
+		})
+		return true
+	}
+
+	let fadeAnim: UniAnimation | null = null
+
+	function clearFadeTimer(): void {
+		if (fadeAnim != null) {
+			try {
+				fadeAnim.cancel()
+			} catch (_e) {}
+			fadeAnim = null
+		}
+		if (fadeTimer != -1) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+	const canvasRef = ref<UniElement | null>(null)
+
+	/* 淡入终点按禁用态给（置于禁用表单项内时由父级统一承担淡化，不叠加 0.45×0.45）；动画结束后显式写回 restOpacity() */
+	function restOpacity(): string {
+		return effectiveDisabled.value && !formField.formItemDisabled.value ? '0.45' : '1'
+	}
+
+	/** cite: unielement.md#animate —— 画布就绪后根节点淡入 */
+	function fadeInRoot(): void {
+		if (fadeDone || isDestroy) {
+			return
+		}
+		fadeDone = true
+		clearFadeTimer()
+		msNextTick(() => {
+			if (isDestroy) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el == null) {
+				return
+			}
+			const rest = restOpacity()
+			if (msConfig.reducedMotion.value) {
+				clearFadeTimer()
+				if (el.style != null) {
+					el.style.setProperty('opacity', rest)
+				}
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(fadeJob, el, ['0', rest], FADE_MS, 'ease-out', false, null)
+			// #endif
+			// #ifndef MP-WEIXIN
+			clearFadeTimer()
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', '0')
+			}
+			fadeAnim = el.animate(
+				[
+					{ opacity: '0' } as UniAnimationKeyframe,
+					{ opacity: rest } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[],
+				{
+					duration: FADE_MS,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+				} as UniAnimationOption,
+			)
+			// #ifdef WEB
+			if (style != null) {
+				style.setProperty('opacity', rest)
+			}
+			// #endif
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy) {
+					return
+				}
+				if (style != null) {
+					style.setProperty('opacity', restOpacity())
+				}
+			}, FADE_MS + 24)
+			// #endif
+		}, instance)
+	}
+
+	watch(
+		(): boolean => effectiveDisabled.value && !formField.formItemDisabled.value,
+		() => {
+			if (!fadeDone || fadeTimer != -1) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', restOpacity())
+			}
+		},
+	)
+
+	function resize(): void {
+		if (isDestroy || canvasEl == null || ctx == null) {
+			return
+		}
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const nextW = canvasEl.offsetWidth
+		const nextH = canvasEl.offsetHeight
+		if (nextW <= 0 || nextH <= 0) {
+			return
+		}
+		if (Math.abs(nextW - cssWidth) < 1 && Math.abs(nextH - cssHeight) < 1) {
+			return
+		}
+		cssWidth = nextW
+		cssHeight = nextH
+		canvasEl.width = Math.round(cssWidth * dpr)
+		canvasEl.height = Math.round(cssHeight * dpr)
+		redrawAll()
+	}
+
+	function initCanvas(allowRetry: boolean = true): void {
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: instance!.proxy!,
+			success: (context) => {
+				if (isDestroy) {
+					return
+				}
+				const local = context.getContext('2d')!
+				const board = local.canvas!
+				const w = board.offsetWidth
+				const h = board.offsetHeight
+				if ((w <= 0 || h <= 0) && allowRetry) {
+					initRetryTimer = setTimeout(() => {
+						initRetryTimer = -1
+						if (!isDestroy) {
+							initCanvas(false)
+						}
+					}, 120) as number
+					return
+				}
+				cssWidth = w > 0 ? w : 300
+				cssHeight = h > 0 ? h : (props.height > 0 ? props.height : 200)
+				board.width = Math.round(cssWidth * dpr)
+				board.height = Math.round(cssHeight * dpr)
+				local.setTransform(dpr, 0, 0, dpr, 0, 0)
+				canvasEl = board
+				ctx = local
+				redrawAll()
+				fadeInRoot()
+			},
+			fail: (_err) => {
+				if (!isDestroy) {
+					showMsToast({ message: msConfig.t('signBoardInitFailed', '签名板初始化失败'), type: 'error' })
+				}
+			},
+		})
+	}
+
+	watch([winWidth, winHeight, (): number => props.height], () => {
+		msNextTick(() => {
+			resize()
+		}, instance)
+	})
+
+	watch([(): string => props.backgroundColor, (): boolean => props.transparent, (): string => displayPlaceholder.value], () => {
+		redrawAll()
+	})
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'img',
+			'aria-label': msConfig.t('a11ySignBoard', '手写签名板'),
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => msConfig.locale.value + '|' + (effectiveDisabled.value ? '1' : '0'),
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		syncA11y()
+		initCanvas()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		measureSeq++
+		if (initRetryTimer != -1) {
+			clearTimeout(initRetryTimer)
+			initRetryTimer = -1
+		}
+		clearFadeTimer()
+	})
+
+	defineExpose({
+		clear: clearBoard,
+		getLineCount: getLineCount,
+		isEmpty: isEmpty,
+		getImage: getImage,
+		exportFile: exportFile,
+		saveToAlbum: saveToAlbum,
+		preview: preview,
+		undo: undo,
+		redo: redo,
+		canUndo: canUndo,
+		canRedo: canRedo,
+		resize: resize,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :id="rootDomId" :class="rootClass" :style="rootStyle">
+		<!-- #ifdef WEB -->
+		<canvas
+			ref="canvasRef"
+			:id="canvasId"
+			type="2d"
+			class="ms-sign-board__canvas"
+			@touchstart="onTouchStart"
+			@touchmove.stop="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchEnd"
+			@mousedown="onMouseDown"
+			@mousemove.stop="onMouseMove"
+			@mouseup="onMouseUp"
+			@mouseleave="onMouseUp"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifndef WEB -->
+		<canvas
+			ref="canvasRef"
+			:id="canvasId"
+			type="2d"
+			class="ms-sign-board__canvas"
+			@touchstart="onTouchStart"
+			@touchmove.stop="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchEnd"
+		></canvas>
+		<!-- #endif -->
+		<!-- #ifndef MP-WEIXIN -->
+		<view v-if="displayPlaceholder.length > 0 && !touched" class="ms-sign-board__hint">
+			<text class="ms-sign-board__hint-text">{{ displayPlaceholder }}</text>
+		</view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-sign-board {
+		position: relative;
+		width: 100%;
+		height: $ms-sign-board-h;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+		opacity: 1;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	/* #ifdef WEB */
+	.ms-sign-board:hover {
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-sign-board--disabled:hover {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-sign-board--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-sign-board--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-sign-board__canvas {
+		position: relative;
+		z-index: 1;
+		width: 100%;
+		height: 100%;
+		border-radius: 11px;
+		/* #ifdef WEB */
+		cursor: crosshair;
+		touch-action: none;
+		/* #endif */
+	}
+	/* 提示盖在画布上但不接触摸：手指落下去写的还是画布 */
+	.ms-sign-board__hint {
+		position: absolute;
+		z-index: 2;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		box-sizing: border-box;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+	}
+	/* 画布固定白底，提示也用固定的浅灰，不跟主题变 */
+	.ms-sign-board__hint-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: $ms-color-text-tertiary;
+		text-align: center;
+	}
+</style>

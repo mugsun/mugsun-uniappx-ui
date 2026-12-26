@@ -1,0 +1,376 @@
+<template>
+	<ms-page
+		ref="pageRef"
+		id="probe-page"
+		:auto-theme="true"
+		:status="pageStatus"
+		:network-watch="true"
+		:offline="mockOffline"
+		empty-title="还没有收藏记录"
+		empty-description="点击上方切换回正常内容"
+		error-title="网络开了小差"
+		@retry="onRetry"
+		@network-change="onNetworkChange"
+	>
+		<template #header>
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">页面容器</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-page</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">一站整合页面四态、安全区、独立弹层与全局反馈。</text>
+			</view>
+			<view class="demo-page-switch">
+				<ms-segmented
+					id="probe-page-status"
+					block
+					:value="statusIdx"
+					:options="statusLabels"
+					@change="onStatusChange"
+				/>
+			</view>
+		</template>
+
+		<view class="demo-part demo-page-first">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认页面容器</text>
+			</view>
+			<view class="demo-page-preview demo-page-preview--compact">
+				<ms-page>
+					<view class="demo-page-mini">
+						<text class="demo-page-mini-title">默认容器骨架</text>
+						<text class="demo-page-mini-desc">开箱即用，自动适配亮暗主题与底部安全区</text>
+					</view>
+				</ms-page>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">集成导航栏与返回拦截</text>
+			</view>
+			<view class="demo-page-preview">
+				<ms-page
+					show-navbar
+					title="表单草稿"
+					:left-arrow="true"
+					:auto-back="false"
+					:before-back="onDemoBeforeBack"
+					:navbar-safe-area-top="false"
+					:safe-area-inset-bottom="false"
+					@go-back="onDemoNavbarBack"
+				>
+					<view class="demo-page-mini">
+						<text class="demo-page-mini-title">返回拦截确认</text>
+						<text class="demo-page-mini-desc">{{ backInterceptDesc }}</text>
+					</view>
+				</ms-page>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">全局反馈与独立弹层</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space size="xs" wrap>
+					<ms-button id="probe-cmd-toast" size="sm" @click="onCmdToast">轻提示</ms-button>
+					<ms-button id="probe-cmd-modal" size="sm" variant="outline" @click="onCmdModal">确认弹窗</ms-button>
+					<ms-button id="probe-cmd-sheet" size="sm" variant="outline" @click="onCmdSheet">动作面板</ms-button>
+					<ms-button id="probe-cmd-overlay" size="sm" variant="outline" @click="openOverlayDemo">独立弹层</ms-button>
+					<ms-button id="probe-cmd-offline" size="sm" variant="outline" @click="toggleOffline">
+						{{ mockOffline ? '恢复在线' : '模拟断网条' }}
+					</ms-button>
+					<ms-button id="probe-cmd-guard" size="sm" variant="outline" @click="toggleBackGuard">
+						{{ blockBack ? '关闭返回拦截' : '开启返回拦截' }}
+					</ms-button>
+					<ms-button id="probe-host-modal" size="sm" variant="outline" @click="onHostModal">页内弹窗</ms-button>
+					<ms-button id="probe-host-sheet" size="sm" variant="outline" @click="onHostSheet">页内面板</ms-button>
+					<ms-button id="probe-host-locale" size="sm" variant="outline" @click="toggleHostLocale">
+						{{ hostLocale == 'en-US' ? '语言：EN' : '语言：中文' }}
+					</ms-button>
+				</ms-space>
+				<text id="probe-page-hint" class="demo-result">{{ actionHint }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+
+		<template #overlay>
+			<ms-config-provider :locale="hostLocale">
+				<ms-feedback-host ref="feedbackHostRef" />
+			</ms-config-provider>
+			<ms-popup v-model="overlayOpen" placement="bottom" round>
+				<view id="probe-overlay-content" class="demo-page-overlay-box">
+					<text class="demo-page-mini-title">独立弹层槽</text>
+					<text class="demo-page-mini-desc">弹层独立于页面内容区渲染，切换空态或出错态时不会关闭当前弹层。</text>
+					<view class="demo-page-overlay-actions">
+						<ms-button id="probe-overlay-close" size="sm" block @click="overlayOpen = false">关闭弹层</ms-button>
+					</view>
+				</view>
+			</ms-popup>
+		</template>
+	</ms-page>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { msActionSheet, msModal, msToast } from '@/uni_modules/ms-ui/common/feedback'
+
+	type PageStatus = 'ready' | 'loading' | 'empty' | 'error'
+
+	const pageRef = ref<any>(null)
+	const feedbackHostRef = ref<any>(null)
+	const statusLabels = ['正常', '加载中', '空态', '出错']
+	const statusKeys: PageStatus[] = ['ready', 'loading', 'empty', 'error']
+	const statusIdx = ref(0)
+	const pageStatus = computed((): PageStatus => statusKeys[statusIdx.value])
+	const mockOffline = ref(false)
+	const overlayOpen = ref(false)
+	const blockBack = ref(true)
+	const hostLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const lastClick = ref('none')
+	const actionHint = ref('点击上方按钮体验独立弹层槽、返回拦截与命令式反馈')
+
+	const backInterceptDesc = computed((): string => {
+		return blockBack.value ? '拦截已开启：点左上角返回会被阻止' : '拦截已关闭：点左上角返回将正常放行'
+	})
+
+	function onDemoBeforeBack(): boolean {
+		if (blockBack.value) {
+			lastClick.value = 'back:blocked'
+			actionHint.value = '已拦截返回（草稿尚未保存）'
+			return false
+		}
+		lastClick.value = 'back:allowed'
+		actionHint.value = '已放行返回'
+		return true
+	}
+
+	function onDemoNavbarBack(): void {
+		lastClick.value = 'back:emitted'
+		actionHint.value = '已触发导航栏返回'
+	}
+
+	function toggleBackGuard(): void {
+		blockBack.value = !blockBack.value
+		lastClick.value = blockBack.value ? 'guard:on' : 'guard:off'
+		actionHint.value = blockBack.value ? '已开启返回拦截' : '已关闭返回拦截'
+	}
+
+	function openOverlayDemo(): void {
+		overlayOpen.value = true
+		lastClick.value = 'overlay:open'
+		actionHint.value = '已打开独立弹层'
+	}
+
+	function toggleOffline(): void {
+		mockOffline.value = !mockOffline.value
+		lastClick.value = mockOffline.value ? 'offline:on' : 'offline:off'
+		actionHint.value = mockOffline.value ? '已显示断网提示条' : '已恢复在线状态'
+	}
+
+	function onNetworkChange(payload: Record<string, any>): void {
+		const net = payload['networkType'] ?? ''
+		lastClick.value = 'network:' + net
+		if (net == 'none') {
+			actionHint.value = '当前网络已断开'
+		}
+	}
+
+	function onStatusChange(idx: number): void {
+		statusIdx.value = idx
+		lastClick.value = 'status:' + statusKeys[idx]
+		actionHint.value = '已切换页面状态：' + statusLabels[idx]
+	}
+
+	function onRetry(): void {
+		statusIdx.value = 0
+		lastClick.value = 'retry-ok'
+		actionHint.value = '已重新加载页面'
+		msToast({ message: '已重新加载', type: 'success' })
+	}
+
+	function onCmdToast(): void {
+		lastClick.value = 'toast'
+		actionHint.value = '已弹出全局轻提示'
+		msToast({ message: '设置已保存', type: 'success' })
+	}
+
+	function onCmdModal(): void {
+		msModal({
+			title: '清理缓存',
+			content: '清理后需要重新加载离线资源，是否继续？',
+			confirmText: '清理',
+			confirmDanger: true,
+		}).then((ok: boolean) => {
+			lastClick.value = ok ? 'modal:confirm' : 'modal:cancel'
+			actionHint.value = ok ? '已确认清理缓存' : '已取消操作'
+			if (ok) {
+				msToast({ message: '已清理', type: 'success' })
+			}
+		})
+	}
+
+	function onCmdSheet(): void {
+		const labels = ['导出为 PDF', '导出为图片', '删除草稿']
+		msActionSheet({
+			title: '导出格式',
+			actions: [{ label: '导出为 PDF' }, { label: '导出为图片' }, { label: '删除草稿', danger: true }],
+		}).then((idx: number) => {
+			lastClick.value = 'sheet:' + idx.toString()
+			actionHint.value = idx >= 0 && idx < labels.length ? '已选择：' + labels[idx] : '已取消选择'
+		})
+	}
+
+	function toggleHostLocale(): void {
+		hostLocale.value = hostLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'host-locale:' + hostLocale.value
+		actionHint.value = hostLocale.value == 'en-US' ? '宿主反馈语言已切换为英文（en-US）' : '宿主反馈语言已切换为中文（zh-CN）'
+	}
+
+	function onHostModal(): void {
+		if (feedbackHostRef.value == null) return
+		const isEn = hostLocale.value == 'en-US'
+		feedbackHostRef.value
+			.showModal({
+				content: isEn
+					? 'Clear offline cache and reload workspace resources?'
+					: '清理离线缓存后将重新加载离线资源，是否继续？',
+				confirmDanger: true,
+			})
+			.then((ok: boolean) => {
+				lastClick.value = ok ? 'host-modal:confirm' : 'host-modal:cancel'
+				actionHint.value = ok ? '宿主弹窗：已确认' : '宿主弹窗：已取消'
+			})
+	}
+
+	function onHostSheet(): void {
+		if (feedbackHostRef.value == null) return
+		const isEn = hostLocale.value == 'en-US'
+		const labels = isEn ? ['Export PDF', 'Save image', 'Delete draft'] : ['导出为 PDF', '保存图片', '删除草稿']
+		feedbackHostRef.value
+			.showActionSheet({
+				title: isEn ? 'Export format' : '导出格式',
+				actions: [
+					{ label: labels[0] },
+					{ label: labels[1] },
+					{ label: labels[2], danger: true },
+				],
+			})
+			.then((idx: number) => {
+				lastClick.value = 'host-sheet:' + idx.toString()
+				actionHint.value = idx >= 0 && idx < labels.length ? '宿主面板已选：' + labels[idx] : '宿主面板已取消'
+			})
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getStatus: (): string => pageStatus.value,
+			setStatus: (idx: number): void => onStatusChange(idx),
+			openOverlay: (): void => openOverlayDemo(),
+			isOverlayOpen: (): boolean => overlayOpen.value,
+			setBlockBack: (v: boolean): void => {
+				blockBack.value = v
+			},
+			activateHost: (): void => {
+				if (pageRef.value != null && typeof pageRef.value.activateFeedbackHost == 'function') {
+					pageRef.value.activateFeedbackHost()
+				}
+			},
+			hostShowToast: (msg: string): void => {
+				if (feedbackHostRef.value != null && typeof feedbackHostRef.value.showToast == 'function') {
+					feedbackHostRef.value.showToast({ message: msg, type: 'success' })
+				}
+			},
+			setHostLocale: (loc: 'zh-CN' | 'en-US'): void => {
+				hostLocale.value = loc
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+		if (pageRef.value != null && typeof pageRef.value.activateFeedbackHost == 'function') {
+			pageRef.value.activateFeedbackHost()
+		}
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-page-switch {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-2;
+	}
+
+	.demo-page-first {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-page-preview {
+		min-height: 148px;
+		height: auto;
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-page-preview--compact {
+		height: auto;
+		min-height: 86px;
+	}
+
+	.demo-page-mini {
+		padding: $ms-space-4;
+		flex-direction: column;
+	}
+
+	.demo-page-mini-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-page-mini-desc {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-page-overlay-box {
+		flex-direction: column;
+	}
+
+	.demo-page-overlay-actions {
+		margin-top: $ms-space-4;
+	}
+</style>

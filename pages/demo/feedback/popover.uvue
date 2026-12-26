@@ -1,0 +1,376 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">气泡</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-popover</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">点击元素弹出的轻量提示与快捷操作菜单，自动避让屏幕边缘。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与快捷菜单</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<ms-space size="xs" wrap>
+					<ms-popover id="probe-popover" content="轻点即可弹出提示">
+						<ms-button size="sm" variant="soft" theme="primary" @click="mark('default')">默认气泡</ms-button>
+					</ms-popover>
+					<ms-popover
+						id="probe-popover-actions"
+						:actions="quickActions"
+						placement="bottom-left"
+						:overlay="true"
+						@select="onActionSelect"
+					>
+						<ms-button id="btn-popover-actions" size="sm" variant="outline" theme="primary" @click="mark('actions')">动作菜单</ms-button>
+					</ms-popover>
+					<ms-popover content="不带箭头气泡" :show-arrow="false">
+						<ms-button size="sm" variant="outline" @click="mark('no-arrow')">无箭头</ms-button>
+					</ms-popover>
+					<ms-popover placement="bottom">
+						<template #content>
+							<view class="demo-popover-list">
+								<text class="demo-popover-title">自定义内容</text>
+								<text class="demo-popover-desc">支持图文、徽标或任意自定义布局。</text>
+							</view>
+						</template>
+						<ms-button size="sm" variant="outline" @click="mark('custom')">自定义</ms-button>
+					</ms-popover>
+				</ms-space>
+				<text class="demo-result">最近选择：{{ pickedMenu }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">气泡主题</text>
+			</view>
+			<ms-sheet id="demo-section-theme" radius="lg" padding="md" class="demo-section">
+				<ms-space size="xs" wrap>
+					<ms-popover content="深色气泡" theme="dark">
+						<ms-button size="sm" variant="outline" @click="mark('dark')">深色</ms-button>
+					</ms-popover>
+					<ms-popover content="浅色气泡" theme="light">
+						<ms-button size="sm" variant="outline" @click="mark('light')">浅色</ms-button>
+					</ms-popover>
+					<ms-popover content="品牌气泡" theme="brand">
+						<ms-button size="sm" variant="outline" @click="mark('brand')">品牌</ms-button>
+					</ms-popover>
+					<ms-popover content="成功气泡" theme="success">
+						<ms-button size="sm" variant="outline" @click="mark('success')">成功</ms-button>
+					</ms-popover>
+					<ms-popover content="警示气泡" theme="warning">
+						<ms-button size="sm" variant="outline" @click="mark('warning')">警示</ms-button>
+					</ms-popover>
+					<ms-popover id="probe-popover-error" content="错误气泡" theme="error" placement="bottom">
+						<ms-button id="btn-popover-error" size="sm" variant="outline" @click="mark('error')">错误</ms-button>
+					</ms-popover>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">六向定位</text>
+			</view>
+			<ms-sheet id="demo-section-placement" radius="lg" padding="md" class="demo-section">
+				<ms-space size="xs" wrap>
+					<ms-popover content="顶部左对齐" placement="top-left">
+						<ms-button size="sm" variant="outline" @click="mark('top-left')">上左</ms-button>
+					</ms-popover>
+					<ms-popover content="顶部居中" placement="top">
+						<ms-button size="sm" variant="outline" @click="mark('top')">上中</ms-button>
+					</ms-popover>
+					<ms-popover content="顶部右对齐" placement="top-right">
+						<ms-button size="sm" variant="outline" @click="mark('top-right')">上右</ms-button>
+					</ms-popover>
+					<ms-popover content="底部左对齐" placement="bottom-left">
+						<ms-button size="sm" variant="outline" @click="mark('bottom-left')">下左</ms-button>
+					</ms-popover>
+					<ms-popover content="底部居中" placement="bottom">
+						<ms-button size="sm" variant="outline" @click="mark('bottom')">下中</ms-button>
+					</ms-popover>
+					<ms-popover content="底部右对齐" placement="bottom-right">
+						<ms-button size="sm" variant="outline" @click="mark('bottom-right')">下右</ms-button>
+					</ms-popover>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">视口边缘自动翻向</text>
+			</view>
+			<ms-sheet id="demo-section-flip" radius="lg" padding="md" class="demo-section">
+				<text class="demo-hint">滚至屏幕顶沿或底沿后点击：空间不足自动翻转方向与箭头，并保持箭头对准按钮。</text>
+				<ms-space size="xs" wrap>
+					<ms-popover content="顶部空间不足自动翻到下方" placement="top">
+						<ms-button size="sm" variant="outline" theme="primary" @click="mark('flip-top')">朝上自动翻</ms-button>
+					</ms-popover>
+					<ms-popover content="底部空间不足自动翻到上方" placement="bottom">
+						<ms-button size="sm" variant="outline" theme="primary" @click="mark('flip-bottom')">朝下自动翻</ms-button>
+					</ms-popover>
+					<ms-popover content="关闭自动翻向，保持朝上" placement="top" :auto-flip="false">
+						<ms-button size="sm" variant="outline" @click="mark('no-flip')">关闭自动翻</ms-button>
+					</ms-popover>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">边缘避让与长文本</text>
+			</view>
+			<ms-sheet id="demo-section-edge" radius="lg" padding="md" class="demo-section">
+				<view class="demo-edge-bar">
+					<ms-popover
+						id="probe-edge-left"
+						content="贴近屏幕左缘的长提示文案，自动换行且不被左边界裁切。"
+						placement="bottom-left"
+						:max-width="240"
+					>
+						<ms-button id="btn-edge-left" size="sm" variant="outline" @click="mark('edge-left')">左缘长文</ms-button>
+					</ms-popover>
+					<ms-popover id="probe-disabled" content="禁用时不会弹出" :disabled="true">
+						<ms-button id="btn-disabled" size="sm" variant="outline" @click="mark('disabled')">禁用触发</ms-button>
+					</ms-popover>
+					<ms-popover
+						id="probe-edge-right"
+						:actions="rightEdgeActions"
+						placement="bottom-right"
+						:overlay="true"
+						@select="onRightEdgeSelect"
+					>
+						<view id="btn-edge-right" class="demo-plus-btn" hover-class="demo-plus-btn--pressed" :hover-start-time="0" :hover-stay-time="70" @click="mark('edge-right')">
+							<ms-icon name="add" size="md" tone="primary" :pressable="false" />
+						</view>
+					</ms-popover>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷控制与浅色菜单</text>
+			</view>
+			<ms-sheet id="demo-section-control" radius="lg" padding="md" class="demo-section">
+				<ms-space size="xs" wrap align="center">
+					<ms-popover content="点外部不关闭，再点按钮关闭" :close-on-click-outside="false">
+						<ms-button size="sm" variant="outline" theme="primary" @click="mark('locked')">点外不关</ms-button>
+					</ms-popover>
+					<ms-popover
+						:actions="lightMenuActions"
+						theme="light"
+						placement="top"
+						@select="onActionSelect"
+						@visible-change="onCtrlVisibleChange"
+					>
+						<ms-button size="sm" variant="outline" theme="primary" @click="mark('light-menu')">浅色菜单</ms-button>
+					</ms-popover>
+					<ms-button size="sm" variant="outline" @click="onProgramOpen">打开锚点</ms-button>
+					<ms-button size="sm" variant="outline" @click="onProgramClose">关闭锚点</ms-button>
+					<ms-popover
+						ref="ctrlPopover"
+						v-model:visible="showProgram"
+						content="由按钮控制打开的气泡"
+						:offset="10"
+						:close-on-click-outside="false"
+						@visible-change="onCtrlVisibleChange"
+					>
+						<view class="demo-anchor">
+							<text class="demo-anchor-text">锚点</text>
+						</view>
+					</ms-popover>
+				</ms-space>
+				<text class="demo-result">状态变更：{{ visibleLog }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const quickActions = [
+		{ text: '新建文档', icon: 'document', value: 'new' },
+		{ text: '扫一扫', icon: 'scan', value: 'scan' },
+		{ text: '分享链接', icon: 'share', value: 'share', disabled: true },
+		{ text: '删除条目', icon: 'trash', value: 'delete', danger: true },
+	]
+
+	const lightMenuActions = [
+		{ text: '复制链接', icon: 'copy', value: 'copy' },
+		{ text: '收藏条目', icon: 'star', value: 'fav' },
+		{ text: '举报反馈', icon: 'alert-circle', value: 'report' },
+	]
+
+	const rightEdgeActions = [
+		{ text: '发起群聊', icon: 'chatbubbles-outline', value: 'group' },
+		{ text: '复制页面地址', icon: 'copy', value: 'copy-url' },
+		{ text: '清除缓存', icon: 'trash', value: 'clear', danger: true },
+	]
+
+	const showProgram = ref<boolean>(false)
+	const pickedMenu = ref<string>('未选择')
+	const visibleLog = ref<string>('等待操作')
+	const lastClick = ref<string>('none')
+	const ctrlPopover = ref<MsPopoverComponentPublicInstance | null>(null)
+
+	function mark(tag: string): void {
+		lastClick.value = 'ms-popover ' + tag
+	}
+
+	function onActionSelect(e: Record<string, any>): void {
+		const text = e['text'] == null ? '' : e['text'].toString()
+		pickedMenu.value = text
+		lastClick.value = 'ms-popover select:' + text
+		if (e['value'] == 'copy') {
+			uni.setClipboardData({
+				data: 'https://mugsun.dev/ms-ui/popover',
+				showToast: false,
+				success: () => {
+					showMsToast('已复制链接')
+				},
+			})
+		}
+	}
+
+	function onRightEdgeSelect(e: Record<string, any>): void {
+		const text = e['text'] == null ? '' : e['text'].toString()
+		pickedMenu.value = text
+		lastClick.value = 'ms-popover edge:' + text
+		if (e['value'] == 'copy-url') {
+			uni.setClipboardData({
+				data: 'pages/demo/feedback/popover',
+				showToast: false,
+				success: () => {
+					showMsToast('已复制页面地址')
+				},
+			})
+		}
+	}
+
+	function onCtrlVisibleChange(v: boolean): void {
+		visibleLog.value = v ? '已打开' : '已关闭'
+	}
+
+	function onProgramOpen(): void {
+		ctrlPopover.value?.open()
+		lastClick.value = 'ms-popover program-open'
+	}
+
+	function onProgramClose(): void {
+		ctrlPopover.value?.close()
+		lastClick.value = 'ms-popover program-close'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			openPopup(): void {
+				showProgram.value = true
+				mark('program')
+			},
+			closePopup(): void {
+				showProgram.value = false
+			},
+			getPopupOpen(): boolean {
+				return showProgram.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-anchor-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-anchor {
+		padding: $ms-space-1 $ms-space-2;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-sm;
+	}
+
+	.demo-popover-list {
+		flex-direction: column;
+	}
+
+	.demo-popover-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: $ms-popover-dark-text;
+		margin-bottom: 2px;
+	}
+
+	.demo-popover-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: $ms-popover-dark-text;
+		opacity: 0.85;
+	}
+
+	.demo-edge-bar {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-plus-btn {
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-plus-btn--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

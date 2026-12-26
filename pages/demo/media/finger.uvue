@@ -1,0 +1,261 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">手势</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-finger</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">识别单击、双击、长按、滑动、捏合和旋转。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">{{ isEn ? 'Tap & Swipe' : '点按与滑动' }}</text>
+				<view class="demo-finger-ops">
+					<view class="demo-finger-op-gap">
+						<ms-button size="xs" :variant="!isEn ? 'solid' : 'outline'" theme="primary" @click="setFingerLocale('zh-CN')">中文</ms-button>
+					</view>
+					<view class="demo-finger-op-gap">
+						<ms-button size="xs" :variant="isEn ? 'solid' : 'outline'" theme="primary" @click="setFingerLocale('en-US')">EN</ms-button>
+					</view>
+					<ms-button size="xs" variant="outline" @click="resetLogs">{{ isEn ? 'Reset' : '重置' }}</ms-button>
+				</view>
+			</view>
+			<ms-config-provider :locale="fingerLocale">
+				<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+					<text class="demo-subtitle">{{ isEn ? 'Tap / Double Tap / Long Press' : '单击 / 双击 / 长按' }}</text>
+					<ms-finger id="probe-finger" @tap="onTap" @doubletap="onDouble" @longpress="onLong">
+						<view class="demo-finger-pad">
+							<text class="demo-finger-title">{{ isEn ? 'Tap, double tap, or hold' : '点按 / 双击 / 长按' }}</text>
+							<text id="demo-finger-basic-log" class="demo-sheet-hint">{{ basicDisplay }}</text>
+						</view>
+					</ms-finger>
+					<view class="demo-subsection">
+						<text class="demo-subtitle">{{ isEn ? 'Swipe Direction (Touch or Arrow Keys)' : '滑动方向（触控或方向键）' }}</text>
+						<ms-finger id="probe-finger-swipe" @swipe="onSwipe">
+							<view class="demo-finger-pad">
+								<text class="demo-finger-title">{{ isEn ? 'Swipe any direction' : '上下左右滑动' }}</text>
+								<text id="demo-finger-swipe-log" class="demo-sheet-hint">{{ swipeDisplay }}</text>
+							</view>
+						</ms-finger>
+					</view>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">{{ isEn ? 'Multi-touch & Disabled' : '双指与禁用' }}</text>
+			</view>
+			<ms-config-provider :locale="fingerLocale">
+				<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+					<text class="demo-subtitle">{{ isEn ? 'Pinch Zoom & Rotate' : '双指缩放与旋转' }}</text>
+					<ms-finger @pinch="onPinch" @rotate="onRotate">
+						<view class="demo-finger-pad">
+							<text class="demo-finger-title">{{ isEn ? 'Pinch or rotate with two fingers' : '双指捏合 / 旋转' }}</text>
+							<text class="demo-sheet-hint">{{ pinchLog }}</text>
+						</view>
+					</ms-finger>
+					<view class="demo-subsection">
+						<text class="demo-subtitle">{{ isEn ? 'Disabled State' : '禁用状态' }}</text>
+						<ms-finger id="probe-finger-disabled" disabled @tap="onDisabledTap">
+							<view class="demo-finger-pad">
+								<text class="demo-finger-title">{{ isEn ? 'Disabled · Gestures blocked' : '已禁用 · 不响应手势' }}</text>
+							</view>
+						</ms-finger>
+					</view>
+				</ms-sheet>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const fingerLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const isEn = computed((): boolean => fingerLocale.value == 'en-US')
+	const basicKind = ref('')
+	const basicCount = ref(0)
+	const swipeDir = ref('')
+	const swipeCount = ref(0)
+	const pinchScale = ref('')
+	const pinchAngle = ref('')
+
+	const basicDisplay = computed((): string => {
+		if (basicKind.value.length == 0) {
+			return isEn.value ? 'Ready for gesture' : '尚未触发'
+		}
+		if (isEn.value) {
+			const label = basicKind.value == 'double' ? 'Double tap' : basicKind.value == 'long' ? 'Long press' : 'Tap'
+			return label + ' #' + basicCount.value.toString()
+		}
+		const label = basicKind.value == 'double' ? '双击' : basicKind.value == 'long' ? '长按' : '单击'
+		return label + '（第 ' + basicCount.value.toString() + ' 次）'
+	})
+
+	const swipeDisplay = computed((): string => {
+		if (swipeDir.value.length == 0) {
+			return isEn.value ? 'No swipe yet' : '尚未滑动'
+		}
+		if (isEn.value) {
+			return 'Swiped ' + swipeDir.value + ' #' + swipeCount.value.toString()
+		}
+		return dirLabel(swipeDir.value) + '滑动（第 ' + swipeCount.value.toString() + ' 次）'
+	})
+
+	const pinchLog = computed((): string => {
+		if (pinchScale.value.length == 0 && pinchAngle.value.length == 0) {
+			return isEn.value ? 'Waiting for two fingers' : '尚未双指'
+		}
+		const s = pinchScale.value.length > 0 ? pinchScale.value : '1.00'
+		const a = pinchAngle.value.length > 0 ? pinchAngle.value : '0°'
+		return isEn.value
+			? 'Scale ' + s + 'x · Rotate ' + a
+			: '缩放 ' + s + ' 倍 · 旋转 ' + a
+	})
+
+	function setFingerLocale(next: 'zh-CN' | 'en-US'): void {
+		fingerLocale.value = next
+	}
+
+	function resetLogs(): void {
+		basicKind.value = ''
+		basicCount.value = 0
+		swipeDir.value = ''
+		swipeCount.value = 0
+		pinchScale.value = ''
+		pinchAngle.value = ''
+		lastClick.value = 'ms-finger reset'
+	}
+
+	function onTap(_e: Record<string, any>): void {
+		basicKind.value = 'tap'
+		basicCount.value = basicCount.value + 1
+		lastClick.value = 'ms-finger tap'
+	}
+
+	function onDouble(_e: Record<string, any>): void {
+		basicKind.value = 'double'
+		basicCount.value = basicCount.value + 1
+		lastClick.value = 'ms-finger doubletap'
+	}
+
+	function onLong(_e: Record<string, any>): void {
+		basicKind.value = 'long'
+		basicCount.value = basicCount.value + 1
+		lastClick.value = 'ms-finger longpress'
+	}
+
+	function dirLabel(direction: string | null): string {
+		if (direction == 'left') {
+			return '向左'
+		}
+		if (direction == 'right') {
+			return '向右'
+		}
+		if (direction == 'up') {
+			return '向上'
+		}
+		if (direction == 'down') {
+			return '向下'
+		}
+		return ''
+	}
+
+	function onSwipe(e: Record<string, any>): void {
+		const direction = e['direction'] as string | null
+		swipeDir.value = direction == null ? '' : direction
+		swipeCount.value = swipeCount.value + 1
+		lastClick.value = 'ms-finger swipe ' + swipeDir.value
+	}
+
+	function onDisabledTap(_e: Record<string, any>): void {
+		lastClick.value = 'ms-finger disabled-tap'
+	}
+
+	function onPinch(e: Record<string, any>): void {
+		const scale = e['scale'] as number | null
+		pinchScale.value = scale == null ? '' : scale.toFixed(2)
+		lastClick.value = 'ms-finger pinch'
+	}
+
+	function onRotate(e: Record<string, any>): void {
+		const ang = e['angle'] as number | null
+		pinchAngle.value = ang == null ? '' : ang.toFixed(0) + '°'
+		lastClick.value = 'ms-finger rotate'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			fingerTap(): void {
+				basicKind.value = 'tap'
+				basicCount.value = basicCount.value + 1
+				lastClick.value = 'ms-finger tap'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-finger-ops {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-finger-op-gap {
+		margin-right: $ms-space-2;
+	}
+
+	.demo-finger-pad {
+		width: 100%;
+		min-height: 108px;
+		padding: $ms-space-4;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		justify-content: center;
+		align-items: center;
+		box-sizing: border-box;
+	}
+
+	.demo-finger-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: 4px;
+		text-align: center;
+	}
+</style>

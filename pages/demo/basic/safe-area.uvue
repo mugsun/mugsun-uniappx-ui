@@ -1,0 +1,257 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">安全区占位</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-safe-area</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">自动适配状态栏、胶囊与底部黑条，跨端零条件编译。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认底部占位与保底高度</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-safe-frame">
+					<view class="demo-safe-frame-head">
+						<text class="demo-safe-text">默认底部安全区：{{ metrics.bottom }}px（全面屏自动撑高）</text>
+					</view>
+					<view class="demo-safe-bar">
+						<ms-safe-area />
+					</view>
+				</view>
+				<view class="demo-safe-frame demo-safe-frame--gap">
+					<view class="demo-safe-frame-head">
+						<text class="demo-safe-text">设保底高度 16px：无黑条端也不贴底</text>
+					</view>
+					<view class="demo-safe-bar">
+						<ms-safe-area id="probe-safe-default" :min-height="16" />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">插槽包裹模式与横屏左右安全区</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-safe-label">底部操作栏直接包入安全区容器（自动追加底部内边距）</text>
+				<view class="demo-safe-wrap-card">
+					<ms-safe-area id="probe-safe-wrap-bottom" position="bottom" :min-height="16">
+						<view class="demo-safe-action-bar">
+							<text class="demo-safe-action-info">合计 ¥299.00</text>
+							<ms-button size="sm" theme="primary" @click="onWrapAction">立即结算</ms-button>
+						</view>
+					</ms-safe-area>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button id="probe-safe-pos-left" class="demo-row-gap" size="sm" :variant="horizMode == 'left' ? 'solid' : 'outline'" @click="setHoriz('left')">左侧安全区</ms-button>
+						<ms-button id="probe-safe-pos-right" class="demo-row-gap" size="sm" :variant="horizMode == 'right' ? 'solid' : 'outline'" @click="setHoriz('right')">右侧安全区</ms-button>
+					</view>
+					<view class="demo-safe-horiz-card">
+						<ms-safe-area id="probe-safe-wrap-horiz" :position="horizMode" :min-height="20">
+							<view class="demo-safe-horiz-inner">
+								<text class="demo-safe-horiz-text">{{ horizMode == 'left' ? '横屏左侧刘海已自动避让 20px' : '横屏右侧灵动岛已自动避让 20px' }}</text>
+							</view>
+						</ms-safe-area>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">当前设备视口参数</text>
+			</view>
+			<view id="demo-safe-metrics" class="demo-sheet-margin-frame">
+				<ms-cell-group theme="card">
+					<ms-cell title="顶部状态栏" :note="metrics.statusBarHeight + 'px'" />
+					<ms-cell title="推荐导航栏高" :note="metrics.navBarHeight + 'px'" />
+					<ms-cell title="胶囊右侧预留" :note="metrics.capsuleRightWidth + 'px'" />
+					<ms-cell title="底部安全区" :note="metrics.bottom + 'px'" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">顶部状态栏与导航栏总高</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button id="probe-safe-pos-top" class="demo-row-gap" size="sm" :variant="posMode == 'top' ? 'solid' : 'outline'" @click="setPos('top')">状态栏</ms-button>
+					<ms-button id="probe-safe-pos-header" class="demo-row-gap" size="sm" :variant="posMode == 'header' ? 'solid' : 'outline'" @click="setPos('header')">导航栏总高</ms-button>
+					<ms-button id="probe-safe-refresh" class="demo-row-gap" size="sm" variant="outline" @click="onRefresh">切换追加间距</ms-button>
+				</view>
+				<view class="demo-safe-bar demo-safe-bar--standalone">
+					<ms-safe-area id="probe-safe-top" :position="posMode" :extra="extraPx" />
+				</view>
+				<text id="demo-safe-result" class="demo-result">{{ posMode == 'top' ? '状态栏' : '导航栏总高' }} · 已刷新 {{ refreshCount }} 次 · 追加 {{ extraPx }}px</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+		<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { useSafeArea } from '@/uni_modules/ms-ui/common/safe-area'
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const { metrics, refresh } = useSafeArea()
+	type TopPos = 'top' | 'header'
+	type HorizPos = 'left' | 'right'
+	const posMode = ref('top' as TopPos)
+	const horizMode = ref('left' as HorizPos)
+	const extraPx = ref(12)
+	const refreshCount = ref(0)
+	const lastClick = ref('none')
+
+	function setPos(next: TopPos): void {
+		posMode.value = next
+		lastClick.value = 'pos:' + next
+	}
+
+	function setHoriz(next: HorizPos): void {
+		horizMode.value = next
+		lastClick.value = 'horiz:' + next
+	}
+
+	function onWrapAction(): void {
+		lastClick.value = 'wrap-action'
+		showMsToast('已触发底部操作栏')
+	}
+
+	function onRefresh(): void {
+		refresh()
+		extraPx.value = extraPx.value == 12 ? 24 : 12
+		refreshCount.value = refreshCount.value + 1
+		lastClick.value = 'refresh:' + refreshCount.value.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getRefreshCount: (): number => refreshCount.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-safe-frame {
+		flex-direction: column;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-safe-frame--gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-safe-frame-head {
+		padding: $ms-space-3;
+	}
+
+	.demo-safe-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-safe-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-safe-bar {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.demo-safe-bar--standalone {
+		margin-top: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		overflow: hidden;
+	}
+
+	.demo-safe-wrap-card {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		overflow: hidden;
+	}
+
+	.demo-safe-action-bar {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: $ms-space-3;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-safe-action-info {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-safe-horiz-card {
+		margin-top: $ms-space-3;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		overflow: hidden;
+	}
+
+	.demo-safe-horiz-inner {
+		padding: $ms-space-3;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.demo-safe-horiz-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

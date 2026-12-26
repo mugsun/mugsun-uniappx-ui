@@ -1,0 +1,76 @@
+name: scheduled-scan
+
+on:
+  push:  # 任意分支（推送规则 3.16），不加 branches 过滤
+  schedule:
+    - cron: "17 19 * * *" # 每天 03:17（UTC+8）
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 非 main 分支新 push 取消同分支旧 push 运行（main 上的 push 不取消，且按 SHA 独占一组，不被排队顶掉）；按事件分组，schedule/手动运行不会被 push 误取消
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.sha) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: bash  # 等价 bash -eo pipefail，管道中任一步失败即失败
+
+jobs:
+  scan:
+    name: 每日 osv + gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: scripts/install-scanners.sh "$RUNNER_TEMP/bin"
+      - name: osv-scanner
+        if: ${{ !cancelled() }}
+        run: osv-scanner scan source -r .
+      - name: gitleaks 全历史
+        if: ${{ !cancelled() }}
+        run: gitleaks git --redact --no-banner -v .
+
+  report-failure:
+    name: 失败开 issue（去重）
+    needs: scan
+    if: ${{ (failure() || cancelled()) && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const title = '每日安全扫描失败（scheduled-scan）';
+            const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            // 先按标签找；标签被删或没打上时，再按标题在全部未关 issue 中兜底
+            const byLabel = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo, state: 'open', labels: 'scheduled-scan', per_page: 100,
+            });
+            let hit = byLabel.find(i => i.title === title && !i.pull_request);
+            if (!hit) {
+              const all = await github.paginate(github.rest.issues.listForRepo, {
+                ...context.repo, state: 'open', per_page: 100,
+              });
+              hit = all.find(i => i.title === title && !i.pull_request);
+              if (hit) {
+                try {
+                  await github.rest.issues.addLabels({ ...context.repo, issue_number: hit.number, labels: ['scheduled-scan'] });
+                } catch (e) {
+                  core.warning(`补标签失败（评论照发）：${e.message}`);
+                }
+              }
+            }
+            const body = `运行失败：${url}\n提交：${context.sha}`;
+            if (hit) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: hit.number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title, body, labels: ['scheduled-scan'] });
+            }

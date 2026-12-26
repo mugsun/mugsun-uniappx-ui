@@ -1,0 +1,1040 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	import { ensureMsIconFontLoaded } from '../../common/config'
+	import { useMsConfig } from '../../common/config-context'
+	import { msNextTick } from '../../common/next-tick'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { getIconChar } from '../ms-icon/icons'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	/**
+	 * 评分：
+	 * - 列表放大器轻量字形 + flatten，支持受控与非受控双模式；
+	 * - 扩大半星热区、支持 gutter/color/voidColor/scoreUnit、Web 鼠标拖拽与键盘方向键选分；
+	 * - tip 改用模板 ref + 序列号防竞态，安全调用非 Web preventDefault()。
+	 * cite: performance.md · unielement.md#animate · view.md hover
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsRate',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Size = 'sm' | 'md' | 'lg'
+	type Placement = 'top' | 'bottom' | ''
+
+	type StarView = {
+		index: number
+		glyph: string
+		glyphClass: string
+		glyphStyle: Record<string, any>
+		itemStyle: Record<string, any>
+	}
+
+	type Props = {
+		/** 绑定值（v-model）；不传时支持非受控内部切换 */
+		modelValue?: number
+		/** 星星总数 */
+		count?: number
+		/** 是否只读 */
+		readonly?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 尺寸 */
+		size?: Size
+		/** 激活态图标名 */
+		activeIcon?: string
+		/** 未激活图标名 */
+		voidIcon?: string
+		/** 半星图标名 */
+		halfIcon?: string
+		/** 自定义激活颜色 */
+		color?: string
+		/** 自定义未激活颜色 */
+		voidColor?: string
+		/** 星星间距（px） */
+		gutter?: number
+		/** 是否显示评分文案 */
+		showText?: boolean
+		/** 显示数字分值 */
+		showScore?: boolean
+		/** 分值单位文案（默认 ' 分'） */
+		scoreUnit?: string
+		/** 允许半星 */
+		allowHalf?: boolean
+		/** 再点当前分值可清零 */
+		clearable?: boolean
+		/** 各分档文案；空则用内置 */
+		texts?: string[]
+		/** 点选时短暂展示评分弹层位置（top / bottom / ''） */
+		placement?: Placement
+		/** 是否允许在星轨上横向触摸/鼠标滑动连续选分 */
+		touchable?: boolean
+		/** 是否启用点选/滑选轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: 0,
+		count: 5,
+		readonly: false,
+		disabled: false,
+		activeIcon: 'star-fill',
+		voidIcon: 'star-line',
+		halfIcon: 'star-half-fill',
+		color: '',
+		voidColor: '',
+		gutter: 0,
+		showText: false,
+		showScore: false,
+		scoreUnit: ' 分',
+		allowHalf: false,
+		clearable: false,
+		texts: (): string[] => [] as string[],
+		placement: '',
+		touchable: true,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value)
+	const _effReadonly = computed((): boolean => props.readonly || _formField.formReadonly.value)
+
+	const emit = defineEmits(['update:modelValue', 'change'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+
+	const TIP_FADE_MS = 160
+	const AXIS_LOCK_PX = 6
+	const CLICK_SWALLOW_MS = 320
+	const instance = getCurrentInstance()
+	const defaultTexts = computed((): string[] => [
+		msConfig.t('rate1', '极差'),
+		msConfig.t('rate2', '失望'),
+		msConfig.t('rate3', '一般'),
+		msConfig.t('rate4', '满意'),
+		msConfig.t('rate5', '惊喜'),
+	])
+	const _i18nScoreUnit = computed((): string => msConfig.tDefault(props.scoreUnit, ' 分', 'rateUnit'))
+
+	const innerValue = ref(props.modelValue)
+	const tipVisible = ref(false)
+	const tipRendered = ref(false)
+	const tipValue = ref(0)
+	const starsRef = ref<UniElement | null>(null)
+	const tipRef = ref<UniElement | null>(null)
+	const starsRectLeft = ref(0)
+	const starsRectWidth = ref(0)
+
+	let destroyed = false
+	let measureSeq = 0
+	let tipTimer = -1
+	let tipFadeTimer = -1
+	let tipAnimSeq = 0
+	let touchActive = false
+	let axis: 'none' | 'x' | 'y' = 'none'
+	let startX = 0
+	let startY = 0
+	let dragStartValue = 0
+	let dragLatestValue = 0
+	let dragChanged = false
+	let lastDragEndAt = 0
+	// #ifdef WEB
+	let mouseDragging = false
+	let attachedStarsDom: HTMLElement | null = null
+	// #endif
+	// #ifdef MP-WEIXIN
+	const tipFadeJob = mpFadeJob()
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts = ['ms-rate', 'ms-rate--' + effectiveSize.value, 'custom-class']
+		if (_effDisabled.value) {
+			parts.push('ms-rate--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-rate--disabled-fade')
+			}
+		}
+		if (_effReadonly.value) parts.push('ms-rate--readonly')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ') + ' '
+	})
+
+	const itemClass = computed((): string => {
+		const parts = ['ms-rate__item', 'ms-rate__item--' + effectiveSize.value] as string[]
+		if (_effDisabled.value) parts.push('ms-rate__item--disabled')
+		else if (_effReadonly.value) parts.push('ms-rate__item--readonly')
+		else parts.push('ms-rate__item--interactive')
+		if (msConfig.reducedMotion.value) parts.push('ms-rate__item--no-motion')
+		return parts.join(' ')
+	})
+
+	const textClass = computed((): string => {
+		return 'ms-rate__text ms-rate__text--' + effectiveSize.value
+	})
+
+	const tipClass = computed((): string => {
+		const parts = ['ms-rate__tip', 'ms-rate__tip--' + effectiveSize.value] as string[]
+		if (props.placement == 'bottom') parts.push('ms-rate__tip--bottom')
+		else parts.push('ms-rate__tip--top')
+		if (tipVisible.value) parts.push('ms-rate__tip--shown')
+		return parts.join(' ')
+	})
+
+	const tipStyle = computed((): Record<string, string | number> => {
+		const n = props.count > 0 ? props.count : 5
+		const rawIdx = Math.ceil(tipValue.value)
+		const idx = rawIdx < 1 ? 1 : rawIdx > n ? n : rawIdx
+		const baseW = effectiveSize.value == 'sm' ? 28 : effectiveSize.value == 'lg' ? 36 : 30
+		const totalW = starsRectWidth.value > 0 ? starsRectWidth.value : n * baseW + Math.max(0, n - 1) * props.gutter
+		const starCenterX = ((idx - 0.5) / n) * totalW
+		const estTipW = Math.max(40, tipText.value.length * 13 + 16)
+		let left = Math.round(starCenterX - estTipW / 2)
+		const maxLeft = Math.max(0, Math.round(totalW - estTipW))
+		if (left < 0) left = 0
+		else if (left > maxLeft) left = maxLeft
+		return { left: left.toString() + 'px' }
+	})
+
+	const starItems = computed((): StarView[] => {
+		const n = props.count > 0 ? props.count : 5
+		const v = innerValue.value
+		const out: StarView[] = []
+		for (let idx = 1; idx <= n; idx++) {
+			const isFull = v >= idx
+			const isHalf = !isFull && props.allowHalf && v >= idx - 0.5
+			const isLit = isFull || isHalf
+			const iconName = isFull ? props.activeIcon : isHalf ? props.halfIcon : props.voidIcon
+			const tone = isLit ? 'warning' : 'secondary'
+			const glyphStyle: Record<string, any> = {}
+			if (isLit && props.color.length > 0) {
+				glyphStyle['color'] = props.color
+			} else if (!isLit && props.voidColor.length > 0) {
+				glyphStyle['color'] = props.voidColor
+			}
+			const itemStyle: Record<string, any> = {}
+			if (props.gutter > 0 && idx < n) {
+				itemStyle['marginRight'] = props.gutter.toString() + 'px'
+			}
+			out.push({
+				index: idx,
+				glyph: getIconChar(iconName),
+				glyphClass: 'ms-rate__glyph ms-rate__glyph--' + effectiveSize.value + ' ms-rate__glyph--' + tone,
+				glyphStyle,
+				itemStyle,
+			})
+		}
+		return out
+	})
+
+	function labelFor(value: number): string {
+		if (props.showScore) {
+			if (value <= 0) return '0' + _i18nScoreUnit.value
+			const doubled = Math.round(value * 2)
+			return (doubled / 2).toString() + _i18nScoreUnit.value
+		}
+		const score = Math.ceil(value)
+		if (score <= 0) return ''
+		const list = props.texts.length > 0 ? props.texts : defaultTexts.value
+		const idx = score - 1
+		if (idx >= 0 && idx < list.length) {
+			return list[idx]
+		}
+		return score.toString() + _i18nScoreUnit.value
+	}
+
+	const currentText = computed((): string => labelFor(innerValue.value))
+	const tipText = computed((): string => labelFor(tipValue.value))
+
+	const showTip = computed((): boolean => {
+		if (!tipRendered.value) return false
+		if (props.placement != 'top' && props.placement != 'bottom') return false
+		return tipText.value.length > 0
+	})
+
+	function syncA11y(): void {
+		const n = props.count > 0 ? props.count : 5
+		syncMsA11y(starsRef.value, {
+			role: 'slider',
+			'aria-valuemin': '0',
+			'aria-valuemax': n.toString(),
+			'aria-valuenow': innerValue.value.toString(),
+			'aria-valuetext': currentText.value.length > 0 ? currentText.value : innerValue.value.toString(),
+			'aria-disabled': _effDisabled.value ? 'true' : 'false',
+			'aria-readonly': _effReadonly.value ? 'true' : 'false',
+			tabindex: _effDisabled.value || _effReadonly.value ? '-1' : '0',
+		})
+	}
+
+	function clearTipTimer(): void {
+		if (tipTimer != -1) {
+			clearTimeout(tipTimer)
+			tipTimer = -1
+		}
+	}
+
+	let tipAnim: UniAnimation | null = null
+
+	function clearTipFade(): void {
+		if (tipAnim != null) {
+			try {
+				tipAnim.cancel()
+			} catch (_e) {}
+			tipAnim = null
+		}
+		if (tipFadeTimer != -1) {
+			clearTimeout(tipFadeTimer)
+			tipFadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(tipFadeJob)
+		// #endif
+	}
+
+	/** 模板 ref + tipAnimSeq 竞态守卫，兼容微信小程序 Shadow DOM 并杜绝旧退场回调误藏新打开提示 */
+	function animateTipOpacity(from: number, to: number, then: (() => void) | null): void {
+		clearTipFade()
+		const seq = ++tipAnimSeq
+		if (msConfig.reducedMotion.value) {
+			nextTick(() => {
+				if (destroyed || seq != tipAnimSeq) return
+				const el = tipRef.value
+				if (el != null && el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+				}
+				if (then != null) then()
+			})
+			return
+		}
+		// #ifdef MP-WEIXIN
+		const runMpFade = (retry: number): void => {
+			if (destroyed || seq != tipAnimSeq) return
+			const el = tipRef.value
+			if (el == null) {
+				if (to > 0 && retry < 2) {
+					tipFadeTimer = setTimeout(() => {
+						tipFadeTimer = -1
+						runMpFade(retry + 1)
+					}, 20)
+					return
+				}
+				if (then != null) then()
+				return
+			}
+			mpFadePlay(tipFadeJob, el, [from.toString(), to.toString()], TIP_FADE_MS, 'ease-out', true, () => {
+				if (!destroyed && seq == tipAnimSeq && then != null) then()
+			})
+		}
+		msNextTick(() => runMpFade(0), instance)
+		// #endif
+		// #ifndef MP-WEIXIN
+		nextTick(() => {
+			if (destroyed || seq != tipAnimSeq) return
+			const el = tipRef.value
+			if (el == null) {
+				if (then != null) then()
+				return
+			}
+			clearTipFade()
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', from.toString())
+			}
+			if (typeof (el as any).animate == 'function') {
+				tipAnim = el.animate(
+					[
+						{ opacity: from.toString() } as UniAnimationKeyframe,
+						{ opacity: to.toString() } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{ duration: TIP_FADE_MS, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' } as UniAnimationOption,
+				)
+			}
+			// #ifdef WEB
+			if (style != null) {
+				style.setProperty('opacity', to.toString())
+			}
+			// #endif
+			tipFadeTimer = setTimeout(() => {
+				tipFadeTimer = -1
+				if (destroyed || seq != tipAnimSeq) return
+				if (style != null) {
+					style.setProperty('opacity', to.toString())
+				}
+				if (then != null) then()
+			}, TIP_FADE_MS + 24)
+		})
+		// #endif
+	}
+
+	function openTipFade(): void {
+		clearTipFade()
+		tipAnimSeq = tipAnimSeq + 1
+		if (tipVisible.value && tipRendered.value && tipRef.value != null) {
+			// #ifndef MP-WEIXIN
+			const el = tipRef.value
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			// #endif
+			return
+		}
+		tipRendered.value = true
+		tipVisible.value = true
+		animateTipOpacity(0, 1, null)
+	}
+
+	function closeTipFade(): void {
+		tipVisible.value = false
+		animateTipOpacity(1, 0, () => {
+			tipRendered.value = false
+		})
+	}
+
+	function showPlacementTip(value: number): void {
+		if (props.placement != 'top' && props.placement != 'bottom') return
+		tipValue.value = value
+		if (labelFor(value).length == 0) {
+			clearTipTimer()
+			if (tipRendered.value) {
+				closeTipFade()
+			} else {
+				tipVisible.value = false
+			}
+			return
+		}
+		openTipFade()
+		clearTipTimer()
+		tipTimer = setTimeout(() => {
+			tipTimer = -1
+			if (!destroyed) closeTipFade()
+		}, 1200)
+	}
+
+	function scoreFromClientX(
+		clientX: number,
+		rectLeft: number,
+		rectWidth: number,
+		totalCount: number,
+		allowHalf: boolean,
+		clearable: boolean,
+	): number {
+		const n = totalCount > 0 ? totalCount : 5
+		if (rectWidth <= 0) return 0
+		if (clientX <= rectLeft) {
+			if (clearable) return 0
+			return allowHalf ? 0.5 : 1
+		}
+		const gap = props.gutter > 0 ? props.gutter : 0
+		if (gap > 0 && n > 1 && rectWidth > (n - 1) * gap) {
+			const itemW = (rectWidth - (n - 1) * gap) / n
+			const stride = itemW + gap
+			const rel = clientX - rectLeft
+			let idx = Math.floor(rel / stride) + 1
+			if (idx < 1) idx = 1
+			if (idx > n) idx = n
+			if (allowHalf) {
+				const inside = rel - (idx - 1) * stride
+				return inside <= itemW * 0.5 ? idx - 0.5 : idx
+			}
+			return idx
+		}
+		let ratio = (clientX - rectLeft) / rectWidth
+		if (ratio > 1) ratio = 1
+		if (ratio < 0) ratio = 0
+		const raw = ratio * n
+		if (allowHalf) {
+			const score = Math.ceil(raw * 2) / 2
+			if (score < 0.5) return clearable ? 0 : 0.5
+			return score > n ? n : score
+		}
+		const whole = Math.ceil(raw)
+		if (whole < 1) return clearable ? 0 : 1
+		return whole > n ? n : whole
+	}
+
+	function extractClientX(evt: any): number | null {
+		if (evt == null) return null
+		if (typeof evt.clientX == 'number' && !isNaN(evt.clientX)) return evt.clientX as number
+		if (typeof evt.x == 'number' && !isNaN(evt.x)) return evt.x as number
+		if (evt.detail != null && typeof evt.detail.x == 'number' && !isNaN(evt.detail.x)) return evt.detail.x as number
+		return null
+	}
+
+	function measureStars(): void {
+		const seq = ++measureSeq
+		// #ifdef WEB
+		if (attachedStarsDom != null) {
+			const r = attachedStarsDom.getBoundingClientRect()
+			if (r.width > 0) {
+				starsRectLeft.value = r.left
+				starsRectWidth.value = r.width
+				return
+			}
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = starsRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((rect: DOMRect) => {
+					if (destroyed || seq != measureSeq) return
+					if (rect.width > 0) {
+						starsRectLeft.value = rect.left
+						starsRectWidth.value = rect.width
+					}
+				})
+				.catch(() => {})
+			return
+		}
+		// #endif
+		const proxy = instance != null ? instance.proxy : null
+		const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+		query
+			.select('.ms-rate__stars')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (destroyed || seq != measureSeq || ret.length == 0 || ret[0] == null) return
+				const box = ret[0] as NodeInfo
+				if (box.left != null && box.width != null && box.width > 0) {
+					starsRectLeft.value = box.left
+					starsRectWidth.value = box.width
+				}
+			})
+	}
+
+	function applyValue(next: number, emitChangeNow: boolean): void {
+		innerValue.value = next
+		emit('update:modelValue', next)
+		if (emitChangeNow) {
+			emit('change', next)
+		_formField.notifyChange()
+		}
+		syncA11y()
+	}
+
+	function onStarsTouchStart(evt: UniTouchEvent): void {
+		if (_effDisabled.value || _effReadonly.value) return
+		measureStars()
+		if (!props.touchable || evt.touches.length == 0) {
+			touchActive = false
+			return
+		}
+		const touch = evt.touches[0]
+		touchActive = true
+		axis = 'none'
+		startX = touch.clientX
+		startY = touch.clientY
+		dragStartValue = innerValue.value
+		dragLatestValue = innerValue.value
+		dragChanged = false
+	}
+
+	function onStarsTouchMove(evt: UniTouchEvent): void {
+		if (!props.touchable || _effDisabled.value || _effReadonly.value || !touchActive || axis == 'y') return
+		if (evt.touches.length == 0) return
+		const touch = evt.touches[0]
+		if (axis == 'none') {
+			const dx = Math.abs(touch.clientX - startX)
+			const dy = Math.abs(touch.clientY - startY)
+			if (dx < AXIS_LOCK_PX && dy < AXIS_LOCK_PX) return
+			axis = dx >= dy ? 'x' : 'y'
+			if (axis == 'y') return
+		}
+		// #ifdef WEB
+		if (evt.cancelable) evt.preventDefault()
+		// #endif
+		// #ifndef WEB
+		if (typeof (evt as any).preventDefault == 'function') {
+			try {
+				evt.preventDefault()
+			} catch (_) {}
+		}
+		// #endif
+		if (starsRectWidth.value <= 0) return
+		const next = scoreFromClientX(
+			touch.clientX,
+			starsRectLeft.value,
+			starsRectWidth.value,
+			props.count,
+			props.allowHalf,
+			props.clearable,
+		)
+		if (next != dragLatestValue) {
+			dragLatestValue = next
+			dragChanged = true
+			if (props.haptic) msConfig.triggerHaptic('light')
+			applyValue(next, false)
+			showPlacementTip(next)
+		}
+	}
+
+	function finishTouchDrag(): void {
+		if (!touchActive) return
+		const wasDragX = axis == 'x'
+		touchActive = false
+		axis = 'none'
+		if (wasDragX) {
+			lastDragEndAt = Date.now()
+			if (dragChanged && dragLatestValue != dragStartValue) {
+				emit('change', dragLatestValue)
+		_formField.notifyChange()
+			}
+		}
+	}
+
+	function onStarsTouchEnd(): void {
+		finishTouchDrag()
+	}
+
+	function onStarsTouchCancel(): void {
+		finishTouchDrag()
+	}
+
+	// #ifdef WEB
+	function detachWebMouse(): void {
+		if (!mouseDragging) return
+		mouseDragging = false
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebMouseMove(evt: MouseEvent): void {
+		if (!mouseDragging || _effDisabled.value || _effReadonly.value) return
+		if (axis == 'none') {
+			if (Math.abs(evt.clientX - startX) < AXIS_LOCK_PX) return
+			axis = 'x'
+		}
+		if (starsRectWidth.value <= 0) return
+		const next = scoreFromClientX(
+			evt.clientX,
+			starsRectLeft.value,
+			starsRectWidth.value,
+			props.count,
+			props.allowHalf,
+			props.clearable,
+		)
+		if (next != dragLatestValue) {
+			dragLatestValue = next
+			dragChanged = true
+			applyValue(next, false)
+			showPlacementTip(next)
+		}
+	}
+
+	function onWebMouseUp(): void {
+		const wasDragX = axis == 'x'
+		detachWebMouse()
+		axis = 'none'
+		if (wasDragX) {
+			lastDragEndAt = Date.now()
+			if (dragChanged && dragLatestValue != dragStartValue) {
+				emit('change', dragLatestValue)
+		_formField.notifyChange()
+			}
+		}
+	}
+
+	function onWebMouseDown(evt: MouseEvent): void {
+		if (!props.touchable || _effDisabled.value || _effReadonly.value || evt.button != 0) return
+		measureStars()
+		mouseDragging = true
+		axis = 'none'
+		startX = evt.clientX
+		dragStartValue = innerValue.value
+		dragLatestValue = innerValue.value
+		dragChanged = false
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onStarsKeyDown(evt: KeyboardEvent): void {
+		if (_effDisabled.value || _effReadonly.value) return
+		const n = props.count > 0 ? props.count : 5
+		const step = props.allowHalf ? 0.5 : 1
+		let next = innerValue.value
+		if (evt.key == 'ArrowRight' || evt.key == 'ArrowUp') {
+			evt.preventDefault()
+			next = Math.min(n, innerValue.value + step)
+		} else if (evt.key == 'ArrowLeft' || evt.key == 'ArrowDown') {
+			evt.preventDefault()
+			next = Math.max(0, innerValue.value - step)
+		} else if (evt.key == 'Home') {
+			evt.preventDefault()
+			next = 0
+		} else if (evt.key == 'End') {
+			evt.preventDefault()
+			next = n
+		} else {
+			return
+		}
+		if (next != innerValue.value) {
+			applyValue(next, true)
+			showPlacementTip(next)
+		}
+	}
+	// #endif
+
+	function onTap(index: number, evt: any): void {
+		if (_effDisabled.value || _effReadonly.value) return
+		if (Date.now() - lastDragEndAt < CLICK_SWALLOW_MS) return
+		// 懒展示弹窗/Tab 中首次点击即时校准星轨坐标
+		// #ifdef WEB
+		if (attachedStarsDom != null) {
+			const r = attachedStarsDom.getBoundingClientRect()
+			if (r.width > 0) {
+				starsRectLeft.value = r.left
+				starsRectWidth.value = r.width
+			}
+		}
+		// #endif
+		let next = index as number
+		if (props.allowHalf) {
+			const clientX = extractClientX(evt)
+			const n = props.count > 0 ? props.count : 5
+			if (clientX != null && starsRectWidth.value > 0) {
+				const gap = props.gutter > 0 ? props.gutter : 0
+				let starMid = 0
+				if (gap > 0 && n > 1 && starsRectWidth.value > (n - 1) * gap) {
+					const itemW = (starsRectWidth.value - (n - 1) * gap) / n
+					starMid = starsRectLeft.value + (index - 1) * (itemW + gap) + itemW * 0.5
+				} else {
+					const starWidth = starsRectWidth.value / n
+					starMid = starsRectLeft.value + (index - 0.5) * starWidth
+				}
+				next = clientX <= starMid ? index - 0.5 : index
+			} else if (innerValue.value == index) {
+				next = index - 0.5
+			} else if (innerValue.value == index - 0.5) {
+				next = index
+			} else {
+				next = index - 0.5
+			}
+		}
+		if (props.clearable && innerValue.value == next) {
+			next = 0
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		applyValue(next, true)
+		showPlacementTip(next)
+	}
+
+	watch(
+		(): number => props.modelValue,
+		(next: number) => {
+			if (next != innerValue.value) {
+				innerValue.value = next
+				syncA11y()
+			}
+		},
+	)
+
+	watch(
+		(): string => props.count.toString() + ':' + effectiveSize.value + ':' + props.gutter.toString(),
+		() => {
+			nextTick(() => measureStars())
+		},
+	)
+
+	watch(
+		(): string => (_effDisabled.value ? '1' : '0') + ':' + (_effReadonly.value ? '1' : '0'),
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		ensureMsIconFontLoaded()
+		nextTick(() => {
+			measureStars()
+			syncA11y()
+		})
+		// #ifdef WEB
+		const rawEl = starsRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedStarsDom = domEl
+			attachedStarsDom.addEventListener('mousedown', onWebMouseDown)
+			attachedStarsDom.addEventListener('keydown', onStarsKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		measureSeq = measureSeq + 1
+		tipAnimSeq = tipAnimSeq + 1
+		clearTipTimer()
+		clearTipFade()
+		// #ifdef WEB
+		detachWebMouse()
+		if (attachedStarsDom != null) {
+			attachedStarsDom.removeEventListener('mousedown', onWebMouseDown)
+			attachedStarsDom.removeEventListener('keydown', onStarsKeyDown)
+			attachedStarsDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view class="ms-rate__main">
+			<text
+				v-if="showTip && placement == 'top'"
+				ref="tipRef"
+				:class="tipClass"
+				:style="tipStyle"
+			>{{ tipText }}</text>
+			<view
+				:ref="(el: any) => { starsRef = el; bindMsA11y(el, { role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': count > 0 ? count : 5, 'aria-valuenow': innerValue, 'aria-valuetext': currentText.length > 0 ? currentText : innerValue.toString(), 'aria-disabled': _effDisabled ? 'true' : 'false', 'aria-readonly': _effReadonly ? 'true' : 'false', tabindex: _effDisabled || _effReadonly ? -1 : 0 }) }"
+				:class="'ms-rate__stars ms-rate__stars--' + effectiveSize"
+				@touchstart="onStarsTouchStart"
+				@touchmove="onStarsTouchMove"
+				@touchend="onStarsTouchEnd"
+				@touchcancel="onStarsTouchCancel"
+			>
+				<view
+					v-for="star in starItems"
+					:key="star.index"
+					:class="itemClass"
+					:style="star.itemStyle"
+					:hover-class="_effDisabled || _effReadonly ? '' : 'ms-rate__item--press'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onTap(star.index, $event)"
+				>
+					<text :class="star.glyphClass" :style="star.glyphStyle">{{ star.glyph }}</text>
+				</view>
+			</view>
+			<text
+				v-if="showTip && placement == 'bottom'"
+				ref="tipRef"
+				:class="tipClass"
+				:style="tipStyle"
+			>{{ tipText }}</text>
+		</view>
+		<slot :value="innerValue" :text="currentText">
+			<text v-if="(showText || showScore) && currentText.length > 0" :class="textClass">{{ currentText }}</text>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-rate__glyph {
+		font-family: ms-icons;
+		text-align: center;
+	}
+
+	.ms-rate__glyph--sm {
+		font-size: 16px;
+		line-height: 16px;
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-rate__glyph--md {
+		font-size: 20px;
+		line-height: 20px;
+		width: 20px;
+		height: 20px;
+	}
+
+	.ms-rate__glyph--lg {
+		font-size: 24px;
+		line-height: 24px;
+		width: 24px;
+		height: 24px;
+	}
+
+	.ms-rate__glyph--warning {
+		color: var(--ms-color-rate, #{$ms-color-rate});
+	}
+
+	.ms-rate__glyph--secondary {
+		color: var(--ms-color-rate-void, #{$ms-color-rate-void});
+	}
+
+	.ms-rate {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-rate--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-rate--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-rate__main {
+		position: relative;
+		flex-direction: column;
+		align-items: flex-start;
+		overflow: visible;
+	}
+
+	.ms-rate__stars {
+		flex-direction: row;
+		align-items: center;
+		border-radius: $ms-radius-sm;
+	}
+
+	/* 补偿点击热区左右余量（(min-width - glyph) / 2），让首颗星左缘与上方标题严格齐平 */
+	.ms-rate__stars--sm {
+		margin-left: -6px;
+	}
+
+	.ms-rate__stars--md {
+		margin-left: -5px;
+	}
+
+	.ms-rate__stars--lg {
+		margin-left: -6px;
+	}
+
+	/* #ifdef WEB */
+	.ms-rate__stars:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-rate__item--interactive:hover {
+		transform: scale(1.1);
+	}
+	/* #endif */
+
+	.ms-rate__item {
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		min-width: 30px;
+		min-height: 40px;
+		align-items: center;
+		justify-content: center;
+		transition-property: opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-rate__item--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-rate__item--sm {
+		min-width: 28px;
+		min-height: 40px;
+	}
+
+	.ms-rate__item--lg {
+		min-width: 36px;
+		min-height: 40px;
+	}
+
+	.ms-rate__item--readonly {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-rate__item--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-rate__item--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-rate__tip {
+		position: absolute;
+		z-index: 10;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-bg, #{$ms-color-bg});
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		white-space: nowrap;
+		pointer-events: none;
+		opacity: 0;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-rate__tip--top {
+		bottom: 100%;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-rate__tip--bottom {
+		top: 100%;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-rate__tip--shown {
+		opacity: 1;
+	}
+
+	.ms-rate__tip--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+	}
+
+	.ms-rate__tip--md {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+	}
+
+	.ms-rate__tip--lg {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+	}
+
+	.ms-rate__text {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-rate__text--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+	}
+
+	.ms-rate__text--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+	}
+
+	.ms-rate__text--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+	}
+</style>

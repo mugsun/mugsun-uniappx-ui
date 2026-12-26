@@ -1,0 +1,1369 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsSlider',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'capsule'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: number
+		/** 双游标时的受控区间 [low, high] */
+		rangeValue?: number[]
+		/** 开启双游标区间模式 */
+		range?: boolean
+		/** 最小值 */
+		min?: number
+		/** 最大值 */
+		max?: number
+		/** 步长 */
+		step?: number
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 显示右侧当前值标签 */
+		label?: boolean
+		/** 是否显示两端最值 */
+		showExtremeValue?: boolean
+		/** 数值后面的单位（K、%、元 这一类），跟在 label 和两端最值的数字后面 */
+		unit?: string
+		/** 刻度标记值列表 */
+		marks?: number[]
+		/** 主题样式：default | capsule */
+		theme?: Theme
+		/** 拖动时是否在活跃滑块上方悬浮显示当前数值浮标 */
+		showTooltip?: boolean
+		/** 是否常驻显示数值浮标 */
+		alwaysShowTooltip?: boolean
+		/** 自定义浮标文案格式化函数 */
+		formatTooltip?: ((val: number) => string) | null
+		/** 是否启用步进与极值触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: 0,
+		rangeValue: (): number[] => [] as number[],
+		range: false,
+		min: 0,
+		max: 100,
+		step: 1,
+		disabled: false,
+		label: false,
+		showExtremeValue: false,
+		unit: '',
+		marks: (): number[] => [] as number[],
+		theme: 'default',
+		showTooltip: false,
+		alwaysShowTooltip: false,
+		formatTooltip: null,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'update:rangeValue',
+		'change',
+		'changing',
+		'dragstart',
+		'dragend',
+	])
+	const msConfig = useMsConfig()
+
+	const THUMB_SIZE = 24
+	/* 胶囊：滑块嵌在 24px 胶囊内，四周留 3px 等宽同心内边距（18 + 3*2 = 24） */
+	const CAPSULE_THUMB = 18
+	const CAPSULE_INSET = 3
+	/* 刻度珠直径：大于轨道，已越过的点描主色边，不切断填充 */
+	const MARK_SIZE = 6
+
+	function precisionFactor(): number {
+		const stride = props.step > 0 ? props.step : 1
+		const s = stride.toString()
+		const dot = s.indexOf('.')
+		const dec = dot >= 0 ? s.length - dot - 1 : 0
+		const digits = dec > 3 ? (dec > 8 ? 8 : dec) : 3
+		return Math.pow(10, digits)
+	}
+
+	function snap(value: number): number {
+		const stride = props.step > 0 ? props.step : 1
+		const steps = Math.round((value - props.min) / stride)
+		let next = props.min + steps * stride
+		if (next < props.min) {
+			next = props.min
+		}
+		if (next > props.max) {
+			next = props.max
+		}
+		const factor = precisionFactor()
+		return Math.round(next * factor) / factor
+	}
+
+	function defaultRangePair(): number[] {
+		if (props.rangeValue.length >= 2) {
+			let l = snap(props.rangeValue[0])
+			let h = snap(props.rangeValue[1])
+			if (l > h) {
+				const tmp = l
+				l = h
+				h = tmp
+			}
+			return [l, h] as number[]
+		}
+		return [snap(props.min), snap(props.max)] as number[]
+	}
+
+	const winSize = useWindowSize()
+	const current = ref(snap(props.modelValue))
+	const low = ref(defaultRangePair()[0])
+	const high = ref(defaultRangePair()[1])
+	const trackWidth = ref(0)
+	const trackLeft = ref(0)
+	const dragging = ref(false)
+	let touchPending = false
+	let destroyed = false
+	let lastHapticAt = 0
+	let lastDragEndAt = 0
+	let thumbLocked = false
+	let settleTimer = -1
+	// #ifdef WEB
+	let trackResizeObserver: ResizeObserver | null = null
+	// #endif
+	/** 'single' | 'low' | 'high' */
+	const activeThumb = ref('single')
+	const rootRef = ref<UniElement | null>(null)
+	const trackRef = ref<UniElement | null>(null)
+	const fillRef = ref<UniElement | null>(null)
+	const singleThumbRef = ref<UniElement | null>(null)
+	const lowThumbRef = ref<UniElement | null>(null)
+	const highThumbRef = ref<UniElement | null>(null)
+	// #ifdef MP-WEIXIN
+	const instance = getCurrentInstance()
+	// #endif
+
+	function fireSliderHaptic(atBound: boolean): void {
+		if (!props.haptic) {
+			return
+		}
+		const now = Date.now()
+		if (!atBound && now - lastHapticAt < 55) {
+			return
+		}
+		lastHapticAt = now
+		msConfig.triggerHaptic(atBound ? 'medium' : 'light')
+	}
+
+	function thumbSize(): number {
+		return props.theme == 'capsule' ? CAPSULE_THUMB : THUMB_SIZE
+	}
+
+	function thumbInset(): number {
+		return props.theme == 'capsule' ? CAPSULE_INSET : 0
+	}
+
+	/** 滑块左缘可移动的行程：两端可达且胶囊内左右留白一致 */
+	function usableWidth(): number {
+		return trackWidth.value - thumbSize() - thumbInset() * 2
+	}
+
+	function ratioOf(val: number): number {
+		const span = props.max - props.min
+		if (span <= 0) {
+			return 0
+		}
+		const r = (val - props.min) / span
+		return r < 0 ? 0 : r > 1 ? 1 : r
+	}
+
+	const ratio = computed((): number => ratioOf(current.value))
+	const lowRatio = computed((): number => ratioOf(low.value))
+	const highRatio = computed((): number => ratioOf(high.value))
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-slider', 'ms-slider--' + props.theme, 'custom-class']
+		if (_effDisabled.value) {
+			parts.push('ms-slider--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-slider--disabled-fade')
+			}
+		}
+		if (props.range) {
+			parts.push('ms-slider--range')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const railClass = computed((): string => {
+		return 'ms-slider__rail ms-slider__rail--' + props.theme
+	})
+
+	const fillClipClass = computed((): string => {
+		return 'ms-slider__fill-clip ms-slider__fill-clip--' + props.theme
+	})
+
+	const fillClass = computed((): string => {
+		const parts: string[] = ['ms-slider__fill', 'ms-slider__fill--' + props.theme]
+		if (!dragging.value && !msConfig.reducedMotion.value) {
+			parts.push('ms-slider__fill--snap')
+		}
+		return parts.join(' ')
+	})
+
+	function thumbClassFor(kind: string): string {
+		const parts: string[] = ['ms-slider__thumb', 'ms-slider__thumb--' + props.theme]
+		if (props.theme == 'capsule') {
+			parts.push('ms-slider__thumb--capsule-primary')
+		}
+		if (_effDisabled.value) {
+			parts.push('ms-slider__thumb--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-slider__thumb--static')
+		} else if (!dragging.value) {
+			parts.push('ms-slider__thumb--snap')
+		}
+		if (dragging.value && activeThumb.value == kind) {
+			parts.push('ms-slider__thumb--active')
+		}
+		return parts.join(' ')
+	}
+
+	const trackClass = computed((): string => {
+		return _effDisabled.value ? 'ms-slider__track ms-slider__track--disabled' : 'ms-slider__track'
+	})
+
+	function tooltipVisibleFor(kind: string): boolean {
+		if (props.alwaysShowTooltip) {
+			return true
+		}
+		return props.showTooltip && dragging.value && activeThumb.value == kind
+	}
+
+	function tooltipClassFor(kind: string): string {
+		const r = kind == 'low' ? lowRatio.value : kind == 'high' ? highRatio.value : ratio.value
+		if (r <= 0.1) {
+			return 'ms-slider__tooltip ms-slider__tooltip--start'
+		}
+		if (r >= 0.9) {
+			return 'ms-slider__tooltip ms-slider__tooltip--end'
+		}
+		return 'ms-slider__tooltip'
+	}
+
+	function formatValueText(val: number): string {
+		if (props.formatTooltip != null) {
+			return props.formatTooltip(val)
+		}
+		return val.toString() + props.unit
+	}
+
+	function tooltipTextFor(kind: string): string {
+		if (kind == 'low') {
+			return formatValueText(low.value)
+		}
+		if (kind == 'high') {
+			return formatValueText(high.value)
+		}
+		return formatValueText(current.value)
+	}
+
+	function thumbLeftOf(ratioVal: number): number {
+		const usable = usableWidth()
+		if (usable <= 0) {
+			return thumbInset()
+		}
+		return thumbInset() + Math.round(ratioVal * usable)
+	}
+
+	const thumbLeft = computed((): number => thumbLeftOf(ratio.value))
+	const thumbLowLeft = computed((): number => thumbLeftOf(lowRatio.value))
+	const thumbHighLeft = computed((): number => thumbLeftOf(highRatio.value))
+
+	function computeFillTransform(rSingle: number, rLow: number, rHigh: number): string {
+		const tw = trackWidth.value
+		if (tw <= 0) {
+			const r = props.range ? rHigh - rLow : rSingle
+			const clamped = r < 0 ? 0 : r > 1 ? 1 : r
+			return 'scaleX(' + clamped.toFixed(4) + ')'
+		}
+		if (!props.range) {
+			const fw =
+				props.theme == 'capsule'
+					? thumbLeftOf(rSingle) + CAPSULE_THUMB + CAPSULE_INSET
+					: Math.round(rSingle * tw)
+			const shift = fw - tw
+			return 'translateX(' + shift.toString() + 'px)'
+		}
+		const fl = props.theme == 'capsule' ? thumbLeftOf(rLow) - CAPSULE_INSET : Math.round(rLow * tw)
+		const fw =
+			props.theme == 'capsule'
+				? thumbLeftOf(rHigh) + CAPSULE_THUMB + CAPSULE_INSET - fl
+				: Math.round((rHigh - rLow) * tw)
+		const sx = fw / tw
+		const clampedSx = sx < 0 ? 0 : sx > 1 ? 1 : sx
+		return 'translateX(' + fl.toString() + 'px) scaleX(' + clampedSx.toFixed(4) + ')'
+	}
+
+	function computeCapsuleRangeBox(rLow: number, rHigh: number): { left: number; width: number } {
+		const fl = thumbLeftOf(rLow) - CAPSULE_INSET
+		const fr = thumbLeftOf(rHigh) + CAPSULE_THUMB + CAPSULE_INSET
+		return {
+			left: fl,
+			width: Math.max(CAPSULE_THUMB + CAPSULE_INSET * 2, fr - fl),
+		}
+	}
+
+	/** 非 MP 端由 syncDirectDomToState / directPaintRaw 全权驱动 transform，避免与 Vue :style 竞争引发阶梯步长回跳抖动 */
+	const fillStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		const tw = trackWidth.value
+		if (tw <= 0 && props.range) {
+			const lPct = (lowRatio.value * 100).toFixed(2) + '%'
+			const wPct = (Math.max(0, highRatio.value - lowRatio.value) * 100).toFixed(2) + '%'
+			return {
+				left: lPct,
+				width: wPct,
+				transform: 'scaleX(1)',
+			}
+		}
+		if (props.theme == 'capsule' && props.range && tw > 0) {
+			const box = computeCapsuleRangeBox(lowRatio.value, highRatio.value)
+			return {
+				left: box.left.toString() + 'px',
+				width: box.width.toString() + 'px',
+				transform: 'none',
+			}
+		}
+		return {
+			transform: computeFillTransform(ratio.value, lowRatio.value, highRatio.value),
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	const thumbSingleStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		return {
+			transform: 'translateX(' + thumbLeft.value.toString() + 'px)',
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	const thumbLowStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		return {
+			transform: 'translateX(' + thumbLowLeft.value.toString() + 'px)',
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	const thumbHighStyle = computed((): Record<string, string | number> => {
+		// #ifdef MP-WEIXIN
+		return {
+			transform: 'translateX(' + thumbHighLeft.value.toString() + 'px)',
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		return {}
+		// #endif
+	})
+
+	/** 非 MP 拖动期间直写 UniElement.style 减少卡顿，平滑跟手 */
+	function directPaintRaw(rawRatio: number): void {
+		// #ifndef MP-WEIXIN
+		if (trackWidth.value <= 0) {
+			return
+		}
+		const r = rawRatio < 0 ? 0 : rawRatio > 1 ? 1 : rawRatio
+		const px = thumbLeftOf(r)
+		const fEl = fillRef.value
+		if (!props.range) {
+			const tEl = singleThumbRef.value
+			if (tEl != null && tEl.style != null) {
+				tEl.style.setProperty('transform', 'translateX(' + px.toString() + 'px)')
+			}
+			if (fEl != null && fEl.style != null) {
+				fEl.style.setProperty('transform', computeFillTransform(r, 0, 0))
+			}
+		} else if (activeThumb.value == 'low') {
+			const clampedR = r > highRatio.value ? highRatio.value : r
+			const tEl = lowThumbRef.value
+			if (tEl != null && tEl.style != null) {
+				tEl.style.setProperty('transform', 'translateX(' + thumbLeftOf(clampedR).toString() + 'px)')
+			}
+			if (fEl != null && fEl.style != null) {
+				if (props.theme == 'capsule') {
+					const box = computeCapsuleRangeBox(clampedR, highRatio.value)
+					fEl.style.setProperty('left', box.left.toString() + 'px')
+					fEl.style.setProperty('width', box.width.toString() + 'px')
+					fEl.style.setProperty('transform', 'none')
+				} else {
+					fEl.style.setProperty('transform', computeFillTransform(0, clampedR, highRatio.value))
+				}
+			}
+		} else {
+			const clampedR = r < lowRatio.value ? lowRatio.value : r
+			const tEl = highThumbRef.value
+			if (tEl != null && tEl.style != null) {
+				tEl.style.setProperty('transform', 'translateX(' + thumbLeftOf(clampedR).toString() + 'px)')
+			}
+			if (fEl != null && fEl.style != null) {
+				if (props.theme == 'capsule') {
+					const box = computeCapsuleRangeBox(lowRatio.value, clampedR)
+					fEl.style.setProperty('left', box.left.toString() + 'px')
+					fEl.style.setProperty('width', box.width.toString() + 'px')
+					fEl.style.setProperty('transform', 'none')
+				} else {
+					fEl.style.setProperty('transform', computeFillTransform(0, lowRatio.value, clampedR))
+				}
+			}
+		}
+		// #endif
+	}
+
+	function syncDirectDomToState(): void {
+		// #ifndef MP-WEIXIN
+		const fEl = fillRef.value
+		if (fEl != null && fEl.style != null) {
+			if (trackWidth.value <= 0 && props.range) {
+				fEl.style.setProperty('left', (lowRatio.value * 100).toFixed(2) + '%')
+				fEl.style.setProperty('width', (Math.max(0, highRatio.value - lowRatio.value) * 100).toFixed(2) + '%')
+				fEl.style.setProperty('transform', 'scaleX(1)')
+			} else if (props.theme == 'capsule' && props.range) {
+				const box = computeCapsuleRangeBox(lowRatio.value, highRatio.value)
+				fEl.style.setProperty('left', box.left.toString() + 'px')
+				fEl.style.setProperty('width', box.width.toString() + 'px')
+				fEl.style.setProperty('transform', 'none')
+			} else {
+				fEl.style.setProperty('left', '0px')
+				fEl.style.setProperty('width', '100%')
+				fEl.style.setProperty('transform', computeFillTransform(ratio.value, lowRatio.value, highRatio.value))
+			}
+		}
+		if (!props.range) {
+			const tEl = singleThumbRef.value
+			if (tEl != null && tEl.style != null) {
+				tEl.style.setProperty('transform', 'translateX(' + thumbLeft.value.toString() + 'px)')
+			}
+		} else {
+			const lEl = lowThumbRef.value
+			if (lEl != null && lEl.style != null) {
+				lEl.style.setProperty('transform', 'translateX(' + thumbLowLeft.value.toString() + 'px)')
+			}
+			const hEl = highThumbRef.value
+			if (hEl != null && hEl.style != null) {
+				hEl.style.setProperty('transform', 'translateX(' + thumbHighLeft.value.toString() + 'px)')
+			}
+		}
+		// #endif
+	}
+
+	const labelText = computed((): string => {
+		if (props.range) {
+			return low.value.toString() + props.unit + '–' + high.value.toString() + props.unit
+		}
+		return current.value.toString() + props.unit
+	})
+
+	const minText = computed((): string => props.min.toString() + props.unit)
+	const maxText = computed((): string => props.max.toString() + props.unit)
+
+	const LABEL_CHAR = 8
+
+	const labelStyle = computed((): string => {
+		const chars = props.range ? maxText.value.length * 2 + 1 : maxText.value.length
+		return 'min-width: ' + (chars * LABEL_CHAR).toString() + 'px;'
+	})
+
+	function markLeft(mark: number): number {
+		const span = props.max - props.min
+		if (span <= 0 || trackWidth.value <= 0) {
+			return 0
+		}
+		const clamped = mark < props.min ? props.min : mark > props.max ? props.max : mark
+		const usable = usableWidth()
+		return thumbInset() + Math.round(((clamped - props.min) / span) * usable) + thumbSize() / 2 - MARK_SIZE / 2
+	}
+
+	function markActive(mark: number): boolean {
+		if (props.range) {
+			return mark >= low.value && mark <= high.value
+		}
+		return mark <= current.value
+	}
+
+	function markClass(mark: number): string {
+		return markActive(mark) ? 'ms-slider__mark ms-slider__mark--active' : 'ms-slider__mark'
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(trackRef.value, {
+			role: 'slider',
+			'aria-valuemin': props.min.toString(),
+			'aria-valuemax': props.max.toString(),
+			'aria-valuenow': (props.range ? low.value : current.value).toString(),
+			'aria-valuetext': labelText.value,
+			'aria-disabled': _effDisabled.value ? 'true' : 'false',
+			tabindex: _effDisabled.value ? '-1' : '0',
+		})
+	}
+
+	function emitRange(isDragMove: boolean): void {
+		const pair = [low.value, high.value] as number[]
+		emit('update:rangeValue', pair)
+		if (isDragMove) {
+			emit('changing', pair)
+		}
+		emit('change', pair)
+		_formField.notifyChange()
+		syncA11y()
+	}
+
+	function commit(next: number, isDragMove: boolean = false): void {
+		const snapped = snap(next)
+		if (snapped == current.value) {
+			return
+		}
+		current.value = snapped
+		fireSliderHaptic(snapped == props.min || snapped == props.max)
+		emit('update:modelValue', snapped)
+		if (isDragMove) {
+			emit('changing', snapped)
+		}
+		emit('change', snapped)
+		_formField.notifyChange()
+		syncA11y()
+	}
+
+	function commitLow(next: number, isDragMove: boolean = false): void {
+		let snapped = snap(next)
+		if (snapped > high.value) {
+			snapped = high.value
+		}
+		if (snapped == low.value) {
+			return
+		}
+		low.value = snapped
+		fireSliderHaptic(snapped == props.min || snapped == high.value)
+		emitRange(isDragMove)
+	}
+
+	function commitHigh(next: number, isDragMove: boolean = false): void {
+		let snapped = snap(next)
+		if (snapped < low.value) {
+			snapped = low.value
+		}
+		if (snapped == high.value) {
+			return
+		}
+		high.value = snapped
+		fireSliderHaptic(snapped == props.max || snapped == low.value)
+		emitRange(isDragMove)
+	}
+
+	function valueFromOffset(offsetX: number): number {
+		const usable = usableWidth()
+		if (usable <= 0) {
+			return props.min
+		}
+		let pos = offsetX - thumbInset() - thumbSize() / 2
+		if (pos < 0) pos = 0
+		if (pos > usable) pos = usable
+		return props.min + (pos / usable) * (props.max - props.min)
+	}
+
+	function applyOffset(offsetX: number, isDragMove: boolean = false): void {
+		const raw = valueFromOffset(offsetX)
+		if (isDragMove) {
+			directPaintRaw(ratioOf(raw))
+		}
+		if (!props.range) {
+			commit(raw, isDragMove)
+			return
+		}
+		if (activeThumb.value == 'high') {
+			commitHigh(raw, isDragMove)
+			return
+		}
+		commitLow(raw, isDragMove)
+	}
+
+	function pickThumb(offsetX: number, dirHint: number = 0): void {
+		if (!props.range) {
+			activeThumb.value = 'single'
+			return
+		}
+		if (low.value == high.value) {
+			if (low.value >= props.max) {
+				activeThumb.value = 'low'
+				return
+			}
+			if (high.value <= props.min) {
+				activeThumb.value = 'high'
+				return
+			}
+			if (dirHint != 0) {
+				activeThumb.value = dirHint < 0 ? 'low' : 'high'
+				return
+			}
+		}
+		const mid = (thumbLowLeft.value + thumbHighLeft.value) / 2 + thumbSize() / 2
+		activeThumb.value = offsetX < mid ? 'low' : 'high'
+	}
+
+	async function measure(): Promise<void> {
+		// #ifdef MP-WEIXIN
+		await new Promise<void>((resolve) => {
+			const proxy = instance != null ? instance.proxy : null
+			const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+			query
+				.select('.ms-slider__track')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (!destroyed && ret.length > 0 && ret[0] != null) {
+						const box = ret[0] as NodeInfo
+						if (box.width != null && box.width > 0 && box.left != null) {
+							trackWidth.value = box.width
+							trackLeft.value = box.left
+						}
+					}
+					resolve()
+				})
+		})
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = trackRef.value
+		if (el == null) {
+			return
+		}
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (destroyed) {
+				return
+			}
+			if (rect.width > 0) {
+				trackWidth.value = rect.width
+				trackLeft.value = rect.left
+				if (!dragging.value) {
+					syncDirectDomToState()
+				}
+			}
+		} catch (_) {}
+		// #endif
+	}
+
+	function extractTapClientX(event: any): number | null {
+		if (event == null) return null
+		if (typeof event.clientX == 'number' && !isNaN(event.clientX)) return event.clientX
+		if (typeof event.x == 'number' && !isNaN(event.x)) return event.x
+		const d = event.detail
+		if (d != null) {
+			if (typeof d.x == 'number' && !isNaN(d.x)) return d.x
+			if (typeof d.clientX == 'number' && !isNaN(d.clientX)) return d.clientX
+		}
+		if (event.touches != null && event.touches.length > 0 && typeof event.touches[0].clientX == 'number' && !isNaN(event.touches[0].clientX)) {
+			return event.touches[0].clientX
+		}
+		if (event.changedTouches != null && event.changedTouches.length > 0 && typeof event.changedTouches[0].clientX == 'number' && !isNaN(event.changedTouches[0].clientX)) {
+			return event.changedTouches[0].clientX
+		}
+		return null
+	}
+
+	async function onTrackTap(event: UniPointerEvent): Promise<void> {
+		if (_effDisabled.value) {
+			return
+		}
+		if (Date.now() - lastDragEndAt < 260) {
+			return
+		}
+		const tapX = extractTapClientX(event)
+		if (tapX == null) {
+			return
+		}
+		await measure()
+		if (destroyed || _effDisabled.value || trackWidth.value <= 0) {
+			return
+		}
+		const offsetX = tapX - trackLeft.value
+		if (isNaN(offsetX)) {
+			return
+		}
+		pickThumb(offsetX)
+		applyOffset(offsetX, false)
+	}
+
+	// #ifdef WEB
+	let mouseDragging = false
+	let mouseMoved = false
+	let mouseStartX = 0
+	let attachedTrackDom: HTMLElement | null = null
+
+	function onTrackKeyDown(evt: KeyboardEvent): void {
+		if (_effDisabled.value) {
+			return
+		}
+		const stride = props.step > 0 ? props.step : 1
+		let delta = 0
+		if (evt.key == 'ArrowRight' || evt.key == 'ArrowUp') delta = stride
+		else if (evt.key == 'ArrowLeft' || evt.key == 'ArrowDown') delta = -stride
+		else if (evt.key == 'Home') {
+			evt.preventDefault()
+			if (props.range) commitLow(props.min)
+			else commit(props.min)
+			return
+		} else if (evt.key == 'End') {
+			evt.preventDefault()
+			if (props.range) commitHigh(props.max)
+			else commit(props.max)
+			return
+		} else {
+			return
+		}
+		evt.preventDefault()
+		if (!props.range) {
+			commit(current.value + delta)
+		} else if (activeThumb.value == 'high') {
+			commitHigh(high.value + delta)
+		} else {
+			commitLow(low.value + delta)
+		}
+	}
+
+	function onWindowMouseMove(evt: MouseEvent): void {
+		if (!mouseDragging || _effDisabled.value) {
+			return
+		}
+		if (!mouseMoved && Math.abs(evt.clientX - mouseStartX) >= 2) {
+			mouseMoved = true
+			if (!thumbLocked && props.range && low.value == high.value) {
+				pickThumb(mouseStartX - trackLeft.value, evt.clientX - mouseStartX)
+				thumbLocked = true
+			}
+		}
+		evt.preventDefault()
+		applyOffset(evt.clientX - trackLeft.value, true)
+	}
+
+	function cleanupMouseDrag(): void {
+		if (!mouseDragging) {
+			return
+		}
+		mouseDragging = false
+		window.removeEventListener('mousemove', onWindowMouseMove)
+		window.removeEventListener('mouseup', onWindowMouseUp)
+	}
+
+	function onWindowMouseUp(): void {
+		if (!mouseDragging) {
+			return
+		}
+		cleanupMouseDrag()
+		dragging.value = false
+		thumbLocked = false
+		syncDirectDomToState()
+		lastDragEndAt = Date.now()
+		if (props.range) {
+			emit('dragend', [low.value, high.value] as number[])
+		} else {
+			emit('dragend', current.value)
+		}
+	}
+
+	async function onMouseDown(evt: MouseEvent): Promise<void> {
+		if (_effDisabled.value || evt.button != 0) {
+			return
+		}
+		evt.preventDefault()
+		let releasedEarly = false
+		const onEarlyUp = (): void => {
+			releasedEarly = true
+		}
+		window.addEventListener('mouseup', onEarlyUp, { once: true })
+		await measure()
+		window.removeEventListener('mouseup', onEarlyUp)
+		if (destroyed || _effDisabled.value || releasedEarly) {
+			return
+		}
+		mouseDragging = true
+		mouseMoved = false
+		mouseStartX = evt.clientX
+		dragging.value = true
+		const offsetX = evt.clientX - trackLeft.value
+		pickThumb(offsetX)
+		thumbLocked = !(props.range && low.value == high.value)
+		applyOffset(offsetX, true)
+		if (props.range) {
+			emit('dragstart', [low.value, high.value] as number[])
+		} else {
+			emit('dragstart', current.value)
+		}
+		window.addEventListener('mousemove', onWindowMouseMove)
+		window.addEventListener('mouseup', onWindowMouseUp)
+	}
+	// #endif
+
+	const AXIS_LOCK_PX = 6
+	let axis = 'none'
+	let startX = 0
+	let startY = 0
+
+	function onTouchStart(event: UniTouchEvent): void {
+		if (_effDisabled.value || event.touches.length == 0) {
+			return
+		}
+		measure()
+		touchPending = true
+		const touch = event.touches[0]
+		axis = 'none'
+		startX = touch.clientX
+		startY = touch.clientY
+		thumbLocked = false
+	}
+
+	function onTouchMove(event: UniTouchEvent): void {
+		if (_effDisabled.value || !touchPending || axis == 'off' || event.touches.length == 0) {
+			return
+		}
+		const touch = event.touches[0]
+		if (axis == 'none') {
+			const absX = Math.abs(touch.clientX - startX)
+			const absY = Math.abs(touch.clientY - startY)
+			if (absX < AXIS_LOCK_PX && absY < AXIS_LOCK_PX) {
+				return
+			}
+			axis = absX >= absY ? 'x' : 'off'
+			if (axis == 'off') {
+				touchPending = false
+				dragging.value = false
+				return
+			}
+			dragging.value = true
+			if (!thumbLocked) {
+				pickThumb(startX - trackLeft.value, touch.clientX - startX)
+				thumbLocked = true
+			}
+			if (props.range) {
+				emit('dragstart', [low.value, high.value] as number[])
+			} else {
+				emit('dragstart', current.value)
+			}
+		}
+		if (typeof (event as any).preventDefault == 'function') {
+			try {
+				if ((event as any).cancelable != false) event.preventDefault()
+			} catch (_e) {}
+		}
+		applyOffset(touch.clientX - trackLeft.value, true)
+	}
+
+	function onTouchEnd(_event: UniTouchEvent): void {
+		const wasDragging = dragging.value
+		touchPending = false
+		axis = 'none'
+		thumbLocked = false
+		if (!wasDragging) {
+			return
+		}
+		dragging.value = false
+		syncDirectDomToState()
+		lastDragEndAt = Date.now()
+		if (props.range) {
+			emit('dragend', [low.value, high.value] as number[])
+		} else {
+			emit('dragend', current.value)
+		}
+	}
+
+	watch(
+		(): string => props.min.toString() + ':' + props.max.toString() + ':' + props.step.toString(),
+		() => {
+			if (props.range) {
+				let nextLow = snap(low.value)
+				let nextHigh = snap(high.value)
+				if (nextLow > nextHigh) nextLow = nextHigh
+				low.value = nextLow
+				high.value = nextHigh
+			} else {
+				current.value = snap(current.value)
+			}
+			syncA11y()
+		},
+	)
+
+	watch(
+		(): number => props.modelValue,
+		(next: number) => {
+			if (props.range) return
+			const snapped = snap(next)
+			if (snapped != current.value) {
+				current.value = snapped
+				syncA11y()
+			}
+		},
+	)
+
+	watch(
+		(): number[] => props.rangeValue,
+		(next: number[]) => {
+			if (!props.range || next.length < 2) return
+			let nextLow = snap(next[0])
+			let nextHigh = snap(next[1])
+			if (nextLow > nextHigh) {
+				const tmp = nextLow
+				nextLow = nextHigh
+				nextHigh = tmp
+			}
+			low.value = nextLow
+			high.value = nextHigh
+			syncA11y()
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure()
+		},
+	)
+
+	watch(
+		(): string =>
+			current.value.toString() +
+			':' +
+			low.value.toString() +
+			':' +
+			high.value.toString() +
+			':' +
+			trackWidth.value.toString() +
+			':' +
+			(props.range ? '1' : '0') +
+			':' +
+			props.theme,
+		() => {
+			if (!dragging.value) {
+				nextTick(() => {
+					if (!destroyed && !dragging.value) {
+						syncDirectDomToState()
+					}
+				})
+			}
+		},
+	)
+
+	watch(
+		(): boolean => _effDisabled.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		if (props.range) {
+			const pair = defaultRangePair()
+			low.value = pair[0]
+			high.value = pair[1]
+		}
+		syncDirectDomToState()
+		measure()
+		settleTimer = setTimeout(() => {
+			settleTimer = -1
+			if (!destroyed) {
+				measure()
+			}
+		}, 140) as number
+		syncA11y()
+		// #ifdef WEB
+		const rawEl = trackRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedTrackDom = domEl
+			attachedTrackDom.addEventListener('mousedown', onMouseDown)
+			attachedTrackDom.addEventListener('keydown', onTrackKeyDown)
+			if (typeof ResizeObserver != 'undefined') {
+				trackResizeObserver = new ResizeObserver(() => {
+					if (!destroyed) {
+						measure()
+					}
+				})
+				trackResizeObserver.observe(attachedTrackDom)
+			}
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		if (settleTimer != -1) {
+			clearTimeout(settleTimer)
+			settleTimer = -1
+		}
+		// #ifdef WEB
+		cleanupMouseDrag()
+		if (trackResizeObserver != null) {
+			trackResizeObserver.disconnect()
+			trackResizeObserver = null
+		}
+		if (attachedTrackDom != null) {
+			attachedTrackDom.removeEventListener('mousedown', onMouseDown)
+			attachedTrackDom.removeEventListener('keydown', onTrackKeyDown)
+			attachedTrackDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<text v-if="showExtremeValue" class="ms-slider__extreme ms-slider__extreme--min">{{ minText }}</text>
+		<view
+			ref="trackRef"
+			:class="trackClass"
+			@click="onTrackTap"
+			@touchstart="onTouchStart"
+			@touchmove.stop="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchEnd"
+		>
+			<view :class="railClass" />
+			<view :class="fillClipClass">
+				<view ref="fillRef" :class="fillClass" :style="fillStyle" />
+			</view>
+			<view
+				v-for="mark in marks"
+				:key="mark"
+				:class="markClass(mark)"
+				:style="{ left: markLeft(mark) + 'px' }"
+			/>
+			<view
+				v-if="range"
+				ref="lowThumbRef"
+				:class="thumbClassFor('low')"
+				:style="thumbLowStyle"
+			>
+				<view v-if="tooltipVisibleFor('low')" :class="tooltipClassFor('low')">
+					<text class="ms-slider__tooltip-text">{{ tooltipTextFor('low') }}</text>
+				</view>
+			</view>
+			<view
+				v-if="range"
+				ref="highThumbRef"
+				:class="thumbClassFor('high')"
+				:style="thumbHighStyle"
+			>
+				<view v-if="tooltipVisibleFor('high')" :class="tooltipClassFor('high')">
+					<text class="ms-slider__tooltip-text">{{ tooltipTextFor('high') }}</text>
+				</view>
+			</view>
+			<view
+				v-if="!range"
+				ref="singleThumbRef"
+				:class="thumbClassFor('single')"
+				:style="thumbSingleStyle"
+			>
+				<view v-if="tooltipVisibleFor('single')" :class="tooltipClassFor('single')">
+					<text class="ms-slider__tooltip-text">{{ tooltipTextFor('single') }}</text>
+				</view>
+			</view>
+		</view>
+		<text v-if="showExtremeValue" class="ms-slider__extreme ms-slider__extreme--max">{{ maxText }}</text>
+		<text v-if="label" class="ms-slider__label" :style="labelStyle">{{ labelText }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-slider {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		overflow: visible;
+	}
+
+	.ms-slider--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-slider--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-slider__track {
+		flex: 1;
+		height: 40px;
+		position: relative;
+		justify-content: center;
+		overflow: visible;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		touch-action: pan-y;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-slider__track:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-slider__track--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-slider__rail {
+		position: absolute;
+		left: 0;
+		width: 100%;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-slider__rail--default {
+		height: $ms-slider-rail;
+		top: 18px;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-slider__rail--capsule {
+		height: $ms-slider-capsule;
+		top: 8px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+	}
+
+	.ms-slider__fill-clip {
+		position: absolute;
+		left: 0;
+		width: 100%;
+		overflow: hidden;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-slider__fill-clip--default {
+		height: $ms-slider-rail;
+		top: 18px;
+	}
+
+	.ms-slider__fill-clip--capsule {
+		height: $ms-slider-capsule;
+		top: 8px;
+	}
+
+	.ms-slider__fill {
+		position: absolute;
+		left: 0;
+		top: 0;
+		width: 100%;
+		height: 100%;
+		transform-origin: left center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-slider__fill--default {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-slider__fill--capsule {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-slider__fill--snap {
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-slider__thumb {
+		position: absolute;
+		left: 0;
+		top: 8px;
+		width: $ms-slider-thumb;
+		height: $ms-slider-thumb;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+		z-index: 2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-switch-thumb, #{$ms-color-switch-thumb});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		box-shadow: $ms-shadow-sm;
+		transition-property: border-color, box-shadow;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: grab;
+		/* #endif */
+	}
+
+	.ms-slider__thumb--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-slider__thumb:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		box-shadow: $ms-shadow-md;
+	}
+
+	.ms-slider__thumb--disabled:hover {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		box-shadow: $ms-shadow-sm;
+	}
+	/* #endif */
+
+	.ms-slider__thumb--snap {
+		transition-property: transform, border-color, box-shadow;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-slider__thumb--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-slider__thumb--capsule {
+		width: $ms-slider-thumb-capsule;
+		height: $ms-slider-thumb-capsule;
+		top: 11px;
+		border-width: 0;
+		box-shadow: $ms-shadow-sm;
+	}
+
+	.ms-slider__thumb--capsule-primary {
+		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-slider__thumb--active {
+		z-index: 3;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		box-shadow: $ms-shadow-md;
+		/* #ifdef WEB */
+		cursor: grabbing;
+		/* #endif */
+	}
+
+	.ms-slider__tooltip {
+		position: absolute;
+		bottom: 100%;
+		margin-bottom: 6px;
+		min-width: 28px;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-text, #{$ms-color-text});
+		pointer-events: none;
+		z-index: 10;
+	}
+
+	.ms-slider__tooltip--start {
+		left: 0;
+	}
+
+	.ms-slider__tooltip--end {
+		right: 0;
+	}
+
+	.ms-slider__tooltip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.3;
+		color: var(--ms-color-bg, #{$ms-color-bg});
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-slider__mark {
+		position: absolute;
+		top: 17px;
+		z-index: 1;
+		width: 6px;
+		height: 6px;
+		box-sizing: border-box;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-slider__mark--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-slider__extreme {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		min-width: 20px;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-slider__extreme--min {
+		margin-right: $ms-space-2;
+		text-align: left;
+	}
+
+	.ms-slider__extreme--max {
+		margin-left: $ms-space-2;
+		text-align: right;
+	}
+
+	.ms-slider__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-left: $ms-space-3;
+		min-width: 32px;
+		text-align: right;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+</style>

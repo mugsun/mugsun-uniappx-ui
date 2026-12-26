@@ -1,0 +1,991 @@
+<script setup lang="ts">
+	/**
+	 * 表单项：支持自动读取 ms-form model[name]、任意值类型安全校验、同步分配唯一 UID、
+	 * 模板 ref + 微信小程序 mpFadePlay / 非小程序防闪烁淡入淡出（修复错误文案隐形与快速显隐卡死）、
+	 * 180ms 异步重验防抖、label-box border-box 对齐、静态节点 flatten 与 ARIA。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import {
+		evaluateFormItemAsync,
+		evaluateFormItemSync,
+		formValueToRawString,
+		hasTriggerRules,
+		nextFormItemUid,
+		type MsFormBuiltinConfig,
+		type MsFormRule,
+	} from './form-rule'
+	import type { MsFormRegisteredEntry } from '../ms-form/ms-form.uvue'
+	import { msT } from '../../common/i18n'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsFormItem',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type LabelAlign = 'left' | 'right' | 'top' | ''
+	type Rule = 'none' | 'phone' | 'email' | 'number'
+	type ContentAlign = 'left' | 'right'
+	type FieldBox = 'auto' | 'show' | 'hide' | ''
+	type ValidateOptions = {
+		silent?: boolean
+	}
+
+	const UNSET_VALUE = '__MS_FORM_VALUE_UNSET__'
+
+	type Props = {
+		/** 标签文案 */
+		label?: string
+		/** 名称 / 字段名（传入 ms-form model 时按 name 自动读取值） */
+		name?: string
+		/** 参与校验的当前值（支持 string / number / boolean / array；不传时自动回落 ms-form model[name]） */
+		value?: any
+		/** 是否必填 */
+		required?: boolean
+		/** 必填时是否显示红色星号 */
+		requiredMark?: boolean
+		/** 内置校验：none / phone / email / number */
+		rule?: Rule
+		/** 最小值（rule="number" 按数值比，其余按长度比） */
+		min?: number
+		/** 最大值（rule="number" 按数值比，其余按长度比） */
+		max?: number
+		/** 校验失败文案 */
+		message?: string
+		/** 帮助文案 */
+		help?: string
+		/** 右侧是否显示箭头 */
+		arrow?: boolean
+		/** 标签对齐 */
+		labelAlign?: LabelAlign
+		/** 标签宽度（px） */
+		labelWidth?: number
+		/** 是否显示边框 */
+		bordered?: boolean
+		/** 这一项自己画的文字；不传就画 value */
+		text?: string
+		/** 没有值时的占位文字 */
+		placeholder?: string
+		/** 内容靠哪边：left / right */
+		contentAlign?: ContentAlign
+		/** 行尾的文字按钮 */
+		action?: string
+		/** 行尾按钮不可点 */
+		actionDisabled?: boolean
+		/** 外部给的错误文案 */
+		errorMessage?: string
+		/** 里面输入框的外框：auto / show / hide；留空跟随 ms-form */
+		fieldBox?: FieldBox
+		/** 项级禁用覆盖（null 跟随 ms-form） */
+		disabled?: boolean | null
+		/** 项级只读覆盖（null 跟随 ms-form） */
+		readonly?: boolean | null
+		/** 项级错误文案显示开关（null 跟随 ms-form） */
+		showErrorMessage?: boolean | null
+		/** 扩展校验规则数组 */
+		rules?: MsFormRule[]
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		label: '',
+		name: '',
+		value: '__MS_FORM_VALUE_UNSET__',
+		required: false,
+		requiredMark: true,
+		rule: 'none',
+		min: -1,
+		max: -1,
+		message: '',
+		help: '',
+		arrow: false,
+		labelAlign: '',
+		labelWidth: -1,
+		bordered: true,
+		text: '',
+		placeholder: '',
+		contentAlign: 'left',
+		action: '',
+		actionDisabled: false,
+		errorMessage: '',
+		fieldBox: '',
+		disabled: null,
+		readonly: null,
+		showErrorMessage: null,
+		rules: (): MsFormRule[] => [],
+		customClass: '',
+	})
+
+	const emit = defineEmits(['validate', 'click', 'action'])
+	const msConfig = useMsConfig()
+	const instance = getCurrentInstance()
+
+	/** setup 期即分配唯一 UID，杜绝首帧多表单项共享重复 ID */
+	const itemUid = nextFormItemUid()
+	const idPrefix = 'msfi' + itemUid.toString()
+
+	const formContext = inject<ComputedRef<{
+		model: Record<string, any> | null
+		labelAlign: string
+		labelWidth: number
+		colon: boolean
+		showErrorMessage: boolean
+		disabled: boolean
+		readonly: boolean
+		fieldBox: string
+		rules: Record<string, MsFormRule[]>
+	}> | null>('msFormContext', null)
+
+	const registerEntry = inject<((entry: MsFormRegisteredEntry) => void) | null>('msFormRegisterEntry', null)
+	const unregisterEntry = inject<((uid: number) => void) | null>('msFormUnregisterEntry', null)
+	const groupInset = inject('msCellGroupInset', computed((): boolean => false))
+
+	const rootRef = ref<UniElement | null>(null)
+	const errorWrapRef = ref<UniElement | null>(null)
+	const error = ref<string>('')
+	const errorMounted = ref<boolean>(false)
+	const errorVisible = ref<boolean>(false)
+	let hideTimer = -1
+	let debounceTimer = -1
+	let errorAnim: UniAnimation | null = null
+	let animSeq = 0
+	let validateSeq = 0
+	let destroyed = false
+	const FADE_MS = 180
+	// #ifdef MP-WEIXIN
+	const mpErrorFade = mpFadeJob()
+	// #endif
+
+	const fieldKey = computed((): string => (props.name.length > 0 ? props.name : props.label))
+
+	/** 优先使用显式 :value，否则自动读取 ms-form 的 model[props.name] */
+	const effectiveValue = computed((): any => {
+		if (props.value != UNSET_VALUE) return props.value
+		const model = formContext != null ? formContext.value.model : null
+		if (model != null && props.name.length > 0 && props.name in model) {
+			return model[props.name]
+		}
+		return ''
+	})
+
+	const formLabelAlign = computed((): string => (formContext != null ? formContext.value.labelAlign : 'left'))
+	const formLabelWidth = computed((): number => (formContext != null ? formContext.value.labelWidth : 88))
+	const formColon = computed((): boolean => (formContext != null ? formContext.value.colon : false))
+	const formShowError = computed((): boolean => {
+		if (props.showErrorMessage != null) return props.showErrorMessage
+		return formContext != null ? formContext.value.showErrorMessage : true
+	})
+	const itemDisabled = computed((): boolean => {
+		if (props.disabled != null) return props.disabled
+		return formContext != null ? formContext.value.disabled : false
+	})
+	const itemReadonly = computed((): boolean => {
+		if (props.readonly != null) return props.readonly
+		return formContext != null ? formContext.value.readonly : false
+	})
+	// 将表单项级别的 disabled/readonly 覆盖重新向下派发，子控件（如 ms-radio-group/ms-input）可正确继承
+	provide('msFormDisabled', itemDisabled)
+	provide('msFormReadonly', itemReadonly)
+	provide('msFormItemDisabled', itemDisabled)
+	provide('msInFormItem', true)
+	const formFieldBox = computed((): string => (formContext != null ? formContext.value.fieldBox : 'auto'))
+	const formRules = computed((): Record<string, MsFormRule[]> => (formContext != null ? formContext.value.rules : {}))
+
+	const effectiveRules = computed((): MsFormRule[] => {
+		const key = fieldKey.value
+		const fromForm = key.length > 0 ? formRules.value[key] : null
+		const hasForm = fromForm != null && fromForm.length > 0
+		if (!hasForm) return props.rules
+		if (props.rules.length == 0) return fromForm
+		return fromForm.concat(props.rules)
+	})
+
+	const hasRequiredRule = computed((): boolean => {
+		const list = effectiveRules.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].required == true) return true
+		}
+		return false
+	})
+
+	function rootElId(): string {
+		return idPrefix + '-root'
+	}
+
+	function clearHideTimer(): void {
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+	}
+
+	function clearDebounceTimer(): void {
+		if (debounceTimer != -1) {
+			clearTimeout(debounceTimer)
+			debounceTimer = -1
+		}
+	}
+
+	function cancelErrorAnim(): void {
+		animSeq = animSeq + 1
+		clearHideTimer()
+		if (errorAnim != null) {
+			try {
+				errorAnim.cancel()
+			} catch (_e) {}
+			errorAnim = null
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(mpErrorFade)
+		// #endif
+	}
+
+	function scheduleAfterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function animateErrorOpacity(from: number, to: number, then: (() => void) | null): void {
+		cancelErrorAnim()
+		const seq = animSeq
+		const runDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(FADE_MS)
+		scheduleAfterRender(() => {
+			if (destroyed || seq != animSeq) return
+			const el = errorWrapRef.value
+			if (el == null) {
+				if (then != null) then()
+				return
+			}
+			if (runDur <= 0) {
+				if (el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+				}
+				if (then != null) {
+					then()
+				}
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(mpErrorFade, el, [from.toString(), to.toString()], runDur, 'ease-out', to == 0, () => {
+				if (!destroyed && seq == animSeq && then != null) then()
+			})
+			return
+			// #endif
+			// #ifdef APP-HARMONY
+			if (el.style != null) {
+				el.style.setProperty('opacity', to.toString())
+			}
+			if (then != null) {
+				then()
+			}
+			return
+			// #endif
+			// #ifndef MP-WEIXIN || APP-HARMONY
+			try {
+				if (el.style != null) {
+					// 先写终值再起动画，避免动画结束或 cancel() 瞬间回弹到 opacity: 0
+					el.style.setProperty('opacity', to.toString())
+				}
+				if (typeof el.animate == 'function') {
+					errorAnim = el.animate(
+						[
+							{ opacity: from.toString() } as UniAnimationKeyframe,
+							{ opacity: to.toString() } as UniAnimationKeyframe,
+						] as UniAnimationKeyframe[],
+						{
+							duration: runDur,
+							easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						} as UniAnimationOption,
+					)
+				}
+			} catch (_e) {
+				if (el.style != null) el.style.setProperty('opacity', to.toString())
+			}
+			if (then != null) {
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					if (!destroyed && seq == animSeq) then()
+				}, runDur + 16)
+			}
+			// #endif
+		})
+	}
+
+	function showErrorText(message: string): void {
+		cancelErrorAnim()
+		error.value = message
+		if (!formShowError.value || message.length == 0) {
+			errorMounted.value = false
+			errorVisible.value = false
+			return
+		}
+		const alreadyVisible = errorMounted.value && errorVisible.value
+		errorMounted.value = true
+		errorVisible.value = true
+		if (!alreadyVisible) {
+			animateErrorOpacity(0, 1, null)
+		} else {
+			// 快速重复校验打断 MP 48ms 淡入首帧时，显式恢复可见度，避免永久停留在 opacity: 0
+			const el = errorWrapRef.value
+			if (el != null && el.style != null) {
+				try {
+					el.style.setProperty('opacity', '1')
+				} catch (_e) {}
+			}
+		}
+		scheduleAfterRender(() => {
+			if (destroyed) return
+			syncMsA11y(rootRef.value, { 'aria-invalid': 'true' })
+			syncMsA11y(errorWrapRef.value, { role: 'alert' })
+		})
+	}
+
+	function hideErrorText(): void {
+		cancelErrorAnim()
+		error.value = ''
+		syncMsA11y(rootRef.value, { 'aria-invalid': 'false' })
+		if (!errorMounted.value) return
+		errorVisible.value = false
+		animateErrorOpacity(1, 0, () => {
+			if (!errorVisible.value) {
+				errorMounted.value = false
+			}
+		})
+	}
+
+	const align = computed((): string => (props.labelAlign.length > 0 ? props.labelAlign : formLabelAlign.value))
+	const width = computed((): number => (props.labelWidth >= 0 ? props.labelWidth : formLabelWidth.value))
+	const vertical = computed((): boolean => align.value == 'top')
+
+	const fieldBoxMode = computed((): string => (props.fieldBox.length > 0 ? props.fieldBox : formFieldBox.value))
+	const isFieldPlain = computed((): boolean => {
+		if (fieldBoxMode.value == 'show') return false
+		if (fieldBoxMode.value == 'hide') return true
+		return !vertical.value || groupInset.value
+	})
+	provide('msFormItemPlain', isFieldPlain)
+	provide('msFormItemStatus', computed((): string => (error.value.length > 0 ? 'error' : 'default')))
+
+	const isRowClickable = computed((): boolean => props.arrow && !itemDisabled.value && !itemReadonly.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-form-item', 'custom-class']
+		if (groupInset.value) parts.push('ms-form-item--inset')
+		if (props.bordered) parts.push('ms-form-item--bordered')
+		if (isRowClickable.value) parts.push('ms-form-item--clickable')
+		if (error.value.length > 0) parts.push('ms-form-item--invalid')
+		if (itemDisabled.value) parts.push('ms-form-item--disabled')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__box']
+		if (props.bordered) parts.push('ms-form-item__box--bordered')
+		if (error.value.length > 0 && isFieldPlain.value) parts.push('ms-form-item__box--invalid')
+		return parts.join(' ')
+	})
+
+	const hoverClass = computed((): string => {
+		return props.arrow && !itemDisabled.value && !itemReadonly.value ? 'ms-form-item--pressed' : 'none'
+	})
+
+	const fieldClass = computed((): string => {
+		return vertical.value ? 'ms-form-item__field' : 'ms-form-item__field ms-form-item__field--row'
+	})
+
+	const contentClass = computed((): string => {
+		return props.contentAlign == 'right'
+			? 'ms-form-item__content ms-form-item__content--right'
+			: 'ms-form-item__content'
+	})
+
+	const selfDraw = computed((): boolean => props.text.length > 0 || props.placeholder.length > 0)
+	const shownValue = computed((): string => {
+		return props.text.length > 0 ? props.text : formValueToRawString(effectiveValue.value)
+	})
+	const valueText = computed((): string => (shownValue.value.length > 0 ? shownValue.value : props.placeholder))
+
+	const valueClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__value']
+		if (shownValue.value.length == 0) parts.push('ms-form-item__value--empty')
+		if (props.contentAlign == 'right') parts.push('ms-form-item__value--right')
+		return parts.join(' ')
+	})
+
+	const actionOnLabel = computed((): boolean => vertical.value && props.action.length > 0)
+	const actionOnRow = computed((): boolean => !vertical.value && props.action.length > 0)
+	const isActionBlocked = computed((): boolean => props.actionDisabled || itemDisabled.value || itemReadonly.value)
+
+	const actionTextClass = computed((): string => {
+		return isActionBlocked.value
+			? 'ms-form-item__action-text ms-form-item__action-text--disabled'
+			: 'ms-form-item__action-text'
+	})
+
+	const actionClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__action']
+		if (isActionBlocked.value) parts.push('ms-form-item__action--disabled')
+		else parts.push('ms-form-item__action--interactive')
+		return parts.join(' ')
+	})
+
+	const actionEndClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__action', 'ms-form-item__action--end']
+		if (isActionBlocked.value) parts.push('ms-form-item__action--disabled')
+		else parts.push('ms-form-item__action--interactive')
+		return parts.join(' ')
+	})
+
+	const actionHover = computed((): string => (isActionBlocked.value ? 'none' : 'ms-form-item__action--pressed'))
+	const bodyClass = computed((): string => (vertical.value ? 'ms-form-item__body ms-form-item__body--vertical' : 'ms-form-item__body'))
+	const labelBoxClass = computed((): string => 'ms-form-item__label-box ms-form-item__label-box--' + (vertical.value ? 'top' : align.value))
+
+	const labelStyle = computed((): string => (vertical.value ? '' : 'width: ' + width.value.toString() + 'px;'))
+	const messageStyle = computed((): string => (vertical.value ? '' : 'margin-left: ' + width.value.toString() + 'px;'))
+
+	const labelText = computed((): string => (formColon.value && props.label.length > 0 ? props.label + msT('formColon', '：') : props.label))
+	const isRequired = computed((): boolean => props.required || hasRequiredRule.value)
+	const showAsterisk = computed((): boolean => isRequired.value && props.requiredMark)
+	const starLeads = computed((): boolean => showAsterisk.value && align.value == 'right')
+	const starTrails = computed((): boolean => showAsterisk.value && align.value != 'right')
+	const colonText = computed((): string => (formColon.value && props.label.length > 0 ? msT('formColon', '：') : ''))
+	const showErrorLine = computed((): boolean => errorMounted.value && formShowError.value)
+
+	function buildRuleConfig(): MsFormBuiltinConfig {
+		return {
+			label: props.label,
+			value: effectiveValue.value,
+			required: props.required,
+			rule: props.rule,
+			min: props.min,
+			max: props.max,
+			message: props.message,
+			errorMessage: props.errorMessage,
+		}
+	}
+
+	function applyValidateUi(msg: string): void {
+		if (msg.length > 0) showErrorText(msg)
+		else hideErrorText()
+		emit('validate', msg)
+	}
+
+	function validate(options?: ValidateOptions): string {
+		const silent = options != null && options.silent == true
+		if (!silent) validateSeq = validateSeq + 1
+		const msg = evaluateFormItemSync(buildRuleConfig(), effectiveRules.value, 'submit', true)
+		if (!silent) applyValidateUi(msg)
+		return msg
+	}
+
+	async function validateAsync(options?: ValidateOptions): Promise<string> {
+		const silent = options != null && options.silent == true
+		const seq = silent ? -1 : ++validateSeq
+		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'submit', true)
+		if (destroyed) return msg
+		if (!silent && seq == validateSeq) applyValidateUi(msg)
+		return msg
+	}
+
+	const hasBuiltinRules = computed((): boolean => {
+		return props.required || props.rule != 'none' || props.min >= 0 || props.max >= 0
+	})
+
+	async function triggerBlur(): Promise<string> {
+		if (props.errorMessage.length > 0) {
+			showErrorText(props.errorMessage)
+			emit('validate', props.errorMessage)
+			return props.errorMessage
+		}
+		const runBlurRules = hasTriggerRules(effectiveRules.value, 'blur')
+		if (!runBlurRules && !hasBuiltinRules.value) return ''
+		const seq = ++validateSeq
+		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'blur', hasBuiltinRules.value)
+		if (destroyed) return msg
+		if (seq == validateSeq) applyValidateUi(msg)
+		return msg
+	}
+
+	async function triggerChange(): Promise<string> {
+		if (props.errorMessage.length > 0) {
+			showErrorText(props.errorMessage)
+			emit('validate', props.errorMessage)
+			return props.errorMessage
+		}
+		const runChangeRules = hasTriggerRules(effectiveRules.value, 'change')
+		if (!runChangeRules) {
+			if (error.value.length > 0) {
+				hideErrorText()
+			}
+			return ''
+		}
+		const seq = ++validateSeq
+		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'change', false)
+		if (destroyed) return msg
+		if (seq == validateSeq) applyValidateUi(msg)
+		return msg
+	}
+
+	provide('msFormItemBlur', triggerBlur)
+	provide('msFormItemChange', triggerChange)
+
+	function queryRootTop(): Promise<number | null> {
+		const el = rootRef.value
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+			return el
+				.getBoundingClientRectAsync()
+				.then((rect: DOMRect): number | null => (rect != null ? rect.top : null))
+				.catch((): number | null => null)
+		}
+		return new Promise<number | null>((resolve) => {
+			try {
+				const query = instance != null ? uni.createSelectorQuery().in(instance) : uni.createSelectorQuery()
+				query
+					.select('#' + rootElId())
+					.boundingClientRect((rect: any) => {
+						if (rect != null && typeof rect.top == 'number') resolve(rect.top)
+						else resolve(null)
+					})
+					.exec()
+			} catch (_e) {
+				resolve(null)
+			}
+		})
+	}
+
+	function runForForm(silent?: boolean): string {
+		return validate({ silent: silent == true })
+	}
+
+	function runAsyncForForm(silent?: boolean): Promise<string> {
+		return validateAsync({ silent: silent == true })
+	}
+
+	function reset(): void {
+		clearDebounceTimer()
+		validateSeq = validateSeq + 1
+		hideErrorText()
+	}
+
+	function setError(message: string): void {
+		validateSeq = validateSeq + 1
+		if (message.length > 0) {
+			showErrorText(message)
+			emit('validate', message)
+		} else {
+			hideErrorText()
+			emit('validate', '')
+		}
+	}
+
+	function syncRegistration(): void {
+		if (registerEntry == null) return
+		registerEntry({
+			uid: itemUid,
+			name: fieldKey.value,
+			label: props.label.length > 0 ? props.label : props.name,
+			run: runForForm,
+			runAsync: runAsyncForForm,
+			reset,
+			setError,
+			getTop: queryRootTop,
+		})
+	}
+
+	watch(
+		(): string => props.errorMessage,
+		(message: string) => {
+			if (message.length > 0) showErrorText(message)
+			else hideErrorText()
+		},
+	)
+
+	/** 报错中或存在 change 规则时防抖 180ms 重验，避免按键触发高频异步请求 */
+	watch(
+		(): string => formValueToRawString(effectiveValue.value),
+		() => {
+			if (props.errorMessage.length > 0) return
+			const needRevalidate = error.value.length > 0
+			const hasChange = hasTriggerRules(effectiveRules.value, 'change')
+			if (!needRevalidate && !hasChange) return
+			clearDebounceTimer()
+			debounceTimer = setTimeout(() => {
+				debounceTimer = -1
+				if (destroyed || props.errorMessage.length > 0) return
+				if (error.value.length > 0) {
+					validateAsync()
+				} else if (hasTriggerRules(effectiveRules.value, 'change')) {
+					const seq = ++validateSeq
+					evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'change', hasBuiltinRules.value).then((msg: string) => {
+						if (!destroyed && seq == validateSeq) applyValidateUi(msg)
+					})
+				}
+			}, 180)
+		},
+	)
+
+	watch(
+		(): string => fieldKey.value + '|' + props.label,
+		() => syncRegistration(),
+	)
+
+	function onTap(): void {
+		if (itemDisabled.value || itemReadonly.value) return
+		if (props.arrow) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function onAction(): void {
+		if (isActionBlocked.value) return
+		msConfig.triggerHaptic('light')
+		emit('action')
+	}
+
+	defineExpose({
+		validate,
+		validateAsync,
+		triggerBlur,
+	})
+
+	function isActivateKey(evt: any): boolean {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		return key == 'Enter' || key == ' ' || key == 'Spacebar'
+	}
+
+	function onRowKeydown(evt: any): void {
+		if (!isRowClickable.value || !isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onTap()
+	}
+
+	function onActionKeydown(evt: any): void {
+		if (isActionBlocked.value || !isActivateKey(evt)) return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onAction()
+	}
+
+	onMounted(() => {
+		destroyed = false
+		syncRegistration()
+		syncMsA11y(rootRef.value, {
+			'aria-required': isRequired.value ? 'true' : 'false',
+			'aria-invalid': props.errorMessage.length > 0 ? 'true' : 'false',
+		})
+		if (props.errorMessage.length > 0) {
+			showErrorText(props.errorMessage)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		validateSeq = validateSeq + 1
+		clearDebounceTimer()
+		cancelErrorAnim()
+		if (unregisterEntry != null) unregisterEntry(itemUid)
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: isRowClickable ? 0 : undefined, role: arrow ? 'button' : undefined, 'aria-disabled': arrow && !isRowClickable ? 'true' : undefined }) }"
+		:id="rootElId()"
+		:class="rootClass"
+		:hover-class="hoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="100"
+		@click="onTap"
+		@keydown="onRowKeydown"
+	>
+		<view :class="boxClass">
+			<view :class="bodyClass">
+				<view :class="labelBoxClass" :style="labelStyle">
+					<slot name="label" :required="isRequired" :label="props.label">
+						<text v-if="starLeads" class="ms-form-item__asterisk ms-form-item__asterisk--lead">*</text>
+						<text v-if="label.length > 0" class="ms-form-item__label">{{ starTrails ? label : labelText }}</text>
+						<text v-if="starTrails" class="ms-form-item__asterisk ms-form-item__asterisk--trail">*</text>
+						<text v-if="starTrails && colonText.length > 0" class="ms-form-item__label">{{ colonText }}</text>
+					</slot>
+					<view v-if="actionOnLabel" class="ms-form-item__gap" />
+					<view
+						v-if="actionOnLabel"
+						:class="actionClass"
+						:ref="(el: any) => bindMsA11y(el, { tabindex: isActionBlocked ? -1 : 0, role: 'button', 'aria-disabled': isActionBlocked ? 'true' : 'false' })"
+						:hover-class="actionHover"
+						:hover-start-time="0"
+						:hover-stay-time="100"
+						@click.stop="onAction"
+						@keydown.stop="onActionKeydown"
+					>
+						<text :class="actionTextClass">{{ action }}</text>
+					</view>
+				</view>
+				<view :class="fieldClass">
+					<view :class="contentClass">
+						<text v-if="selfDraw" :class="valueClass">{{ valueText }}</text>
+						<slot />
+					</view>
+					<slot name="extra" />
+					<view
+						v-if="actionOnRow"
+						:class="actionEndClass"
+						:ref="(el: any) => bindMsA11y(el, { tabindex: isActionBlocked ? -1 : 0, role: 'button', 'aria-disabled': isActionBlocked ? 'true' : 'false' })"
+						:hover-class="actionHover"
+						:hover-start-time="0"
+						:hover-stay-time="100"
+						@click.stop="onAction"
+						@keydown.stop="onActionKeydown"
+					>
+						<text :class="actionTextClass">{{ action }}</text>
+					</view>
+					<view v-if="arrow" class="ms-form-item__arrow">
+						<ms-icon name="chevron-forward" size="lg" tone="tertiary" :pressable="false" />
+					</view>
+				</view>
+			</view>
+			<text v-if="help.length > 0" class="ms-form-item__help" :style="messageStyle">{{ help }}</text>
+			<view v-show="showErrorLine" ref="errorWrapRef" class="ms-form-item__error-wrap" :style="messageStyle">
+				<slot name="error" :message="error">
+					<text class="ms-form-item__error">{{ error }}</text>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-form-item {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-form-item--inset {
+		padding-left: $ms-cell-padding-h;
+		padding-right: $ms-cell-padding-h;
+		box-sizing: border-box;
+	}
+
+	.ms-form-item--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-form-item--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-form-item--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-form-item__box {
+		flex-direction: column;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-form-item__box--bordered {
+		border-bottom-width: $ms-divider-width;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-form-item__box--invalid {
+		border-bottom-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-form-item__body {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		min-height: $ms-input-height;
+	}
+
+	.ms-form-item__body--vertical {
+		flex-direction: column;
+		align-items: stretch;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-form-item__label-box {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-form-item__label-box--left {
+		justify-content: flex-start;
+		align-self: flex-start;
+		min-height: $ms-input-height;
+	}
+
+	.ms-form-item__label-box--right {
+		justify-content: flex-end;
+		align-self: flex-start;
+		min-height: $ms-input-height;
+	}
+
+	.ms-form-item__label-box--top {
+		justify-content: flex-start;
+		padding-right: 0;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-form-item__asterisk {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+	.ms-form-item__asterisk--lead {
+		margin-right: 2px;
+	}
+	.ms-form-item__asterisk--trail {
+		margin-left: 2px;
+	}
+
+	.ms-form-item__label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-form-item__gap {
+		flex: 1;
+	}
+
+	.ms-form-item__field {
+		flex-direction: row;
+		align-items: center;
+		min-width: 0;
+	}
+
+	.ms-form-item__field--row {
+		flex: 1;
+	}
+
+	.ms-form-item__content {
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.ms-form-item__content--right {
+		align-items: flex-end;
+	}
+
+	.ms-form-item__value {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.45;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-form-item__value--empty {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-form-item__value--right {
+		text-align: right;
+	}
+
+	.ms-form-item__action {
+		flex-shrink: 0;
+		min-height: 36px;
+		justify-content: center;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-form-item--clickable:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-form-item__action--interactive:hover {
+		opacity: 0.78;
+	}
+
+	.ms-form-item__action:focus-visible,
+	.ms-form-item--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-form-item__action--end {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-form-item__action--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-form-item__action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-form-item__action-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-form-item__action-text--disabled {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-form-item__arrow {
+		flex-shrink: 0;
+		margin-left: $ms-cell-arrow-gap;
+	}
+
+	.ms-form-item__help {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-form-item__error-wrap {
+		flex-direction: row;
+		align-items: center;
+		padding-bottom: $ms-space-2;
+		opacity: 1;
+	}
+
+	.ms-form-item__error {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

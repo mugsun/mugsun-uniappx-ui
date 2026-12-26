@@ -1,0 +1,889 @@
+<script setup lang="ts">
+	/**
+	 * 语义文本组件（ms-text）：
+	 * - 统一 5 档字号（xs/sm/md/lg/xl）、7 档语义色（含 tertiary 三级灰）、加粗、对齐与装饰线；
+	 * - 支持关键词（highlight）与正则（highlightReg）区间合并高亮与片段点击回调（@highlight-click），
+	 *   免正则元字符崩溃、100% 保留原文大小写；
+	 * - 支持一键复制（copyable）与微信新版 user-select 选字复制。
+	 */
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsText',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+	import { useMsConfig } from '../../common/config-context'
+	import { showMsToast } from '../../common/feedback'
+	import { bindMsA11y } from '../../common/a11y'
+
+	type Variant = 'default' | 'secondary' | 'tertiary' | 'primary' | 'danger' | 'success' | 'warning'
+	type HighlightTone = 'primary' | 'danger' | 'success' | 'warning'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Align = 'left' | 'center' | 'right'
+	type Decoration = 'none' | 'underline' | 'line-through'
+
+	type MatchSpan = {
+		start: number
+		end: number
+	}
+
+	type TextSegment = {
+		index: number
+		text: string
+		highlighted: boolean
+	}
+
+	type Props = {
+		/** 文本内容（传入时支持关键词/正则高亮与一键复制；留空则使用默认插槽） */
+		text?: string
+		/** 样式变体：default / secondary / tertiary / primary / danger / success / warning */
+		variant?: Variant
+		/** 尺寸：xs / sm / md / lg / xl */
+		size?: Size
+		/** 是否加粗 */
+		bold?: boolean
+		/** 最大行数，>0 时启用多行省略 */
+		lines?: number
+		/** 单行省略简写（等价于 lines=1） */
+		ellipsis?: boolean
+		/** 是否允许长按/拖选文本 */
+		selectable?: boolean
+		/** 对齐方式：left / center / right */
+		align?: Align
+		/** 文本装饰：none / underline / line-through */
+		decoration?: Decoration
+		/** 需要高亮的关键词数组（安全字面匹配，忽略大小写并保留原文大小写） */
+		highlight?: string[]
+		/** 需要高亮的正则字符串数组（如手机号、邮箱、协议书名号） */
+		highlightReg?: string[]
+		/** 高亮片段语义色调：primary / danger / success / warning */
+		highlightTone?: HighlightTone
+		/** 是否开启一键复制（点击直接复制 text 或 copyText 内容） */
+		copyable?: boolean
+		/** 复制覆盖文案（使用默认插槽或希望复制与展示不同的文本时传入） */
+		copyText?: string
+		/** 一键复制成功后的轻提示文案；空串不弹提示 */
+		copyTip?: string
+		/** 是否开启一键拨号（点击调用系统拨号 uni.makePhoneCall / tel:） */
+		call?: boolean
+		/** copyable / call 开启时是否自动展示尾随图标提示（默认 true） */
+		showActionIcon?: boolean
+		/** 复制、拨号与高亮片段点击是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 是否开启长英文/URL/哈希按字符任意断行防撑破容器（word-break: break-all） */
+		breakAll?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		text: '',
+		variant: 'default',
+		bold: false,
+		lines: 0,
+		ellipsis: false,
+		selectable: false,
+		align: 'left',
+		decoration: 'none',
+		highlight: (): string[] => [] as string[],
+		highlightReg: (): string[] => [] as string[],
+		highlightTone: 'primary',
+		copyable: false,
+		copyText: '',
+		copyTip: '已复制',
+		call: false,
+		showActionIcon: true,
+		haptic: true,
+		breakAll: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'highlight-click', 'copy', 'copy-fail', 'call'])
+	const msConfig = useMsConfig()
+	const _i18nCopyTip = computed((): string => msConfig.tDefault(props.copyTip, '已复制', 'copied'))
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const instance = getCurrentInstance()
+	const copiedFlash = ref(false)
+	let copyFlashTimer = -1
+
+	const hasActionIcon = computed((): boolean => {
+		return props.showActionIcon && (props.copyable || props.call) && !hasHighlightRules.value
+	})
+
+	const actionIconName = computed((): string => {
+		if (props.copyable) {
+			return copiedFlash.value ? 'checkmark' : 'copy-outline'
+		}
+		return 'call-outline'
+	})
+
+	const actionIconTone = computed((): string => {
+		if (props.copyable && copiedFlash.value) {
+			return 'success'
+		}
+		if (props.variant == 'primary' || props.variant == 'danger' || props.variant == 'success' || props.variant == 'warning') {
+			return props.variant
+		}
+		return 'secondary'
+	})
+
+	const actionIconSize = computed((): string => {
+		if (effectiveSize.value == 'xs' || effectiveSize.value == 'sm') return 'xs'
+		return 'sm'
+	})
+
+	const actionWrapClass = computed((): string => {
+		const parts: string[] = ['ms-text__action-wrap']
+		if (props.align == 'center') parts.push('ms-text__action-wrap--center')
+		else if (props.align == 'right') parts.push('ms-text__action-wrap--right')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	onBeforeUnmount(() => {
+		if (copyFlashTimer != -1) {
+			clearTimeout(copyFlashTimer)
+			copyFlashTimer = -1
+		}
+	})
+
+	const hasClickListener = computed((): boolean => {
+		const vp = instance?.vnode?.props
+		return vp != null && vp['onClick'] != null
+	})
+
+	const isInteractive = computed((): boolean => {
+		return props.copyable || props.call || hasClickListener.value
+	})
+
+	const isPureStatic = computed((): boolean => {
+		return !hasHighlightRules.value && !isInteractive.value && !props.selectable
+	})
+
+	const effectiveLines = computed((): number => {
+		if (props.lines > 0) {
+			return Math.floor(props.lines)
+		}
+		return props.ellipsis ? 1 : 0
+	})
+
+	const hasHighlightRules = computed((): boolean => {
+		return props.text.length > 0 && (props.highlight.length > 0 || props.highlightReg.length > 0)
+	})
+
+	/** 区间合并分词：收集全部字面与正则匹配区间 → 排序合并 → 切分原文，零标签拼接污染 */
+	const segments = computed((): TextSegment[] => {
+		if (!hasHighlightRules.value) {
+			return [] as TextSegment[]
+		}
+		const src = props.text
+		const lowerSrc = src.toLowerCase()
+		const spans: MatchSpan[] = []
+
+		for (let i = 0; i < props.highlight.length; i++) {
+			const kw = props.highlight[i]
+			if (kw == null || kw.length == 0) {
+				continue
+			}
+			const lowerKw = kw.toLowerCase()
+			let from = 0
+			while (from < lowerSrc.length) {
+				const at = lowerSrc.indexOf(lowerKw, from)
+				if (at < 0) {
+					break
+				}
+				spans.push({ start: at, end: at + lowerKw.length } as MatchSpan)
+				from = at + lowerKw.length
+			}
+		}
+
+		for (let r = 0; r < props.highlightReg.length; r++) {
+			const pat = props.highlightReg[r]
+			if (pat == null || pat.length == 0) {
+				continue
+			}
+			try {
+				const reg = new RegExp(pat, 'gi')
+				let guard = 0
+				let m = reg.exec(src)
+				while (m != null && guard < 200) {
+					guard = guard + 1
+					const hit = m[0]
+					if (hit != null && hit.length > 0) {
+						const start = m.index
+						spans.push({ start: start, end: start + hit.length } as MatchSpan)
+					} else {
+						reg.lastIndex = reg.lastIndex + 1
+					}
+					m = reg.exec(src)
+				}
+			} catch (_e) {
+				// 忽略非法正则，不阻塞正文渲染
+			}
+		}
+
+		if (spans.length == 0) {
+			return [{ index: 0, text: src, highlighted: false } as TextSegment]
+		}
+
+		spans.sort((a: MatchSpan, b: MatchSpan): number => {
+			if (a.start != b.start) {
+				return a.start - b.start
+			}
+			return b.end - a.end
+		})
+
+		const merged: MatchSpan[] = []
+		for (let i = 0; i < spans.length; i++) {
+			const cur = spans[i]
+			if (merged.length == 0) {
+				merged.push(cur)
+			} else {
+				const last = merged[merged.length - 1]
+				if (cur.start <= last.end) {
+					if (cur.end > last.end) {
+						last.end = cur.end
+					}
+				} else {
+					merged.push(cur)
+				}
+			}
+		}
+
+		const out: TextSegment[] = []
+		let cursor = 0
+		let idx = 0
+		for (let i = 0; i < merged.length; i++) {
+			const sp = merged[i]
+			if (sp.start > cursor) {
+				out.push({ index: idx, text: src.substring(cursor, sp.start), highlighted: false } as TextSegment)
+				idx = idx + 1
+			}
+			out.push({ index: idx, text: src.substring(sp.start, sp.end), highlighted: true } as TextSegment)
+			idx = idx + 1
+			cursor = sp.end
+		}
+		if (cursor < src.length) {
+			out.push({ index: idx, text: src.substring(cursor), highlighted: false } as TextSegment)
+		}
+		return out
+	})
+
+	function buildTextClass(asStandaloneRoot: boolean): string {
+		const parts: string[] = [
+			'ms-text',
+			'ms-text--' + props.variant,
+			'ms-text--' + effectiveSize.value,
+			'ms-text--align-' + props.align,
+		]
+		if (props.bold) {
+			parts.push('ms-text--bold')
+		}
+		if (props.decoration == 'underline') {
+			parts.push('ms-text--underline')
+		} else if (props.decoration == 'line-through') {
+			parts.push('ms-text--line-through')
+		}
+		if (effectiveLines.value > 0) {
+			parts.push('ms-text--clamp')
+		}
+		if (props.breakAll) {
+			parts.push('ms-text--break-all')
+		}
+		if (asStandaloneRoot) {
+			if (isInteractive.value) {
+				parts.push('ms-text--copyable')
+			}
+			if (props.customClass.length > 0) {
+				parts.push(props.customClass)
+			}
+			parts.push('custom-class')
+		}
+		return parts.join(' ')
+	}
+
+	const rootClass = computed((): string => buildTextClass(true))
+	const innerTextClass = computed((): string => buildTextClass(false))
+
+	function segClass(seg: TextSegment): string {
+		const base = 'ms-text__seg ms-text--' + effectiveSize.value
+		if (!seg.highlighted) {
+			return base + ' ms-text--' + props.variant + (props.bold ? ' ms-text--bold' : '')
+		}
+		return base + ' ms-text__seg--hl-' + props.highlightTone
+	}
+
+	const maxLinesAttr = computed((): number => {
+		return effectiveLines.value
+	})
+
+	const useMaxLines = computed((): boolean => {
+		return effectiveLines.value > 0
+	})
+
+	const clampStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (effectiveLines.value <= 0) {
+			return style
+		}
+		// #ifndef APP
+		style['-webkit-line-clamp'] = effectiveLines.value.toString()
+		// #endif
+		return style
+	})
+
+	function doCopy(): void {
+		const content = props.copyText.length > 0 ? props.copyText : props.text
+		if (!props.copyable || content.length == 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		uni.setClipboardData({
+			data: content,
+			showToast: false,
+			success: () => {
+				copiedFlash.value = true
+				if (copyFlashTimer != -1) {
+					clearTimeout(copyFlashTimer)
+				}
+				copyFlashTimer = setTimeout(() => {
+					copyFlashTimer = -1
+					copiedFlash.value = false
+				}, 1500)
+				emit('copy', content)
+				if (_i18nCopyTip.value.length > 0) {
+					showMsToast({
+						message: _i18nCopyTip.value,
+						duration: 1400,
+					})
+				}
+			},
+			fail: (err: any) => {
+				emit('copy-fail', err)
+			},
+		})
+	}
+
+	function doCall(): void {
+		const raw = props.copyText.length > 0 ? props.copyText : props.text
+		const phone = raw.replace(/\s+/g, '')
+		if (!props.call || phone.length == 0) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('call', phone)
+		// #ifdef WEB
+		try {
+			window.location.href = 'tel:' + phone
+		} catch (_err) {
+			/* ignore */
+		}
+		// #endif
+		// #ifndef WEB
+		uni.makePhoneCall({
+			phoneNumber: phone,
+			fail: () => {},
+		})
+		// #endif
+	}
+
+	function onClick(): void {
+		if (props.call && (props.copyText.trim().length > 0 || props.text.trim().length > 0)) {
+			doCall()
+		} else if (props.copyable && (props.copyText.length > 0 || props.text.length > 0)) {
+			doCopy()
+		}
+		emit('click')
+	}
+
+	function onSegmentClick(seg: TextSegment): void {
+		if (!seg.highlighted) {
+			onClick()
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('highlight-click', {
+			text: seg.text,
+			index: seg.index,
+		} as Record<string, any>)
+	}
+
+	function onKeyActivate(): void {
+		if (!isInteractive.value) {
+			return
+		}
+		onClick()
+	}
+
+	function onSegKeyActivate(seg: TextSegment): void {
+		if (!seg.highlighted) {
+			return
+		}
+		onSegmentClick(seg)
+	}
+</script>
+
+<template>
+	<!-- #ifdef APP -->
+	<text
+		v-if="hasHighlightRules && useMaxLines"
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:max-lines="maxLinesAttr"
+		@click="onClick"
+	>
+		<text
+			v-for="seg in segments"
+			:key="seg.index"
+			:class="segClass(seg)"
+			@click.stop="onSegmentClick(seg)"
+		>{{ seg.text }}</text>
+	</text>
+	<text
+		v-else-if="hasHighlightRules"
+		:class="rootClass"
+		:selectable="selectable"
+		@click="onClick"
+	>
+		<text
+			v-for="seg in segments"
+			:key="seg.index"
+			:class="segClass(seg)"
+			@click.stop="onSegmentClick(seg)"
+		>{{ seg.text }}</text>
+	</text>
+	<text
+		v-else-if="isPureStatic && useMaxLines"
+		:class="rootClass"
+		:style="clampStyle"
+		:max-lines="maxLinesAttr"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<text
+		v-else-if="isPureStatic"
+		:class="rootClass"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<view
+		v-else-if="hasActionIcon"
+		:class="actionWrapClass"
+		hover-class="ms-text--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<text
+			v-if="useMaxLines"
+			:class="innerTextClass"
+			:style="clampStyle"
+			:selectable="selectable"
+			:max-lines="maxLinesAttr"
+		><slot>{{ text }}</slot></text>
+		<text
+			v-else
+			:class="innerTextClass"
+			:selectable="selectable"
+		><slot>{{ text }}</slot></text>
+		<view class="ms-text__action-icon">
+			<ms-icon :name="actionIconName" :size="actionIconSize" :tone="actionIconTone" :pressable="false" />
+		</view>
+	</view>
+	<text
+		v-else-if="useMaxLines"
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:max-lines="maxLinesAttr"
+		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<text
+		v-else
+		:class="rootClass"
+		:selectable="selectable"
+		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<!-- #endif -->
+	<!-- #ifndef APP -->
+	<text
+		v-if="hasHighlightRules"
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:user-select="selectable"
+		@click="onClick"
+	>
+		<text
+			v-for="seg in segments"
+			:key="seg.index"
+			:ref="(el: any) => bindMsA11y(el, { role: seg.highlighted ? 'button' : null, tabindex: seg.highlighted ? 0 : null })"
+			:class="segClass(seg)"
+			:hover-class="seg.highlighted ? 'ms-text--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click.stop="onSegmentClick(seg)"
+			@keydown.enter.stop.prevent="onSegKeyActivate(seg)"
+			@keydown.space.stop.prevent="onSegKeyActivate(seg)"
+		>{{ seg.text }}</text>
+	</text>
+	<!-- #ifdef MP-WEIXIN -->
+	<text
+		v-else-if="isPureStatic && text.length > 0"
+		:class="rootClass"
+		:style="clampStyle"
+	>{{ text }}</text>
+	<view
+		v-else-if="isPureStatic"
+		:class="rootClass + ' ms-text--mp-block'"
+		:style="clampStyle"
+	>
+		<slot />
+	</view>
+	<view
+		v-else-if="hasActionIcon"
+		:class="actionWrapClass"
+		hover-class="ms-text--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<text
+			v-if="selectable || text.length > 0"
+			:class="innerTextClass"
+			:style="clampStyle"
+			:selectable="selectable"
+			:user-select="selectable"
+		><slot>{{ text }}</slot></text>
+		<view
+			v-else
+			:class="innerTextClass + ' ms-text--mp-block'"
+			:style="clampStyle"
+		><slot /></view>
+		<view class="ms-text__action-icon">
+			<ms-icon :name="actionIconName" :size="actionIconSize" :tone="actionIconTone" :pressable="false" />
+		</view>
+	</view>
+	<text
+		v-else-if="selectable || text.length > 0"
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:user-select="selectable"
+		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<view
+		v-else
+		:class="rootClass + ' ms-text--mp-block'"
+		:style="clampStyle"
+		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+	>
+		<slot />
+	</view>
+	<!-- #endif -->
+	<!-- #ifndef MP-WEIXIN -->
+	<text
+		v-else-if="isPureStatic"
+		:class="rootClass"
+		:style="clampStyle"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<view
+		v-else-if="hasActionIcon"
+		:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: 0 })"
+		:class="actionWrapClass"
+		hover-class="ms-text--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown.enter.prevent="onKeyActivate"
+		@keydown.space.prevent="onKeyActivate"
+	>
+		<text
+			:class="innerTextClass"
+			:style="clampStyle"
+			:selectable="selectable"
+			:user-select="selectable"
+		><slot>{{ text }}</slot></text>
+		<view class="ms-text__action-icon">
+			<ms-icon :name="actionIconName" :size="actionIconSize" :tone="actionIconTone" :pressable="false" />
+		</view>
+	</view>
+	<text
+		v-else
+		:ref="(el: any) => bindMsA11y(el, { role: isInteractive ? 'button' : null, tabindex: isInteractive ? 0 : null })"
+		:class="rootClass"
+		:style="clampStyle"
+		:selectable="selectable"
+		:user-select="selectable"
+		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown.enter.prevent="onKeyActivate"
+		@keydown.space.prevent="onKeyActivate"
+	>
+		<slot>{{ text }}</slot>
+	</text>
+	<!-- #endif -->
+	<!-- #endif -->
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-text {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.65;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-text--mp-block {
+		display: block;
+	}
+	/* #endif */
+
+	.ms-text__seg,
+	.ms-text--default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-text--secondary {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-text--tertiary {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-text--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-text--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-text--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-text--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-text--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-text--sm {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-text--md {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-text--lg {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-text--xl {
+		font-size: var(--ms-font-2xl, #{$ms-title-h3});
+		line-height: 1.45;
+	}
+
+	.ms-text__action-wrap {
+		flex-direction: row;
+		align-items: center;
+		align-self: flex-start;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-text__action-wrap:hover,
+	.ms-text--copyable:hover {
+		opacity: 0.84;
+	}
+
+	.ms-text__action-wrap:focus-visible,
+	.ms-text--copyable:focus-visible,
+	.ms-text__seg--hl-primary:focus-visible,
+	.ms-text__seg--hl-danger:focus-visible,
+	.ms-text__seg--hl-success:focus-visible,
+	.ms-text__seg--hl-warning:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-text__seg--hl-primary:hover,
+	.ms-text__seg--hl-danger:hover,
+	.ms-text__seg--hl-success:hover,
+	.ms-text__seg--hl-warning:hover {
+		opacity: 0.84;
+	}
+	/* #endif */
+
+	.ms-text__action-wrap--center {
+		align-self: center;
+	}
+
+	.ms-text__action-wrap--right {
+		align-self: flex-end;
+	}
+
+	.ms-text__action-icon {
+		margin-left: 5px;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-text--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-text--bold {
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-text--underline {
+		text-decoration-line: underline;
+	}
+
+	.ms-text--line-through {
+		text-decoration-line: line-through;
+	}
+
+	.ms-text--copyable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text--align-left {
+		text-align: left;
+	}
+
+	.ms-text--align-center {
+		text-align: center;
+		align-self: stretch;
+	}
+
+	.ms-text--align-right {
+		text-align: right;
+		align-self: stretch;
+	}
+
+	.ms-text__seg--hl-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		font-weight: $ms-font-weight-semibold;
+		text-decoration-line: underline;
+		/* #ifndef APP */
+		border-radius: $ms-radius-sm;
+		padding: 0 3px;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text__seg--hl-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		font-weight: $ms-font-weight-semibold;
+		text-decoration-line: underline;
+		/* #ifndef APP */
+		border-radius: $ms-radius-sm;
+		padding: 0 3px;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text__seg--hl-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		font-weight: $ms-font-weight-semibold;
+		text-decoration-line: underline;
+		/* #ifndef APP */
+		border-radius: $ms-radius-sm;
+		padding: 0 3px;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text__seg--hl-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		font-weight: $ms-font-weight-semibold;
+		text-decoration-line: underline;
+		/* #ifndef APP */
+		border-radius: $ms-radius-sm;
+		padding: 0 3px;
+		/* #endif */
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-text--clamp {
+		text-overflow: ellipsis;
+		overflow: hidden;
+		/* #ifndef APP */
+		word-break: break-word;
+		/* #endif */
+	}
+
+	.ms-text--break-all {
+		word-break: break-all;
+	}
+
+	/* #ifndef APP */
+	.ms-text--clamp {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+	}
+	/* #endif */
+</style>

@@ -1,0 +1,308 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">过渡</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-transition</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">为元素显隐提供淡入、缩放、轻弹与四向滑入过渡。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">预设效果</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-fade" size="sm" :variant="activeName == 'fade' ? 'solid' : 'outline'" @click="pick('fade')">淡入</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-zoom" size="sm" :variant="activeName == 'zoom' ? 'solid' : 'outline'" @click="pick('zoom')">缩放</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-pop" size="sm" :variant="activeName == 'pop' ? 'solid' : 'outline'" @click="pick('pop')">轻弹</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-left" size="sm" :variant="activeName == 'slide-left' ? 'solid' : 'outline'" @click="pick('slide-left')">左滑</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-right" size="sm" :variant="activeName == 'slide-right' ? 'solid' : 'outline'" @click="pick('slide-right')">右滑</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-up" size="sm" :variant="activeName == 'slide-up' ? 'solid' : 'outline'" @click="pick('slide-up')">上滑</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-pick-down" size="sm" :variant="activeName == 'slide-down' ? 'solid' : 'outline'" @click="pick('slide-down')">下滑</ms-button>
+					</view>
+				</view>
+				<view class="demo-transition-ctrl demo-subsection">
+					<ms-button id="probe-transition" size="sm" theme="primary" @click="toggleFade">
+						{{ fadeVisible ? '隐藏内容' : '显示内容' }}
+					</ms-button>
+				</view>
+				<view class="demo-transition-item">
+					<ms-transition :visible="fadeVisible" keep-space>
+						<view class="demo-transition-block">
+							<view class="demo-block-head">
+								<ms-icon name="eye-line" size="sm" tone="primary" :pressable="false" />
+								<text class="demo-block-title">默认淡入过渡</text>
+							</view>
+							<text class="demo-block-label">零配置即用，适合轻提示与柔和显隐</text>
+						</view>
+					</ms-transition>
+				</view>
+				<view class="demo-transition-item">
+					<ms-transition id="probe-active-transition" :visible="fadeVisible" :name="activeName" :timing="activeTiming" :duration="240" keep-space>
+						<view class="demo-transition-block demo-transition-block--accent">
+							<view class="demo-block-head">
+								<ms-icon name="magic-line" size="sm" tone="primary" :pressable="false" />
+								<text class="demo-block-title">当前效果：{{ activeLabel }}</text>
+							</view>
+							<text class="demo-block-label">缓动曲线：{{ activeTimingLabel }} · 可中途平滑打断</text>
+						</view>
+					</ms-transition>
+				</view>
+				<view class="demo-wrap demo-transition-timing">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-timing-btn" size="sm" variant="outline" @click="cycleTiming">
+							切换曲线：{{ activeTimingLabel }}
+						</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">首次进场与隐藏销毁</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-transition :visible="true" appear name="pop" timing="spring">
+					<view class="demo-transition-block">
+						<view class="demo-block-head">
+							<ms-icon name="flashlight-line" size="sm" tone="primary" :pressable="false" />
+							<text class="demo-block-title">页面加载即轻弹进场</text>
+						</view>
+						<text class="demo-block-label">页面打开即自动平滑浮现</text>
+					</view>
+				</ms-transition>
+				<view class="demo-subsection">
+					<view class="demo-transition-ctrl">
+						<ms-button id="probe-destroy-btn" size="sm" variant="outline" @click="toggleDestroy">
+							{{ destroyVisible ? '销毁离场' : '重新挂载' }}
+						</ms-button>
+					</view>
+					<view class="demo-transition-item">
+						<ms-transition
+							id="probe-destroy-wrap"
+							:visible="destroyVisible"
+							destroy-on-hide
+							name="slide-up"
+							@after-leave="onDestroyed"
+						>
+							<view class="demo-transition-block demo-destroy-inner">
+								<view class="demo-block-head">
+									<ms-icon name="delete-bin-line" size="sm" tone="secondary" :pressable="false" />
+									<text class="demo-block-title">隐藏后自动卸载节点</text>
+								</view>
+								<text class="demo-block-label">释放离屏节点开销，重开时重新挂载</text>
+							</view>
+						</ms-transition>
+					</view>
+					<text id="probe-destroy-state" class="demo-state-line">{{ destroyState }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type TransitionName = 'fade' | 'zoom' | 'pop' | 'slide-left' | 'slide-right' | 'slide-up' | 'slide-down'
+	type TimingMode = 'spring' | 'ease-out' | 'ease-in-out' | 'linear'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const activeName = ref('pop' as TransitionName)
+	const timingModes: TimingMode[] = ['spring', 'ease-out', 'ease-in-out', 'linear'] as TimingMode[]
+	const timingIdx = ref(0)
+	const activeTiming = computed((): TimingMode => timingModes[timingIdx.value])
+	const activeTimingLabel = computed((): string => {
+		const m = activeTiming.value
+		if (m == 'spring') return '轻弹性'
+		if (m == 'ease-out') return '自然减速'
+		if (m == 'ease-in-out') return '对称缓动'
+		return '匀速线性'
+	})
+	const fadeVisible = ref(true)
+	const destroyVisible = ref(true)
+	const destroyState = ref('当前已显示')
+	let replayTimer = -1
+
+	const activeLabel = computed((): string => {
+		const map: Record<string, string> = {
+			fade: '淡入',
+			zoom: '缩放',
+			pop: '轻弹',
+			'slide-left': '左滑',
+			'slide-right': '右滑',
+			'slide-up': '上滑',
+			'slide-down': '下滑',
+		}
+		return map[activeName.value] ?? activeName.value
+	})
+
+	function pick(name: TransitionName): void {
+		if (replayTimer != -1) {
+			clearTimeout(replayTimer)
+			replayTimer = -1
+		}
+		activeName.value = name
+		lastClick.value = 'ms-transition ' + name
+		if (fadeVisible.value) {
+			fadeVisible.value = false
+			replayTimer = setTimeout(() => {
+				replayTimer = -1
+				fadeVisible.value = true
+			}, 290)
+		} else {
+			fadeVisible.value = true
+		}
+	}
+
+	function toggleFade(): void {
+		if (replayTimer != -1) {
+			clearTimeout(replayTimer)
+			replayTimer = -1
+		}
+		fadeVisible.value = !fadeVisible.value
+		lastClick.value = 'ms-transition fade toggle'
+	}
+
+	function cycleTiming(): void {
+		timingIdx.value = (timingIdx.value + 1) % timingModes.length
+		pick(activeName.value)
+	}
+
+	function toggleDestroy(): void {
+		destroyVisible.value = !destroyVisible.value
+		destroyState.value = destroyVisible.value ? '当前已显示' : '正在离场…'
+		lastClick.value = 'ms-transition destroy toggle'
+	}
+
+	function onDestroyed(): void {
+		destroyState.value = '已销毁'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getDestroyState(): string {
+				return destroyState.value
+			},
+			transitionTap(): void {
+				lastClick.value = 'ms-transition ready'
+				fadeVisible.value = !fadeVisible.value
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (replayTimer != -1) {
+			clearTimeout(replayTimer)
+			replayTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-transition-ctrl {
+		flex-direction: row;
+		align-items: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-transition-item {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-transition-timing {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-transition-block {
+		width: 100%;
+		min-height: 68px;
+		padding: $ms-space-3;
+		box-sizing: border-box;
+		justify-content: center;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-transition-block--accent {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-block-head {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-block-title {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-block-label {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-state-line {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

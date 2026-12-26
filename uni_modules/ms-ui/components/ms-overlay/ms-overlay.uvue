@@ -1,0 +1,793 @@
+<script lang="ts">
+	// #ifdef WEB
+	let webOverlayLockCount = 0
+	let webOverlaySavedOverflow = ''
+	// #endif
+</script>
+
+<script setup lang="ts">
+	/**
+	 * 遮罩层：独立背景层拦截滚动穿透（不误杀插槽内 scroll-view），内容容器收缩包裹不吞左右遮罩点击；
+	 * App/Web 走 UniElement.animate() 原生渐显并支持中途打断；保留在页面树内以确保 .ms-theme-dark 变量透传。
+	 */
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsBackStack } from '../../common/back-stack'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+
+	defineOptions({
+		name: 'MsOverlay',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Dim = 'light' | 'normal' | 'heavy'
+	type ClosePos = 'bottom' | 'top-right'
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容 v-model） */
+		modelValue?: boolean | null
+		/** 是否可点击遮罩或按 Esc 关闭 */
+		closable?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 遮罩浓度：浅 / 常规 / 深 */
+		dim?: Dim
+		/** 过渡时长（ms） */
+		duration?: number
+		/** 开启背景毛玻璃虚化（Web / 小程序生效，App 端自动加深底色补偿） */
+		blur?: boolean
+		/** 是否锁定背景滚动 */
+		lockScroll?: boolean
+		/** 关闭后是否保留插槽子树（避免重型内容反复卸载重建） */
+		keepAlive?: boolean
+		/** 在内容下方或右上角展示快捷关闭圆形按钮 */
+		showClose?: boolean
+		/** 关闭按钮位置 */
+		closePosition?: ClosePos
+		/** Web 端是否覆盖原生导航栏（top: 0） */
+		fullScreen?: boolean
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		closable: true,
+		zIndex: 0,
+		dim: 'normal',
+		duration: 200,
+		blur: false,
+		lockScroll: true,
+		keepAlive: false,
+		showClose: false,
+		closePosition: 'bottom',
+		fullScreen: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'close', 'closed', 'open', 'update:visible', 'update:modelValue'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const contentRef = ref<UniElement | null>(null)
+
+	const isOpenProp = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue : props.visible
+	})
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => isOpenProp.value,
+	)
+
+	const rendered = ref<boolean>(isOpenProp.value)
+	const everOpened = ref<boolean>(isOpenProp.value)
+	const shown = ref<boolean>(isOpenProp.value)
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref<boolean>(false)
+	let hmLayoutTimer = -1
+	// #endif
+
+	let hideTimer = -1
+	let frameTimer = -1
+	let animSeq = 0
+	let rootAnim: UniAnimation | null = null
+	let contentAnim: UniAnimation | null = null
+	let isDestroy = false
+	// #ifdef WEB
+	let holdingWebLock = false
+	let escAttached = false
+	// #endif
+
+	const safeDuration = computed((): number => {
+		return msConfig.motionDuration(props.duration >= 0 ? props.duration : 0)
+	})
+	const effectiveBlur = computed((): boolean => props.blur && msConfig.allowGlass.value)
+	const blurDegraded = computed((): boolean => props.blur && !msConfig.allowGlass.value)
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+	const hasSlot = computed((): boolean => slots['default'] != null)
+	const showContentWrap = computed((): boolean => hasSlot.value || props.showClose)
+	const shouldMount = computed((): boolean => (props.keepAlive ? everOpened.value : rendered.value))
+	const hiddenByKeepAlive = computed((): boolean => props.keepAlive && everOpened.value && !rendered.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-overlay', 'ms-overlay--dim-' + props.dim, 'custom-class']
+		if (effectiveBlur.value) parts.push('ms-overlay--blur')
+		else if (blurDegraded.value) parts.push('ms-overlay--blur-flat')
+		if (props.fullScreen) parts.push('ms-overlay--fullscreen')
+		if (hiddenByKeepAlive.value) parts.push('ms-overlay--keep-hidden')
+		// #ifdef MP-WEIXIN
+		if (shown.value) parts.push('ms-overlay--mp-open')
+		// #endif
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const contentClass = computed((): string => {
+		const parts: string[] = ['ms-overlay__content']
+		// #ifdef MP-WEIXIN
+		if (shown.value) parts.push('ms-overlay__content--mp-open')
+		// #endif
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {
+			'z-index': effectiveZIndex.value.toString(),
+		}
+		// #ifdef APP-HARMONY
+		let hmW = winSize.width.value > 0 ? winSize.width.value : 375
+		let hmH = winSize.height.value > 0 ? winSize.height.value : 812
+		try {
+			const info = uni.getWindowInfo()
+			if (info != null) {
+				if (info.windowWidth > 0) hmW = info.windowWidth
+				if (info.windowHeight > 0) hmH = info.windowHeight
+			}
+		} catch (_e) {}
+		st['width'] = hmW.toString() + 'px'
+		st['height'] = hmH.toString() + 'px'
+		st['top'] = hmLayoutReady.value ? '0px' : '1px'
+		// #endif
+		// #ifdef MP-WEIXIN
+		st['transition-duration'] = safeDuration.value.toString() + 'ms'
+		// #endif
+		return st
+	})
+
+	const contentStyle = computed((): Record<string, string | number> => {
+		const st: Record<string, string | number> = {}
+		const maxW = Math.max(240, Math.min(560, winSize.width.value - 40))
+		// #ifndef APP
+		st['max-width'] = maxW.toString() + 'px'
+		// #endif
+		// #ifdef MP-WEIXIN
+		st['transition-duration'] = safeDuration.value.toString() + 'ms'
+		// #endif
+		return st
+	})
+
+	function cancelAnims(): void {
+		if (rootAnim != null) {
+			try {
+				rootAnim.onfinish = null
+				rootAnim.cancel()
+			} catch (_) {}
+			rootAnim = null
+		}
+		if (contentAnim != null) {
+			try {
+				contentAnim.onfinish = null
+				contentAnim.cancel()
+			} catch (_) {}
+			contentAnim = null
+		}
+	}
+
+	function clearTimers(): void {
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+		if (frameTimer != -1) {
+			clearTimeout(frameTimer)
+			frameTimer = -1
+		}
+		// #ifdef APP-HARMONY
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+		// #endif
+	}
+
+	// #ifdef WEB
+	function setWebScrollLock(locked: boolean): void {
+		if (typeof document == 'undefined' || document.body == null) return
+		if (locked && props.lockScroll) {
+			if (!holdingWebLock) {
+				holdingWebLock = true
+				if (webOverlayLockCount == 0) {
+					webOverlaySavedOverflow = document.body.style.overflow
+					document.body.style.overflow = 'hidden'
+				}
+				webOverlayLockCount = webOverlayLockCount + 1
+			}
+		} else if (holdingWebLock) {
+			holdingWebLock = false
+			webOverlayLockCount = Math.max(0, webOverlayLockCount - 1)
+			if (webOverlayLockCount == 0) {
+				document.body.style.overflow = webOverlaySavedOverflow
+			}
+		}
+	}
+
+	function onKeyDown(evt: KeyboardEvent): void {
+		if (evt.key == 'Escape' && props.closable && isOpenProp.value) {
+			evt.preventDefault()
+			closeOverlay()
+		}
+	}
+
+	function syncEscListener(active: boolean): void {
+		if (active && !escAttached) {
+			window.addEventListener('keydown', onKeyDown)
+			escAttached = true
+		} else if (!active && escAttached) {
+			window.removeEventListener('keydown', onKeyDown)
+			escAttached = false
+		}
+	}
+	// #endif
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-hidden': rendered.value ? 'false' : 'true',
+		})
+	}
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function openFade(immediate: boolean = false): void {
+		clearTimers()
+		cancelAnims()
+		const seq = ++animSeq
+		everOpened.value = true
+		rendered.value = true
+		// #ifdef WEB
+		setWebScrollLock(true)
+		syncEscListener(true)
+		// #endif
+		const dur = immediate ? 0 : safeDuration.value
+
+		// #ifdef MP-WEIXIN
+		if (dur == 0) {
+			shown.value = true
+			afterRender(() => {
+				if (!isDestroy && seq == animSeq) {
+					syncA11y()
+					emit('open')
+				}
+			})
+			return
+		}
+		shown.value = false
+		afterRender(() => {
+			if (isDestroy || seq != animSeq) return
+			syncA11y()
+			frameTimer = setTimeout(() => {
+				frameTimer = -1
+				if (isDestroy || seq != animSeq) return
+				shown.value = true
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					if (!isDestroy && seq == animSeq) emit('open')
+				}, dur + 16)
+			}, 20)
+		})
+		return
+		// #endif
+
+		// #ifndef MP-WEIXIN
+		shown.value = true
+		// #ifdef APP-HARMONY
+		hmLayoutReady.value = false
+		hmLayoutTimer = setTimeout(() => {
+			hmLayoutTimer = -1
+			if (!isDestroy && seq == animSeq) {
+				hmLayoutReady.value = true
+			}
+		}, 32)
+		// #endif
+		afterRender(() => {
+			if (isDestroy || seq != animSeq) return
+			syncA11y()
+			const rEl = rootRef.value
+			const cEl = contentRef.value
+			const finishOpen = (fromOnFinish: boolean = false): void => {
+				if (isDestroy || seq != animSeq) return
+				clearTimers()
+				if (rEl != null && rEl.style != null) {
+					rEl.style.setProperty('opacity', '1')
+				}
+				if (cEl != null && cEl.style != null) {
+					cEl.style.setProperty('opacity', '1')
+					cEl.style.setProperty('transform', '')
+				}
+				if (fromOnFinish) {
+					if (rootAnim != null) {
+						try {
+							rootAnim.onfinish = null
+						} catch (_) {}
+						rootAnim = null
+					}
+					if (contentAnim != null) {
+						try {
+							contentAnim.onfinish = null
+						} catch (_) {}
+						contentAnim = null
+					}
+				} else {
+					cancelAnims()
+				}
+				emit('open')
+			}
+			if (dur == 0 || rEl == null || typeof (rEl as any).animate != 'function') {
+				finishOpen()
+				return
+			}
+			// 保持首帧起始透明度再启动进场动画，避免 iOS 蒸汽次帧闪满亮后重淡入
+			if (rEl.style != null) {
+				rEl.style.setProperty('opacity', '0')
+			}
+			if (cEl != null && cEl.style != null) {
+				cEl.style.setProperty('opacity', '0')
+				cEl.style.setProperty('transform', 'scale(0.96)')
+			}
+			try {
+				const enterOpt: any = {
+					duration: dur,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					// #ifndef APP-HARMONY
+					fill: 'forwards',
+					// #endif
+				}
+				rootAnim = rEl.animate(
+					[{ opacity: '0' }, { opacity: '1' }] as UniAnimationKeyframe[],
+					enterOpt,
+				)
+				if (cEl != null && typeof (cEl as any).animate == 'function') {
+					contentAnim = cEl.animate(
+						[
+							{ opacity: '0', transform: 'scale(0.96)' },
+							{ opacity: '1', transform: 'scale(1)' },
+						] as UniAnimationKeyframe[],
+						enterOpt,
+					)
+				}
+				if (rootAnim != null) {
+					rootAnim.onfinish = () => {
+						if (isDestroy || seq != animSeq) return
+						if (rEl.style != null) rEl.style.setProperty('opacity', '1')
+						if (cEl != null && cEl.style != null) {
+							cEl.style.setProperty('opacity', '1')
+							cEl.style.setProperty('transform', '')
+						}
+						if (hideTimer != -1) {
+							clearTimeout(hideTimer)
+							hideTimer = -1
+						}
+						hideTimer = setTimeout(() => {
+							hideTimer = -1
+							finishOpen(true)
+						}, 0)
+					}
+				}
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					finishOpen(false)
+				}, dur + 32)
+			} catch (_) {
+				finishOpen(false)
+			}
+		})
+		// #endif
+	}
+
+	function closeFade(): void {
+		clearTimers()
+		cancelAnims()
+		const seq = ++animSeq
+		const dur = safeDuration.value
+		// #ifdef WEB
+		setWebScrollLock(false)
+		syncEscListener(false)
+		// #endif
+		const finishClose = (fromOnFinish: boolean = false): void => {
+			if (isDestroy || seq != animSeq) return
+			clearTimers()
+			const rEl = rootRef.value
+			const cEl = contentRef.value
+			if (rEl != null && rEl.style != null) {
+				rEl.style.setProperty('opacity', '0')
+			}
+			if (cEl != null && cEl.style != null) {
+				cEl.style.setProperty('opacity', '0')
+				cEl.style.setProperty('transform', 'scale(0.96)')
+			}
+			if (fromOnFinish) {
+				if (rootAnim != null) {
+					try {
+						rootAnim.onfinish = null
+					} catch (_) {}
+					rootAnim = null
+				}
+				if (contentAnim != null) {
+					try {
+						contentAnim.onfinish = null
+					} catch (_) {}
+					contentAnim = null
+				}
+			} else {
+				cancelAnims()
+			}
+			shown.value = false
+			rendered.value = false
+			syncA11y()
+			emit('closed')
+		}
+
+		// #ifdef MP-WEIXIN
+		shown.value = false
+		if (dur == 0) {
+			finishClose()
+			return
+		}
+		hideTimer = setTimeout(() => {
+			hideTimer = -1
+			finishClose()
+		}, dur + 20)
+		return
+		// #endif
+
+		// #ifndef MP-WEIXIN
+		const rEl = rootRef.value
+		const cEl = contentRef.value
+		if (dur == 0 || rEl == null || typeof (rEl as any).animate != 'function') {
+			finishClose()
+			return
+		}
+		// 保持当前起帧可见度再启动退场动画，严禁提前设 opacity:0 导致 iOS 闪白后回暗
+		if (rEl.style != null) rEl.style.setProperty('opacity', '1')
+		if (cEl != null && cEl.style != null) {
+			cEl.style.setProperty('opacity', '1')
+			cEl.style.setProperty('transform', '')
+		}
+		try {
+			const exitDur = Math.max(120, Math.round(dur * 0.8))
+			const exitOpt: any = {
+				duration: exitDur,
+				easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+				// #ifndef APP-HARMONY
+				fill: 'forwards',
+				// #endif
+			}
+			rootAnim = rEl.animate(
+				[{ opacity: '1' }, { opacity: '0' }] as UniAnimationKeyframe[],
+				exitOpt,
+			)
+			if (cEl != null && typeof (cEl as any).animate == 'function') {
+				contentAnim = cEl.animate(
+					[
+						{ opacity: '1', transform: 'scale(1)' },
+						{ opacity: '0', transform: 'scale(0.96)' },
+					] as UniAnimationKeyframe[],
+					exitOpt,
+				)
+			}
+			if (rootAnim != null) {
+				rootAnim.onfinish = () => {
+					if (isDestroy || seq != animSeq) return
+					// 鸿蒙无 fill:'forwards'，在 onfinish 同步锁定透明防止次帧闪回满暗（不调用 cancel）
+					if (rEl.style != null) rEl.style.setProperty('opacity', '0')
+					if (cEl != null && cEl.style != null) cEl.style.setProperty('opacity', '0')
+					if (hideTimer != -1) {
+						clearTimeout(hideTimer)
+						hideTimer = -1
+					}
+					hideTimer = setTimeout(() => {
+						hideTimer = -1
+						finishClose(true)
+					}, 0)
+				}
+			}
+			hideTimer = setTimeout(() => {
+				hideTimer = -1
+				finishClose(false)
+			}, exitDur + 32)
+		} catch (_) {
+			finishClose(false)
+		}
+		// #endif
+	}
+
+	function closeOverlay(): void {
+		if (!isOpenProp.value) return
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function onMaskClick(): void {
+		emit('click')
+		if (props.closable) {
+			closeOverlay()
+		}
+	}
+
+	function onCloseBtnClick(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		closeOverlay()
+	}
+
+	function onCloseKeydown(e: any): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onCloseBtnClick()
+		}
+	}
+
+	function onBackdropTouchMove(): void {}
+
+	useMsBackStack(isOpenProp, () => {
+		if (props.closable) {
+			closeOverlay()
+		}
+	})
+
+	function open(): void {
+		emit('update:visible', true)
+		emit('update:modelValue', true)
+	}
+
+	function close(): void {
+		closeOverlay()
+	}
+
+	watch(
+		(): boolean => isOpenProp.value,
+		(v: boolean) => {
+			if (v) openFade(false)
+			else if (rendered.value) closeFade()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		if (isOpenProp.value) {
+			openFade(true)
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearTimers()
+		cancelAnims()
+		// #ifdef WEB
+		setWebScrollLock(false)
+		syncEscListener(false)
+		// #endif
+	})
+
+	defineExpose({
+		open,
+		close,
+	})
+</script>
+
+<template>
+	<view v-if="shouldMount" :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'dialog', 'aria-modal': 'true' }) }" :class="rootClass" :style="rootStyle">
+		<view
+			v-if="lockScroll"
+			class="ms-overlay__backdrop"
+			@click="onMaskClick"
+			@touchmove.stop.prevent="onBackdropTouchMove"
+		/>
+		<view v-else class="ms-overlay__backdrop" @click="onMaskClick" />
+		<view v-if="showContentWrap" ref="contentRef" :class="contentClass" :style="contentStyle">
+			<view
+				v-if="showClose && closePosition == 'top-right'"
+				class="ms-overlay__close ms-overlay__close--top-right"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+				hover-class="ms-overlay__close--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onCloseBtnClick"
+				@keydown.stop="onCloseKeydown"
+			>
+				<ms-icon name="close" size="md" tone="inverse" :pressable="false" />
+			</view>
+			<slot />
+			<view
+				v-if="showClose && closePosition != 'top-right'"
+				class="ms-overlay__close"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+				hover-class="ms-overlay__close--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onCloseBtnClick"
+				@keydown.stop="onCloseKeydown"
+			>
+				<ms-icon name="close" size="md" tone="inverse" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-overlay {
+		position: fixed;
+		top: 0;
+		/* #ifdef WEB */
+		top: var(--window-top, 0px);
+		/* #endif */
+		right: 0;
+		bottom: 0;
+		left: 0;
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+		box-sizing: border-box;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef MP-WEIXIN */
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-overlay--fullscreen {
+		top: 0;
+	}
+
+	.ms-overlay--keep-hidden {
+		display: none;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-overlay--mp-open {
+		opacity: 1;
+	}
+	/* #endif */
+
+	.ms-overlay--dim-light {
+		background-color: var(--ms-overlay-bg-light, #{$ms-overlay-bg-light});
+	}
+
+	.ms-overlay--dim-normal {
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+	}
+
+	.ms-overlay--dim-heavy {
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+	}
+
+	/* #ifdef WEB || MP-WEIXIN */
+	.ms-overlay--blur {
+		-webkit-backdrop-filter: blur(4px);
+		backdrop-filter: blur(4px);
+	}
+	/* #endif */
+
+	/* #ifdef APP */
+	.ms-overlay--blur {
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+	}
+	/* #endif */
+
+	.ms-overlay--blur-flat {
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+	}
+
+	.ms-overlay__backdrop {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		z-index: 0;
+	}
+
+	/* 内容容器自然收缩：点击左右空白区域直达 backdrop 关闭遮罩；小程序端显式撑满安全槽宽防自定义组件 width:100% 塌缩 */
+	.ms-overlay__content {
+		position: relative;
+		z-index: 1;
+		overflow: visible;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		/* #ifdef MP-WEIXIN */
+		width: 100%;
+		opacity: 0;
+		transform: scale(0.96);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-overlay__content--mp-open {
+		opacity: 1;
+		transform: scale(1);
+	}
+	/* #endif */
+
+	.ms-overlay__close {
+		margin-top: $ms-space-5;
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-overlay__close:hover {
+		opacity: 0.88;
+	}
+
+	.ms-overlay__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-overlay__close--top-right {
+		margin-top: 0;
+		margin-bottom: $ms-space-3;
+		align-self: flex-end;
+	}
+
+	.ms-overlay__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

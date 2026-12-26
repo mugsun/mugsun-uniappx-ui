@@ -1,0 +1,285 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">图片预览</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-image-viewer</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">全屏查看大图，左右滑动翻页，支持页码、保存与删除操作。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">相册点开大图</text>
+				</view>
+				<ms-sheet radius="lg" padding="md" class="demo-section">
+					<ms-image-group
+						:list="galleryList"
+						:columns="2"
+						:gap="10"
+						:ratio="1.35"
+						radius="md"
+						label-mode="inset"
+						:preview="false"
+						@click="onGalleryClick"
+					/>
+					<text class="demo-result">{{ statusLine }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">默认与操作栏模式</text>
+				</view>
+				<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+					<ms-space size="xs" wrap>
+						<ms-button id="probe-image-viewer" size="sm" theme="primary" @click="openBase">
+							默认预览
+						</ms-button>
+						<ms-button id="probe-image-viewer-ops" size="sm" variant="outline" theme="primary" @click="openOps">
+							带删除与保存
+						</ms-button>
+						<ms-button size="sm" variant="outline" @click="openFromSecond">
+							从第 2 张打开
+						</ms-button>
+						<ms-button v-if="viewerImages.length < DEMO_IMAGES.length" size="sm" variant="outline" @click="resetGallery">
+							恢复全部图片
+						</ms-button>
+					</ms-space>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">沉浸浏览与首尾循环</text>
+				</view>
+				<ms-sheet radius="lg" padding="md" class="demo-section">
+					<text class="demo-hint-line">轻触画面隐藏或呼出顶底栏，翻到末张后继续右滑自动衔接首张。</text>
+					<view class="demo-wrap--top">
+						<ms-button id="probe-image-viewer-immersive" size="sm" variant="outline" theme="primary" @click="openImmersive">
+							打开沉浸循环预览
+						</ms-button>
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-image-viewer
+			v-model:visible="defaultVisible"
+			:images="DEMO_IMAGES"
+			@close="onClose"
+			@change="onChange"
+		/>
+
+		<ms-image-viewer
+			ref="viewerRef"
+			v-model:visible="viewerVisible"
+			:images="viewerImages"
+			:captions="viewerCaptions"
+			:initial-index="viewerInitial"
+			:show-index="viewerShowIndex"
+			:close-btn="viewerCloseBtn"
+			:delete-btn="viewerDeleteBtn"
+			:save-btn="viewerSaveBtn"
+			:circular="viewerCircular"
+			:close-on-click="viewerCloseOnClick"
+			@close="onClose"
+			@change="onChange"
+			@delete="onDelete"
+			@save="onSave"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const statusLine = ref('点击任意照片或按钮打开大图预览')
+	const viewerVisible = ref(false)
+	const defaultVisible = ref(false)
+	const DEMO_IMAGES = [
+		'/static/demo-cover-coast.jpg',
+		'/static/demo-cover-city.jpg',
+		'/static/demo-cover-coffee.jpg',
+		'/static/demo-cover-arch.jpg',
+	] as string[]
+	const DEMO_CAPTIONS = ['晨曦海岸', '蓝调城市', '午后手冲', '极简建筑'] as string[]
+	const viewerImages = ref<string[]>(DEMO_IMAGES.slice(0))
+	const viewerCaptions = ref<string[]>(DEMO_CAPTIONS.slice(0))
+	const viewerShowIndex = ref(true)
+	const viewerCloseBtn = ref(false)
+	const viewerDeleteBtn = ref(false)
+	const viewerSaveBtn = ref(false)
+	const viewerCircular = ref(false)
+	const viewerCloseOnClick = ref(true)
+	const viewerInitial = ref(0)
+	const viewerRef = ref<MsImageViewerComponentPublicInstance | null>(null)
+
+	const galleryList = computed((): Record<string, any>[] => {
+		const out: Record<string, any>[] = []
+		for (let i = 0; i < viewerImages.value.length; i++) {
+			out.push({
+				url: viewerImages.value[i],
+				label: i < viewerCaptions.value.length ? viewerCaptions.value[i] : '',
+			})
+		}
+		return out
+	})
+
+	function onGalleryClick(payload: Record<string, any>): void {
+		const rawIdx = payload['index']
+		const idx = typeof rawIdx == 'number' ? rawIdx : 0
+		viewerShowIndex.value = true
+		viewerCloseBtn.value = true
+		viewerDeleteBtn.value = true
+		viewerSaveBtn.value = true
+		viewerCircular.value = false
+		viewerCloseOnClick.value = true
+		viewerInitial.value = idx
+		viewerVisible.value = true
+		lastClick.value = 'gallery-' + idx.toString()
+		statusLine.value = '从相册打开第 ' + (idx + 1).toString() + ' 张'
+	}
+
+	function resetGallery(): void {
+		viewerImages.value = DEMO_IMAGES.slice(0)
+		viewerCaptions.value = DEMO_CAPTIONS.slice(0)
+		statusLine.value = '已恢复全部 4 张照片'
+	}
+
+	function openBase(): void {
+		defaultVisible.value = true
+		lastClick.value = 'base-open'
+		statusLine.value = '基础预览已打开'
+	}
+
+	function openOps(): void {
+		viewerImages.value = DEMO_IMAGES.slice(0)
+		viewerCaptions.value = DEMO_CAPTIONS.slice(0)
+		viewerShowIndex.value = true
+		viewerCloseBtn.value = true
+		viewerDeleteBtn.value = true
+		viewerSaveBtn.value = true
+		viewerCircular.value = false
+		viewerCloseOnClick.value = true
+		viewerInitial.value = 0
+		viewerVisible.value = true
+		lastClick.value = 'ops-open'
+		statusLine.value = '带删除与保存预览已打开'
+	}
+
+	function openFromSecond(): void {
+		viewerImages.value = DEMO_IMAGES.slice(0)
+		viewerCaptions.value = [] as string[]
+		viewerShowIndex.value = true
+		viewerCloseBtn.value = true
+		viewerDeleteBtn.value = false
+		viewerSaveBtn.value = false
+		viewerCircular.value = false
+		viewerCloseOnClick.value = true
+		viewerInitial.value = 1
+		viewerVisible.value = true
+		lastClick.value = 'depth-second'
+		statusLine.value = '从第 2 张打开'
+	}
+
+	function openImmersive(): void {
+		viewerImages.value = DEMO_IMAGES.slice(0)
+		viewerCaptions.value = DEMO_CAPTIONS.slice(0)
+		viewerShowIndex.value = true
+		viewerCloseBtn.value = true
+		viewerDeleteBtn.value = false
+		viewerSaveBtn.value = true
+		viewerCircular.value = true
+		viewerCloseOnClick.value = false
+		viewerInitial.value = 0
+		viewerVisible.value = true
+		lastClick.value = 'immersive-open'
+		statusLine.value = '沉浸循环预览已打开，轻触画面切换工具栏'
+	}
+
+	function onClose(): void {
+		lastClick.value = 'viewer-close'
+		statusLine.value = '已关闭'
+	}
+
+	function onChange(index: number): void {
+		statusLine.value = '当前第 ' + (index + 1).toString() + ' 张'
+	}
+
+	function onDelete(index: number): void {
+		lastClick.value = 'viewer-delete-' + index.toString()
+		const next = viewerImages.value.filter((_: string, i: number): boolean => i != index)
+		const nextCap = viewerCaptions.value.filter((_: string, i: number): boolean => i != index)
+		viewerImages.value = next
+		viewerCaptions.value = nextCap
+		statusLine.value = '已删除第 ' + (index + 1).toString() + ' 张，剩余 ' + next.length.toString() + ' 张'
+		if (next.length == 0) {
+			viewerVisible.value = false
+		}
+	}
+
+	function onSave(payload: Record<string, any>): void {
+		const ok = payload['ok'] == true
+		const idx = payload['index'] as number
+		lastClick.value = ok ? 'viewer-save-ok-' + idx.toString() : 'viewer-save-fail-' + idx.toString()
+		statusLine.value = ok ? '已保存第 ' + (idx + 1).toString() + ' 张图片' : '保存失败'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			imageViewerOpen(): void {
+				openBase()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-hint-line {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-wrap--top {
+		margin-top: $ms-space-3;
+	}
+</style>

@@ -1,0 +1,864 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { msT } from '../../common/i18n'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { cancelMsAnim } from '../../common/dom-util'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	/**
+	 * 通知栏：支持多行折行（wrapable）、可选合成层横向跑马灯（scrollable，基于 UniElement.animate）、
+	 * 竖向防误滑轮播（disable-touch + click(index)）、v-model:visible 受控与 reset() 重显、
+	 * App 终态零回弹关闭动画、>=36px 关闭/后缀热区、插槽扩展、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsNoticeBar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'primary' | 'success' | 'warning' | 'danger'
+	type Direction = 'horizontal' | 'vertical'
+
+	type Props = {
+		/** 主题色 */
+		theme?: Theme
+		/** 方向 */
+		direction?: Direction
+		/** 内容文案 */
+		content?: string
+		/** 数据列表（竖向轮播；横向且 content 为空时自动拼接展示） */
+		list?: string[]
+		/** 是否开启多行折行展示（仅横向生效，与 scrollable 互斥时优先 wrapable） */
+		wrapable?: boolean
+		/** 是否开启横向跑马灯滚动（溢出时平滑平移，不截丢长公告） */
+		scrollable?: boolean
+		/** 跑马灯滚动速率（px/s） */
+		speed?: number
+		/** 受控显隐（支持 v-model:visible；不传则内部管理） */
+		visible?: boolean | null
+		/** 受控显隐（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 是否可关闭 */
+		closable?: boolean
+		/** 图标名（icons.ts） */
+		icon?: string
+		/** 是否显示左侧图标；icon 为空时也隐藏 */
+		showIcon?: boolean
+		/** 右侧操作文案 */
+		operation?: string
+		/** 右侧后缀图标（如箭头）；与 closable 互斥时优先 closable */
+		suffixIcon?: string
+		/** 竖向轮播间隔（ms） */
+		interval?: number
+		/** 操作或关闭时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'primary',
+		direction: 'horizontal',
+		content: '',
+		list: (): string[] => [] as string[],
+		wrapable: false,
+		scrollable: false,
+		speed: 50,
+		visible: null,
+		modelValue: null,
+		closable: false,
+		icon: 'megaphone-line',
+		showIcon: true,
+		operation: '',
+		suffixIcon: '',
+		interval: 3000,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'close', 'operation', 'update:visible', 'update:modelValue'])
+	const msConfig = useMsConfig()
+
+	const CLOSE_FADE_MS = 180
+	const instance = getCurrentInstance()
+	const rootRef = ref<UniElement | null>(null)
+	const bodyRef = ref<UniElement | null>(null)
+	const trackRef = ref<UniElement | null>(null)
+	const closeRef = ref<UniElement | null>(null)
+	const { width: winWidth } = useWindowSize()
+
+	const propVisible = computed((): boolean | null => (props.modelValue != null ? props.modelValue : props.visible))
+	const innerVisible = ref<boolean>(propVisible.value != null ? propVisible.value : true)
+	const mounted = ref<boolean>(propVisible.value != null ? propVisible.value : true)
+	const currentIndex = ref<number>(0)
+	const mpMarqueeX = ref<number>(0)
+	const mpMarqueeDur = ref<number>(0)
+
+	let isDestroy = false
+	let closing = false
+	let closeTimer = -1
+	let marqueeTimer = -1
+	let marqueeAnim: any = null
+	let marqueeGen = 0
+	// #ifdef MP-WEIXIN
+	const closeFadeJob = mpFadeJob()
+	// #endif
+
+	const isVisible = computed((): boolean => {
+		return propVisible.value != null ? propVisible.value : innerVisible.value
+	})
+
+	const normTheme = computed((): Theme => {
+		if (
+			props.theme == 'default' ||
+			props.theme == 'success' ||
+			props.theme == 'warning' ||
+			props.theme == 'danger'
+		) {
+			return props.theme
+		}
+		return 'primary'
+	})
+
+	const isMarquee = computed((): boolean => {
+		return props.direction == 'horizontal' && props.scrollable && !props.wrapable
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-notice-bar',
+			'ms-notice-bar--' + normTheme.value,
+			'ms-notice-bar--' + props.direction,
+			'custom-class',
+		]
+		if (props.wrapable) parts.push('ms-notice-bar--wrapable')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const showLeadingIcon = computed((): boolean => {
+		return props.showIcon && props.icon.length > 0
+	})
+
+	const showOperation = computed((): boolean => {
+		return props.operation.length > 0
+	})
+
+	const showSuffix = computed((): boolean => {
+		return !props.closable && props.suffixIcon.length > 0
+	})
+
+	const verticalItems = computed((): string[] => {
+		if (props.list.length > 0) return props.list
+		if (props.content.length > 0) return [props.content]
+		return [] as string[]
+	})
+
+	const horizontalText = computed((): string => {
+		if (props.content.length > 0) return props.content
+		if (props.list.length > 0) return props.list.join('　·　')
+		return ''
+	})
+
+	const iconTone = computed((): string => {
+		if (normTheme.value == 'default') return 'secondary'
+		return normTheme.value == 'primary' ? 'primary' : normTheme.value
+	})
+
+	const operationClass = computed((): string => {
+		return 'ms-notice-bar__operation ms-notice-bar__operation--' + normTheme.value
+	})
+
+	const textClass = computed((): string => {
+		const parts: string[] = ['ms-notice-bar__text', 'ms-notice-bar__text--' + normTheme.value]
+		if (props.direction == 'vertical') {
+			parts.push('ms-notice-bar__text--vertical')
+		} else if (props.wrapable) {
+			parts.push('ms-notice-bar__text--wrap')
+		} else if (isMarquee.value) {
+			parts.push('ms-notice-bar__text--marquee')
+		}
+		return parts.join(' ')
+	})
+
+	const marqueeStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		if (isMarquee.value) {
+			style['transform'] = 'translateX(' + mpMarqueeX.value.toString() + 'px)'
+			style['transition-duration'] = mpMarqueeDur.value.toString() + 'ms'
+		}
+		// #endif
+		return style
+	})
+
+	let closeAnim: UniAnimation | null = null
+
+	function clearCloseTimer(): void {
+		closeAnim = cancelMsAnim(closeAnim)
+		if (closeTimer != -1) {
+			clearTimeout(closeTimer)
+			closeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(closeFadeJob)
+		// #endif
+	}
+
+	function stopMarquee(): void {
+		marqueeGen = marqueeGen + 1
+		if (marqueeTimer != -1) {
+			clearTimeout(marqueeTimer)
+			marqueeTimer = -1
+		}
+		marqueeAnim = cancelMsAnim(marqueeAnim)
+		mpMarqueeDur.value = 0
+		mpMarqueeX.value = 0
+	}
+
+	function runMarqueeCycle(boxW: number, textW: number, gen: number, isFirstPass: boolean): void {
+		if (isDestroy || gen != marqueeGen || !isMarquee.value || !mounted.value) return
+		if (textW <= boxW + 2) return
+		const spd = props.speed >= 15 ? props.speed : 50
+		const startX = isFirstPass ? 0 : Math.ceil(boxW)
+		const endX = -Math.ceil(textW)
+		const dist = startX + textW
+		const durMs = Math.max(1200, Math.round((dist / spd) * 1000))
+		// #ifndef MP-WEIXIN
+		const el = trackRef.value
+		if (el == null) return
+		if (isFirstPass) {
+			try {
+				marqueeAnim = el.animate(
+					[
+						{ transform: 'translateX(0px)' } as UniAnimationKeyframe,
+						{ transform: 'translateX(' + endX.toString() + 'px)' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: durMs,
+						easing: 'linear',
+						iterations: 1,
+						fill: 'forwards',
+					} as UniAnimationOption,
+				)
+			} catch (_e) {
+				return
+			}
+			marqueeTimer = setTimeout(() => {
+				marqueeTimer = -1
+				runMarqueeCycle(boxW, textW, gen, false)
+			}, durMs)
+		} else {
+			// 后续循环用原生 iterations: Infinity 连续从右边缘进入，零帧间隙回弹
+			try {
+				marqueeAnim = el.animate(
+					[
+						{ transform: 'translateX(' + startX.toString() + 'px)' } as UniAnimationKeyframe,
+						{ transform: 'translateX(' + endX.toString() + 'px)' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: durMs,
+						easing: 'linear',
+						iterations: Infinity,
+					} as UniAnimationOption,
+				)
+			} catch (_e) {}
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		mpMarqueeDur.value = 0
+		mpMarqueeX.value = startX
+		marqueeTimer = setTimeout(() => {
+			if (isDestroy || gen != marqueeGen) return
+			mpMarqueeDur.value = durMs
+			mpMarqueeX.value = endX
+			marqueeTimer = setTimeout(() => {
+				marqueeTimer = -1
+				runMarqueeCycle(boxW, textW, gen, false)
+			}, durMs + 40)
+		}, 32)
+		// #endif
+	}
+
+	function startMarquee(attempt: number = 0): void {
+		if (attempt == 0) {
+			stopMarquee()
+		}
+		if (isDestroy || !isMarquee.value || !mounted.value || horizontalText.value.length == 0) {
+			return
+		}
+		const gen = marqueeGen
+		nextTick(() => {
+			if (isDestroy || gen != marqueeGen) return
+			// #ifdef WEB
+			const b = bodyRef.value as any
+			const t = trackRef.value as any
+			const bDom = b != null && b.$el != null ? b.$el : b
+			const tDom = t != null && t.$el != null ? t.$el : t
+			if (bDom != null && tDom != null && typeof bDom.getBoundingClientRect == 'function') {
+				const bw = bDom.getBoundingClientRect().width
+				const tw = tDom.scrollWidth > 0 ? tDom.scrollWidth : tDom.getBoundingClientRect().width
+				runMarqueeCycle(bw, tw, gen, true)
+			}
+			// #endif
+			// #ifdef APP
+			const bEl = bodyRef.value
+			const tEl = trackRef.value
+			if (
+				bEl != null &&
+				tEl != null &&
+				typeof bEl.getBoundingClientRectAsync == 'function' &&
+				typeof tEl.getBoundingClientRectAsync == 'function'
+			) {
+				Promise.all([bEl.getBoundingClientRectAsync()!, tEl.getBoundingClientRectAsync()!])
+					.then((rects: DOMRect[]) => {
+						if (isDestroy || gen != marqueeGen) return
+						runMarqueeCycle(rects[0].width, rects[1].width, gen, true)
+					})
+					.catch(() => {})
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			const proxy = instance?.proxy
+			if (proxy == null) return
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-notice-bar__body')
+				.boundingClientRect()
+				.select('.ms-notice-bar__text--marquee')
+				.boundingClientRect()
+				.select('.ms-notice-bar__track')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (isDestroy || gen != marqueeGen || ret == null || ret.length < 2) return
+					const br = ret[0] as Record<string, any> | null
+					const tr = ret[1] as Record<string, any> | null
+					const kr = ret.length > 2 ? (ret[2] as Record<string, any> | null) : null
+					const bw = br != null && typeof br['width'] == 'number' ? (br['width'] as number) : 0
+					const twText = tr != null && typeof tr['width'] == 'number' ? (tr['width'] as number) : 0
+					const twTrack = kr != null && typeof kr['width'] == 'number' ? (kr['width'] as number) : 0
+					const tw = twText > twTrack ? twText : twTrack
+					if (bw > 0 && tw > bw + 2) {
+						runMarqueeCycle(bw, tw, gen, true)
+					} else if (attempt < 4) {
+						marqueeTimer = setTimeout(() => {
+							marqueeTimer = -1
+							startMarquee(attempt + 1)
+						}, 100 * (attempt + 1))
+					}
+				})
+			// #endif
+		})
+	}
+
+	function animateCloseThenHide(emitCloseEvt: boolean): void {
+		stopMarquee()
+		nextTick(() => {
+			if (isDestroy) return
+			const el = rootRef.value
+			if (el == null) {
+				closing = false
+				mounted.value = false
+				if (emitCloseEvt) emit('close')
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(closeFadeJob, el, ['1', '0'], CLOSE_FADE_MS, 'ease-out', true, () => {
+				closing = false
+				if (!isDestroy) {
+					mounted.value = false
+					if (emitCloseEvt) emit('close')
+				}
+			})
+			// #endif
+			// #ifndef MP-WEIXIN
+			clearCloseTimer()
+			const style = el.style
+			if (style != null) {
+				style.setProperty('opacity', '1')
+			}
+			try {
+				closeAnim = el.animate(
+					[
+						{ opacity: '1' } as UniAnimationKeyframe,
+						{ opacity: '0' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: CLOSE_FADE_MS,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						fill: 'forwards',
+					} as UniAnimationOption,
+				)
+			} catch (_e) {}
+			// #ifdef WEB
+			if (style != null) {
+				style.setProperty('opacity', '0')
+			}
+			// #endif
+			closeTimer = setTimeout(() => {
+				closeTimer = -1
+				closing = false
+				if (!isDestroy) {
+					if (style != null) {
+						style.setProperty('opacity', '0')
+					}
+					mounted.value = false
+					if (emitCloseEvt) emit('close')
+				}
+			}, CLOSE_FADE_MS)
+			// #endif
+		})
+	}
+
+	function onSwiperChange(evt: any): void {
+		const idx = evt?.detail?.current
+		if (typeof idx == 'number' && idx >= 0) {
+			currentIndex.value = idx
+		}
+	}
+
+	function onClick(): void {
+		emit('click', props.direction == 'vertical' ? currentIndex.value : 0)
+	}
+
+	function close(): void {
+		if (closing || (!isVisible.value && !mounted.value)) return
+		closing = true
+		if (props.haptic) msConfig.triggerHaptic('light')
+		innerVisible.value = false
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		animateCloseThenHide(true)
+	}
+
+	function open(): void {
+		clearCloseTimer()
+		closing = false
+		innerVisible.value = true
+		mounted.value = true
+		emit('update:visible', true)
+		emit('update:modelValue', true)
+		nextTick(() => {
+			const el = rootRef.value
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			syncA11y()
+			startMarquee()
+		})
+	}
+
+	function onClose(): void {
+		close()
+	}
+
+	function onOperation(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('operation', props.direction == 'vertical' ? currentIndex.value : 0)
+	}
+
+	function onBarKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onClick()
+		}
+	}
+
+	function onCloseKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onClose()
+		}
+	}
+
+	function onOpKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onOperation()
+		}
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-live': 'polite',
+		})
+		if (closeRef.value != null) {
+			syncMsA11y(closeRef.value, {
+				role: 'button',
+				'aria-label': msT('close', '关闭'),
+			})
+		}
+	}
+
+	watch(
+		(): boolean | null => propVisible.value,
+		(next: boolean | null) => {
+			if (next == null) return
+			if (next) {
+				clearCloseTimer()
+				closing = false
+				innerVisible.value = true
+				mounted.value = true
+				nextTick(() => {
+					const el = rootRef.value
+					if (el != null && el.style != null) el.style.setProperty('opacity', '1')
+					syncA11y()
+					startMarquee()
+				})
+			} else if (mounted.value && !closing) {
+				closing = true
+				innerVisible.value = false
+				animateCloseThenHide(false)
+			}
+		},
+	)
+
+	watch(
+		(): string =>
+			props.content +
+			'|' +
+			props.list.join(',') +
+			'|' +
+			props.direction +
+			'|' +
+			(props.scrollable ? '1' : '0') +
+			'|' +
+			(props.wrapable ? '1' : '0') +
+			'|' +
+			props.speed.toString(),
+		() => {
+			if (mounted.value) startMarquee()
+		},
+	)
+
+	watch(winWidth, () => {
+		if (mounted.value && isMarquee.value) startMarquee()
+	})
+
+	onMounted(() => {
+		syncA11y()
+		startMarquee()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearCloseTimer()
+		stopMarquee()
+	})
+
+	defineExpose({
+		open,
+		close,
+		reset: open,
+	})
+</script>
+
+<template>
+	<view
+		v-if="mounted"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: '0' }) }"
+		:class="rootClass"
+		hover-class="ms-notice-bar--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown="onBarKeydown"
+	>
+		<slot name="icon">
+			<view v-if="showLeadingIcon" :class="wrapable ? 'ms-notice-bar__icon-wrap ms-notice-bar__icon-wrap--wrap' : 'ms-notice-bar__icon-wrap'">
+				<ms-icon
+					:name="icon"
+					size="sm"
+					:tone="iconTone"
+					:pressable="false"
+				/>
+			</view>
+		</slot>
+		<view ref="bodyRef" class="ms-notice-bar__body">
+			<swiper
+				v-if="direction == 'vertical' && verticalItems.length > 0"
+				class="ms-notice-bar__swiper"
+				:vertical="true"
+				:autoplay="verticalItems.length > 1"
+				:circular="verticalItems.length > 1"
+				:disable-touch="true"
+				:interval="interval"
+				:duration="400"
+				@change="onSwiperChange"
+			>
+				<swiper-item v-for="(item, index) in verticalItems" :key="index">
+					<text :class="textClass" :max-lines="1" flatten>{{ item }}</text>
+				</swiper-item>
+			</swiper>
+			<view v-else-if="isMarquee" ref="trackRef" class="ms-notice-bar__track" :style="marqueeStyle">
+				<text :class="textClass">{{ horizontalText }}</text>
+			</view>
+			<slot v-else>
+				<text
+					:class="textClass"
+					:max-lines="wrapable ? -1 : 1"
+					flatten
+				>{{ horizontalText }}</text>
+			</slot>
+		</view>
+		<slot name="right">
+			<view
+				v-if="showOperation"
+				class="ms-notice-bar__operation-wrap"
+				hover-class="ms-notice-bar__hit--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+				@click.stop="onOperation"
+				@keydown.stop="onOpKeydown"
+			>
+				<text :class="operationClass" flatten>{{ operation }}</text>
+			</view>
+			<view
+				v-if="showSuffix"
+				:class="showOperation ? 'ms-notice-bar__suffix ms-notice-bar__suffix--tight' : 'ms-notice-bar__suffix'"
+				hover-class="ms-notice-bar__hit--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onClick"
+			>
+				<ms-icon :name="suffixIcon" size="xs" tone="secondary" :pressable="false" />
+			</view>
+			<view
+				v-if="closable"
+				:ref="(el: any) => { closeRef = el; bindMsA11y(el, { tabindex: '0', role: 'button' }) }"
+				class="ms-notice-bar__close"
+				hover-class="ms-notice-bar__hit--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onClose"
+				@keydown.stop="onCloseKeydown"
+			>
+				<ms-icon name="close-line" size="xs" tone="secondary" :pressable="false" />
+			</view>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-notice-bar {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		height: 44px;
+		box-sizing: border-box;
+		padding: 0 $ms-space-3;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-notice-bar--wrapable {
+		height: auto;
+		align-items: flex-start;
+		padding-top: 10px;
+		padding-bottom: 10px;
+	}
+
+	.ms-notice-bar--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-notice-bar__icon-wrap {
+		flex-shrink: 0;
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-notice-bar__icon-wrap--wrap {
+		height: 24px;
+		/* #ifndef APP */
+		height: 1.5em;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #endif */
+	}
+
+	.ms-notice-bar__body {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+	}
+
+	.ms-notice-bar__track {
+		flex-direction: row;
+		align-items: center;
+		align-self: flex-start;
+		flex-shrink: 0;
+		/* #ifdef MP-WEIXIN */
+		display: inline-flex;
+		width: max-content;
+		transition-property: transform;
+		transition-timing-function: linear;
+		/* #endif */
+	}
+
+	.ms-notice-bar__swiper {
+		height: 28px;
+		width: 100%;
+	}
+
+	.ms-notice-bar__text {
+		width: 100%;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+
+	.ms-notice-bar__text--wrap {
+		white-space: normal;
+		text-overflow: clip;
+		overflow: visible;
+	}
+
+	.ms-notice-bar__text--marquee {
+		width: auto;
+		flex-shrink: 0;
+		white-space: nowrap;
+		text-overflow: clip;
+		overflow: visible;
+	}
+
+	.ms-notice-bar__text--vertical {
+		height: 28px;
+		line-height: 28px;
+	}
+
+	.ms-notice-bar__text--default {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-notice-bar__text--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-notice-bar__text--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-notice-bar__text--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-notice-bar__text--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	/* 36x36px 触控热区，负外边距抵消额外高度以保持通知条视觉紧凑等高 */
+	.ms-notice-bar__close,
+	.ms-notice-bar__suffix {
+		flex-shrink: 0;
+		width: 36px;
+		height: 36px;
+		margin-left: $ms-space-1;
+		margin-top: -6px;
+		margin-bottom: -6px;
+		margin-right: -8px;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-notice-bar__suffix--tight {
+		width: 24px;
+		margin-left: 0;
+		margin-right: -4px;
+	}
+
+	.ms-notice-bar__hit--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-notice-bar__operation-wrap {
+		flex-shrink: 0;
+		min-height: 36px;
+		margin-left: $ms-space-2;
+		margin-top: -6px;
+		margin-bottom: -6px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-notice-bar__operation {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-notice-bar__operation--default,
+	.ms-notice-bar__operation--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-notice-bar__operation--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-notice-bar__operation--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-notice-bar__operation--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-notice-bar--default {
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+	}
+
+	.ms-notice-bar--primary {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-notice-bar--success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-notice-bar--warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-notice-bar--danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+</style>

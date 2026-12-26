@@ -1,0 +1,1010 @@
+<script setup lang="ts">
+	/**
+	 * 树形多列分类选择：非受控内部态兜底、可配 height（列高 100% 不裁切）、切换父列复位子列滚动位置、
+	 * 多选 @change 双参数 (path, leaves) + 跨父级同名叶子消歧 + 左侧已选计数徽标、单层分支不坍塌左栏、
+	 * 全禁用列安全保护、空态/#item/#empty 插槽、max 上限、宽屏自适应左栏、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsTreeSelect',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type ColKind = 'left' | 'mid' | 'leaf'
+
+	type TreeSelectItem = {
+		key: string
+		value: string
+		label: string
+		disabled: boolean
+		selected: boolean
+		badgeCount: number
+		itemClass: string
+		labelClass: string
+		node: Record<string, any>
+	}
+
+	type TreeSelectCol = {
+		key: string
+		level: number
+		kind: ColKind
+		colClass: string
+		colStyle: Record<string, any>
+		scrollTop: number
+		items: TreeSelectItem[]
+	}
+
+	type Props = {
+		/** 选项列表 */
+		options?: Record<string, any>[]
+		/** 当前路径值（兼容 v-model:value；不传时启用非受控内部状态） */
+		value?: string[] | null
+		/** 当前路径值（兼容默认 v-model） */
+		modelValue?: string[] | null
+		/** 已选叶子值列表（v-model:leafValues；不传时启用非受控内部状态） */
+		leafValues?: string[] | null
+		/** 是否多选末级 */
+		multiple?: boolean
+		/** 多选上限（0 表示不限制） */
+		max?: number
+		/** 是否使用带父路径前缀的叶子值（解决不同父级下相同 value 冲突） */
+		scopedLeaf?: boolean
+		/** 自定义高度（如 280 / '320px' / '100%'；空则取默认令牌高度） */
+		height?: number | string
+		/** 是否自带圆角外框与列分割线 */
+		bordered?: boolean
+		/** 自定义标签字段名 */
+		labelKey?: string
+		/** 自定义取值字段名 */
+		valueKey?: string
+		/** 自定义子节点字段名 */
+		childrenKey?: string
+		/** 空数据占位文案 */
+		emptyText?: string
+		/** 点选时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		options: (): Record<string, any>[] => [] as Record<string, any>[],
+		value: null,
+		modelValue: null,
+		leafValues: null,
+		multiple: false,
+		max: 0,
+		scopedLeaf: false,
+		height: '',
+		bordered: true,
+		labelKey: 'label',
+		valueKey: 'value',
+		childrenKey: 'children',
+		emptyText: '暂无选项',
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无选项', 'emptyOptionShort'))
+	const _i18nAriaLabel = computed((): string => (props.ariaLabel.length > 0 ? props.ariaLabel : msConfig.t('a11yTreeSelect', '分类选择器')))
+
+	const emit = defineEmits([
+		'update:value',
+		'update:modelValue',
+		'update:leafValues',
+		'change',
+		'over-limit',
+	])
+
+	const rootRef = ref<UniElement | null>(null)
+	const idPrefix = 'msts-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
+	const { isWide, width: winWidth } = useWindowSize()
+
+	const innerPath = ref<string[]>([])
+	const innerLeafValues = ref<string[]>([])
+	/** 记录由交互点击选中的「父路径::叶子值」，用于跨父级同名叶子消歧 */
+	const pickedScopedMap = ref<Record<string, boolean>>({})
+	const colScrollTops = ref<number[]>([0, 0, 0])
+	const colActualScrolls: number[] = [0, 0, 0]
+	let scrollResetTimer = -1
+	let isDestroyed = false
+
+	const MAX_COLS = 3
+
+	const currentVal = computed((): string[] => {
+		if (props.modelValue != null) return props.modelValue!
+		if (props.value != null) return props.value!
+		return innerPath.value
+	})
+
+	const currentLeaves = computed((): string[] => {
+		if (props.leafValues != null) return props.leafValues!
+		return innerLeafValues.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-tree-select', 'custom-class']
+		if (props.bordered) parts.push('ms-tree-select--bordered')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	// #ifdef APP-HARMONY
+	const hmColNudge = ref(false)
+	let hmColTimer = -1
+	// #endif
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (typeof props.height == 'number' && props.height > 0) {
+			style['height'] = props.height.toString() + 'px'
+		} else if (typeof props.height == 'string' && props.height.trim().length > 0) {
+			const trimmed = props.height.trim()
+			style['height'] = /^\d+(\.\d+)?$/.test(trimmed) ? trimmed + 'px' : trimmed
+		}
+		// #ifdef APP-HARMONY
+		if (hmColNudge.value) {
+			style['paddingBottom'] = '1px'
+		}
+		// #endif
+		return style
+	})
+
+	function readString(node: Record<string, any>, key: string): string {
+		if (node == null) return ''
+		const raw = node[key]
+		if (raw == null) return ''
+		return typeof raw == 'string' ? raw : raw.toString()
+	}
+
+	function readBoolean(node: Record<string, any>, key: string): boolean {
+		if (node == null) return false
+		const raw = node[key]
+		return raw == true
+	}
+
+	function readChildren(node: Record<string, any>): Record<string, any>[] {
+		if (node == null) return [] as Record<string, any>[]
+		const raw = node[props.childrenKey]
+		return Array.isArray(raw) ? (raw as Record<string, any>[]) : ([] as Record<string, any>[])
+	}
+
+	/** 检查整棵选项树是否存在至少一个带子节点的根项，避免单层分支退化压塌左栏 */
+	const hasHierarchy = computed((): boolean => {
+		for (let i = 0; i < props.options.length; i++) {
+			if (readChildren(props.options[i]).length > 0) {
+				return true
+			}
+		}
+		return false
+	})
+
+	/** 检测不同父分支下是否存在同名叶子值，用于开启透明消歧 */
+	const duplicateLeafValues = computed((): Set<string> => {
+		const seen = new Set<string>()
+		const dups = new Set<string>()
+		const walk = (nodes: Record<string, any>[]): void => {
+			for (let i = 0; i < nodes.length; i++) {
+				const node = nodes[i]
+				const kids = readChildren(node)
+				if (kids.length > 0) {
+					walk(kids)
+				} else {
+					const v = readString(node, props.valueKey)
+					if (v.length > 0) {
+						if (seen.has(v)) dups.add(v)
+						else seen.add(v)
+					}
+				}
+			}
+		}
+		walk(props.options)
+		return dups
+	})
+
+	function pathAt(level: number): string {
+		return level < currentVal.value.length ? currentVal.value[level] : ''
+	}
+
+	/** 取该列被导航选中的节点：优先 value[level]（非禁用），否则首个可用项；全禁用返回 null */
+	function pickNode(list: Record<string, any>[], level: number): Record<string, any> | null {
+		const want = pathAt(level)
+		if (want.length > 0) {
+			for (let i = 0; i < list.length; i++) {
+				if (readString(list[i], props.valueKey) == want && !readBoolean(list[i], 'disabled')) {
+					return list[i]
+				}
+			}
+		}
+		for (let i = 0; i < list.length; i++) {
+			if (!readBoolean(list[i], 'disabled')) {
+				return list[i]
+			}
+		}
+		return null
+	}
+
+	const columnSource = computed((): Record<string, any>[][] => {
+		const cols: Record<string, any>[][] = [] as Record<string, any>[][]
+		if (props.options.length == 0) return cols
+		cols.push(props.options)
+		let level = 0
+		while (cols.length < MAX_COLS) {
+			const node = pickNode(cols[level], level)
+			if (node == null) break
+			const children = readChildren(node)
+			if (children.length == 0) break
+			cols.push(children)
+			level = level + 1
+		}
+		return cols
+	})
+
+	const leafLevel = computed((): number => {
+		return columnSource.value.length - 1
+	})
+
+	function resolvedPathAt(level: number): string {
+		const cur = pathAt(level)
+		if (cur.length > 0) return cur
+		const source = columnSource.value
+		if (level >= 0 && level < source.length) {
+			const picked = pickNode(source[level], level)
+			if (picked != null) {
+				return readString(picked, props.valueKey)
+			}
+		}
+		return ''
+	}
+
+	function buildParentPrefix(level: number): string {
+		const segs: string[] = [] as string[]
+		for (let i = 0; i < level; i++) {
+			segs.push(resolvedPathAt(i))
+		}
+		return segs.join('/')
+	}
+
+	function leafToken(prefix: string, val: string): string {
+		return props.scopedLeaf && prefix.length > 0 ? prefix + '/' + val : val
+	}
+
+	function colKind(level: number): ColKind {
+		// 多级树中某分支无子节点时，第 0 列依然保持 left 侧栏外观不坍塌
+		if (level == 0 && hasHierarchy.value) {
+			return 'left'
+		}
+		if (level == leafLevel.value) {
+			return 'leaf'
+		}
+		return level == 0 ? 'left' : 'mid'
+	}
+
+	/** 统计每个左栏一级分类下已选中的末级数量，用于多选左侧徽标 */
+	const leftBadgeCounts = computed((): Map<string, number> => {
+		const map = new Map<string, number>()
+		if (!props.multiple || currentLeaves.value.length == 0) return map
+		const leafSet = new Set<string>(currentLeaves.value)
+		const dups = duplicateLeafValues.value
+		const scopedRec = pickedScopedMap.value
+		const countLeaves = (nodes: Record<string, any>[], prefix: string): number => {
+			let sum = 0
+			for (let i = 0; i < nodes.length; i++) {
+				const node = nodes[i]
+				const v = readString(node, props.valueKey)
+				const kids = readChildren(node)
+				if (kids.length > 0) {
+					const nextPrefix = prefix.length > 0 ? prefix + '/' + v : v
+					sum = sum + countLeaves(kids, nextPrefix)
+				} else {
+					const tok = leafToken(prefix, v)
+					if (!leafSet.has(tok)) continue
+					if (!props.scopedLeaf && dups.has(v)) {
+						const scopedKey = prefix + '::' + v
+						const hasAnyScoped = Object.keys(scopedRec).some((k) => k.endsWith('::' + v) && scopedRec[k])
+						if (hasAnyScoped && !scopedRec[scopedKey]) continue
+					}
+					sum = sum + 1
+				}
+			}
+			return sum
+		}
+		for (let i = 0; i < props.options.length; i++) {
+			const rootNode = props.options[i]
+			const rv = readString(rootNode, props.valueKey)
+			const kids = readChildren(rootNode)
+			const cnt = kids.length > 0 ? countLeaves(kids, rv) : leafSet.has(rv) ? 1 : 0
+			if (cnt > 0) {
+				map.set(rv, cnt)
+			}
+		}
+		return map
+	})
+
+	function isLeafSelected(level: number, value: string): boolean {
+		const prefix = buildParentPrefix(level)
+		const tok = leafToken(prefix, value)
+		if (currentLeaves.value.indexOf(tok) < 0) return false
+		if (!props.scopedLeaf && duplicateLeafValues.value.has(value)) {
+			const scopedKey = prefix + '::' + value
+			const rec = pickedScopedMap.value
+			const hasTracked = Object.keys(rec).some((k) => k.endsWith('::' + value) && rec[k])
+			if (hasTracked) {
+				return rec[scopedKey] == true
+			}
+		}
+		return true
+	}
+
+	function isSelected(level: number, value: string, isLeafCol: boolean, kind: ColKind): boolean {
+		if (isLeafCol && props.multiple) {
+			if (kind == 'left' && hasHierarchy.value) {
+				// 混合层级树中单层根项作为左栏激活项时保留高亮，同时保留叶子多选态
+				return resolvedPathAt(level) == value || isLeafSelected(level, value)
+			}
+			return isLeafSelected(level, value)
+		}
+		return resolvedPathAt(level) == value && (level < currentVal.value.length || !isLeafCol)
+	}
+
+	/** 计算多选已选总数（含跨父级同名叶子去重后的真实勾选数），供 max 上限校验 */
+	function countEffectiveSelected(): number {
+		const prev = currentLeaves.value
+		if (props.scopedLeaf || duplicateLeafValues.value.size == 0) {
+			return prev.length
+		}
+		const rec = pickedScopedMap.value
+		const dupSet = duplicateLeafValues.value
+		let total = 0
+		for (let i = 0; i < prev.length; i++) {
+			const v = prev[i]
+			if (!dupSet.has(v)) {
+				total = total + 1
+				continue
+			}
+			let scopedCount = 0
+			const keys = Object.keys(rec)
+			for (let j = 0; j < keys.length; j++) {
+				if (rec[keys[j]] == true && keys[j].endsWith('::' + v)) {
+					scopedCount = scopedCount + 1
+				}
+			}
+			total = total + (scopedCount > 0 ? scopedCount : 1)
+		}
+		return total
+	}
+
+	const columns = computed((): TreeSelectCol[] => {
+		const cols: TreeSelectCol[] = [] as TreeSelectCol[]
+		const source = columnSource.value
+		const badges = leftBadgeCounts.value
+		const scrolls = colScrollTops.value
+		for (let level = 0; level < source.length; level++) {
+			const kind = colKind(level)
+			const isLeafCol = level == leafLevel.value
+			const items: TreeSelectItem[] = [] as TreeSelectItem[]
+			const list = source[level]
+			for (let i = 0; i < list.length; i++) {
+				const node = list[i]
+				const value = readString(node, props.valueKey)
+				const disabled = readBoolean(node, 'disabled')
+				const selected = isSelected(level, value, isLeafCol, kind)
+				const badgeCount = level == 0 && props.multiple ? (badges.get(value) ?? 0) : 0
+				let itemClass = 'ms-tree-select__item'
+				if (kind == 'left') itemClass = itemClass + ' ms-tree-select__item--left'
+				if (selected) itemClass = itemClass + ' ms-tree-select__item--active'
+				if (disabled) itemClass = itemClass + ' ms-tree-select__item--disabled'
+				let labelClass = 'ms-tree-select__label'
+				if (selected) labelClass = labelClass + ' ms-tree-select__label--active'
+				if (disabled) labelClass = labelClass + ' ms-tree-select__label--disabled'
+				const safeKey = value.length > 0 ? value + '#' + i.toString() : 'idx-' + i.toString()
+				items.push({
+					key: safeKey,
+					value: value,
+					label: readString(node, props.labelKey),
+					disabled: disabled,
+					selected: selected,
+					badgeCount: badgeCount,
+					itemClass: itemClass,
+					labelClass: labelClass,
+					node: node,
+				} as TreeSelectItem)
+			}
+			const colStyle: Record<string, any> = {}
+			if (kind == 'left' && isWide.value) {
+				colStyle['width'] = '144px'
+			} else if (kind == 'left' && winWidth.value <= 340 && source.length >= 3) {
+				colStyle['width'] = '86px'
+			}
+			cols.push({
+				key: 'col-' + level.toString(),
+				level: level,
+				kind: kind,
+				colClass: 'ms-tree-select__col ms-tree-select__col--' + kind,
+				colStyle: colStyle,
+				scrollTop: level < scrolls.length ? scrolls[level] : 0,
+				items: items,
+			} as TreeSelectCol)
+		}
+		return cols
+	})
+
+	function clearScrollResetTimer(): void {
+		if (scrollResetTimer != -1) {
+			clearTimeout(scrollResetTimer)
+			scrollResetTimer = -1
+		}
+	}
+
+	function onColScroll(level: number, e: any): void {
+		if (level < 0 || level >= MAX_COLS) return
+		const detail = e != null ? e.detail : null
+		const top = detail != null && typeof detail.scrollTop == 'number' ? detail.scrollTop : 0
+		colActualScrolls[level] = top
+	}
+
+	function resetChildScrolls(fromLevel: number): void {
+		let needReset = false
+		for (let d = fromLevel + 1; d < MAX_COLS; d++) {
+			if (colActualScrolls[d] > 0) {
+				needReset = true
+				break
+			}
+		}
+		if (!needReset) return
+		clearScrollResetTimer()
+		const next = colScrollTops.value.slice()
+		for (let d = fromLevel + 1; d < MAX_COLS; d++) {
+			if (colActualScrolls[d] > 0) {
+				next[d] = 1
+			}
+		}
+		colScrollTops.value = next
+		scrollResetTimer = setTimeout(() => {
+			scrollResetTimer = -1
+			if (isDestroyed) return
+			const zeroed = colScrollTops.value.slice()
+			for (let d = fromLevel + 1; d < MAX_COLS; d++) {
+				zeroed[d] = 0
+				colActualScrolls[d] = 0
+			}
+			colScrollTops.value = zeroed
+		}, 16)
+	}
+
+	function navigateTo(level: number, value: string): string[] {
+		const next: string[] = [] as string[]
+		for (let i = 0; i < level; i++) {
+			next.push(resolvedPathAt(i))
+		}
+		next.push(value)
+		return next
+	}
+
+	const formField = useMsFormField()
+
+	function onItemTap(col: TreeSelectCol, item: TreeSelectItem): void {
+		if (item.disabled || formField.formDisabled.value || formField.formReadonly.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+
+		const isLeafTap = readChildren(item.node).length == 0
+		if (!isLeafTap) {
+			const next = navigateTo(col.level, item.value)
+			innerPath.value = next
+			resetChildScrolls(col.level)
+			emit('update:value', next)
+			emit('update:modelValue', next)
+			formField.notifyChange()
+			if (props.multiple) {
+				emit('change', next, currentLeaves.value.slice())
+			} else {
+				emit('change', next)
+			}
+			return
+		}
+
+		if (props.multiple) {
+			const prefix = buildParentPrefix(col.level)
+			const tok = leafToken(prefix, item.value)
+			const scopedKey = prefix + '::' + item.value
+			const prev = currentLeaves.value
+			const isDup = !props.scopedLeaf && duplicateLeafValues.value.has(item.value)
+			const currentlyOn = isLeafSelected(col.level, item.value)
+
+			const nextLeaves: string[] = [] as string[]
+			if (currentlyOn) {
+				if (isDup) {
+					const rec = Object.assign({}, pickedScopedMap.value)
+					delete rec[scopedKey]
+					pickedScopedMap.value = rec
+					const stillUsedElsewhere = Object.keys(rec).some((k) => k.endsWith('::' + item.value) && rec[k])
+					for (let i = 0; i < prev.length; i++) {
+						if (prev[i] == tok && !stillUsedElsewhere) continue
+						nextLeaves.push(prev[i])
+					}
+				} else {
+					for (let i = 0; i < prev.length; i++) {
+						if (prev[i] != tok) nextLeaves.push(prev[i])
+					}
+				}
+			} else {
+				if (props.max > 0 && countEffectiveSelected() >= props.max) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('over-limit', props.max)
+					return
+				}
+				for (let i = 0; i < prev.length; i++) {
+					nextLeaves.push(prev[i])
+				}
+				if (nextLeaves.indexOf(tok) < 0) {
+					nextLeaves.push(tok)
+				}
+				if (isDup) {
+					const rec = Object.assign({}, pickedScopedMap.value)
+					rec[scopedKey] = true
+					pickedScopedMap.value = rec
+				}
+			}
+
+			// 混合树单层根项（col.level == 0）点击时保留该根路径 [item.value]，绝不清空回弹到 options[0]
+			const path: string[] = [] as string[]
+			if (col.level == 0) {
+				path.push(item.value)
+			} else {
+				for (let i = 0; i < col.level; i++) {
+					path.push(resolvedPathAt(i))
+				}
+			}
+			innerPath.value = path
+			innerLeafValues.value = nextLeaves
+			emit('update:leafValues', nextLeaves)
+			emit('update:value', path)
+			emit('update:modelValue', path)
+			emit('change', path, nextLeaves)
+			formField.notifyChange()
+			formField.notifyBlur()
+			return
+		}
+
+		const full = navigateTo(col.level, item.value)
+		innerPath.value = full
+		emit('update:value', full)
+		emit('update:modelValue', full)
+		emit('change', full)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function optionElId(level: number, idx: number): string {
+		return idPrefix + '-c' + level.toString() + '-i' + idx.toString()
+	}
+
+	function barClass(selected: boolean): string {
+		const parts: string[] = ['ms-tree-select__bar']
+		if (selected) parts.push('ms-tree-select__bar--active')
+		if (msConfig.reducedMotion.value) parts.push('ms-tree-select__bar--no-motion')
+		return parts.join(' ')
+	}
+
+	function focusOptionDom(level: number, idx: number): void {
+		// #ifdef WEB
+		nextTick(() => {
+			if (isDestroyed || typeof document == 'undefined') return
+			const targetEl = document.getElementById(optionElId(level, idx))
+			if (targetEl != null && typeof (targetEl as any).focus == 'function') {
+				;(targetEl as any).focus()
+			}
+		})
+		// #endif
+	}
+
+	function onItemKeydown(e: any, col: TreeSelectCol, item: TreeSelectItem): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			onItemTap(col, item)
+			return
+		}
+		if (key == 'ArrowDown' || key == 'ArrowUp') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			const step = key == 'ArrowDown' ? 1 : -1
+			const curIdx = col.items.findIndex((it) => it.key == item.key)
+			if (curIdx < 0) return
+			let nextIdx = curIdx + step
+			while (nextIdx >= 0 && nextIdx < col.items.length && col.items[nextIdx].disabled) {
+				nextIdx = nextIdx + step
+			}
+			if (nextIdx >= 0 && nextIdx < col.items.length) {
+				onItemTap(col, col.items[nextIdx])
+				focusOptionDom(col.level, nextIdx)
+			}
+		} else if (key == 'Home' || key == 'End') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			let targetIdx = -1
+			if (key == 'Home') {
+				for (let i = 0; i < col.items.length; i++) {
+					if (!col.items[i].disabled) {
+						targetIdx = i
+						break
+					}
+				}
+			} else {
+				for (let i = col.items.length - 1; i >= 0; i--) {
+					if (!col.items[i].disabled) {
+						targetIdx = i
+						break
+					}
+				}
+			}
+			if (targetIdx >= 0) {
+				onItemTap(col, col.items[targetIdx])
+				focusOptionDom(col.level, targetIdx)
+			}
+		}
+	}
+
+	function clear(): void {
+		innerPath.value = [] as string[]
+		innerLeafValues.value = [] as string[]
+		pickedScopedMap.value = {}
+		emit('update:value', [] as string[])
+		emit('update:modelValue', [] as string[])
+		if (props.multiple) {
+			emit('update:leafValues', [] as string[])
+			emit('change', [] as string[], [] as string[])
+		} else {
+			emit('change', [] as string[])
+		}
+	}
+
+	// 外部更新 leafValues 或切换 options 时自动清理过期的消歧记录
+	watch(
+		() => props.options,
+		() => {
+			pickedScopedMap.value = {}
+		},
+	)
+
+	watch(
+		() => currentLeaves.value,
+		(nextList: string[]) => {
+			const keys = Object.keys(pickedScopedMap.value)
+			if (keys.length == 0) return
+			if (nextList.length == 0) {
+				pickedScopedMap.value = {}
+				return
+			}
+			const leafSet = new Set<string>(nextList)
+			let changed = false
+			const cleaned: Record<string, boolean> = {}
+			for (let i = 0; i < keys.length; i++) {
+				const k = keys[i]
+				const sep = k.lastIndexOf('::')
+				const val = sep >= 0 ? k.slice(sep + 2) : k
+				if (pickedScopedMap.value[k] == true && leafSet.has(val)) {
+					cleaned[k] = true
+				} else {
+					changed = true
+				}
+			}
+			if (changed) {
+				pickedScopedMap.value = cleaned
+			}
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'listbox',
+			'aria-label': _i18nAriaLabel.value,
+			'aria-multiselectable': props.multiple ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => _i18nAriaLabel.value + '|' + (props.multiple ? '1' : '0'),
+		() => syncA11y(),
+	)
+
+	// #ifdef APP-HARMONY
+	watch(
+		(): number => columns.value.length,
+		() => {
+			if (hmColTimer != -1) {
+				clearTimeout(hmColTimer)
+				hmColTimer = -1
+			}
+			hmColNudge.value = true
+			hmColTimer = setTimeout(() => {
+				hmColTimer = -1
+				if (!isDestroyed) hmColNudge.value = false
+			}, 32)
+		},
+	)
+	// #endif
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearScrollResetTimer()
+		// #ifdef APP-HARMONY
+		if (hmColTimer != -1) {
+			clearTimeout(hmColTimer)
+			hmColTimer = -1
+		}
+		// #endif
+	})
+
+	defineExpose({
+		clear,
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'listbox', 'aria-label': _i18nAriaLabel, 'aria-multiselectable': multiple ? 'true' : 'false' }) }"
+		:class="rootClass"
+		:style="rootStyle"
+	>
+		<view v-if="columns.length == 0" class="ms-tree-select__empty">
+			<slot name="empty">
+				<text class="ms-tree-select__empty-text">{{ _i18nEmptyText }}</text>
+			</slot>
+		</view>
+		<scroll-view
+			v-for="col in columns"
+			:key="col.key"
+			:class="col.colClass"
+			:style="col.colStyle"
+			:scroll-top="col.scrollTop"
+			direction="vertical"
+			:show-scrollbar="false"
+			@scroll="onColScroll(col.level, $event)"
+		>
+			<view
+				v-for="(item, itemIdx) in col.items"
+				:id="optionElId(col.level, itemIdx)"
+				:key="col.level + '-' + item.key"
+				:class="item.itemClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'option', tabindex: item.disabled ? -1 : 0, 'aria-selected': item.selected ? 'true' : 'false', 'aria-disabled': item.disabled ? 'true' : 'false' })"
+				:hover-class="item.disabled ? 'none' : 'ms-tree-select__item--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onItemTap(col, item)"
+				@keydown="onItemKeydown($event, col, item)"
+			>
+				<view v-if="col.kind == 'left'" :class="barClass(item.selected)" />
+				<slot
+					name="item"
+					:item="item.node"
+					:label="item.label"
+					:value="item.value"
+					:selected="item.selected"
+					:disabled="item.disabled"
+					:level="col.level"
+					:kind="col.kind"
+					:badge="item.badgeCount"
+				>
+					<text :class="item.labelClass" :max-lines="1">{{ item.label }}</text>
+				</slot>
+				<view v-if="col.kind == 'left' && item.badgeCount > 0" class="ms-tree-select__badge">
+					<text class="ms-tree-select__badge-text">{{ item.badgeCount > 99 ? '99+' : item.badgeCount }}</text>
+				</view>
+				<view v-else-if="item.selected && col.level == leafLevel" class="ms-tree-select__check">
+					<ms-icon name="check-line" size="sm" tone="primary" :pressable="false" />
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-tree-select {
+		width: 100%;
+		height: $ms-tree-select-h;
+		flex-direction: row;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.ms-tree-select--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-tree-select__empty {
+		flex: 1;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-4;
+	}
+
+	.ms-tree-select__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		text-align: center;
+	}
+
+	.ms-tree-select__col {
+		height: 100%;
+	}
+
+	.ms-tree-select__col--left {
+		width: $ms-tree-select-left-w;
+		flex-grow: 0;
+		flex-shrink: 0;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tree-select__col--mid {
+		flex: 1;
+		min-width: 0;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-tree-select__col--leaf {
+		flex: 1;
+		min-width: 0;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tree-select__item {
+		position: relative;
+		width: 100%;
+		min-height: $ms-tree-select-item-h;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-tree-select__item:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-tree-select__item--active:hover {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tree-select__item--disabled:hover {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tree-select__item:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-tree-select__item--left {
+		padding-left: $ms-space-4;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-tree-select__item--active {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tree-select__bar {
+		position: absolute;
+		left: 3px;
+		top: 14px;
+		bottom: 14px;
+		width: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		opacity: 0;
+		transform: scaleY(0.2);
+		transition-property: opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		pointer-events: none;
+	}
+
+	.ms-tree-select__bar--active {
+		opacity: 1;
+		transform: scaleY(1);
+	}
+
+	.ms-tree-select__bar--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-tree-select__item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tree-select__item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-tree-select__label {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-tree-select__badge {
+		margin-left: $ms-space-1;
+		min-width: 18px;
+		height: 18px;
+		padding-left: 4px;
+		padding-right: 4px;
+		box-sizing: border-box;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-tree-select__badge-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.15;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-tree-select__check {
+		margin-left: $ms-space-2;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-tree-select__label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-tree-select__label--disabled {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

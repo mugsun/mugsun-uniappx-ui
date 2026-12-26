@@ -1,0 +1,1341 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 搜索选择器：
+	 * - O(1) draftSet + optionLabelMap 彻底消灭 O(N×M) 线性扫描；
+	 * - 移除销毁重建 <input> 的 :key="controlKey"，清空关键词不断焦不收键盘；
+	 * - 修复 required=true 确定/多选清空拦截、远程搜索防抖 debounce、finished 触底停发 loadmore；
+	 * - 接入 useKeyboard() 动态避让软键盘、App 端蒸汽原生 <list-view> 回收复用、showSearch/autoConfirm/已选预览条。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	// #ifdef WEB
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+	import { useKeyboard } from '../../common/keyboard'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsPickerSelected',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type OptionRow = {
+		id: string
+		rowKey: string
+		label: string
+		filterText: string
+		selected: boolean
+		disabled: boolean
+		rowClass: string
+		checkClass: string
+		checkGlyphClass: string
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 选项列表 */
+		options?: Record<string, any>[]
+		/** 当前值（兼容 v-model:value） */
+		value?: string[]
+		/** 当前值（兼容默认 v-model） */
+		modelValue?: string[] | null
+		/** 是否显示 */
+		visible?: boolean
+		/** 标题 */
+		title?: string
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 确认按钮文案 */
+		confirmText?: string
+		/** 是否展示搜索框 */
+		showSearch?: boolean
+		/** 搜索占位文案 */
+		placeholder?: string
+		/** 空态文案 */
+		emptyText?: string
+		/** 选项值字段名 */
+		valueKey?: string
+		/** 选项文案字段名 */
+		labelKey?: string
+		/** 搜索匹配字段名 */
+		filterKey?: string
+		/** 是否在本地 options 内筛选 */
+		localSearch?: boolean
+		/** 远程搜索防抖时长（ms；localSearch=false 时默认 250ms） */
+		debounce?: number
+		/** 列表是否已加载全部（true 时触底不再触发 loadmore） */
+		finished?: boolean
+		/** 全部加载完毕提示文案 */
+		finishedText?: string
+		/** 是否多选 */
+		multiple?: boolean
+		/** 单选模式下点击即确认并关闭 */
+		autoConfirm?: boolean
+		/** 多选上限；<=0 不限 */
+		max?: number
+		/** 是否显示底部计数与快捷全选/清空栏 */
+		showFooter?: boolean
+		/** 多选时是否展示已选胶囊预览条 */
+		showSelectedBar?: boolean
+		/** 是否必填（阻止确定提交空集与清空最后一项） */
+		required?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 一行表单标题（未提供自定义默认槽时渲染内置 ms-cell 触发行） */
+		fieldLabel?: string
+		/** 一行表单未选占位文案 */
+		fieldPlaceholder?: string
+		/** 内置触发行是否显示底部分割线（置于卡片末行时传 false） */
+		bordered?: boolean
+		/** 一行表单回显拼接分隔符 */
+		separator?: string
+		/** 远程检索或加载中状态 */
+		loading?: boolean
+		/** 弹层层级 */
+		zIndex?: number
+		/** 是否触发触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		options: (): Record<string, any>[] => [] as Record<string, any>[],
+		value: (): string[] => [] as string[],
+		modelValue: null,
+		visible: false,
+		title: '请选择',
+		cancelText: '取消',
+		confirmText: '确定',
+		showSearch: true,
+		placeholder: '搜索',
+		emptyText: '暂无数据',
+		valueKey: 'id',
+		labelKey: 'name',
+		filterKey: '',
+		localSearch: true,
+		debounce: -1,
+		finished: false,
+		finishedText: '没有更多了',
+		multiple: true,
+		autoConfirm: false,
+		max: -1,
+		showFooter: true,
+		showSelectedBar: false,
+		required: false,
+		disabled: false,
+		fieldLabel: '',
+		fieldPlaceholder: '请选择',
+		bordered: true,
+		separator: '、',
+		loading: false,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '请选择', 'select'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '搜索', 'search'))
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nFinishedText = computed((): string => msConfig.tDefault(props.finishedText, '没有更多了', 'noMore'))
+	const _i18nFieldPlaceholder = computed((): string => msConfig.tDefault(props.fieldPlaceholder, '请选择', 'select'))
+
+	const emit = defineEmits([
+		'update:visible',
+		'update:value',
+		'update:modelValue',
+		'search',
+		'change',
+		'confirm',
+		'cancel',
+		'open',
+		'close',
+		'overlimit',
+		'required-empty',
+		'loadmore',
+	])
+
+	const keyboard = useKeyboard()
+	const winSize = useWindowSize()
+	const listRef = ref<UniElement | null>(null)
+	const keyword = ref<string>('')
+	const onlySelected = ref<boolean>(false)
+	const draft = ref<string[]>([] as string[])
+	const innerVisible = ref<boolean>(props.visible)
+	// 蒸汽 input placeholder-style 禁 CSS 变量，对齐 $ms-input-placeholder-color
+	const placeholderStyle = 'color: #707076'
+	const labelCache = new Map<string, string>()
+	const MAX_CACHE = 500
+	let searchTimer = -1
+	let isDestroy = false
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-picker-selected-root', 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const isReducedMotion = computed((): boolean => msConfig.reducedMotion.value)
+	const actionPressedHover = computed((): string =>
+		isReducedMotion.value
+			? 'ms-picker-selected__action-wrap--pressed-static'
+			: 'ms-picker-selected__action-wrap--pressed',
+	)
+	const clearPressedHover = computed((): string =>
+		isReducedMotion.value
+			? 'ms-picker-selected__clear--pressed-static'
+			: 'ms-picker-selected__clear--pressed',
+	)
+
+	function readString(row: Record<string, any>, key: string): string {
+		const raw = row[key]
+		return raw == null ? '' : String(raw)
+	}
+
+	function filterField(): string {
+		return props.filterKey.length > 0 ? props.filterKey : props.labelKey
+	}
+
+	function copyIds(source: string[]): string[] {
+		return source.slice()
+	}
+
+	const currentVal = computed((): string[] => (props.modelValue != null ? props.modelValue! : props.value))
+	const draftSet = computed((): Set<string> => new Set<string>(draft.value))
+
+	/** O(1) 选项标签索引，自动跟踪 options 中任意位置 label 变更并维护有界跨页缓存 */
+	const optionLabelMap = computed((): Map<string, string> => {
+		const map = new Map<string, string>()
+		for (let i = 0; i < props.options.length; i++) {
+			const row = props.options[i]
+			const id = readString(row, props.valueKey)
+			const label = readString(row, props.labelKey)
+			if (id.length > 0) {
+				map.set(id, label)
+				if (label.length > 0) {
+					if (labelCache.size >= MAX_CACHE && !labelCache.has(id)) {
+						const oldest = labelCache.keys().next().value
+						if (oldest != null) labelCache.delete(oldest)
+					}
+					labelCache.set(id, label)
+				}
+			}
+		}
+		return map
+	})
+
+	function syncDraft(): void {
+		draft.value = copyIds(currentVal.value)
+	}
+
+	function labelsOf(ids: string[]): string[] {
+		const liveMap = optionLabelMap.value
+		const labels: string[] = []
+		for (let i = 0; i < ids.length; i++) {
+			const id = ids[i]
+			const live = liveMap.get(id)
+			if (live != null && live.length > 0) {
+				labels.push(live)
+			} else {
+				const cached = labelCache.get(id)
+				labels.push(cached != null && cached.length > 0 ? cached : id)
+			}
+		}
+		return labels
+	}
+
+	const rows = computed((): OptionRow[] => {
+		const list: OptionRow[] = []
+		const selSet = draftSet.value
+		const word = keyword.value.trim().toLowerCase()
+		const fKey = filterField()
+		const seenIds = new Map<string, number>()
+		for (let i = 0; i < props.options.length; i++) {
+			const row = props.options[i]
+			const id = readString(row, props.valueKey)
+			const label = readString(row, props.labelKey)
+			const filterText = readString(row, fKey)
+			const selected = selSet.has(id)
+			if (onlySelected.value && !selected) continue
+			if (props.localSearch && word.length > 0) {
+				if (filterText.toLowerCase().indexOf(word) < 0 && label.toLowerCase().indexOf(word) < 0) continue
+			}
+			const dup = seenIds.get(id) ?? 0
+			seenIds.set(id, dup + 1)
+			const rowKey = id.length > 0 && dup == 0 ? id : 'r_' + i.toString() + '_' + id
+			const rowDisabled = row['disabled'] == true
+			const checkParts: string[] = ['ms-picker-selected__check']
+			if (!props.multiple) checkParts.push('ms-picker-selected__check--round')
+			if (selected) checkParts.push('ms-picker-selected__check--on')
+			if (isReducedMotion.value) checkParts.push('ms-picker-selected__motion--static')
+			const glyphParts: string[] = ['ms-picker-selected__check-glyph']
+			if (selected) glyphParts.push('ms-picker-selected__check-glyph--on')
+			if (isReducedMotion.value) glyphParts.push('ms-picker-selected__motion--static')
+			const rowParts: string[] = ['ms-picker-selected__row']
+			if (selected) rowParts.push('ms-picker-selected__row--on')
+			if (rowDisabled) rowParts.push('ms-picker-selected__row--disabled')
+			if (isReducedMotion.value) rowParts.push('ms-picker-selected__motion--static')
+			list.push({
+				id,
+				rowKey,
+				label,
+				filterText,
+				selected,
+				disabled: rowDisabled,
+				rowClass: rowParts.join(' '),
+				checkClass: checkParts.join(' '),
+				checkGlyphClass: glyphParts.join(' '),
+				raw: row,
+			})
+		}
+		return list
+	})
+
+	const selectedChips = computed((): { id: string; label: string }[] => {
+		const out: { id: string; label: string }[] = []
+		const lbls = labelsOf(draft.value)
+		for (let i = 0; i < draft.value.length; i++) {
+			out.push({ id: draft.value[i], label: lbls[i] })
+		}
+		return out
+	})
+
+	const isEmpty = computed((): boolean => rows.value.length == 0)
+	const confirmedLabels = computed((): string[] => labelsOf(currentVal.value))
+	const confirmedLabelText = computed((): string => confirmedLabels.value.join(props.separator))
+	const slotValue = computed((): string[] => copyIds(currentVal.value))
+	const confirmDisabled = computed((): boolean => props.required && draft.value.length == 0)
+
+	/** iOS 与小程序软键盘为覆盖层，需给底栏补 paddingBottom 抬起弹层；Android adjustResize 已缩减 windowHeight，不重复扣除 */
+	const overlayKbHeight = computed((): number => {
+		// #ifdef APP-IOS || MP
+		return keyboard.height.value
+		// #endif
+		// #ifndef APP-IOS || MP
+		return 0
+		// #endif
+	})
+
+	const sheetStyle = computed((): Record<string, string | number> => {
+		const kb = overlayKbHeight.value
+		if (kb > 0) {
+			return { paddingBottom: kb.toString() + 'px' }
+		}
+		return {}
+	})
+
+	const listStyle = computed((): Record<string, string | number> => {
+		const vh = winSize.height.value > 0 ? winSize.height.value : 667
+		const kb = overlayKbHeight.value
+		const available = Math.max(140, Math.min(320, vh - kb - 260))
+		return { height: available.toString() + 'px' }
+	})
+
+	const triggerClass = computed((): string => {
+		return _effDisabled.value
+			? 'ms-picker-selected__trigger ms-picker-selected__trigger--disabled'
+			: 'ms-picker-selected__trigger'
+	})
+
+	const footerVisible = computed((): boolean => {
+		if (!props.showFooter) return false
+		if (props.multiple) return props.options.length > 0 || draft.value.length > 0
+		return !props.required && draft.value.length > 0
+	})
+
+	const footerCountText = computed((): string => {
+		const prefix = msConfig.t('selectedCount', '已选')
+		const rawUnit = msConfig.t('selectedItemsUnit', '项')
+		const unit = rawUnit == 'items' && draft.value.length == 1 ? 'item' : rawUnit
+		if (props.multiple && props.max > 0) {
+			return prefix + ' ' + draft.value.length.toString() + '/' + props.max.toString() + ' ' + unit
+		}
+		return prefix + ' ' + draft.value.length.toString() + ' ' + unit
+	})
+
+	const canSelectAll = computed((): boolean => {
+		if (!props.multiple || rows.value.length == 0) return false
+		if (props.max > 0 && draft.value.length >= props.max) return false
+		let addable = 0
+		for (let i = 0; i < rows.value.length; i++) {
+			if (!rows.value[i].selected && !rows.value[i].disabled) addable = addable + 1
+		}
+		if (addable == 0) return false
+		if (props.max > 0 && draft.value.length + addable > props.max) return false
+		return true
+	})
+
+	function clearSearchTimer(): void {
+		if (searchTimer != -1) {
+			clearTimeout(searchTimer)
+			searchTimer = -1
+		}
+	}
+
+	function publishChange(): void {
+		emit('change', copyIds(draft.value), labelsOf(draft.value))
+		_formField.notifyChange()
+	}
+
+	function removeChip(id: string): void {
+		if (_effDisabled.value) return
+		if (props.required && draft.value.length <= 1) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('required-empty')
+			return
+		}
+		const next = draft.value.filter((x: string) => x != id)
+		draft.value = next
+		if (next.length == 0) onlySelected.value = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		publishChange()
+	}
+
+	function onToggle(row: OptionRow): void {
+		if (_effDisabled.value || row.disabled) return
+		const id = row.id
+		if (row.label.length > 0) labelCache.set(id, row.label)
+		if (props.multiple) {
+			if (draftSet.value.has(id)) {
+				if (props.required && draft.value.length <= 1) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('required-empty')
+					return
+				}
+				draft.value = draft.value.filter((x: string) => x != id)
+				if (draft.value.length == 0) onlySelected.value = false
+			} else {
+				if (props.max > 0 && draft.value.length >= props.max) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('overlimit', props.max)
+					return
+				}
+				const next = copyIds(draft.value)
+				next.push(id)
+				draft.value = next
+			}
+			if (props.haptic) msConfig.triggerHaptic('light')
+			publishChange()
+			return
+		}
+		if (draftSet.value.has(id)) {
+			if (props.required) return
+			draft.value = [] as string[]
+		} else {
+			draft.value = [id]
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		publishChange()
+		if (props.autoConfirm && draft.value.length > 0) {
+			onConfirm()
+		}
+	}
+
+	function clearAll(): void {
+		if (_effDisabled.value) return
+		if (props.required) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('required-empty')
+			return
+		}
+		if (draft.value.length == 0) return
+		draft.value = [] as string[]
+		onlySelected.value = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		publishChange()
+	}
+
+	function selectAll(): void {
+		if (_effDisabled.value || !props.multiple || rows.value.length == 0) return
+		const seen = new Set<string>(draft.value)
+		const next = copyIds(draft.value)
+		let hitLimit = false
+		for (let i = 0; i < rows.value.length; i++) {
+			const r = rows.value[i]
+			if (r.disabled || seen.has(r.id)) continue
+			if (props.max > 0 && next.length >= props.max) {
+				hitLimit = true
+				break
+			}
+			if (r.label.length > 0) labelCache.set(r.id, r.label)
+			seen.add(r.id)
+			next.push(r.id)
+		}
+		if (next.length != draft.value.length) {
+			draft.value = next
+			if (props.haptic) msConfig.triggerHaptic('light')
+			publishChange()
+		}
+		if (hitLimit) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('overlimit', props.max)
+		}
+	}
+
+	function dismissKeyboard(): void {
+		// #ifndef WEB
+		uni.hideKeyboard()
+		// #endif
+		// #ifdef WEB
+		if (typeof document != 'undefined' && document.activeElement instanceof HTMLElement) {
+			document.activeElement.blur()
+		}
+		// #endif
+	}
+
+	function emitSearch(val: string, immediate: boolean): void {
+		clearSearchTimer()
+		const waitMs = props.debounce >= 0 ? props.debounce : props.localSearch ? 0 : 250
+		if (immediate || waitMs <= 0) {
+			emit('search', val)
+			return
+		}
+		searchTimer = setTimeout(() => {
+			searchTimer = -1
+			if (!isDestroy) emit('search', val)
+		}, waitMs)
+	}
+
+	function onInput(e: UniInputEvent): void {
+		keyword.value = e.detail.value
+		emitSearch(keyword.value, false)
+	}
+
+	function onSearchConfirm(): void {
+		emitSearch(keyword.value, true)
+		dismissKeyboard()
+	}
+
+	function onLoadMore(): void {
+		if (!props.loading && !props.finished) {
+			emit('loadmore')
+		}
+	}
+
+	function onClearSearch(): void {
+		keyword.value = ''
+		emitSearch('', true)
+	}
+
+	function closePanel(resetDraft: boolean): void {
+		if (!innerVisible.value) return
+		clearSearchTimer()
+		dismissKeyboard()
+		if (resetDraft) syncDraft()
+		keyword.value = ''
+		onlySelected.value = false
+		innerVisible.value = false
+		emit('update:visible', false)
+		emit('close')
+	}
+
+	function setPanelVisible(open: boolean): void {
+		if (open == innerVisible.value) return
+		if (open) {
+			if (_effDisabled.value) {
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = true
+			emit('update:visible', true)
+			syncDraft()
+			keyword.value = ''
+			onlySelected.value = false
+			emit('open')
+		} else {
+			closePanel(true)
+		}
+	}
+
+	function close(): void {
+		closePanel(true)
+	}
+
+	function onTriggerTap(): void {
+		if (_effDisabled.value) return
+		setPanelVisible(true)
+	}
+
+	function onCancel(): void {
+		if (_effDisabled.value) return
+		emit('cancel')
+		closePanel(true)
+	}
+
+	function onConfirm(): void {
+		if (_effDisabled.value) return
+		if (confirmDisabled.value) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('required-empty')
+			return
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const ids = copyIds(draft.value)
+		emit('update:value', ids)
+		emit('update:modelValue', ids)
+		emit('confirm', ids, labelsOf(ids))
+		_formField.notifyChange()
+		closePanel(false)
+	}
+
+	watch(
+		(): boolean => props.visible,
+		(shown: boolean) => {
+			if (shown != innerVisible.value) {
+				if (shown) {
+					if (_effDisabled.value) {
+						emit('update:visible', false)
+						innerVisible.value = false
+						return
+					}
+					innerVisible.value = true
+					syncDraft()
+					keyword.value = ''
+					onlySelected.value = false
+					emit('open')
+				} else {
+					closePanel(true)
+				}
+			}
+		},
+	)
+
+	watch(
+		(): string => currentVal.value.join('\u0001'),
+		() => {
+			if (!innerVisible.value) syncDraft()
+		},
+	)
+
+	const sheetRootRef = ref<UniElement | null>(null)
+	// #ifdef WEB
+	function syncPickerSelectedWebA11y(): void {
+		if (listRef.value != null) {
+			syncMsA11y(listRef.value, {
+				role: 'listbox',
+				'aria-multiselectable': props.multiple ? 'true' : 'false',
+				'aria-label': _i18nTitle.value,
+			})
+		}
+		const root = sheetRootRef.value
+		if (root == null) return
+		syncMsWebA11ySel(root, '.ms-picker-selected__action-wrap', (_el, i) => {
+			if (i == 1) {
+				return {
+					role: 'button',
+					tabindex: confirmDisabled.value ? -1 : 0,
+					'aria-disabled': confirmDisabled.value ? 'true' : 'false',
+				}
+			}
+			return { role: 'button', tabindex: '0' }
+		})
+		syncMsWebA11ySel(root, '.ms-picker-selected__clear-btn, .ms-picker-selected__chip, .ms-picker-selected__footer-btn', {
+			role: 'button',
+			tabindex: '0',
+		})
+		const canToggleSel = props.multiple && (draft.value.length > 0 || onlySelected.value)
+		syncMsWebA11ySel(root, '.ms-picker-selected__count-wrap', {
+			role: canToggleSel ? 'button' : undefined,
+			tabindex: canToggleSel ? 0 : -1,
+			'aria-pressed': canToggleSel ? (onlySelected.value ? 'true' : 'false') : undefined,
+		})
+		const rowList = rows.value
+		syncMsWebA11ySel(root, '.ms-picker-selected__row', (_el, i) => {
+			const row = rowList[i]
+			if (row == null) return {}
+			return {
+				role: 'option',
+				tabindex: row.disabled ? -1 : 0,
+				'aria-selected': row.selected ? 'true' : 'false',
+				'aria-disabled': row.disabled ? 'true' : 'false',
+			}
+		})
+	}
+	onMounted(syncPickerSelectedWebA11y)
+	onUpdated(syncPickerSelectedWebA11y)
+	// #endif
+
+	syncDraft()
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearSearchTimer()
+	})
+
+	defineExpose({
+		getLabels(): string[] {
+			return labelsOf(draft.value)
+		},
+		open: onTriggerTap,
+		close,
+		clearAll,
+		selectAll,
+		clearSearch: onClearSearch,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view :class="triggerClass" @click="onTriggerTap">
+			<slot :labels="confirmedLabels" :label="confirmedLabelText" :value="slotValue" :disabled="_effDisabled">
+				<ms-cell
+					v-if="fieldLabel.length > 0"
+					:title="fieldLabel"
+					:note="confirmedLabelText.length > 0 ? confirmedLabelText : _i18nFieldPlaceholder"
+					:disabled="_effDisabled"
+					:bordered="bordered"
+					arrow
+				/>
+			</slot>
+		</view>
+		<ms-popup
+			:visible="innerVisible"
+			placement="bottom"
+			:body-padding="false"
+			:keyboard-avoid="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="setPanelVisible"
+		>
+			<view ref="sheetRootRef" class="ms-picker-selected" :style="sheetStyle">
+				<view class="ms-picker-selected__header">
+					<view
+						:class="isReducedMotion ? 'ms-picker-selected__action-wrap ms-picker-selected__motion--static' : 'ms-picker-selected__action-wrap'"
+						:hover-class="actionPressedHover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onCancel"
+						@keydown.enter.prevent="onCancel"
+						@keydown.space.prevent="onCancel"
+					>
+						<text class="ms-picker-selected__action" flatten>{{ _i18nCancelText }}</text>
+					</view>
+					<text v-if="title.length > 0" class="ms-picker-selected__title">{{ _i18nTitle }}</text>
+					<view
+						:class="
+							'ms-picker-selected__action-wrap' +
+							(confirmDisabled ? ' ms-picker-selected__action-wrap--disabled' : '') +
+							(isReducedMotion ? ' ms-picker-selected__motion--static' : '')
+						"
+						:hover-class="confirmDisabled ? 'none' : actionPressedHover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onConfirm"
+						@keydown.enter.prevent="onConfirm"
+						@keydown.space.prevent="onConfirm"
+					>
+						<text class="ms-picker-selected__action ms-picker-selected__action--primary" flatten>{{ _i18nConfirmText }}</text>
+					</view>
+				</view>
+
+				<view v-if="showSearch" class="ms-picker-selected__search">
+					<view class="ms-picker-selected__search-icon">
+						<ms-icon name="search" size="sm" tone="tertiary" :pressable="false" />
+					</view>
+					<input
+						class="ms-picker-selected__control"
+						:value="keyword"
+						:disabled="_effDisabled"
+						type="text"
+						:placeholder="_i18nPlaceholder"
+						:placeholder-style="placeholderStyle"
+						:adjust-position="true"
+						:cursor-spacing="16"
+						confirm-type="search"
+						@input="onInput"
+						@confirm="onSearchConfirm"
+					/>
+					<view
+						v-if="keyword.length > 0"
+						:class="isReducedMotion ? 'ms-picker-selected__clear-btn ms-picker-selected__motion--static' : 'ms-picker-selected__clear-btn'"
+						:hover-class="clearPressedHover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onClearSearch"
+						@keydown.enter.prevent="onClearSearch"
+						@keydown.space.prevent="onClearSearch"
+					>
+						<text class="ms-picker-selected__clear" flatten>{{ msConfig.t('clear', '清空') }}</text>
+					</view>
+				</view>
+
+				<scroll-view
+					v-if="showSelectedBar && multiple && selectedChips.length > 0"
+					class="ms-picker-selected__chips"
+					direction="horizontal"
+					:show-scrollbar="false"
+				>
+					<view class="ms-picker-selected__chips-row">
+						<view
+							v-for="chip in selectedChips"
+							:key="chip.id"
+							:class="isReducedMotion ? 'ms-picker-selected__chip ms-picker-selected__motion--static' : 'ms-picker-selected__chip'"
+							:hover-class="actionPressedHover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="removeChip(chip.id)"
+							@keydown.enter.prevent="removeChip(chip.id)"
+							@keydown.space.prevent="removeChip(chip.id)"
+						>
+							<text class="ms-picker-selected__chip-text" flatten>{{ chip.label }}</text>
+							<ms-icon name="close-line" size="xs" tone="primary" :pressable="false" />
+						</view>
+					</view>
+				</scroll-view>
+
+				<!-- #ifdef APP -->
+				<list-view
+					ref="listRef"
+					class="ms-picker-selected__list"
+					:style="listStyle"
+					:show-scrollbar="false"
+					@scrolltolower="onLoadMore"
+				>
+					<list-item v-for="row in rows" :key="row.rowKey" type="opt">
+						<view
+							:class="row.rowClass"
+							:hover-class="row.disabled ? 'none' : 'ms-picker-selected__row--pressed'"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onToggle(row)"
+						>
+							<view :class="row.checkClass">
+								<view :class="row.checkGlyphClass">
+									<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+								</view>
+							</view>
+							<view class="ms-picker-selected__row-body">
+								<slot name="item" :item="row.raw" :label="row.label" :selected="row.selected">
+									<text class="ms-picker-selected__label" flatten>{{ row.label }}</text>
+								</slot>
+							</view>
+						</view>
+					</list-item>
+					<list-item v-if="loading" type="loading">
+						<view class="ms-picker-selected__empty">
+							<ms-loading size="sm" :text="msConfig.t('loadingDots', '加载中...')" />
+						</view>
+					</list-item>
+					<list-item v-else-if="isEmpty" type="empty">
+						<view class="ms-picker-selected__empty">
+							<text class="ms-picker-selected__empty-text" flatten>{{ _i18nEmptyText }}</text>
+						</view>
+					</list-item>
+					<list-item v-else-if="finished" type="finished">
+						<view class="ms-picker-selected__finished">
+							<text class="ms-picker-selected__finished-text" flatten>{{ _i18nFinishedText }}</text>
+						</view>
+					</list-item>
+				</list-view>
+				<!-- #endif -->
+
+				<!-- #ifndef APP -->
+				<scroll-view
+					ref="listRef"
+					class="ms-picker-selected__list"
+					:style="listStyle"
+					direction="vertical"
+					:show-scrollbar="false"
+					@scrolltolower="onLoadMore"
+				>
+					<view
+						v-for="row in rows"
+						:key="row.rowKey"
+						:class="row.rowClass"
+						:hover-class="row.disabled ? 'none' : 'ms-picker-selected__row--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onToggle(row)"
+						@keydown.enter.prevent="onToggle(row)"
+						@keydown.space.prevent="onToggle(row)"
+					>
+						<view :class="row.checkClass">
+							<view :class="row.checkGlyphClass">
+								<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
+							</view>
+						</view>
+						<view class="ms-picker-selected__row-body">
+							<slot name="item" :item="row.raw" :label="row.label" :selected="row.selected">
+								<text class="ms-picker-selected__label" flatten>{{ row.label }}</text>
+							</slot>
+						</view>
+					</view>
+					<view v-if="loading" class="ms-picker-selected__empty">
+						<ms-loading size="sm" :text="msConfig.t('loadingDots', '加载中...')" />
+					</view>
+					<view v-else-if="isEmpty" class="ms-picker-selected__empty">
+						<text class="ms-picker-selected__empty-text" flatten>{{ _i18nEmptyText }}</text>
+					</view>
+					<view v-else-if="finished" class="ms-picker-selected__finished">
+						<text class="ms-picker-selected__finished-text" flatten>{{ _i18nFinishedText }}</text>
+					</view>
+				</scroll-view>
+				<!-- #endif -->
+
+				<view v-if="footerVisible" class="ms-picker-selected__footer">
+					<view
+						:class="isReducedMotion ? 'ms-picker-selected__count-wrap ms-picker-selected__motion--static' : 'ms-picker-selected__count-wrap'"
+						:hover-class="multiple && (draft.length > 0 || onlySelected) ? actionPressedHover : 'none'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="multiple && (draft.length > 0 || onlySelected) ? (onlySelected = !onlySelected) : null"
+						@keydown.enter.prevent="multiple && (draft.length > 0 || onlySelected) ? (onlySelected = !onlySelected) : null"
+						@keydown.space.prevent="multiple && (draft.length > 0 || onlySelected) ? (onlySelected = !onlySelected) : null"
+					>
+						<text :class="onlySelected ? 'ms-picker-selected__count ms-picker-selected__count--on' : 'ms-picker-selected__count'" flatten>
+							{{ onlySelected ? footerCountText + ' (' + msConfig.t('selectedOnly', '仅看已选') + ')' : footerCountText }}
+						</text>
+					</view>
+					<view class="ms-picker-selected__footer-actions">
+						<view
+							v-if="draft.length > 0 && !required"
+							:class="isReducedMotion ? 'ms-picker-selected__footer-btn ms-picker-selected__motion--static' : 'ms-picker-selected__footer-btn'"
+							:hover-class="actionPressedHover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="clearAll"
+							@keydown.enter.prevent="clearAll"
+							@keydown.space.prevent="clearAll"
+						>
+							<text class="ms-picker-selected__footer-text" flatten>{{ msConfig.t('clear', '清空') }}</text>
+						</view>
+						<view
+							v-if="canSelectAll"
+							:class="isReducedMotion ? 'ms-picker-selected__footer-btn ms-picker-selected__footer-btn--gap ms-picker-selected__motion--static' : 'ms-picker-selected__footer-btn ms-picker-selected__footer-btn--gap'"
+							:hover-class="actionPressedHover"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="selectAll"
+							@keydown.enter.prevent="selectAll"
+							@keydown.space.prevent="selectAll"
+						>
+							<text class="ms-picker-selected__footer-text ms-picker-selected__footer-text--primary" flatten>{{ msConfig.t('selectAll', '全选') }}</text>
+						</view>
+					</view>
+				</view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-picker-selected-root {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-picker-selected__trigger {
+		width: 100%;
+		flex-direction: column;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__trigger--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-selected {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-picker-selected__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-picker-selected__title {
+		flex: 1;
+		min-width: 0;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-picker-selected__action-wrap {
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__action-wrap--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-selected__action-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.95);
+	}
+
+	.ms-picker-selected__action-wrap--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker-selected__action {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-picker-selected__action--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker-selected__search {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-3;
+		margin-bottom: $ms-space-2;
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		height: $ms-input-height;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-picker-selected__search-icon {
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-picker-selected__control {
+		flex: 1;
+		height: 32px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-picker-selected__clear-btn {
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-1;
+		min-width: 40px;
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__clear {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker-selected__clear--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-picker-selected__clear--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker-selected__chips {
+		width: 100%;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		margin-bottom: $ms-space-2;
+		box-sizing: border-box;
+		/* #ifdef MP-WEIXIN */
+		height: auto;
+		align-items: flex-start;
+		/* #endif */
+	}
+
+	.ms-picker-selected__chips-row {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: nowrap;
+	}
+
+	.ms-picker-selected__chip {
+		flex-direction: row;
+		align-items: center;
+		height: 28px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__chip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: $ms-space-1;
+		white-space: nowrap;
+	}
+
+	.ms-picker-selected__list {
+		width: 100%;
+		height: $ms-picker-selected-list-h;
+	}
+
+	.ms-picker-selected__row {
+		flex-direction: row;
+		align-items: center;
+		height: $ms-picker-selected-row-h;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: 0;
+		padding-bottom: 0;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__row--on {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-picker-selected__row--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker-selected__row--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker-selected__check {
+		width: $ms-checkbox-size;
+		height: $ms-checkbox-size;
+		margin-right: $ms-space-3;
+		border-radius: $ms-radius-sm;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transition-property: border-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-picker-selected__check--round {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-picker-selected__check--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-picker-selected__check-glyph {
+		align-items: center;
+		justify-content: center;
+		opacity: 0;
+		transform: scale(0.8);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-picker-selected__check-glyph--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-picker-selected__row-body {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-picker-selected__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* #ifdef WEB */
+	.ms-picker-selected__action-wrap:focus-visible,
+	.ms-picker-selected__clear-btn:focus-visible,
+	.ms-picker-selected__chip:focus-visible,
+	.ms-picker-selected__count-wrap:focus-visible,
+	.ms-picker-selected__row:focus-visible,
+	.ms-picker-selected__footer-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-picker-selected__empty {
+		height: 140px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-picker-selected__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-picker-selected__finished {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-picker-selected__finished-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-picker-selected__footer {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: 46px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-2;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-picker-selected__count-wrap {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		height: 40px;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__count {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-picker-selected__count--on {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-picker-selected__footer-actions {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.ms-picker-selected__footer-btn {
+		height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker-selected__footer-btn--gap {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-picker-selected__footer-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker-selected__footer-text--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-picker-selected__motion--static {
+		transition-duration: 0ms;
+	}
+</style>

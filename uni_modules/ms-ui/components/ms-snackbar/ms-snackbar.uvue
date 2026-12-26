@@ -1,0 +1,990 @@
+<script setup lang="ts">
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useSafeArea, isMpNativeNavPage } from '../../common/safe-area'
+	import { msNextTick } from '../../common/next-tick'
+	import { pushMsWebEsc, removeMsWebEsc } from '../../common/back-stack'
+	import { cancelMsAnim } from '../../common/dom-util'
+
+	defineOptions({
+		name: 'MsSnackbar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'info' | 'success' | 'warning' | 'error' | 'danger'
+	type Placement = 'top' | 'bottom'
+	type Align = 'left' | 'center'
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容 v-model） */
+		modelValue?: boolean | null
+		/** 内容文案 */
+		content?: string
+		/** 主题色（兼容 danger / error 别名） */
+		theme?: Theme
+		/** 是否显示主题默认图标 */
+		showIcon?: boolean
+		/** 自定义图标名（icons.ts）；空串时用 theme 默认 */
+		icon?: string
+		/** 是否显示关闭按钮 */
+		closeBtn?: boolean
+		/** 右侧操作文案；空串不显示 */
+		actionText?: string
+		/** 弹出/摆放位置 */
+		placement?: Placement
+		/** placement 别名：弹出/摆放位置 */
+		position?: Placement | ''
+		/** 文案对齐：left / center */
+		align?: Align
+		/** 通栏：去掉 max-width，横条贴边铺满 */
+		block?: boolean
+		/** 毫秒；0 表示不自动关闭 */
+		duration?: number
+		/** 是否允许轻扫关闭（顶部上扫、底部下扫） */
+		swipeToClose?: boolean
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 额外距顶/底安全区偏移（px） */
+		offset?: number
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		content: '',
+		theme: 'info',
+		showIcon: true,
+		icon: '',
+		closeBtn: false,
+		actionText: '',
+		placement: 'top',
+		position: '',
+		align: 'left',
+		block: false,
+		duration: 3000,
+		swipeToClose: true,
+		haptic: true,
+		offset: 0,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'close', 'action', 'duration-end'])
+	const msConfig = useMsConfig()
+	const { metrics: safeMetrics } = useSafeArea()
+	const activeVisible = computed((): boolean => (props.modelValue != null ? props.modelValue : props.visible))
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => activeVisible.value,
+		15,
+	)
+
+	let timer = -1
+	let hideTimer = -1
+	let animSeq = 0
+	let activeAnim: UniAnimation | null = null
+	let activeBarAnim: UniAnimation | null = null
+	let swipeStartX = 0
+	let swipeStartY = 0
+	let swipeActive = false
+	let isDestroy = false
+	/** 对齐 $ms-motion-duration-base；UTS 内写字面量 */
+	const FADE_MS = 200
+	// #ifdef APP-HARMONY
+	const hmLayoutReady = ref(false)
+	let hmTimer = -1
+	// #endif
+	// #ifdef MP-WEIXIN
+	const self = getCurrentInstance()
+	let mpEnterTimer = -1
+	// #endif
+
+	const rendered = ref(activeVisible.value)
+	const rootOpacity = ref(activeVisible.value ? '1' : '0')
+	const barTransform = ref('translateY(0px) scale(1)')
+	/** 宿主给组件传 id 时会覆盖根节点 id，按 id 取不到根 → 用模板 ref 兜底（与 ms-toast 同范式） */
+	const rootRef = ref<UniElement | null>(null)
+	const barRef = ref<UniElement | null>(null)
+	const idPrefix = ref('mss')
+
+	function rootElId(): string {
+		return idPrefix.value + '-root'
+	}
+
+	const normalizedTheme = computed((): 'info' | 'success' | 'warning' | 'error' => {
+		if (props.theme == 'danger' || props.theme == 'error') return 'error'
+		if (props.theme == 'success' || props.theme == 'warning') return props.theme
+		return 'info'
+	})
+	const resolvedPlacement = computed((): Placement => (props.position.length > 0 ? (props.position as Placement) : props.placement))
+
+	const rootClass = computed((): string => {
+		const base = 'ms-snackbar ms-snackbar--' + resolvedPlacement.value + ' custom-class'
+		const withBlock = props.block ? base + ' ms-snackbar--block' : base
+		return props.customClass.length > 0 ? withBlock + ' ' + props.customClass : withBlock
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = effectiveZIndex.value.toString()
+		const extra = props.offset > 0 ? props.offset : 0
+		if (resolvedPlacement.value == 'top') {
+			style['bottom'] = 'auto'
+			// #ifdef WEB
+			const topBase = 12
+			style['top'] = (topBase + extra).toString() + 'px'
+			// #endif
+			// #ifdef MP-WEIXIN
+			const mpTopBase = isMpNativeNavPage() ? 12 : (safeMetrics.value.top + 12 > 72 ? safeMetrics.value.top + 12 : 72)
+			style['top'] = (mpTopBase + extra).toString() + 'px'
+			// #endif
+			// #ifndef WEB || MP-WEIXIN
+			const topBase = safeMetrics.value.top + 12 > 72 ? safeMetrics.value.top + 12 : 72
+			style['top'] = (topBase + extra).toString() + 'px'
+			// #endif
+		} else {
+			style['top'] = 'auto'
+			const bottomBase = safeMetrics.value.bottom + 12 > 72 ? safeMetrics.value.bottom + 12 : 72
+			style['bottom'] = (bottomBase + extra).toString() + 'px'
+		}
+		// #ifdef APP-HARMONY
+		style['left'] = hmLayoutReady.value ? '0px' : '1px'
+		// #endif
+		style['opacity'] = rootOpacity.value
+		return style
+	})
+
+	const barClass = computed((): string => {
+		const parts = ['ms-snackbar__bar', 'ms-snackbar__bar--' + normalizedTheme.value] as string[]
+		if (props.block) {
+			parts.push('ms-snackbar__bar--block')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-snackbar__bar--static')
+		}
+		return parts.join(' ')
+	})
+
+	const barStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef MP-WEIXIN
+		style['transform'] = barTransform.value
+		// #endif
+		return style
+	})
+
+	const contentClass = computed((): string => {
+		const parts = ['ms-snackbar__content', 'ms-snackbar__content--' + props.align] as string[]
+		if (props.showIcon) {
+			parts.push('ms-snackbar__content--with-icon')
+		}
+		if (props.actionText.length > 0 || props.closeBtn) {
+			parts.push('ms-snackbar__content--with-trailing')
+		}
+		return parts.join(' ')
+	})
+
+	const iconName = computed((): string => {
+		if (props.icon.length > 0) {
+			return props.icon
+		}
+		if (normalizedTheme.value == 'success') {
+			return 'check-line'
+		}
+		if (normalizedTheme.value == 'warning') {
+			return 'information-line'
+		}
+		if (normalizedTheme.value == 'error') {
+			return 'close-circle-line'
+		}
+		return 'megaphone-line'
+	})
+
+	const iconTone = computed((): string => {
+		if (normalizedTheme.value == 'success') {
+			return 'success'
+		}
+		if (normalizedTheme.value == 'warning') {
+			return 'warning'
+		}
+		if (normalizedTheme.value == 'error') {
+			return 'danger'
+		}
+		return 'primary'
+	})
+
+	function clearTimer(): void {
+		if (timer != -1) {
+			clearTimeout(timer)
+			timer = -1
+		}
+	}
+
+	function cancelActiveAnim(): void {
+		activeAnim = cancelMsAnim(activeAnim)
+		activeBarAnim = cancelMsAnim(activeBarAnim)
+	}
+
+	function clearHideTimer(): void {
+		cancelActiveAnim()
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+		// #ifdef APP-HARMONY
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+		// #endif
+		// #ifdef MP-WEIXIN
+		if (mpEnterTimer != -1) {
+			clearTimeout(mpEnterTimer)
+			mpEnterTimer = -1
+		}
+		// #endif
+	}
+
+	function close(): void {
+		clearTimer()
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+	const actionBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-snackbar__action ms-snackbar__action--static' : 'ms-snackbar__action'
+	})
+	const closeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-snackbar__close ms-snackbar__close--static' : 'ms-snackbar__close'
+	})
+	const actionHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-snackbar__action--press-static' : 'ms-snackbar__action--press'
+	})
+	const closeHoverClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-snackbar__close--press-static' : 'ms-snackbar__close--press'
+	})
+
+	function onCloseTap(): void {
+		if (!activeVisible.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		close()
+	}
+
+	function onAction(): void {
+		if (!activeVisible.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('action')
+		close()
+	}
+
+	function onActionKeydown(evt: any): void {
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onAction()
+		}
+	}
+
+	function onCloseKeydown(evt: any): void {
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+			onCloseTap()
+		}
+	}
+
+	// #ifdef WEB
+	const escId = 'mss-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+	function bindWebEsc(enable: boolean): void {
+		if (enable) {
+			pushMsWebEsc(escId, () => {
+				if (activeVisible.value) {
+					close()
+				}
+			})
+		} else {
+			removeMsWebEsc(escId)
+		}
+	}
+	// #endif
+
+	function onBarTouchStart(e: UniTouchEvent): void {
+		if (!activeVisible.value || !props.swipeToClose || e.touches.length == 0) {
+			return
+		}
+		swipeActive = true
+		swipeStartX = e.touches[0].clientX
+		swipeStartY = e.touches[0].clientY
+	}
+
+	function onBarTouchEnd(e: UniTouchEvent): void {
+		if (!swipeActive) {
+			return
+		}
+		swipeActive = false
+		if (!activeVisible.value || e.changedTouches.length == 0) {
+			return
+		}
+		const dx = e.changedTouches[0].clientX - swipeStartX
+		const dy = e.changedTouches[0].clientY - swipeStartY
+		const absX = dx < 0 ? -dx : dx
+		const absY = dy < 0 ? -dy : dy
+		if (absX > absY) {
+			return
+		}
+		const dismissed = (resolvedPlacement.value == 'top' && dy <= -28) || (resolvedPlacement.value == 'bottom' && dy >= 28)
+		if (dismissed) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			close()
+		}
+	}
+
+	function onBarTouchCancel(): void {
+		swipeActive = false
+	}
+
+	function scheduleClose(): void {
+		clearTimer()
+		if (!activeVisible.value || props.duration <= 0) {
+			return
+		}
+		timer = setTimeout(() => {
+			timer = -1
+			if (isDestroy) {
+				return
+			}
+			emit('duration-end')
+			emit('update:visible', false)
+			emit('update:modelValue', false)
+			emit('close')
+		}, props.duration)
+	}
+
+	function barOffsetY(): string {
+		return resolvedPlacement.value == 'top' ? '-10px' : '10px'
+	}
+
+	/**
+	 * 开合：fixed 根层仅做 opacity，内层横条 barRef 做方向性 GPU translateY + scale（与 ms-toast 同范式）。
+	 */
+	function animateOpacity(seq: number, from: number, to: number, then: (() => void) | null): void {
+		const durMs = msConfig.motionDuration(FADE_MS)
+		const yOff = barOffsetY()
+		const startTf = to == 1 ? (from >= 0.7 ? 'translateY(0px) scale(0.98)' : 'translateY(' + yOff + ') scale(0.97)') : 'translateY(0px) scale(1)'
+		const endTf = to == 1 ? 'translateY(0px) scale(1)' : 'translateY(' + yOff + ') scale(0.97)'
+		if (durMs <= 0) {
+			cancelActiveAnim()
+			rootOpacity.value = to.toString()
+			barTransform.value = 'translateY(0px) scale(1)'
+			msNextTick(() => {
+				if (isDestroy || seq != animSeq) return
+				const el = rootRef.value
+				if (el != null && el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+				}
+				const bEl = barRef.value
+				if (bEl != null && bEl.style != null) {
+					bEl.style.setProperty('transform', 'translateY(0px) scale(1)')
+				}
+				if (then != null) {
+					then()
+				}
+			}, self)
+			return
+		}
+		/*
+		 * 安卓上同帧若有列表增删等重渲染，nextTick 时新根节点可能还没进原生树，
+		 * 或对未挂载元素调 animate 直接抛错——那样定时器永不登记、终值透明不落，
+		 * 条就永远隐形（ms-popup 同病，P1-109/P1-110）。对策：取不到元素时再等几帧；
+		 * animate 抛错也吞掉照样登记定时器；定时器触发时按当前根元素重取再写终值，
+		 * 关闭回调 then 照常执行，在途元素再 stale 也不会留透明叠层盖住整页。
+		 */
+		// #ifdef MP-WEIXIN
+		rootOpacity.value = from.toString()
+		barTransform.value = startTf
+		msNextTick(() => {
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			mpEnterTimer = setTimeout(() => {
+				mpEnterTimer = -1
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				rootOpacity.value = to.toString()
+				barTransform.value = endTf
+				if (then != null) {
+					hideTimer = setTimeout(() => {
+						hideTimer = -1
+						if (!isDestroy && seq == animSeq) {
+							then()
+						}
+					}, durMs + 24)
+				}
+			}, 16)
+		}, self)
+		return
+		// #endif
+		let left = 30
+		const attempt = (): void => {
+			nextTick(() => {
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				/* 重复开合时根节点同 id 重建，按 id 取元素可能抛错，按没取到处理继续等 */
+				let el: UniElement | null = null
+				try {
+					el = rootRef.value ?? uni.getElementById(rootElId())
+				} catch (e) {
+					el = null
+				}
+				if (el == null) {
+					if (left > 0) {
+						left = left - 1
+						attempt()
+						return
+					}
+					rootOpacity.value = to.toString()
+					if (then != null) {
+						then()
+					}
+					return
+				}
+				// #ifndef MP-WEIXIN
+				const style = el.style
+				const barEl = barRef.value
+				const barStyleObj = barEl != null ? barEl.style : null
+				if (style != null) {
+					style.setProperty('opacity', from.toString())
+				}
+				if (barStyleObj != null) {
+					barStyleObj.setProperty('transform', startTf)
+				}
+				/* 模板 ref 在安卓上可能还指着旧元素，按 id 取到的原生元素同步写一遍 */
+				let idEl: UniElement | null = null
+				try {
+					idEl = uni.getElementById(rootElId())
+				} catch (e) {
+					idEl = null
+				}
+				const idStyle = idEl != null ? idEl.style : null
+				if (idEl != null && idEl != el && idStyle != null) {
+					idStyle.setProperty('opacity', from.toString())
+				}
+				cancelActiveAnim()
+				const runDur = to == 0 ? Math.max(120, Math.round(durMs * 0.7)) : durMs
+				try {
+					activeAnim = el.animate(
+						[
+							{ opacity: from.toString() } as UniAnimationKeyframe,
+							{ opacity: to.toString() } as UniAnimationKeyframe,
+						] as UniAnimationKeyframe[],
+						{
+							duration: runDur,
+							easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						} as UniAnimationOption,
+					)
+				} catch (e) {
+					activeAnim = null
+					/* ignore：动画没放成时靠下面的定时器把终值落到当前元素上 */
+				}
+				if (barEl != null) {
+					try {
+						activeBarAnim = barEl.animate(
+							[
+								{ transform: startTf } as UniAnimationKeyframe,
+								{ transform: endTf } as UniAnimationKeyframe,
+							] as UniAnimationKeyframe[],
+							{
+								duration: runDur,
+								easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+							} as UniAnimationOption,
+						)
+					} catch (_eBar) {
+						activeBarAnim = null
+					}
+				}
+				// #ifdef WEB
+				/* Web 上动画放完会退回行内值：先把行内值写成终值，免得定时器写回之前闪一两帧；不用 fill，它会盖住之后的行内改动 */
+				if (style != null) {
+					style.setProperty('opacity', to.toString())
+				}
+				if (barStyleObj != null) {
+					barStyleObj.setProperty('transform', endTf)
+				}
+				rootOpacity.value = to.toString()
+				// #endif
+				// #ifndef WEB
+				/* 仅打开时提前将响应式终值设为 1，关闭时保留 1 直至动画结束，避免 Android 蒸汽关闭瞬间闪隐 */
+				if (to == 1) {
+					rootOpacity.value = '1'
+				}
+				// #endif
+				if (hideTimer != -1) {
+					clearTimeout(hideTimer)
+					hideTimer = -1
+				}
+				hideTimer = setTimeout(() => {
+					hideTimer = -1
+					if (isDestroy || seq != animSeq) {
+						return
+					}
+					activeAnim = null
+					activeBarAnim = null
+					try {
+						/* 根节点这段时间可能已换过：模板 ref 与按 id 取到的元素各写一遍终值 */
+						const byRefEl = rootRef.value
+						const byIdEl = uni.getElementById(rootElId())
+						const refStyle = byRefEl != null ? byRefEl.style : null
+						if (refStyle != null) {
+							refStyle.setProperty('opacity', to.toString())
+						}
+						const idStyle2 = byIdEl != null ? byIdEl.style : null
+						if (byIdEl != null && byIdEl != byRefEl && idStyle2 != null) {
+							idStyle2.setProperty('opacity', to.toString())
+						}
+						if (byRefEl == null && byIdEl == null && style != null) {
+							style.setProperty('opacity', to.toString())
+						}
+						const curBar = barRef.value
+						const curBarStyle = curBar != null ? curBar.style : barStyleObj
+						if (curBarStyle != null) {
+							curBarStyle.setProperty('transform', endTf)
+						}
+						rootOpacity.value = to.toString()
+					} catch (e) {
+						/* ignore */
+						rootOpacity.value = to.toString()
+					}
+					if (then != null) {
+						then()
+					}
+				}, runDur + 24)
+				// #endif
+			})
+		}
+		attempt()
+	}
+
+	function openFade(): void {
+		const wasRendered = rendered.value
+		clearHideTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		if (props.haptic && (normalizedTheme.value == 'success' || normalizedTheme.value == 'warning' || normalizedTheme.value == 'error')) {
+			msConfig.triggerHaptic(normalizedTheme.value == 'error' ? 'medium' : 'light')
+		}
+		rendered.value = true
+		// #ifdef APP-HARMONY
+		if (wasRendered && hmLayoutReady.value) {
+			rootOpacity.value = '1'
+			try {
+				const el = rootRef.value ?? uni.getElementById(rootElId())
+				if (el != null && el.style != null) {
+					el.style.setProperty('opacity', '1')
+				}
+			} catch (_e) {
+				/* ignore */
+			}
+			return
+		}
+		hmLayoutReady.value = false
+		rootOpacity.value = '0.01'
+		hmTimer = setTimeout(() => {
+			hmTimer = -1
+			if (!isDestroy && seq == animSeq) {
+				hmLayoutReady.value = true
+				rootOpacity.value = '1'
+				try {
+					const el = rootRef.value ?? uni.getElementById(rootElId())
+					if (el != null && el.style != null) {
+						el.style.setProperty('opacity', '1')
+					}
+				} catch (_e) {
+					/* ignore */
+				}
+			}
+		}, 32)
+		// #endif
+		// #ifndef APP-HARMONY
+		animateOpacity(seq, wasRendered ? 0.82 : 0, 1, null)
+		// #endif
+	}
+
+	function closeFade(): void {
+		clearHideTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		// #ifdef APP-HARMONY
+		hmLayoutReady.value = false
+		// #endif
+		animateOpacity(seq, 1, 0, () => {
+			rendered.value = false
+		})
+	}
+
+	watch(
+		(): boolean => activeVisible.value,
+		(v: boolean) => {
+			// #ifdef WEB
+			bindWebEsc(v)
+			// #endif
+			if (v) {
+				openFade()
+				scheduleClose()
+				nextTick(() => {
+					syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
+				})
+			} else {
+				clearTimer()
+				closeFade()
+			}
+		},
+	)
+
+	watch(
+		(): string =>
+			props.content +
+			'|' +
+			props.theme +
+			'|' +
+			resolvedPlacement.value +
+			'|' +
+			props.align +
+			'|' +
+			(props.block ? '1' : '0') +
+			'|' +
+			props.actionText +
+			'|' +
+			(props.closeBtn ? '1' : '0') +
+			'|' +
+			props.duration.toString(),
+		() => {
+			if (activeVisible.value) {
+				scheduleClose()
+			}
+		},
+	)
+
+	defineExpose({
+		resetTimer: scheduleClose,
+		close,
+	})
+
+	onMounted(() => {
+		idPrefix.value = 'mss' + Math.floor(Math.random() * 100000000).toString()
+		if (activeVisible.value) {
+			// #ifdef WEB
+			bindWebEsc(true)
+			// #endif
+			openFade()
+			nextTick(() => {
+				syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
+			})
+		}
+		scheduleClose()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearTimer()
+		clearHideTimer()
+		// #ifdef APP-HARMONY
+		if (hmTimer != -1) {
+			clearTimeout(hmTimer)
+			hmTimer = -1
+		}
+		// #endif
+		// #ifdef WEB
+		bindWebEsc(false)
+		// #endif
+	})
+</script>
+
+<template>
+	<view
+		v-if="rendered"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'status', 'aria-live': 'polite' }) }"
+		:id="rootElId()"
+		:class="rootClass"
+		:style="rootStyle"
+	>
+		<view
+			ref="barRef"
+			:class="barClass"
+			:style="barStyle"
+			@touchstart="onBarTouchStart"
+			@touchend="onBarTouchEnd"
+			@touchcancel="onBarTouchCancel"
+		>
+			<ms-icon v-if="showIcon" :name="iconName" size="md" :tone="iconTone" :pressable="false" />
+			<text :class="contentClass">{{ content }}</text>
+			<view
+				v-if="actionText.length > 0"
+				:class="actionBtnClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': actionText })"
+				:hover-class="actionHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onAction"
+				@keydown="onActionKeydown"
+			>
+				<text class="ms-snackbar__cta-label">{{ actionText }}</text>
+			</view>
+			<view
+				v-if="closeBtn"
+				:class="closeBtnClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+				:hover-class="closeHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCloseTap"
+				@keydown="onCloseKeydown"
+			>
+				<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	/** 叠层不用 transform：fixed + flex 对位；开合 UniElement.animate opacity */
+	.ms-snackbar {
+		position: fixed;
+		left: 0;
+		right: 0;
+		flex-direction: row;
+		justify-content: center;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		opacity: 0;
+		/* #ifdef MP-WEIXIN */
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+		/* 根层只占横条这一行，横条的投影会伸到根层外面，不能裁 */
+		overflow: visible;
+		/* #ifndef APP */
+		/* 横条两侧的留白放行点击，只让横条本身可点 */
+		pointer-events: none;
+		/* #endif */
+		/*
+		 * App 上不能这样写：父元素是 none 时，子元素显式写 auto 也不响应事件，操作键和关闭键会点不到。
+		 * cite: https://doc.dcloud.net.cn/uni-app-x/css/pointer-events.html（App平台一节）
+		 */
+	}
+
+	/* 离屏幕边的距离写成定位偏移，不写成根层的内边距：根层在 App 上要接点按，留白算进去会挡住底下的内容 */
+	.ms-snackbar--top {
+		top: $ms-snackbar-offset;
+		/* #ifdef WEB */
+		top: $ms-space-3;
+		margin-top: var(--window-top, 0px);
+		/* #endif */
+	}
+
+	.ms-snackbar--bottom {
+		bottom: $ms-snackbar-offset;
+	}
+
+	.ms-snackbar__bar {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		max-width: $ms-snackbar-max-width;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		/* 浅色语义底浮在内容上，无投影会与页面糊成一片 */
+		box-shadow: $ms-snackbar-shadow;
+		pointer-events: auto;
+		/* #ifdef MP-WEIXIN */
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-snackbar__bar--static {
+		transition-duration: 0ms;
+	}
+
+	/* 上下留白写在条内各块上，不写成横条的内边距：
+	 * App 端横向容器的 min-height 不含自己的上下内边距，写在条上会比 Web、小程序高出两份留白 */
+	.ms-snackbar__content {
+		margin-top: $ms-space-3;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-snackbar__action,
+	.ms-snackbar__close {
+		margin-top: $ms-space-1;
+		margin-bottom: $ms-space-1;
+	}
+
+	/* 通栏：去掉两侧留白与圆角才是真贴边，仅放开 max-width 在手机宽度下与普通条无差 */
+	.ms-snackbar--block {
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-snackbar__bar--block {
+		max-width: 9999px;
+		border-radius: 0;
+	}
+
+	.ms-snackbar__bar--info {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-snackbar__bar--success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-snackbar__bar--warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-snackbar__bar--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	/* 文案占满图标和按键之间剩下的宽度，长文案就在这个宽度里折行；无图标/无操作键时不加多余内边距，居中光学对称 */
+	.ms-snackbar__content {
+		flex: 1;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 24px;
+		/* #ifdef WEB */
+		line-height: 1.5;
+		/* #endif */
+		white-space: normal;
+	}
+
+	.ms-snackbar__content--with-icon {
+		padding-left: $ms-space-2;
+	}
+
+	.ms-snackbar__content--with-trailing {
+		padding-right: $ms-space-2;
+	}
+
+	.ms-snackbar__content--left {
+		text-align: left;
+	}
+
+	.ms-snackbar__content--center {
+		text-align: center;
+	}
+
+	.ms-snackbar__action {
+		min-height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-snackbar__cta-label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		/* #ifdef WEB */
+		line-height: 1.4;
+		/* #endif */
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-snackbar__action--press {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.95);
+	}
+
+	.ms-snackbar__action--press-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-snackbar__close {
+		width: 36px;
+		height: 36px;
+		margin-right: 0;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-snackbar__close--press {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.94);
+	}
+
+	.ms-snackbar__close--press-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-snackbar__action--static,
+	.ms-snackbar__close--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-snackbar__action:hover,
+	.ms-snackbar__close:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-snackbar__action:focus-visible,
+	.ms-snackbar__close:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+</style>

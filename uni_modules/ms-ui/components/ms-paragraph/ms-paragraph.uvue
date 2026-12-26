@@ -1,0 +1,671 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * 段落文本：修复 Web/小程序行内导致 align/spacing 失效的高危跨端分裂，
+	 * App 端单节点 :max-lines="-1" 切换零重建闪烁、全 xs–xl 尺寸阶梯与字重/组合划线、
+	 * 基于实测溢出的智能 expandable 展开/收起、copyable 原生剪贴板复制、非交互态拍平与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsParagraph',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Tone = 'default' | 'primary' | 'secondary' | 'tertiary' | 'success' | 'warning' | 'danger'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Align = 'left' | 'center' | 'right'
+
+	type Props = {
+		/** 内容文案 */
+		content?: string
+		/** 文案色调 */
+		tone?: Tone
+		/** 最大行数（>0 启用省略截断） */
+		lines?: number
+		/** 尺寸（xs | sm | md | lg | xl） */
+		size?: Size
+		/** 对齐方式 */
+		align?: Align
+		/** 加粗 */
+		strong?: boolean
+		/** 下划线 */
+		underline?: boolean
+		/** 删除线 */
+		del?: boolean
+		/** 是否可点击（仅 clickable=true 时触发 click 与按压反馈） */
+		clickable?: boolean
+		/** 是否允许长按选中复制 */
+		selectable?: boolean
+		/** 是否附带段落上下间距 */
+		spacing?: boolean
+		/** 开启内置「展开/收起」操作（需配合 lines > 0，且仅当真实超出指定行数时显示） */
+		expandable?: boolean
+		/** 展开按钮文案 */
+		expandText?: string
+		/** 收起按钮文案 */
+		collapseText?: string
+		/** 初始是否展开 */
+		defaultExpanded?: boolean
+		/** 开启内置一键复制操作 */
+		copyable?: boolean
+		/** 自定义复制内容（空则复制 content） */
+		copyText?: string
+		/** 交互时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 是否开启长英文/URL/哈希按字符任意断行防撑破（word-break: break-all） */
+		breakAll?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		content: '',
+		tone: 'default',
+		lines: 0,
+		align: 'left',
+		strong: false,
+		underline: false,
+		del: false,
+		clickable: false,
+		selectable: false,
+		spacing: false,
+		expandable: false,
+		expandText: '展开',
+		collapseText: '收起',
+		defaultExpanded: false,
+		copyable: false,
+		copyText: '',
+		haptic: true,
+		breakAll: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'expand-change', 'copy'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const _i18nExpandText = computed((): string => msConfig.tDefault(props.expandText, '展开', 'expand'))
+	const _i18nCollapseText = computed((): string => msConfig.tDefault(props.collapseText, '收起', 'collapse'))
+	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const instance = getCurrentInstance()
+	const textRef = ref<UniElement | null>(null)
+	const probeRef = ref<UniElement | null>(null)
+	const { width: winWidth } = useWindowSize()
+
+	const isExpanded = ref<boolean>(props.defaultExpanded)
+	const isOverflowing = ref<boolean>(false)
+	const copied = ref<boolean>(false)
+	let copyTimer = -1
+	let measureTimer = -1
+	let measureSeq = 0
+	let isDestroy = false
+
+	const normSize = computed((): Size => {
+		if (
+			effectiveSize.value == 'xs' ||
+			effectiveSize.value == 'sm' ||
+			effectiveSize.value == 'md' ||
+			effectiveSize.value == 'lg' ||
+			effectiveSize.value == 'xl'
+		) {
+			return effectiveSize.value
+		}
+		return 'md'
+	})
+
+	const lineHeightPx = computed((): number => {
+		if (normSize.value == 'xs') return 17
+		if (normSize.value == 'sm') return 19
+		if (normSize.value == 'lg') return 26
+		if (normSize.value == 'xl') return 30
+		return 22
+	})
+
+	const activeLines = computed((): number => {
+		if (props.lines <= 0) return 0
+		if (props.expandable && isExpanded.value) return 0
+		return Math.floor(props.lines)
+	})
+
+	const showExpandBtn = computed((): boolean => {
+		return props.expandable && props.lines > 0 && isOverflowing.value
+	})
+
+	const showActions = computed((): boolean => {
+		return showExpandBtn.value || props.copyable
+	})
+
+	const wrapClass = computed((): string => {
+		const parts: string[] = ['ms-paragraph-wrap', 'custom-class']
+		if (props.spacing) parts.push('ms-paragraph-wrap--spacing')
+		if (props.clickable) parts.push('ms-paragraph-wrap--clickable')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const textClass = computed((): string => {
+		const parts: string[] = [
+			'ms-paragraph',
+			'ms-paragraph--' + props.tone,
+			'ms-paragraph--' + normSize.value,
+		]
+		if (props.align != 'left') {
+			parts.push('ms-paragraph--align-' + props.align)
+		}
+		if (props.strong) parts.push('ms-paragraph--strong')
+		if (props.underline && props.del) {
+			parts.push('ms-paragraph--underline-del')
+		} else if (props.underline) {
+			parts.push('ms-paragraph--underline')
+		} else if (props.del) {
+			parts.push('ms-paragraph--del')
+		}
+		if (props.clickable) parts.push('ms-paragraph--clickable')
+		if (props.selectable) parts.push('ms-paragraph--selectable')
+		if (props.breakAll) parts.push('ms-paragraph--break-all')
+		if (activeLines.value > 0) parts.push('ms-paragraph--clamp')
+		return parts.join(' ')
+	})
+
+	const probeClass = computed((): string => {
+		const parts: string[] = ['ms-paragraph', 'ms-paragraph__probe', 'ms-paragraph--' + normSize.value]
+		if (props.strong) parts.push('ms-paragraph--strong')
+		if (props.breakAll) parts.push('ms-paragraph--break-all')
+		return parts.join(' ')
+	})
+
+	const hoverCls = computed((): string => {
+		return props.clickable ? 'ms-paragraph--pressed' : 'none'
+	})
+
+	const maxLinesAttr = computed((): number => {
+		return activeLines.value > 0 ? activeLines.value : -1
+	})
+
+	const clampStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifndef APP
+		if (activeLines.value > 0) {
+			style['-webkit-line-clamp'] = activeLines.value.toString()
+		}
+		// #endif
+		return style
+	})
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	function measureOverflow(): void {
+		if (isDestroy || !props.expandable || props.lines <= 0) {
+			isOverflowing.value = false
+			return
+		}
+		const seq = ++measureSeq
+		const maxH = Math.floor(props.lines) * lineHeightPx.value + 2
+		nextTick(() => {
+			if (isDestroy || seq != measureSeq) return
+			// #ifdef WEB
+			const raw = textRef.value as any
+			const dom: HTMLElement | null =
+				raw != null && raw.$el != null
+					? (raw.$el as HTMLElement)
+					: raw instanceof HTMLElement
+						? raw
+						: null
+			if (dom != null) {
+				if (isExpanded.value) {
+					const cs = typeof getComputedStyle == 'function' ? getComputedStyle(dom) : null
+					const lh = cs != null ? parseFloat(cs.lineHeight) : NaN
+					const effLh = !isNaN(lh) && lh > 0 ? lh : lineHeightPx.value
+					const effMaxH = Math.floor(props.lines) * effLh + 2
+					isOverflowing.value = dom.getBoundingClientRect().height > effMaxH
+				} else {
+					isOverflowing.value = dom.scrollHeight > dom.clientHeight + 2
+				}
+			}
+			// #endif
+			// #ifdef APP
+			const pEl = probeRef.value
+			const tEl = textRef.value
+			if (
+				!isExpanded.value &&
+				pEl != null &&
+				tEl != null &&
+				typeof pEl.getBoundingClientRectAsync == 'function' &&
+				typeof tEl.getBoundingClientRectAsync == 'function'
+			) {
+				Promise.all([pEl.getBoundingClientRectAsync()!, tEl.getBoundingClientRectAsync()!])
+					.then((rects: DOMRect[]) => {
+						if (isDestroy || seq != measureSeq) return
+						isOverflowing.value = rects[0].height > rects[1].height + 2
+					})
+					.catch(() => {})
+			} else {
+				const fallbackEl = pEl ?? tEl
+				if (fallbackEl != null && typeof fallbackEl.getBoundingClientRectAsync == 'function') {
+					fallbackEl
+						.getBoundingClientRectAsync()!
+						.then((rect: DOMRect) => {
+							if (isDestroy || seq != measureSeq) return
+							isOverflowing.value = rect.height > maxH
+						})
+						.catch(() => {})
+				}
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (props.content.length == 0) {
+				isOverflowing.value = hasDefaultSlot.value
+				return
+			}
+			const proxy = instance?.proxy
+			if (proxy == null) return
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-paragraph__probe')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (isDestroy || seq != measureSeq) return
+					if (ret != null && ret.length > 0 && ret[0] != null) {
+						const box = ret[0] as Record<string, any>
+						const h = typeof box['height'] == 'number' ? (box['height'] as number) : 0
+						isOverflowing.value = h > maxH
+					}
+				})
+			// #endif
+		})
+	}
+
+	function scheduleMeasure(): void {
+		clearMeasureTimer()
+		if (isDestroy || !props.expandable || props.lines <= 0) {
+			isOverflowing.value = false
+			return
+		}
+		measureTimer = setTimeout(() => {
+			measureTimer = -1
+			measureOverflow()
+		}, 30)
+	}
+
+	function onTap(): void {
+		if (!props.clickable) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('click')
+	}
+
+	function onKeyActivate(evt: any, handler: () => void): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			handler()
+		}
+	}
+
+	function onToggleExpand(): void {
+		isExpanded.value = !isExpanded.value
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('expand-change', isExpanded.value)
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function onCopyTap(): void {
+		const data = props.copyText.length > 0 ? props.copyText : props.content
+		if (data.length == 0) return
+		uni.setClipboardData({
+			data: data,
+			showToast: false,
+			success: () => {
+				if (isDestroy) return
+				if (props.haptic) msConfig.triggerHaptic('light')
+				copied.value = true
+				clearCopyTimer()
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					if (!isDestroy) copied.value = false
+				}, 1800)
+				emit('copy', data)
+			},
+			fail: () => {
+				if (!isDestroy && props.haptic) msConfig.triggerHaptic('medium')
+			},
+		})
+	}
+
+	watch(
+		(): string =>
+			props.content +
+			'|' +
+			props.lines.toString() +
+			'|' +
+			normSize.value +
+			'|' +
+			(props.expandable ? '1' : '0') +
+			'|' +
+			(props.breakAll ? '1' : '0') +
+			'|' +
+			winWidth.value.toString(),
+		() => scheduleMeasure(),
+	)
+
+	onMounted(() => {
+		if (props.expandable && props.lines > 0) {
+			scheduleMeasure()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearCopyTimer()
+		clearMeasureTimer()
+	})
+</script>
+
+<template>
+	<view
+		:class="wrapClass"
+		:hover-class="hoverCls"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		:ref="(el: any) => bindMsA11y(el, { tabindex: clickable ? 0 : -1 })"
+		@click="onTap"
+		@keydown="(e: any) => clickable && onKeyActivate(e, onTap)"
+	>
+		<!-- #ifdef APP -->
+		<text
+			v-if="selectable"
+			ref="textRef"
+			:class="textClass"
+			:max-lines="maxLinesAttr"
+			:selectable="true"
+		>
+			<slot>{{ content }}</slot>
+		</text>
+		<text
+			v-else-if="expandable && lines > 0"
+			ref="textRef"
+			:class="textClass"
+			:max-lines="maxLinesAttr"
+		>
+			<slot>{{ content }}</slot>
+		</text>
+		<text
+			v-else
+			:class="textClass"
+			:max-lines="maxLinesAttr"
+		>
+			<slot>{{ content }}</slot>
+		</text>
+		<!-- #endif -->
+		<!-- #ifndef APP -->
+		<text
+			ref="textRef"
+			:class="textClass"
+			:style="clampStyle"
+			:selectable="selectable"
+			:user-select="selectable"
+		>
+			<slot>{{ content }}</slot>
+		</text>
+		<!-- #endif -->
+
+		<!-- #ifdef APP -->
+		<text
+			v-if="expandable && lines > 0 && (content.length > 0 || hasDefaultSlot)"
+			ref="probeRef"
+			:class="probeClass"
+		><slot>{{ content }}</slot></text>
+		<!-- #endif -->
+		<!-- #ifdef MP -->
+		<text
+			v-if="expandable && lines > 0 && content.length > 0"
+			ref="probeRef"
+			:class="probeClass"
+		>{{ content }}</text>
+		<!-- #endif -->
+
+		<view v-if="showActions" class="ms-paragraph__actions">
+			<view
+				v-if="showExpandBtn"
+				class="ms-paragraph__action-btn"
+				hover-class="ms-paragraph--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+				@click.stop="onToggleExpand"
+				@keydown.stop="(e: any) => onKeyActivate(e, onToggleExpand)"
+			>
+				<text class="ms-paragraph__action-text" flatten>{{ isExpanded ? _i18nCollapseText : _i18nExpandText }}</text>
+			</view>
+			<view
+				v-if="copyable"
+				class="ms-paragraph__action-btn"
+				hover-class="ms-paragraph--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+				@click.stop="onCopyTap"
+				@keydown.stop="(e: any) => onKeyActivate(e, onCopyTap)"
+			>
+				<ms-icon
+					:name="copied ? 'check-line' : 'file-copy-line'"
+					size="xs"
+					:tone="copied ? 'success' : 'primary'"
+					:pressable="false"
+				/>
+				<text
+					:class="
+						copied
+							? 'ms-paragraph__action-text ms-paragraph__action-text--icon ms-paragraph__action-text--ok'
+							: 'ms-paragraph__action-text ms-paragraph__action-text--icon'
+					"
+					flatten
+				>{{ copied ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-paragraph-wrap {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		opacity: 1;
+	}
+
+	.ms-paragraph-wrap--spacing {
+		margin-top: $ms-space-2;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-paragraph-wrap--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-paragraph {
+		width: 100%;
+		white-space: normal;
+		opacity: 1;
+		/* #ifndef APP */
+		display: block;
+		/* #endif */
+	}
+
+	.ms-paragraph__probe {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		opacity: 0;
+		pointer-events: none;
+		z-index: -1;
+	}
+
+	.ms-paragraph--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-paragraph--selectable {
+		/* #ifdef WEB */
+		user-select: text;
+		-webkit-user-select: text;
+		/* #endif */
+	}
+
+	.ms-paragraph--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-paragraph--strong {
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-paragraph--underline {
+		text-decoration-line: underline;
+	}
+
+	.ms-paragraph--del {
+		text-decoration-line: line-through;
+	}
+
+	.ms-paragraph--underline-del {
+		/* #ifndef APP */
+		text-decoration-line: underline line-through;
+		/* #endif */
+		/* #ifdef APP */
+		text-decoration-line: line-through;
+		/* #endif */
+	}
+
+	.ms-paragraph--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+	}
+
+	.ms-paragraph--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.55;
+	}
+
+	.ms-paragraph--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
+	}
+
+	.ms-paragraph--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.62;
+	}
+
+	.ms-paragraph--xl {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.65;
+	}
+
+	.ms-paragraph--align-center {
+		text-align: center;
+	}
+
+	.ms-paragraph--align-right {
+		text-align: right;
+	}
+
+	.ms-paragraph--default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-paragraph--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-paragraph--secondary {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-paragraph--tertiary {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-paragraph--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-paragraph--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-paragraph--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-paragraph--clamp {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		/* #endif */
+	}
+
+	.ms-paragraph--break-all {
+		word-break: break-all;
+	}
+
+	.ms-paragraph__actions {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 0;
+		margin-bottom: -8px;
+	}
+
+	.ms-paragraph__action-btn {
+		flex-direction: row;
+		align-items: center;
+		min-height: 40px;
+		padding-right: $ms-space-3;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-paragraph__action-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-paragraph__action-text--icon {
+		margin-left: 3px;
+	}
+
+	.ms-paragraph__action-text--ok {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+</style>

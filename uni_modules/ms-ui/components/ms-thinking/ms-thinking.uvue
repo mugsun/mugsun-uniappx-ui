@@ -1,0 +1,736 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	/**
+	 * AI 深度思考过程折叠块：
+	 * - 支持思考中（零 Vue diff 呼吸脉冲点 + 实时秒表/传入耗时）、已完成、已中断三态；
+	 * - 默认思考中自动展开，支持完成后自动折叠（autoCollapse）、长推理链限高内部流式滚动与一键复制。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsThinking',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type ThinkingStatus = 'thinking' | 'done' | 'error'
+
+	type Props = {
+		/** 状态：thinking（思考中）/ done（已完成）/ error（已中断） */
+		status?: ThinkingStatus
+		/** 自定义标题；空串按 status 与 duration 自动生成 */
+		title?: string
+		/** 思考耗时（秒）；> 0 时展示，<= 0 且思考中启用 liveTimer 时自动计时 */
+		duration?: number
+		/** 推理过程正文（也可用默认插槽覆盖） */
+		content?: string
+		/** 是否展开推理正文；不传时思考中默认展开、其他状态默认折叠（兼容 v-model:expanded） */
+		expanded?: boolean | null
+		/** 是否展开推理正文（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 进入 thinking 状态时是否自动展开 */
+		autoExpand?: boolean
+		/** 从 thinking 转为 done 时是否自动折叠 */
+		autoCollapse?: boolean
+		/** 思考中且未传入 duration 时是否内置实时秒表计时 */
+		liveTimer?: boolean
+		/** 正文区最大高度（px），> 0 时启用内部滚动并自动跟随流式内容滚底；0 表示不限高 */
+		maxHeight?: number
+		/** 是否在展开后显示一键复制思考过程按钮 */
+		copyable?: boolean
+		/** 展开/折叠时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		status: 'done',
+		title: '',
+		duration: 0,
+		content: '',
+		expanded: null,
+		modelValue: null,
+		autoExpand: true,
+		autoCollapse: false,
+		liveTimer: true,
+		maxHeight: 220,
+		copyable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:expanded', 'update:modelValue', 'toggle', 'copy', 'copy-fail'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+
+	const headRef = ref<UniElement | null>(null)
+	const dotRef = ref<UniElement | null>(null)
+
+	function hasValidSlotContent(): boolean {
+		const fn = slots['default']
+		if (fn == null) return false
+		// #ifdef MP-WEIXIN
+		return true
+		// #endif
+		// #ifndef MP-WEIXIN
+		try {
+			const nodes = fn()
+			if (nodes == null || nodes.length == 0) return false
+			for (let i = 0; i < nodes.length; i++) {
+				const vnode = nodes[i] as any
+				if (vnode == null) continue
+				const t = vnode.type
+				if (typeof t == 'symbol') {
+					const desc = t.description || ''
+					if (desc == 'v-cmt') continue
+					if (desc == 'v-txt') {
+						const ch = vnode.children
+						if (typeof ch == 'string' && ch.trim().length == 0) continue
+					}
+					if (desc == 'v-fgt') {
+						if (Array.isArray(vnode.children) && vnode.children.length == 0) continue
+					}
+				}
+				return true
+			}
+			return false
+		} catch (_) {
+			return true
+		}
+		// #endif
+	}
+
+	const hasBody = computed((): boolean => {
+		return props.content.length > 0 || hasValidSlotContent()
+	})
+
+	const propExpanded = computed((): boolean | null => (props.modelValue != null ? props.modelValue : props.expanded))
+
+	function resolveInitialExpanded(): boolean {
+		if (propExpanded.value != null) {
+			return propExpanded.value
+		}
+		return props.status == 'thinking' && props.autoExpand
+	}
+
+	const innerExpanded = ref(resolveInitialExpanded())
+	const elapsedSec = ref(0)
+	const copied = ref(false)
+	const scrollTailId = ref('')
+	const idPrefix = 'msthink-' + Math.floor(Math.random() * 100000000).toString()
+	const tailAnchor = idPrefix + '-tail'
+
+	let elapsedTimer = -1
+	let copyTimer = -1
+	let scrollTimer = -1
+	// #ifdef APP-HARMONY
+	const hmLayoutNudge = ref(false)
+	let hmLayoutTimer = -1
+	// #endif
+	let pulseAnim: UniAnimation | null = null
+	let destroyed = false
+	let userToggled = false
+	// #ifdef WEB
+	let attachedHeadDom: HTMLElement | null = null
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-thinking', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	// #ifdef APP-HARMONY
+	const hmRootStyle = computed((): Record<string, string> => {
+		return hmLayoutNudge.value ? { paddingBottom: '9px' } : {}
+	})
+
+	function triggerHmLayoutNudge(): void {
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+		hmLayoutNudge.value = true
+		hmLayoutTimer = setTimeout(() => {
+			hmLayoutTimer = -1
+			if (!destroyed) hmLayoutNudge.value = false
+		}, 32)
+	}
+	// #endif
+
+	const headClass = computed((): string => {
+		return hasBody.value ? 'ms-thinking__head ms-thinking__head--clickable' : 'ms-thinking__head'
+	})
+
+	function formatSeconds(sec: number): string {
+		if (!Number.isFinite(sec) || sec <= 0) return ''
+		const rounded = Math.round(sec * 10) / 10
+		return Number.isInteger(rounded) ? rounded.toString() : rounded.toFixed(1)
+	}
+
+	const effectiveDuration = computed((): number => {
+		if (props.duration > 0) return props.duration
+		return elapsedSec.value
+	})
+
+	const headerText = computed((): string => {
+		if (props.title.length > 0) {
+			return props.title
+		}
+		const durStr = formatSeconds(effectiveDuration.value)
+		if (props.status == 'thinking') {
+			return durStr.length > 0
+				? msConfig.t('deepThinkingWithSec', '正在深度思考（{s} 秒）').replace('{s}', durStr)
+				: msConfig.t('deepThinking', '正在深度思考…')
+		}
+		if (props.status == 'error') {
+			return msConfig.t('thinkingInterrupted', '思考已中断')
+		}
+		return durStr.length > 0
+			? msConfig.t('thoughtDoneWithSec', '已深度思考（用时 {s} 秒）').replace('{s}', durStr)
+			: msConfig.t('thoughtDone', '已深度思考')
+	})
+
+	const allowDotPulse = computed((): boolean => {
+		return props.status == 'thinking' && msConfig.allowAmbientMotion.value
+	})
+
+	const dotClass = computed((): string => {
+		if (props.status == 'error') {
+			return 'ms-thinking__dot ms-thinking__dot--error'
+		}
+		if (props.status == 'thinking') {
+			return allowDotPulse.value
+				? 'ms-thinking__dot ms-thinking__dot--active'
+				: 'ms-thinking__dot ms-thinking__dot--active-static'
+		}
+		return 'ms-thinking__dot ms-thinking__dot--done'
+	})
+
+	const arrowClass = computed((): string => {
+		return innerExpanded.value ? 'ms-thinking__arrow ms-thinking__arrow--open' : 'ms-thinking__arrow'
+	})
+
+	const scrollStyle = computed((): Record<string, string | number> => {
+		if (props.maxHeight <= 0) return {}
+		return {
+			maxHeight: props.maxHeight.toString() + 'px',
+		}
+	})
+
+	const showCopyBtn = computed((): boolean => {
+		return props.copyable && innerExpanded.value && props.content.length > 0
+	})
+
+	function stopPulse(): void {
+		if (pulseAnim != null) {
+			try {
+				pulseAnim.cancel()
+			} catch (_) {}
+			pulseAnim = null
+		}
+	}
+
+	/** 非小程序端采用 UniElement.animate 驱动呼吸点，零 Vue diff、零 @keyframes App 违规 */
+	function syncPulse(): void {
+		stopPulse()
+		if (destroyed || !allowDotPulse.value) {
+			return
+		}
+		// #ifndef MP-WEIXIN
+		const el = dotRef.value
+		if (el != null && typeof (el as any).animate == 'function') {
+			try {
+				pulseAnim = el.animate(
+					[{ opacity: '1' }, { opacity: '0.28' }, { opacity: '1' }] as UniAnimationKeyframe[],
+					{
+						duration: 1360,
+						iterations: Infinity,
+						easing: 'ease-in-out',
+					} as UniAnimationEffectTiming,
+				)
+			} catch (_) {
+				pulseAnim = null
+			}
+		}
+		// #endif
+	}
+
+	function clearElapsedTimer(): void {
+		if (elapsedTimer != -1) {
+			clearInterval(elapsedTimer)
+			elapsedTimer = -1
+		}
+	}
+
+	function syncElapsedTimer(): void {
+		clearElapsedTimer()
+		if (destroyed || props.status != 'thinking' || !props.liveTimer || props.duration > 0) {
+			return
+		}
+		elapsedTimer = setInterval(() => {
+			if (destroyed || props.status != 'thinking') {
+				clearElapsedTimer()
+				return
+			}
+			elapsedSec.value = elapsedSec.value + 1
+		}, 1000)
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	function clearScrollTimer(): void {
+		if (scrollTimer != -1) {
+			clearTimeout(scrollTimer)
+			scrollTimer = -1
+		}
+	}
+
+	function scrollBodyToEnd(): void {
+		if (destroyed || !innerExpanded.value || props.maxHeight <= 0) return
+		clearScrollTimer()
+		scrollTailId.value = ''
+		scrollTimer = setTimeout(() => {
+			scrollTimer = -1
+			if (!destroyed && innerExpanded.value) {
+				scrollTailId.value = tailAnchor
+			}
+		}, 32)
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(headRef.value, {
+			role: hasBody.value ? 'button' : 'status',
+			'aria-expanded': hasBody.value ? (innerExpanded.value ? 'true' : 'false') : null,
+			'aria-disabled': hasBody.value ? 'false' : 'true',
+			tabindex: hasBody.value ? '0' : '-1',
+		})
+	}
+
+	function setExpanded(open: boolean): void {
+		if (innerExpanded.value == open) {
+			return
+		}
+		innerExpanded.value = open
+		// #ifdef APP-HARMONY
+		triggerHmLayoutNudge()
+		// #endif
+		emit('update:expanded', open)
+		emit('update:modelValue', open)
+		emit('toggle', open)
+		syncA11y()
+	}
+
+	function onToggle(): void {
+		if (!hasBody.value) {
+			return
+		}
+		userToggled = true
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		setExpanded(!innerExpanded.value)
+	}
+
+	function onCopyTap(): void {
+		if (props.content.length == 0) return
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		uni.setClipboardData({
+			data: props.content,
+			showToast: false,
+			success: () => {
+				if (destroyed) return
+				copied.value = true
+				emit('copy', props.content)
+				clearCopyTimer()
+				copyTimer = setTimeout(() => {
+					copyTimer = -1
+					if (!destroyed) copied.value = false
+				}, 1500)
+			},
+			fail: (err) => {
+				if (!destroyed) emit('copy-fail', err)
+			},
+		})
+	}
+
+	function onCopyKeydown(evt: any): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onCopyTap()
+	}
+
+	// #ifdef WEB
+	function onHeadKeyDown(evt: KeyboardEvent): void {
+		if (!hasBody.value) return
+		if (evt.key == 'Enter' || evt.key == ' ' || evt.key == 'Spacebar') {
+			evt.preventDefault()
+			onToggle()
+		}
+	}
+	// #endif
+
+	defineExpose({
+		toggle: onToggle,
+		setExpanded,
+	})
+
+	watch(
+		(): boolean | null => propExpanded.value,
+		(next: boolean | null) => {
+			if (next != null) {
+				innerExpanded.value = next
+				// #ifdef APP-HARMONY
+				triggerHmLayoutNudge()
+				// #endif
+				syncA11y()
+			}
+		},
+	)
+
+	watch(
+		(): string => props.status,
+		(next: string, prev: string) => {
+			if (next == 'thinking') {
+				elapsedSec.value = 0
+				userToggled = false
+				if (props.autoExpand && propExpanded.value == null) {
+					setExpanded(true)
+				}
+			} else if (prev == 'thinking' && next == 'done' && props.autoCollapse && !userToggled && propExpanded.value == null) {
+				setExpanded(false)
+			}
+			nextTick(() => {
+				if (!destroyed) {
+					syncPulse()
+					syncElapsedTimer()
+				}
+			})
+		},
+	)
+
+	watch(
+		(): number => props.duration,
+		() => {
+			syncElapsedTimer()
+		},
+	)
+
+	watch(
+		(): boolean => allowDotPulse.value,
+		() => {
+			nextTick(() => {
+				if (!destroyed) {
+					syncPulse()
+				}
+			})
+		},
+	)
+
+	watch(
+		(): number => props.content.length,
+		() => {
+			if (props.status == 'thinking' && innerExpanded.value) {
+				scrollBodyToEnd()
+			}
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		destroyed = false
+		syncPulse()
+		syncElapsedTimer()
+		syncA11y()
+		// #ifdef WEB
+		const rawEl = headRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedHeadDom = domEl
+			attachedHeadDom.addEventListener('keydown', onHeadKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		stopPulse()
+		clearElapsedTimer()
+		clearCopyTimer()
+		clearScrollTimer()
+		// #ifdef APP-HARMONY
+		if (hmLayoutTimer != -1) {
+			clearTimeout(hmLayoutTimer)
+			hmLayoutTimer = -1
+		}
+		// #endif
+		// #ifdef WEB
+		if (attachedHeadDom != null) {
+			attachedHeadDom.removeEventListener('keydown', onHeadKeyDown)
+			attachedHeadDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<!-- #ifdef APP-HARMONY -->
+	<view :class="rootClass" :style="hmRootStyle">
+	<!-- #endif -->
+	<!-- #ifndef APP-HARMONY -->
+	<view :class="rootClass">
+	<!-- #endif -->
+		<view
+			ref="headRef"
+			:class="headClass"
+			:hover-class="hasBody ? 'ms-thinking__head--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onToggle"
+		>
+			<view ref="dotRef" :class="dotClass" />
+			<text class="ms-thinking__title" flatten>{{ headerText }}</text>
+			<view
+				v-if="showCopyBtn"
+				class="ms-thinking__copy"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': copied ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') })"
+				hover-class="ms-thinking__head--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onCopyTap"
+				@keydown.stop="onCopyKeydown"
+			>
+				<text class="ms-thinking__copy-text" flatten>{{ copied ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') }}</text>
+			</view>
+			<view v-if="hasBody" :class="arrowClass">
+				<ms-icon name="chevron-down" size="md" tone="secondary" :pressable="false" />
+			</view>
+		</view>
+		<view v-if="hasBody" v-show="innerExpanded" class="ms-thinking__body">
+			<view class="ms-thinking__rail" flatten />
+			<scroll-view
+				v-if="maxHeight > 0"
+				class="ms-thinking__scroll"
+				:style="scrollStyle"
+				direction="vertical"
+				:show-scrollbar="false"
+				:bounces="false"
+				:scroll-into-view="scrollTailId"
+			>
+				<view class="ms-thinking__content">
+					<slot>
+						<text v-if="content.length > 0" class="ms-thinking__text" :selectable="true">{{ content }}</text>
+					</slot>
+					<view :id="tailAnchor" class="ms-thinking__tail" />
+				</view>
+			</scroll-view>
+			<view v-else class="ms-thinking__content">
+				<slot>
+					<text v-if="content.length > 0" class="ms-thinking__text" :selectable="true">{{ content }}</text>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-thinking {
+		flex-direction: column;
+		width: 100%;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		padding-top: $ms-space-2;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-thinking__head {
+		flex-direction: row;
+		align-items: center;
+		min-height: 40px;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-thinking__head--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-thinking__head--clickable:hover {
+		opacity: 0.86;
+	}
+
+	.ms-thinking__head--clickable:focus-visible,
+	.ms-thinking__copy:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-thinking__copy:hover {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+	/* #endif */
+
+	.ms-thinking__arrow {
+		flex-shrink: 0;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-thinking__arrow--open {
+		transform: rotate(180deg);
+	}
+
+	.ms-thinking__head--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-thinking__dot {
+		width: 8px;
+		height: 8px;
+		border-radius: $ms-radius-pill;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-thinking__dot--active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef MP-WEIXIN */
+		animation: ms-thinking-pulse-kf 1360ms ease-in-out infinite;
+		/* #endif */
+	}
+
+	.ms-thinking__dot--active-static {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	/* #ifdef MP-WEIXIN */
+	@keyframes ms-thinking-pulse-kf {
+		0% {
+			opacity: 1;
+		}
+		50% {
+			opacity: 0.28;
+		}
+		100% {
+			opacity: 1;
+		}
+	}
+	/* #endif */
+
+	.ms-thinking__dot--done {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-thinking__dot--error {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-thinking__title {
+		flex: 1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-thinking__copy {
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		justify-content: center;
+		align-items: center;
+		margin-right: $ms-space-1;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-thinking__copy-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-thinking__body {
+		flex-direction: row;
+		margin-top: $ms-space-2;
+		padding-bottom: $ms-space-1;
+		/* #ifndef APP-HARMONY */
+		animation: ms-thinking-body-in 160ms ease-out;
+		/* #endif */
+	}
+
+	/* #ifndef APP-HARMONY */
+	@keyframes ms-thinking-body-in {
+		0% {
+			opacity: 0;
+			transform: translateY(-3px);
+		}
+		100% {
+			opacity: 1;
+			transform: translateY(0px);
+		}
+	}
+	/* #endif */
+
+	.ms-thinking__rail {
+		width: 2px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		margin-left: 3px;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-thinking__scroll {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-thinking__content {
+		flex: 1;
+		flex-direction: column;
+	}
+
+	.ms-thinking__text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.6;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-thinking__tail {
+		width: 100%;
+		height: 1px;
+	}
+</style>

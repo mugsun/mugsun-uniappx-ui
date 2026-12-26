@@ -1,0 +1,508 @@
+<script setup lang="ts">
+	/**
+	 * 容器吸顶：
+	 * - 整页吸顶（fixed=true 或 auto=true）保留原容器 left/width 并叠加 Web windowTop，支持 IntersectionObserver 零胶水自动吸顶（auto=true 自动启用 fixed）；
+	 * - 容器内吸顶改用 GPU transform: translateY(...) 位移（消除每帧布局属性 top 重排与 opacity 0.72 闪烁）；
+	 * - 支持 elevated 吸顶态光学浮层底色、描边与轻投影；联动 useWindowSize() 与 Web 字号变化自动重测，支持 externalClasses。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsSticky',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 宿主 scroll-view @scroll 回传的 detail.scrollTop */
+		scrollTop?: number
+		/** 吸顶后距视口/容器顶 px（多吸顶叠放时给前一个的高） */
+		offsetTop?: number
+		/** >0 时跳过测量直接用固定高 */
+		height?: number
+		/** 吸顶层级，远低于 $ms-overlay-z-index */
+		zIndex?: number
+		/** 禁用吸顶，恒为流内元素 */
+		disabled?: boolean
+		/** 锚点在滚动内容中的偏移；>0 时跳过测量，跨端最稳 */
+		anchorTop?: number
+		/** 吸顶时是否使用 fixed 定位（用于整页滚动吸顶；auto=true 时自动生效） */
+		fixed?: boolean
+		/** 自动启用 IntersectionObserver 免传 scrollTop 零胶水整页吸顶 */
+		auto?: boolean
+		/** 吸顶态是否自动叠加光学浮层底色、下分隔线与轻投影 */
+		elevated?: boolean
+		/** 进入吸顶状态时是否触发轻触觉（默认 false，按需开启） */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		scrollTop: 0,
+		offsetTop: 0,
+		height: 0,
+		zIndex: 10,
+		disabled: false,
+		anchorTop: 0,
+		fixed: false,
+		auto: false,
+		elevated: false,
+		haptic: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'scroll'])
+	const msConfig = useMsConfig()
+	const _i18nAriaLabel = computed((): string => msConfig.t('a11ySticky', '吸顶容器'))
+	const effectiveFixed = computed((): boolean => props.fixed || props.auto)
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const holderRef = ref<UniElement | null>(null)
+	const contentRef = ref<UniElement | null>(null)
+	const anchorTop = ref(0)
+	const measuredHeight = ref(0)
+	const holderLeft = ref(-1)
+	const holderWidth = ref(0)
+	const measured = ref(false)
+	const stuck = ref(false)
+	let isDestroy = false
+	let observer: any = null
+	// #ifdef WEB
+	let scaleObserver: MutationObserver | null = null
+	// #endif
+
+	if (props.anchorTop > 0) {
+		anchorTop.value = props.anchorTop
+		measured.value = true
+	}
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0 ? 'ms-sticky custom-class ' + props.customClass : 'ms-sticky custom-class'
+	})
+
+	const barHeight = computed((): number => {
+		return props.height > 0 ? props.height : measuredHeight.value
+	})
+
+	const holderStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (barHeight.value > 0) {
+			style['height'] = barHeight.value.toString() + 'px'
+		}
+		// 容器内吸顶时抬升外层 z-index，避免 App 蒸汽原生兄弟节点盖住吸顶条
+		if (stuck.value && !effectiveFixed.value) {
+			style['z-index'] = props.zIndex + 100
+		}
+		return style
+	})
+
+	const contentClass = computed((): string => {
+		const parts: string[] = ['ms-sticky__content']
+		if (stuck.value) {
+			parts.push('ms-sticky__content--stuck')
+			if (props.elevated) {
+				parts.push('ms-sticky__content--elevated')
+				if (effectiveFixed.value && holderLeft.value > 1) {
+					parts.push('ms-sticky__content--elevated-inset')
+				}
+			}
+		}
+		if (msConfig.reducedMotion.value) parts.push('ms-sticky__content--no-motion')
+		return parts.join(' ')
+	})
+
+	function getWebWindowTop(): number {
+		let wt = 0
+		// #ifdef WEB
+		try {
+			wt = Math.round(uni.getWindowInfo().windowTop)
+		} catch (_e) {
+			wt = 0
+		}
+		// #endif
+		return wt
+	}
+
+	const contentStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (!stuck.value) {
+			style['z-index'] = props.zIndex
+			style['position'] = 'relative'
+			style['top'] = '0px'
+			style['left'] = 'auto'
+			style['right'] = 'auto'
+			style['width'] = 'auto'
+			style['transform'] = 'none'
+			return style
+		}
+		style['z-index'] = effectiveFixed.value ? props.zIndex + 200 : props.zIndex + 100
+		if (effectiveFixed.value) {
+			style['position'] = 'fixed'
+			style['top'] = Math.round(props.offsetTop + getWebWindowTop()).toString() + 'px'
+			if (holderWidth.value > 0 && holderLeft.value >= 0) {
+				style['left'] = Math.round(holderLeft.value).toString() + 'px'
+				style['right'] = 'auto'
+				style['width'] = Math.round(holderWidth.value).toString() + 'px'
+			} else {
+				style['left'] = '0px'
+				style['right'] = '0px'
+				style['width'] = 'auto'
+			}
+		} else {
+			// GPU transform 位移替代每帧改写布局属性 top，消除整帧 Reflow 重排
+			style['position'] = 'relative'
+			style['top'] = '0px'
+			style['left'] = 'auto'
+			style['right'] = 'auto'
+			style['width'] = 'auto'
+			const delta = Math.round((props.scrollTop - anchorTop.value + props.offsetTop) * 100) / 100
+			const ty = delta > 0 ? delta : 0
+			style['transform'] = 'translateY(' + ty.toString() + 'px)'
+		}
+		return style
+	})
+
+	function syncContentTransformDirect(): void {
+		// #ifndef MP-WEIXIN
+		const el = contentRef.value
+		if (el == null) {
+			return
+		}
+		if (!stuck.value || effectiveFixed.value) {
+			el.style.setProperty('transform', 'none')
+			return
+		}
+		const delta = Math.round((props.scrollTop - anchorTop.value + props.offsetTop) * 100) / 100
+		const ty = delta > 0 ? delta : 0
+		el.style.setProperty('transform', 'translateY(' + ty.toString() + 'px)')
+		// #endif
+	}
+
+	function setStuckState(next: boolean): void {
+		if (next == stuck.value) {
+			syncContentTransformDirect()
+			return
+		}
+		stuck.value = next
+		syncContentTransformDirect()
+		if (next && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('change', next)
+	}
+
+	function evaluate(): void {
+		// 仅当 IntersectionObserver 成功挂载时交由 observer 驱动；App 5.39 无此 API 时自动回退到 scrollTop 判定
+		if (props.auto && effectiveFixed.value && observer != null) {
+			if (props.disabled) {
+				setStuckState(false)
+			}
+			return
+		}
+		let next = false
+		if (!props.disabled && (measured.value || props.anchorTop > 0)) {
+			if (anchorTop.value > 0) {
+				next = props.scrollTop + props.offsetTop >= anchorTop.value
+			} else {
+				next = props.scrollTop > 0 && props.scrollTop + props.offsetTop > 0
+			}
+		}
+		emit('scroll', { scrollTop: props.scrollTop, stuck: next })
+		setStuckState(next)
+	}
+
+	function teardownObserver(): void {
+		if (observer != null) {
+			try {
+				observer.disconnect()
+			} catch (_e) {
+				/* ignore */
+			}
+			observer = null
+		}
+	}
+
+	function setupAutoObserver(): void {
+		teardownObserver()
+		if (isDestroy || props.disabled || !props.auto || !effectiveFixed.value) {
+			return
+		}
+		if (instance == null || instance.proxy == null || typeof uni.createIntersectionObserver != 'function') {
+			return
+		}
+		const topMargin = -(Math.round(props.offsetTop + getWebWindowTop()) + 1)
+		try {
+			// #ifdef MP
+			const mpScope = (instance.proxy as any).$scope
+			const obs =
+				mpScope != null && typeof mpScope.createIntersectionObserver == 'function'
+					? mpScope.createIntersectionObserver({ thresholds: [0, 1] })
+					: uni.createIntersectionObserver(instance.proxy, { thresholds: [0, 1] })
+			// #endif
+			// #ifndef MP
+			const obs = uni.createIntersectionObserver(instance.proxy, { thresholds: [0, 1] })
+			// #endif
+			obs.relativeToViewport({ top: topMargin }).observe('.ms-sticky__sentinel', (res: any) => {
+				if (isDestroy || props.disabled) {
+					return
+				}
+				const rect = res != null ? (res.boundingClientRect as any) : null
+				if (rect != null && typeof rect.top == 'number') {
+					const threshold = props.offsetTop + getWebWindowTop()
+					const nextStuck = (rect.top as number) <= threshold
+					if (nextStuck && holderWidth.value <= 0) {
+						measure()
+					}
+					setStuckState(nextStuck)
+				}
+			})
+			observer = obs
+		} catch (_e) {
+			observer = null
+		}
+	}
+
+	async function measure(): Promise<void> {
+		if (isDestroy) {
+			return
+		}
+		// #ifdef MP-WEIXIN
+		await new Promise<void>((resolve) => {
+			if (isDestroy || instance == null || instance!.proxy == null) {
+				resolve()
+				return
+			}
+			const query = uni.createSelectorQuery().in(instance!.proxy)
+			query.select('.ms-sticky').boundingClientRect()
+			query.selectViewport().scrollOffset()
+			query.exec((ret) => {
+				if (!isDestroy && ret != null) {
+					const rect = ret[0] as Record<string, any> | null
+					const vp = ret[1] as Record<string, any> | null
+					if (rect != null) {
+						if (props.height <= 0 && rect['height'] != null) {
+							measuredHeight.value = Math.round(rect['height'] as number)
+						}
+						if (rect['left'] != null) {
+							holderLeft.value = Math.round(rect['left'] as number)
+						}
+						if (rect['width'] != null) {
+							holderWidth.value = Math.round(rect['width'] as number)
+						}
+						if (props.anchorTop <= 0 && rect['top'] != null) {
+							const vpScrollY = vp != null && vp['scrollTop'] != null ? (vp['scrollTop'] as number) : 0
+							const scrollBase = effectiveFixed.value ? vpScrollY : props.scrollTop
+							const docTop = Math.round((rect['top'] as number) + scrollBase)
+							anchorTop.value = docTop > 0 ? docTop : 0
+						}
+					}
+					measured.value = true
+					evaluate()
+				}
+				resolve()
+			})
+		})
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = holderRef.value
+		if (el == null) {
+			return
+		}
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (isDestroy) {
+				return
+			}
+			if (props.height <= 0) {
+				measuredHeight.value = Math.round(rect.height)
+			}
+			holderLeft.value = Math.round(rect.left)
+			holderWidth.value = Math.round(rect.width)
+			if (props.anchorTop <= 0) {
+				if (effectiveFixed.value) {
+					const docTop = Math.round(rect.top + props.scrollTop - getWebWindowTop())
+					anchorTop.value = docTop > 0 ? docTop : 0
+				} else {
+					// 优先向上累加至最近可滚容器/文档顶，避免嵌套在 position:relative 卡片内时 offsetTop 归零误吸顶
+					let localTop = Math.round(el.offsetTop)
+					const parent = el.parentElement
+					if (localTop == 0 && parent != null) {
+						try {
+							const pRect = await parent.getBoundingClientRectAsync()
+							const deltaTop = Math.round(rect.top - pRect.top)
+							if (deltaTop > 0) {
+								localTop = deltaTop
+							}
+						} catch (_pe) {
+							/* ignore */
+						}
+					}
+					if (localTop > 0) {
+						anchorTop.value = localTop
+					} else {
+						const rawTop = Math.round(rect.top + props.scrollTop - getWebWindowTop())
+						anchorTop.value = rawTop > 0 ? rawTop : 0
+					}
+				}
+			}
+			measured.value = true
+			evaluate()
+		} catch (_e) {
+			/* ignore */
+		}
+		// #endif
+	}
+
+	function isStuck(): boolean {
+		return stuck.value
+	}
+
+	function getOffsetTop(): number {
+		return props.offsetTop
+	}
+
+	function refresh(): void {
+		if (props.anchorTop > 0) {
+			anchorTop.value = props.anchorTop
+		}
+		measure()
+		setupAutoObserver()
+	}
+
+	defineExpose({ isStuck, getOffsetTop, refresh })
+
+	watch(
+		(): number => props.scrollTop,
+		() => {
+			evaluate()
+		},
+	)
+
+	watch(
+		(): number => props.anchorTop,
+		(next: number) => {
+			if (next > 0) {
+				anchorTop.value = next
+			}
+			evaluate()
+		},
+	)
+
+	watch(
+		(): string => props.offsetTop.toString() + '|' + (props.disabled ? '1' : '0') + '|' + (props.auto ? '1' : '0') + '|' + (props.fixed ? '1' : '0'),
+		() => {
+			evaluate()
+			setupAutoObserver()
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure()
+			setupAutoObserver()
+		},
+	)
+
+	watch(
+		(): string => _i18nAriaLabel.value,
+		() => {
+			syncMsA11y(holderRef.value, { role: 'region', 'aria-label': _i18nAriaLabel.value })
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(holderRef.value, { role: 'region', 'aria-label': _i18nAriaLabel.value })
+		// #ifdef WEB
+		if (typeof document != 'undefined' && document.documentElement != null && typeof MutationObserver != 'undefined') {
+			scaleObserver = new MutationObserver(() => {
+				if (!isDestroy) {
+					measure()
+					setupAutoObserver()
+				}
+			})
+			scaleObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+		}
+		// #endif
+		measure()
+		setupAutoObserver()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		teardownObserver()
+		// #ifdef WEB
+		if (scaleObserver != null) {
+			scaleObserver.disconnect()
+			scaleObserver = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { holderRef = el; bindMsA11y(el, { role: 'region', 'aria-label': _i18nAriaLabel }) }" :class="rootClass" :style="holderStyle">
+		<view class="ms-sticky__sentinel" />
+		<view ref="contentRef" :class="contentClass" :style="contentStyle">
+			<slot :stuck="stuck" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-sticky {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+		overflow: visible;
+	}
+
+	.ms-sticky__sentinel {
+		position: absolute;
+		top: 0;
+		left: 0;
+		width: 1px;
+		height: 1px;
+		/* #ifndef APP */
+		pointer-events: none;
+		/* #endif */
+	}
+
+	.ms-sticky__content {
+		width: 100%;
+		flex-direction: column;
+		transition-property: box-shadow, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-sticky__content--stuck {
+		opacity: 1;
+	}
+
+	.ms-sticky__content--elevated {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-sm;
+	}
+
+	.ms-sticky__content--elevated-inset {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-sticky__content--no-motion {
+		transition-duration: 0ms;
+	}
+</style>

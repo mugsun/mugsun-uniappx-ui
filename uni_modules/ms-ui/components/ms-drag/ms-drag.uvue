@@ -1,0 +1,1120 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsDrag',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 数据列表（兼容 v-model:list 或单向 list） */
+		list?: Record<string, any>[]
+		/** 数据列表（兼容默认 v-model） */
+		modelValue?: Record<string, any>[] | null
+		/** 占用列数 */
+		col?: number
+		/** 拖近视口边缘时每次滚动像素 */
+		scrollDiff?: number
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 单项行高（px，几何网格计算参数，>= 20 有效，否则回退 50） */
+		itemHeight?: number
+		/** 是否启用拖起与换位触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	type DragChild = {
+		id: string
+		order: number
+		disabled: boolean
+		left: number
+		top: number
+		zIndex: number
+		dragOriginIndex: number
+		el: UniElement | null
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		modelValue: null,
+		col: 1,
+		scrollDiff: 25,
+		disabled: false,
+		itemHeight: 50,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'start', 'end', 'move'])
+	const msConfig = useMsConfig()
+
+	const DEFAULT_ITEM_H = 50
+	const WEB_DRAG_THRESHOLD = 4
+	const LONG_PRESS_CANCEL_DIST = 8
+	const EDGE_ZONE_PX = 72
+	const EDGE_SCROLL_MS = 120
+
+	const winSize = useWindowSize()
+	const sourceList = computed((): Record<string, any>[] => {
+		return props.modelValue != null ? props.modelValue! : props.list
+	})
+	const resolvedItemHeight = computed((): number => {
+		return Number.isFinite(props.itemHeight) && props.itemHeight >= 20 ? props.itemHeight : DEFAULT_ITEM_H
+	})
+
+	const rootRef = ref<UniElement | null>(null)
+	// #ifdef MP-WEIXIN
+	const instance = getCurrentInstance()
+	// #endif
+	const children = ref<DragChild[]>([] as DragChild[])
+	/** O(1) 子项索引表 */
+	const childMap = new Map<string, DragChild>()
+	/** 每项独立响应式样式通道：避免小程序端拖动单卡时全员 setData 风暴 */
+	const childStyleMap = new Map<string, Ref<Record<string, any>>>()
+
+	const cellWidth = ref(0)
+	const boxLeft = ref(0)
+	const boxTop = ref(0)
+	const boxBottom = ref(0)
+	const activeId = ref('')
+	const dragging = ref(false)
+	const grabDx = ref(0)
+	const grabDy = ref(0)
+	const orderIds = ref<string[]>([] as string[])
+	const workList = ref<Record<string, any>[]>([] as Record<string, any>[])
+	let dragOriginList: Record<string, any>[] = [] as Record<string, any>[]
+	let changedDuringDrag = false
+	let lastDragEndAt = 0
+	let lastSourceSig = ''
+	let measureTimer = -1
+	let edgeScrollTimer = -1
+	let harmonyReflowTimer = -1
+	let harmonyLayoutFlip = 0
+	let rebuildPending = false
+	let lastPointerX = 0
+	let lastPointerY = 0
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-drag']
+		if (props.disabled) {
+			parts.push('ms-drag--disabled')
+		}
+		if (dragging.value) {
+			parts.push('ms-drag--dragging')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const totalHeight = computed((): number => {
+		const cols = props.col > 0 ? props.col : 1
+		const rows = Math.ceil(children.value.length / cols)
+		return rows * resolvedItemHeight.value
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = totalHeight.value.toString() + 'px'
+		return style
+	})
+
+	function buildChildStyle(child: DragChild | null): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		const cols = props.col > 0 ? props.col : 1
+		const w = cellWidth.value > 0 ? cellWidth.value : 0
+		let resolvedW = w
+		let resolvedH = resolvedItemHeight.value
+		// #ifdef APP-HARMONY
+		// 鸿蒙 ArkUI 在 keyed v-for 移动原生节点后会丢失既有宽高，通过 0.01px 子像素微扰打破样式缓存脏检查以强制重排
+		if (w > 0 && harmonyLayoutFlip == 1) {
+			resolvedW = Math.round(w * 100) / 100 + 0.01
+			resolvedH = resolvedH + 0.01
+		}
+		// #endif
+		style['width'] = resolvedW > 0 ? resolvedW.toString() + 'px' : (100 / cols).toString() + '%'
+		style['height'] = resolvedH.toString() + 'px'
+		style['left'] = '0px'
+		style['top'] = '0px'
+		if (child == null) {
+			style['transform'] = 'translateX(0px) translateY(0px)'
+			style['z-index'] = '1'
+			return style
+		}
+		style['transform'] =
+			'translateX(' + Math.round(child.left).toString() + 'px) translateY(' + Math.round(child.top).toString() + 'px)'
+		style['z-index'] = child.zIndex.toString()
+		return style
+	}
+
+	function ensureChildStyleRef(id: string): Ref<Record<string, any>> {
+		let r = childStyleMap.get(id)
+		if (r == null) {
+			r = ref<Record<string, any>>(buildChildStyle(childMap.get(id) ?? null))
+			childStyleMap.set(id, r)
+		}
+		return r
+	}
+
+	function pushChildStyle(child: DragChild): void {
+		const r = ensureChildStyleRef(child.id)
+		r.value = buildChildStyle(child)
+		applyDirectChildTransform(child)
+	}
+
+	function applySlot(child: DragChild, orderIndex: number): void {
+		const cols = props.col > 0 ? props.col : 1
+		const row = Math.floor(orderIndex / cols)
+		const colIdx = orderIndex % cols
+		child.left = colIdx * cellWidth.value
+		child.top = row * resolvedItemHeight.value
+	}
+
+	function reflowExcept(exceptId: string): void {
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const id = orderIds.value[i]
+			if (id == exceptId) {
+				continue
+			}
+			const child = childMap.get(id)
+			if (child == null) {
+				continue
+			}
+			const prevLeft = child.left
+			const prevTop = child.top
+			const prevZ = child.zIndex
+			child.zIndex = 1
+			applySlot(child, i)
+			if (child.left != prevLeft || child.top != prevTop || child.zIndex != prevZ || exceptId == '') {
+				pushChildStyle(child)
+			}
+		}
+	}
+
+	function computeListKeys(list: Record<string, any>[]): string[] {
+		const keys: string[] = []
+		for (let i = 0; i < list.length; i++) {
+			const row = list[i]
+			if (row == null) {
+				keys.push('')
+			} else {
+				const k = row['id'] ?? row['key'] ?? row['value'] ?? row['title'] ?? i
+				keys.push(String(k))
+			}
+		}
+		return keys
+	}
+
+	function computeListSig(list: Record<string, any>[]): string {
+		const keys = computeListKeys(list)
+		return list.length.toString() + '|' + keys.join('|')
+	}
+
+	function syncWorkFromProps(): void {
+		const prevKeys = computeListKeys(workList.value)
+		const list = sourceList.value
+		const nextKeys = computeListKeys(list)
+		lastSourceSig = list.length.toString() + '|' + nextKeys.join('|')
+		workList.value = list.slice(0)
+		// 外部程序化重排 :list 时，按元素键值双射同步更新子项坐标（兼顾小程序 wx:key 复用节点不重触发 :order watcher 的场景）
+		if (
+			!dragging.value &&
+			prevKeys.length > 0 &&
+			prevKeys.length == nextKeys.length &&
+			orderIds.value.length == prevKeys.length
+		) {
+			const usedPrev = new Set<number>()
+			const nextOrderIds: string[] = []
+			let allMatched = true
+			for (let ni = 0; ni < nextKeys.length; ni++) {
+				const nk = nextKeys[ni]
+				let foundOld = -1
+				for (let oi = 0; oi < prevKeys.length; oi++) {
+					if (!usedPrev.has(oi) && prevKeys[oi] == nk) {
+						foundOld = oi
+						break
+					}
+				}
+				if (foundOld < 0) {
+					allMatched = false
+					break
+				}
+				usedPrev.add(foundOld)
+				nextOrderIds.push(orderIds.value[foundOld])
+			}
+			if (allMatched && nextOrderIds.length == orderIds.value.length) {
+				orderIds.value = nextOrderIds
+				for (let i = 0; i < nextOrderIds.length; i++) {
+					const ch = childMap.get(nextOrderIds[i])
+					if (ch != null) {
+						ch.order = i
+						ch.zIndex = 1
+						applySlot(ch, i)
+						pushChildStyle(ch)
+					}
+				}
+				// 鸿蒙/App 端 v-for 移动原生节点后会重置行内宽高等样式，须在 DOM 重排完成后的 nextTick 补刷几何尺寸与位移
+				scheduleRebuildOrder()
+			}
+		}
+	}
+
+	function rebuildOrderIds(): void {
+		rebuildPending = false
+		// #ifdef APP-HARMONY
+		harmonyLayoutFlip = harmonyLayoutFlip == 0 ? 1 : 0
+		// #endif
+		const sorted: DragChild[] = children.value.slice(0)
+		sorted.sort((a: DragChild, b: DragChild): number => a.order - b.order)
+		const ids: string[] = [] as string[]
+		for (let i = 0; i < sorted.length; i++) {
+			sorted[i].zIndex = 1
+			ids.push(sorted[i].id)
+			applySlot(sorted[i], i)
+			pushChildStyle(sorted[i])
+		}
+		orderIds.value = ids
+	}
+
+	/** 合并同帧内多个子项 :order 更新，避免父列表换序中途出现重复 order 导致节点叠压或错位 */
+	function scheduleRebuildOrder(): void {
+		if (rebuildPending) {
+			return
+		}
+		rebuildPending = true
+		nextTick(() => {
+			if (isDestroy) {
+				rebuildPending = false
+				return
+			}
+			if (!dragging.value) {
+				rebuildOrderIds()
+				// #ifdef APP-HARMONY
+				if (harmonyReflowTimer != -1) {
+					clearTimeout(harmonyReflowTimer)
+				}
+				harmonyReflowTimer = setTimeout(() => {
+					harmonyReflowTimer = -1
+					if (!isDestroy && !dragging.value) {
+						rebuildOrderIds()
+					}
+				}, 32)
+				// #endif
+			} else {
+				rebuildPending = false
+			}
+		})
+	}
+
+	function registerChild(id: string, order: number, disabled: boolean, el: UniElement | null): void {
+		const existing = childMap.get(id)
+		const resolvedEl = el != null ? el : (existing != null ? existing.el : null)
+		const child: DragChild = {
+			id: id,
+			order: order,
+			disabled: disabled,
+			left: existing != null ? existing.left : 0,
+			top: existing != null ? existing.top : 0,
+			zIndex: existing != null ? existing.zIndex : 1,
+			dragOriginIndex: existing != null ? existing.dragOriginIndex : order,
+			el: resolvedEl,
+		} as DragChild
+		childMap.set(id, child)
+		const existIdx = children.value.findIndex((x: DragChild): boolean => x.id == id)
+		if (existIdx >= 0) {
+			children.value.splice(existIdx, 1, child)
+		} else {
+			children.value.push(child)
+		}
+		ensureChildStyleRef(id)
+		if (!dragging.value) {
+			if (existing == null) {
+				rebuildOrderIds()
+			} else {
+				scheduleRebuildOrder()
+			}
+		} else {
+			if (id != activeId.value) {
+				const slotIdx = orderIds.value.indexOf(id)
+				applySlot(child, slotIdx >= 0 ? slotIdx : order)
+				pushChildStyle(child)
+			}
+		}
+	}
+
+	function updateChildEl(id: string, el: UniElement | null): void {
+		if (el == null) {
+			return
+		}
+		const child = childMap.get(id)
+		if (child != null) {
+			child.el = el
+			if (!dragging.value || id != activeId.value) {
+				applyDirectChildTransform(child)
+			}
+		}
+	}
+
+	function unregisterChild(id: string): void {
+		childMap.delete(id)
+		childStyleMap.delete(id)
+		const idx = children.value.findIndex((x: DragChild): boolean => x.id == id)
+		if (idx >= 0) {
+			children.value.splice(idx, 1)
+		}
+		if (!dragging.value) {
+			rebuildOrderIds()
+		} else {
+			const oi = orderIds.value.indexOf(id)
+			if (oi >= 0) {
+				orderIds.value.splice(oi, 1)
+			}
+			reflowExcept(activeId.value)
+		}
+	}
+
+	function applyDirectChildTransform(child: DragChild): boolean {
+		// #ifndef MP-WEIXIN
+		const el = child.el
+		if (el != null && el.style != null) {
+			const cols = props.col > 0 ? props.col : 1
+			const w = cellWidth.value > 0 ? cellWidth.value : 0
+			let resolvedW = w
+			let resolvedH = resolvedItemHeight.value
+			// #ifdef APP-HARMONY
+			if (w > 0 && harmonyLayoutFlip == 1) {
+				resolvedW = Math.round(w * 100) / 100 + 0.01
+				resolvedH = resolvedH + 0.01
+			}
+			// #endif
+			el.style.setProperty('width', resolvedW > 0 ? resolvedW.toString() + 'px' : (100 / cols).toString() + '%')
+			el.style.setProperty('height', resolvedH.toString() + 'px')
+			el.style.setProperty(
+				'transform',
+				'translateX(' + Math.round(child.left).toString() + 'px) translateY(' + Math.round(child.top).toString() + 'px)',
+			)
+			return true
+		}
+		// #endif
+		return false
+	}
+
+	function isChildActive(id: string): boolean {
+		return activeId.value == id && activeId.value != ''
+	}
+
+	let isDestroy = false
+	let pressTimer = -1
+	let pressStartX = 0
+	let pressStartY = 0
+	let pressLastX = 0
+	let pressLastY = 0
+	let webPending = false
+	let webStartX = 0
+	let webStartY = 0
+
+	function clearPressTimer(): void {
+		if (pressTimer != -1) {
+			clearTimeout(pressTimer)
+			pressTimer = -1
+		}
+	}
+
+	function clearEdgeScrollTimer(): void {
+		if (edgeScrollTimer != -1) {
+			clearInterval(edgeScrollTimer)
+			edgeScrollTimer = -1
+		}
+	}
+
+	function applyRect(w: number, l: number, t: number, b: number): void {
+		const cols = props.col > 0 ? props.col : 1
+		const prevLeft = boxLeft.value
+		const prevTop = boxTop.value
+		const hadPrevBox = cellWidth.value > 0
+		if (w > 0) {
+			cellWidth.value = w / cols
+		}
+		boxLeft.value = l
+		boxTop.value = t
+		boxBottom.value = b
+		if (dragging.value) {
+			// 拖拽中异步 measure 回传或边缘滚动导致容器位移时，反向补偿 grabDx/grabDy 防止拖拽项飞出视口
+			if (hadPrevBox) {
+				grabDx.value = grabDx.value + (prevLeft - l)
+				grabDy.value = grabDy.value + (prevTop - t)
+			}
+			return
+		}
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const child = childMap.get(orderIds.value[i])
+			if (child != null) {
+				applySlot(child, i)
+				pushChildStyle(child)
+			}
+		}
+	}
+
+	async function measure(): Promise<void> {
+		// #ifdef MP-WEIXIN
+		await new Promise<void>((resolve) => {
+			const proxy = instance != null ? instance.proxy : null
+			const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+			query
+				.select('.ms-drag')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (!isDestroy && ret.length > 0 && ret[0] != null) {
+						const box = ret[0] as NodeInfo
+						if (box.width != null && box.left != null && box.top != null && box.bottom != null) {
+							applyRect(box.width, box.left, box.top, box.bottom)
+						}
+					}
+					resolve()
+				})
+		})
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el == null) {
+			return
+		}
+		try {
+			const rect = await el.getBoundingClientRectAsync()
+			if (isDestroy) {
+				return
+			}
+			applyRect(rect.width, rect.left, rect.top, rect.bottom)
+		} catch (_e) {
+			/* ignore */
+		}
+		// #endif
+	}
+
+	function coverIndex(x: number, y: number): number {
+		const cols = props.col > 0 ? props.col : 1
+		const count = orderIds.value.length > 0 ? orderIds.value.length : children.value.length
+		if (cellWidth.value <= 0 || count == 0) {
+			return -1
+		}
+		const itemH = resolvedItemHeight.value
+		let row = Math.floor((y - boxTop.value) / itemH)
+		let colIdx = Math.floor((x - boxLeft.value) / cellWidth.value)
+		const maxRow = Math.floor((count - 1) / cols)
+		if (row < 0) row = 0
+		if (row > maxRow) row = maxRow
+		if (colIdx < 0) colIdx = 0
+		if (colIdx > cols - 1) colIdx = cols - 1
+		let index = row * cols + colIdx
+		if (index > count - 1) {
+			index = count - 1
+		}
+		return index
+	}
+
+	function syncRectNow(): void {
+		// #ifdef WEB
+		const el = rootRef.value
+		if (el != null) {
+			const rect = el.getBoundingClientRect()
+			if (rect.width > 0) {
+				applyRect(rect.width, rect.left, rect.top, rect.bottom)
+			}
+		}
+		// #endif
+	}
+
+	/** 标准插入顺移（splice），同时保证所有 disabled 固定项原地不动 */
+	function spliceReorder(fromIdx: number, toIdx: number): void {
+		const len = orderIds.value.length
+		const movableSlots: number[] = []
+		const movableIds: string[] = []
+		const syncList = workList.value.length == len
+		const movableItems: Record<string, any>[] = []
+		let fromPos = -1
+		let toPos = -1
+		for (let i = 0; i < len; i++) {
+			const id = orderIds.value[i]
+			const ch = childMap.get(id)
+			if (ch != null && ch.disabled) {
+				continue
+			}
+			if (i == fromIdx) {
+				fromPos = movableSlots.length
+			}
+			if (i == toIdx) {
+				toPos = movableSlots.length
+			}
+			movableSlots.push(i)
+			movableIds.push(id)
+			if (syncList) {
+				movableItems.push(workList.value[i])
+			}
+		}
+		if (fromPos < 0 || toPos < 0 || fromPos == toPos) {
+			return
+		}
+		const movedId = movableIds.splice(fromPos, 1)[0]
+		movableIds.splice(toPos, 0, movedId)
+		if (syncList) {
+			const movedItem = movableItems.splice(fromPos, 1)[0]
+			movableItems.splice(toPos, 0, movedItem)
+		}
+		for (let k = 0; k < movableSlots.length; k++) {
+			const slot = movableSlots[k]
+			orderIds.value[slot] = movableIds[k]
+			if (syncList) {
+				workList.value[slot] = movableItems[k]
+			}
+		}
+	}
+
+	function tickEdgeScroll(): void {
+		if (!dragging.value || isDestroy) {
+			clearEdgeScrollTimer()
+			return
+		}
+		const winH = winSize.height.value > 0 ? winSize.height.value : 667
+		const step = props.scrollDiff > 0 ? props.scrollDiff : 25
+		let delta = 0
+		if (lastPointerY > winH - EDGE_ZONE_PX && boxBottom.value > winH - 12) {
+			delta = step
+		} else if (lastPointerY < EDGE_ZONE_PX && boxTop.value < 12) {
+			delta = -step
+		}
+		if (delta == 0) {
+			clearEdgeScrollTimer()
+			return
+		}
+		emit('move', delta)
+		// 同步更新容器测量，保证页面滚过之后手指映射不漂移
+		measure()
+	}
+
+	function ensureEdgeScroll(): void {
+		const winH = winSize.height.value > 0 ? winSize.height.value : 667
+		const nearBottom = lastPointerY > winH - EDGE_ZONE_PX && boxBottom.value > winH - 12
+		const nearTop = lastPointerY < EDGE_ZONE_PX && boxTop.value < 12
+		if (nearBottom || nearTop) {
+			if (edgeScrollTimer == -1) {
+				tickEdgeScroll()
+				edgeScrollTimer = setInterval(tickEdgeScroll, EDGE_SCROLL_MS)
+			}
+		} else {
+			clearEdgeScrollTimer()
+		}
+	}
+
+	/** 捕获拖拽起点的双射基准：保证单次换序在数学上绝不丢失或重复任何数据项 */
+	function snapshotOriginOrder(): void {
+		if (rebuildPending) {
+			rebuildOrderIds()
+		}
+		const baseList =
+			sourceList.value.length == orderIds.value.length
+				? sourceList.value.slice(0)
+				: workList.value.length == orderIds.value.length
+					? workList.value.slice(0)
+					: sourceList.value.slice(0)
+		dragOriginList = baseList
+		workList.value = baseList.slice(0)
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const ch = childMap.get(orderIds.value[i])
+			if (ch != null) {
+				ch.dragOriginIndex = i
+			}
+		}
+	}
+
+	function buildBijectiveSnapshot(): Record<string, any>[] {
+		const src = dragOriginList.length == orderIds.value.length ? dragOriginList : workList.value
+		if (src.length == 0) {
+			return [] as Record<string, any>[]
+		}
+		if (src.length != orderIds.value.length) {
+			return workList.value.slice(0)
+		}
+		const out: Record<string, any>[] = []
+		const seen = new Set<number>()
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const ch = childMap.get(orderIds.value[i])
+			const originIdx = ch != null ? ch.dragOriginIndex : -1
+			if (originIdx >= 0 && originIdx < src.length && !seen.has(originIdx)) {
+				seen.add(originIdx)
+				out.push(src[originIdx])
+			}
+		}
+		for (let i = 0; i < src.length; i++) {
+			if (!seen.has(i)) {
+				out.push(src[i])
+			}
+		}
+		return out
+	}
+
+	function beginDrag(x: number, y: number): void {
+		clearPressTimer()
+		if (props.disabled || dragging.value) {
+			return
+		}
+		if (rebuildPending) {
+			rebuildOrderIds()
+		}
+		syncRectNow()
+		const index = coverIndex(x, y)
+		if (index < 0 || index >= orderIds.value.length) {
+			return
+		}
+		const id = orderIds.value[index]
+		const child = childMap.get(id)
+		if (child == null || child.disabled) {
+			return
+		}
+		snapshotOriginOrder()
+		activeId.value = id
+		dragging.value = true
+		changedDuringDrag = false
+		lastPointerX = x
+		lastPointerY = y
+		grabDx.value = x - child.left - boxLeft.value
+		grabDy.value = y - child.top - boxTop.value
+		child.zIndex = 20
+		pushChildStyle(child)
+		if (props.haptic) {
+			msConfig.triggerHaptic('medium')
+		}
+		emit('start')
+	}
+
+	function moveDrag(x: number, y: number): void {
+		if (!dragging.value || activeId.value == '') {
+			return
+		}
+		const child = childMap.get(activeId.value)
+		if (child == null) {
+			return
+		}
+		lastPointerX = x
+		lastPointerY = y
+		const cols = props.col > 0 ? props.col : 1
+		const maxLeft = cols > 1 ? (cols - 1) * cellWidth.value + cellWidth.value * 0.35 : cellWidth.value * 0.15
+		const minLeft = cols > 1 ? -cellWidth.value * 0.35 : -cellWidth.value * 0.15
+		const maxTop = Math.max(0, totalHeight.value - resolvedItemHeight.value) + resolvedItemHeight.value * 0.45
+		const minTop = -resolvedItemHeight.value * 0.45
+		let nextLeft = cols == 1 ? 0 : x - boxLeft.value - grabDx.value
+		let nextTop = y - boxTop.value - grabDy.value
+		if (nextLeft < minLeft) nextLeft = minLeft
+		if (nextLeft > maxLeft) nextLeft = maxLeft
+		if (nextTop < minTop) nextTop = minTop
+		if (nextTop > maxTop) nextTop = maxTop
+		child.left = nextLeft
+		child.top = nextTop
+		child.zIndex = 20
+		ensureEdgeScroll()
+
+		const target = coverIndex(x, y)
+		if (target < 0) {
+			if (!applyDirectChildTransform(child)) {
+				pushChildStyle(child)
+			}
+			return
+		}
+		const activeOrder = orderIds.value.indexOf(activeId.value)
+		if (activeOrder < 0 || target == activeOrder) {
+			if (!applyDirectChildTransform(child)) {
+				pushChildStyle(child)
+			}
+			return
+		}
+		const targetChild = childMap.get(orderIds.value[target])
+		if (targetChild != null && targetChild.disabled) {
+			if (!applyDirectChildTransform(child)) {
+				pushChildStyle(child)
+			}
+			return
+		}
+		spliceReorder(activeOrder, target)
+		changedDuringDrag = true
+		reflowExcept(activeId.value)
+		if (!applyDirectChildTransform(child)) {
+			pushChildStyle(child)
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function endDrag(): void {
+		clearEdgeScrollTimer()
+		if (!dragging.value) {
+			return
+		}
+		const id = activeId.value
+		const activeOrder = orderIds.value.indexOf(id)
+		const child = childMap.get(id)
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const item = childMap.get(orderIds.value[i])
+			if (item != null) {
+				item.order = i
+				item.zIndex = 1
+			}
+		}
+		if (child != null && activeOrder >= 0) {
+			child.zIndex = 1
+			applySlot(child, activeOrder)
+			pushChildStyle(child)
+		}
+		reflowExcept('')
+		dragging.value = false
+		activeId.value = ''
+		lastDragEndAt = Date.now()
+		emit('end')
+		if (changedDuringDrag) {
+			const snapshot = buildBijectiveSnapshot()
+			workList.value = snapshot.slice(0)
+			lastSourceSig = computeListSig(snapshot)
+			emit('update:modelValue', snapshot)
+			emit('change', snapshot)
+		}
+		dragOriginList = [] as Record<string, any>[]
+		changedDuringDrag = false
+	}
+
+	function onLongPress(evt: UniTouchEvent): void {
+		const changed = evt?.changedTouches ?? []
+		if (props.disabled || changed.length == 0) {
+			return
+		}
+		const t = changed[0]
+		beginDrag(t.clientX, t.clientY)
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		const touches = evt?.touches ?? []
+		if (props.disabled || dragging.value || touches.length == 0) {
+			return
+		}
+		// #ifdef WEB
+		syncRectNow()
+		const t = touches[0]
+		webStartX = t.clientX
+		webStartY = t.clientY
+		webPending = true
+		// #endif
+		// #ifndef WEB
+		measure()
+		const p = touches[0]
+		pressStartX = p.clientX
+		pressStartY = p.clientY
+		pressLastX = p.clientX
+		pressLastY = p.clientY
+		clearPressTimer()
+		pressTimer = setTimeout(() => {
+			pressTimer = -1
+			if (!props.disabled && !dragging.value) {
+				beginDrag(pressLastX, pressLastY)
+			}
+		}, 320)
+		// #endif
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		const touches = evt?.touches ?? []
+		if (touches.length == 0) {
+			return
+		}
+		const t = touches[0]
+		pressLastX = t.clientX
+		pressLastY = t.clientY
+		// #ifdef WEB
+		if (!dragging.value) {
+			if (!webPending) {
+				return
+			}
+			const dx = t.clientX - webStartX
+			const dy = t.clientY - webStartY
+			if (dx * dx + dy * dy < WEB_DRAG_THRESHOLD * WEB_DRAG_THRESHOLD) {
+				return
+			}
+			webPending = false
+			beginDrag(webStartX, webStartY)
+			if (!dragging.value) {
+				return
+			}
+		}
+		// 阻止手机 Web 浏览器在拖拽过程中跟着滚动页面
+		if (typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		moveDrag(t.clientX, t.clientY)
+		// #endif
+		// #ifndef WEB
+		if (!dragging.value) {
+			if (
+				pressTimer != -1 &&
+				(Math.abs(pressLastX - pressStartX) > LONG_PRESS_CANCEL_DIST ||
+					Math.abs(pressLastY - pressStartY) > LONG_PRESS_CANCEL_DIST)
+			) {
+				clearPressTimer()
+			}
+			return
+		}
+		if (typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		moveDrag(t.clientX, t.clientY)
+		// #endif
+	}
+
+	function onTouchEnd(_evt: UniTouchEvent): void {
+		webPending = false
+		clearPressTimer()
+		endDrag()
+	}
+
+	// #ifdef WEB
+	let webMouseDown = false
+
+	function onWebMouseMove(evt: MouseEvent): void {
+		if (!webMouseDown) {
+			return
+		}
+		if (!dragging.value) {
+			const dx = evt.clientX - webStartX
+			const dy = evt.clientY - webStartY
+			if (dx * dx + dy * dy < WEB_DRAG_THRESHOLD * WEB_DRAG_THRESHOLD) {
+				return
+			}
+			beginDrag(webStartX, webStartY)
+			if (!dragging.value) {
+				return
+			}
+		}
+		evt.preventDefault()
+		moveDrag(evt.clientX, evt.clientY)
+	}
+
+	function onWebMouseUp(): void {
+		if (!webMouseDown) {
+			return
+		}
+		webMouseDown = false
+		endDrag()
+	}
+
+	function onWebMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0 || props.disabled || dragging.value) {
+			return
+		}
+		syncRectNow()
+		webStartX = evt.clientX
+		webStartY = evt.clientY
+		webMouseDown = true
+	}
+	// #endif
+	// #ifndef WEB
+	function onWebMouseDown(_evt: any): void {
+		/* 非 Web 端走 touch 手势 */
+	}
+	// #endif
+
+	function shouldSuppressClick(): boolean {
+		return dragging.value || Date.now() - lastDragEndAt < 250
+	}
+
+	function moveChildByStep(id: string, delta: number): boolean {
+		if (props.disabled || dragging.value || delta == 0) {
+			return false
+		}
+		const child = childMap.get(id)
+		if (child == null || child.disabled) {
+			return false
+		}
+		const from = orderIds.value.indexOf(id)
+		if (from < 0) {
+			return false
+		}
+		const stepSign = delta > 0 ? 1 : -1
+		let target = from + delta
+		while (target >= 0 && target < orderIds.value.length) {
+			const candidate = childMap.get(orderIds.value[target])
+			if (candidate == null || !candidate.disabled) {
+				break
+			}
+			target = target + stepSign
+		}
+		if (target < 0 || target >= orderIds.value.length || target == from) {
+			return false
+		}
+		snapshotOriginOrder()
+		spliceReorder(from, target)
+		for (let i = 0; i < orderIds.value.length; i++) {
+			const item = childMap.get(orderIds.value[i])
+			if (item != null) {
+				item.order = i
+			}
+		}
+		reflowExcept('')
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const snapshot = buildBijectiveSnapshot()
+		workList.value = snapshot.slice(0)
+		dragOriginList = [] as Record<string, any>[]
+		lastSourceSig = computeListSig(snapshot)
+		emit('update:modelValue', snapshot)
+		emit('change', snapshot)
+		return true
+	}
+
+	function isDragDisabled(): boolean {
+		return props.disabled
+	}
+
+	function dragColCount(): number {
+		return props.col > 0 ? props.col : 1
+	}
+
+	provide('msDragRegister', registerChild)
+	provide('msDragUpdateEl', updateChildEl)
+	provide('msDragUnregister', unregisterChild)
+	provide('msDragStyleRef', ensureChildStyleRef)
+	provide('msDragActive', isChildActive)
+	provide('msDragSuppressClick', shouldSuppressClick)
+	provide('msDragMoveByStep', moveChildByStep)
+	provide('msDragDisabled', isDragDisabled)
+	provide('msDragColCount', dragColCount)
+
+	watch(
+		(): number => props.col,
+		() => {
+			measure()
+		},
+	)
+
+	watch(
+		(): number => resolvedItemHeight.value,
+		() => {
+			reflowExcept(dragging.value ? activeId.value : '')
+		},
+	)
+
+	watch(
+		(): string => computeListSig(sourceList.value),
+		(sig: string) => {
+			if (sig != lastSourceSig) {
+				syncWorkFromProps()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measure()
+		},
+	)
+
+	function applyDragA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'list',
+			'aria-label': msConfig.t('a11yDragList', '可拖拽排序列表'),
+			'aria-disabled': props.disabled ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => msConfig.locale.value + '|' + (props.disabled ? '1' : '0'),
+		() => {
+			applyDragA11y()
+		},
+	)
+
+	onMounted(() => {
+		applyDragA11y()
+		// #ifdef WEB
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+		// #endif
+		syncWorkFromProps()
+		measureTimer = setTimeout(() => {
+			measureTimer = -1
+			if (!isDestroy) {
+				measure()
+			}
+		}, 32)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		webPending = false
+		clearEdgeScrollTimer()
+		// #ifdef WEB
+		webMouseDown = false
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+		// #endif
+		clearPressTimer()
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+		if (harmonyReflowTimer != -1) {
+			clearTimeout(harmonyReflowTimer)
+			harmonyReflowTimer = -1
+		}
+	})
+</script>
+
+<template>
+	<view
+		ref="rootRef"
+		:class="rootClass"
+		:style="rootStyle"
+		@longpress="onLongPress"
+		@touchstart="onTouchStart"
+		@touchmove.stop="onTouchMove"
+		@touchend="onTouchEnd"
+		@touchcancel="onTouchEnd"
+		@mousedown="onWebMouseDown"
+	>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-drag {
+		position: relative;
+		width: 100%;
+		/* #ifdef WEB */
+		cursor: grab;
+		user-select: none;
+		touch-action: pan-y;
+		/* #endif */
+	}
+
+	.ms-drag--dragging {
+		/* #ifdef WEB */
+		cursor: grabbing;
+		touch-action: none;
+		/* #endif */
+	}
+
+	.ms-drag--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+</style>

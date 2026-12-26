@@ -1,0 +1,464 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">级联选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-cascader</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">逐级选择多层级数据，支持步骤/选项卡风格、多选计数、内联面板与大列表流畅滚动。</text>
+		</view>
+
+		<view id="demo-section-style" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">选择风格</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="步骤风格" :note="stepNote" arrow @click="stepVisible = true" />
+					<ms-cell title="选项卡风格" :note="tabNote" arrow @click="tabVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view id="demo-section-advanced" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">进阶用法</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="任意级可选" :note="looseNote" arrow @click="looseVisible = true" />
+					<ms-cell title="带次级标题" :note="titleNote" arrow @click="titlesVisible = true" />
+					<ms-cell title="搜索路径过滤" :note="searchNote" arrow @click="searchVisible = true" />
+					<ms-cell title="含禁用选项" :note="disabledNote" arrow @click="disabledVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view id="demo-section-multiple" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多选与上限</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell id="probe-cascader-multi-cell" title="弹层多选（最多 3 项）" :note="multiNote" arrow @click="multiVisible = true" />
+					<ms-cell title="多选 + 任意级勾选" :note="multiStrictNote" arrow @click="multiStrictVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view id="demo-section-inline" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内联面板与多语言</text>
+			</view>
+			<ms-sheet radius="lg" padding="sm" class="demo-section">
+				<view class="demo-wrap cascader-demo-bar">
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-cascader-inline-single"
+							size="sm"
+							:theme="inlineMultiple ? 'default' : 'primary'"
+							@click="inlineMultiple = false"
+						>
+							内联单选
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-cascader-inline-multi"
+							size="sm"
+							:theme="inlineMultiple ? 'primary' : 'default'"
+							@click="inlineMultiple = true"
+						>
+							内联多选
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button
+							id="probe-cascader-locale-toggle"
+							size="sm"
+							variant="outline"
+							@click="toggleLocale"
+						>
+							{{ demoLocale == 'en-US' ? '切换中文' : 'English' }}
+						</ms-button>
+					</view>
+				</view>
+				<ms-config-provider :locale="demoLocale">
+					<ms-cascader
+						id="probe-cascader-inline"
+						v-model:value="inlineSingleVal"
+						v-model:values="inlineMultiVals"
+						:options="inlineOptions"
+						:use-popup="false"
+						:multiple="inlineMultiple"
+						:options-height="220"
+						:title="demoLocale == 'en-US' ? 'Region' : '常驻级联面板'"
+						@change="onInlineChange"
+					/>
+				</ms-config-provider>
+				<text id="demo-cascader-inline-note" class="cascader-demo-note">{{ inlineNoteLabel }}：{{ inlineDisplayNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view id="demo-section-large" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">大列表流畅选择</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-cell title="240 项货位列表" :note="largeNote" arrow @click="largeVisible = true" :bordered="false" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-cascader
+			id="probe-cascader"
+			v-model:visible="stepVisible"
+			v-model:value="stepValue"
+			:options="areaOptions"
+			title="请选择地址"
+			@change="onStepChange"
+			@pick="onStepPick"
+		/>
+		<ms-cascader
+			id="probe-cascader-tab"
+			v-model:visible="tabVisible"
+			:options="areaOptions"
+			theme="tab"
+			title="请选择地址"
+			@change="onTabChange"
+		/>
+		<ms-cascader
+			id="probe-cascader-loose"
+			v-model:visible="looseVisible"
+			:options="areaOptions"
+			check-strictly
+			:close-btn="false"
+			title="任意级可选"
+			@change="onLooseChange"
+		/>
+		<ms-cascader
+			id="probe-cascader-titles"
+			v-model:visible="titlesVisible"
+			:options="areaOptions"
+			:sub-titles="subTitles"
+			placeholder="请先选省市区"
+			title="请选择地址"
+			@change="onTitlesChange"
+		/>
+		<ms-cascader
+			id="probe-cascader-search"
+			v-model:visible="searchVisible"
+			:options="areaOptions"
+			searchable
+			title="搜索地区"
+			@change="onSearchChange"
+		/>
+		<ms-cascader
+			v-model:visible="disabledVisible"
+			:options="disabledAreaOptions"
+			title="含禁用选项"
+			@change="onDisabledChange"
+		/>
+		<ms-cascader
+			v-model:visible="multiVisible"
+			v-model:values="multiValues"
+			:options="areaOptions"
+			multiple
+			:max="3"
+			title="多选区域（最多 3 项）"
+			@change="onMultiChange"
+			@overlimit="onMultiOverlimit"
+		/>
+		<ms-cascader
+			v-model:visible="multiStrictVisible"
+			v-model:values="multiStrictValues"
+			:options="areaOptions"
+			multiple
+			check-strictly
+			title="多选（任意级）"
+			@change="onMultiStrictChange"
+		/>
+		<ms-cascader
+			v-model:visible="largeVisible"
+			v-model:value="largeValue"
+			:options="largeOptions"
+			title="240 项货位列表"
+			@change="onLargeChange"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const areaOptions = [
+		{ value: '110000', label: '北京市', parent: '' } as Record<string, any>,
+		{ value: '120000', label: '天津市', parent: '' } as Record<string, any>,
+		{ value: '330000', label: '浙江省', parent: '' } as Record<string, any>,
+		{ value: '110100', label: '北京市', parent: '110000' } as Record<string, any>,
+		{ value: '120100', label: '天津市', parent: '120000' } as Record<string, any>,
+		{ value: '330100', label: '杭州市', parent: '330000' } as Record<string, any>,
+		{ value: '330200', label: '宁波市', parent: '330000' } as Record<string, any>,
+		{ value: '110101', label: '东城区', parent: '110100' } as Record<string, any>,
+		{ value: '110105', label: '朝阳区', parent: '110100' } as Record<string, any>,
+		{ value: '110108', label: '海淀区', parent: '110100' } as Record<string, any>,
+		{ value: '120101', label: '和平区', parent: '120100' } as Record<string, any>,
+		{ value: '330102', label: '上城区', parent: '330100' } as Record<string, any>,
+		{ value: '330106', label: '西湖区', parent: '330100' } as Record<string, any>,
+		{ value: '330203', label: '海曙区', parent: '330200' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const enAreaOptions = [
+		{ value: '110000', label: 'Beijing', parent: '' } as Record<string, any>,
+		{ value: '120000', label: 'Tianjin', parent: '' } as Record<string, any>,
+		{ value: '330000', label: 'Zhejiang', parent: '' } as Record<string, any>,
+		{ value: '110100', label: 'Beijing City', parent: '110000' } as Record<string, any>,
+		{ value: '120100', label: 'Tianjin City', parent: '120000' } as Record<string, any>,
+		{ value: '330100', label: 'Hangzhou', parent: '330000' } as Record<string, any>,
+		{ value: '330200', label: 'Ningbo', parent: '330000' } as Record<string, any>,
+		{ value: '110101', label: 'Dongcheng', parent: '110100' } as Record<string, any>,
+		{ value: '110105', label: 'Chaoyang', parent: '110100' } as Record<string, any>,
+		{ value: '110108', label: 'Haidian', parent: '110100' } as Record<string, any>,
+		{ value: '120101', label: 'Heping', parent: '120100' } as Record<string, any>,
+		{ value: '330102', label: 'Shangcheng', parent: '330100' } as Record<string, any>,
+		{ value: '330106', label: 'Xihu', parent: '330100' } as Record<string, any>,
+		{ value: '330203', label: 'Haishu', parent: '330200' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const disabledAreaOptions = [
+		{ value: '110000', label: '北京市', parent: '' } as Record<string, any>,
+		{ value: '120000', label: '天津市（禁用）', parent: '', disabled: true } as Record<string, any>,
+		{ value: '330000', label: '浙江省', parent: '' } as Record<string, any>,
+		{ value: '110100', label: '北京市', parent: '110000' } as Record<string, any>,
+		{ value: '330100', label: '杭州市', parent: '330000' } as Record<string, any>,
+		{ value: '110101', label: '东城区', parent: '110100' } as Record<string, any>,
+		{ value: '110105', label: '朝阳区（禁用）', parent: '110100', disabled: true } as Record<string, any>,
+		{ value: '330102', label: '上城区', parent: '330100' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	function buildLargeOptions(): Record<string, any>[] {
+		const list: Record<string, any>[] = [
+			{ value: 'grp-a', label: '标准仓库（含 240 货位）', parent: '' } as Record<string, any>,
+			{ value: 'grp-b', label: '冷链仓库（含 12 货位）', parent: '' } as Record<string, any>,
+		]
+		for (let i = 1; i <= 240; i++) {
+			const code = i < 10 ? '00' + i.toString() : (i < 100 ? '0' + i.toString() : i.toString())
+			list.push({
+				value: 'slot-a-' + code,
+				label: 'A 区货位 #' + code,
+				parent: 'grp-a',
+			} as Record<string, any>)
+		}
+		for (let j = 1; j <= 12; j++) {
+			const code = j < 10 ? '0' + j.toString() : j.toString()
+			list.push({
+				value: 'slot-b-' + code,
+				label: 'B 区冷链 #' + code,
+				parent: 'grp-b',
+			} as Record<string, any>)
+		}
+		return list
+	}
+
+	const largeOptions = buildLargeOptions()
+	const subTitles = ['请选择省份', '请选择城市', '请选择区县'] as string[]
+
+	const stepValue = ref<string>('110105')
+	const stepNote = ref<string>('北京市 / 北京市 / 朝阳区')
+	const tabNote = ref<string>('未选择')
+	const looseNote = ref<string>('未选择')
+	const titleNote = ref<string>('未选择')
+	const searchNote = ref<string>('未选择')
+	const disabledNote = ref<string>('未选择')
+	const multiValues = ref<string[]>(['330102', '330106'])
+	const multiNote = ref<string>('已选 2 项')
+	const multiStrictValues = ref<string[]>(['330100'])
+	const multiStrictNote = ref<string>('已选 1 项')
+	const inlineMultiple = ref<boolean>(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const inlineSingleVal = ref<string>('330106')
+	const inlineMultiVals = ref<string[]>(['110101', '330106'])
+	const inlineOptions = computed((): Record<string, any>[] => {
+		return demoLocale.value == 'en-US' ? enAreaOptions : areaOptions
+	})
+	function resolvePathLabel(val: string, opts: Record<string, any>[]): string {
+		const byVal = new Map<string, Record<string, any>>()
+		for (let i = 0; i < opts.length; i++) {
+			byVal.set(String(opts[i]['value']), opts[i])
+		}
+		const names: string[] = []
+		let cur = byVal.get(val)
+		let guard = 0
+		while (cur != null && guard < 6) {
+			names.unshift(String(cur['label']))
+			const p = String(cur['parent'] ?? '')
+			cur = p.length > 0 ? byVal.get(p) : undefined
+			guard++
+		}
+		return names.join(' / ')
+	}
+	const inlineNoteLabel = computed((): string => (demoLocale.value == 'en-US' ? 'Selected' : '当前结果'))
+	const inlineDisplayNote = computed((): string => {
+		const opts = inlineOptions.value
+		const empty = demoLocale.value == 'en-US' ? 'None' : '未选择'
+		if (inlineMultiple.value) {
+			if (inlineMultiVals.value.length == 0) return empty
+			const labels = inlineMultiVals.value
+				.map((v: string) => resolvePathLabel(v, opts))
+				.filter((s: string) => s.length > 0)
+			const sep = demoLocale.value == 'en-US' ? ', ' : '、'
+			return labels.length > 0 ? labels.join(sep) : empty
+		}
+		const label = resolvePathLabel(inlineSingleVal.value, opts)
+		return label.length > 0 ? label : empty
+	})
+	const largeValue = ref<string>('')
+	const largeNote = ref<string>('未选择')
+	const lastAction = ref<string>('无')
+	const lastClick = ref<string>('none')
+
+	const stepVisible = ref<boolean>(false)
+	const tabVisible = ref<boolean>(false)
+	const looseVisible = ref<boolean>(false)
+	const titlesVisible = ref<boolean>(false)
+	const searchVisible = ref<boolean>(false)
+	const disabledVisible = ref<boolean>(false)
+	const multiVisible = ref<boolean>(false)
+	const multiStrictVisible = ref<boolean>(false)
+	const largeVisible = ref<boolean>(false)
+
+	function onStepChange(value: string, label: string): void {
+		stepValue.value = value
+		stepNote.value = label
+		lastAction.value = '选定 ' + label
+		lastClick.value = 'ms-cascader change ' + label
+	}
+
+	function onStepPick(_value: string, label: string, level: number): void {
+		lastAction.value = '第' + (level + 1).toString() + '级 ' + label
+	}
+
+	function onTabChange(_value: string, label: string): void {
+		tabNote.value = label
+		lastClick.value = 'ms-cascader tab ' + label
+	}
+
+	function onLooseChange(_value: string, label: string): void {
+		looseNote.value = label
+		lastClick.value = 'ms-cascader loose ' + label
+	}
+
+	function onTitlesChange(_value: string, label: string): void {
+		titleNote.value = label
+		lastClick.value = 'ms-cascader titles ' + label
+	}
+
+	function onSearchChange(_value: string, label: string): void {
+		searchNote.value = label
+		lastClick.value = 'ms-cascader search ' + label
+	}
+
+	function onDisabledChange(_value: string, label: string): void {
+		disabledNote.value = label
+		lastClick.value = 'ms-cascader disabled ' + label
+	}
+
+	function onMultiChange(vals: string[], labels: string[]): void {
+		multiNote.value = vals.length > 0 ? '已选 ' + vals.length.toString() + ' 项' : '未选择'
+		lastClick.value = 'ms-cascader multi ' + labels.join('、')
+	}
+
+	function onMultiOverlimit(limit: number): void {
+		lastClick.value = 'ms-cascader overlimit ' + limit.toString()
+		showMsToast('最多选择 ' + limit.toString() + ' 项')
+	}
+
+	function onMultiStrictChange(vals: string[], labels: string[]): void {
+		multiStrictNote.value = vals.length > 0 ? '已选 ' + vals.length.toString() + ' 项' : '未选择'
+		lastClick.value = 'ms-cascader multi-strict ' + labels.join('、')
+	}
+
+	function onInlineChange(valOrVals: any, labelOrLabels: any): void {
+		if (Array.isArray(labelOrLabels)) {
+			lastClick.value = 'ms-cascader inline-multi ' + String((valOrVals as string[]).length)
+		} else {
+			lastClick.value = 'ms-cascader inline ' + String(labelOrLabels)
+		}
+	}
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'ms-cascader locale ' + demoLocale.value
+	}
+
+	function onLargeChange(_value: string, label: string): void {
+		largeNote.value = label
+		lastClick.value = 'ms-cascader large ' + label
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			openPopup(): void {
+				titlesVisible.value = true
+			},
+			cascaderPick(): void {
+				onStepChange('330106', '浙江省 / 杭州市 / 西湖区')
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+	@import '../../../uni_modules/ms-ui/styles/tokens.scss';
+
+	.cascader-demo-bar {
+		margin-bottom: $ms-space-2;
+	}
+
+	.cascader-demo-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

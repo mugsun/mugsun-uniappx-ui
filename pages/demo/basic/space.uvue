@@ -1,0 +1,111 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">间距布局</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-space</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">统一管理横向与纵向排列的间距，自动归零尾项留白。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认水平间距</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space>
+					<ms-button size="sm">主操作</ms-button>
+					<ms-button size="sm" variant="soft">次操作</ms-button>
+					<ms-button size="sm" variant="outline">更多</ms-button>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">档位切换</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<ms-segmented id="probe-space-seg" v-model="sizeIndex" :options="sizeLabels" block />
+					<ms-space id="probe-space-wrap" :size="activeSize" wrap>
+						<ms-tag theme="primary" variant="light">设计系统</ms-tag>
+						<ms-tag theme="success" variant="light">蒸汽模式</ms-tag>
+						<ms-tag theme="warning" variant="light">跨端一致</ms-tag>
+						<ms-tag theme="default" variant="light">自动换行</ms-tag>
+						<ms-tag theme="primary" variant="light">零尾边距</ms-tag>
+					</ms-space>
+					<text id="probe-space-note" class="demo-space-note">当前间距：{{ sizeLabels[sizeIndex] }}（{{ sizePxList[sizeIndex] }}px）</text>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">纵向排布与对齐</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space direction="vertical" size="sm" align="stretch">
+					<ms-button variant="solid" block>提交订单</ms-button>
+					<ms-button variant="outline" block>保存为草稿</ms-button>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">两端对齐工具栏</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space fill justify="between" align="center">
+					<ms-space size="sm" align="center">
+						<ms-avatar src="/static/demo-avatar-1.jpg" size="sm" />
+						<text class="demo-space-user">林浅夏</text>
+					</ms-space>
+					<ms-button id="probe-space-follow" size="sm" :variant="followed ? 'outline' : 'soft'" @click="toggleFollow">
+						{{ followed ? '已关注' : '关注' }}
+					</ms-button>
+				</ms-space>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { MsSize } from '@/uni_modules/ms-ui/types'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const sizeLabels = ['极小', '小', '中', '大', '特大']
+	const sizeValues: MsSize[] = ['xs', 'sm', 'md', 'lg', 'xl']
+	const sizePxList = [4, 8, 12, 16, 24]
+	const sizeIndex = ref(2)
+	const activeSize = computed((): MsSize => sizeValues[sizeIndex.value])
+	const followed = ref(false)
+
+	function toggleFollow(): void {
+		followed.value = !followed.value
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-space-user {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-space-note {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

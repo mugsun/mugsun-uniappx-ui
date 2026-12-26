@@ -1,0 +1,445 @@
+<script setup lang="ts">
+	import { msT } from '../../common/i18n'
+	/**
+	 * 页脚：直觉化 logo+版权/链接同显、强类型 links 支持自动路由跳转与微信小程序原生开放能力、
+	 * >=36px 触控热区、防换行孤立分隔线、仅图标居中无偏心、安全区响应旋屏/折叠屏、flatten、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useSafeArea } from '../../common/safe-area'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsFooter',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type MsFooterOpenType = '' | 'contact' | 'feedback' | 'share' | 'openSetting'
+	export type MsFooterNavigateMode = 'navigateTo' | 'redirectTo' | 'switchTab' | 'reLaunch'
+
+	export type MsFooterLink = {
+		name: string
+		url?: string
+		navigateMode?: MsFooterNavigateMode
+		openType?: MsFooterOpenType
+	}
+
+	type ResolvedLink = {
+		name: string
+		url: string
+		navigateMode: MsFooterNavigateMode
+		openType: MsFooterOpenType
+		index: number
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 版权或说明文案 */
+		text?: string
+		/** 底部链接列表（支持 { name, url?, navigateMode?, openType? }） */
+		links?: (MsFooterLink | Record<string, any>)[]
+		/** Logo 旁标题 */
+		logoTitle?: string
+		/** Logo 图标地址 */
+		logoIcon?: string
+		/** 显式控制 logo 模式下是否展示链接与版权（不传则只要传了 text/links 就自动展示） */
+		logoWithInfo?: boolean | null
+		/** 是否自动追加底部安全区留白 */
+		safeArea?: boolean
+		/** 点击链接时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		text: '',
+		links: (): Record<string, any>[] => [] as Record<string, any>[],
+		logoTitle: '',
+		logoIcon: '',
+		logoWithInfo: null,
+		safeArea: false,
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['link', 'contact', 'opensetting'])
+	const msConfig = useMsConfig()
+
+	const rootRef = ref<UniElement | null>(null)
+	const { metrics: safeMetrics, refresh: refreshSafeArea } = useSafeArea()
+	const { width: winWidth, height: winHeight } = useWindowSize()
+
+	watch([winWidth, winHeight], () => {
+		refreshSafeArea()
+	})
+
+	function readStr(row: Record<string, any>, key: string): string {
+		if (row == null) return ''
+		const v = row[key]
+		return v == null ? '' : (typeof v == 'string' ? v : String(v)).trim()
+	}
+
+	const isLogo = computed((): boolean => {
+		return props.logoTitle.length > 0 || props.logoIcon.length > 0
+	})
+
+	/** 只要传入了 text 或 links 默认即展示，不再因传入 logo 而静默吞掉版权和协议链接 */
+	const showInfo = computed((): boolean => {
+		if (props.logoWithInfo == false) {
+			return false
+		}
+		return normalizedLinks.value.length > 0 || props.text.length > 0
+	})
+
+	const normalizedLinks = computed((): ResolvedLink[] => {
+		const list: ResolvedLink[] = []
+		for (let i = 0; i < props.links.length; i++) {
+			const row = props.links[i]
+			const name = readStr(row, 'name')
+			if (name.length == 0) continue
+			const navRaw = readStr(row, 'navigateMode')
+			const navigateMode: MsFooterNavigateMode =
+				navRaw == 'redirectTo' || navRaw == 'switchTab' || navRaw == 'reLaunch'
+					? navRaw
+					: 'navigateTo'
+			const openRaw = readStr(row, 'openType')
+			const openType: MsFooterOpenType =
+				openRaw == 'contact' || openRaw == 'feedback' || openRaw == 'share' || openRaw == 'openSetting'
+					? openRaw
+					: ''
+			list.push({
+				name: name,
+				url: readStr(row, 'url'),
+				navigateMode: navigateMode,
+				openType: openType,
+				index: i,
+				raw: row,
+			} as ResolvedLink)
+		}
+		return list
+	})
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-footer custom-class ' + props.customClass
+			: 'ms-footer custom-class'
+	})
+
+	const logoClass = computed((): string => {
+		return showInfo.value ? 'ms-footer__logo ms-footer__logo--gap' : 'ms-footer__logo'
+	})
+
+	const logoIconClass = computed((): string => {
+		return props.logoTitle.length > 0
+			? 'ms-footer__logo-icon ms-footer__logo-icon--gap'
+			: 'ms-footer__logo-icon'
+	})
+
+	const textClass = computed((): string => {
+		return normalizedLinks.value.length > 0 ? 'ms-footer__text ms-footer__text--gap' : 'ms-footer__text'
+	})
+
+	/** 仅在开启 safeArea 且确实存在安全区高度时输出行内 padding-bottom，其余交给样式表令牌 */
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (props.safeArea && safeMetrics.value.bottom > 0) {
+			style['padding-bottom'] = (12 + safeMetrics.value.bottom).toString() + 'px'
+		}
+		return style
+	})
+
+	function navigateUrl(item: ResolvedLink): void {
+		if (item.url.length == 0) return
+		try {
+			if (item.navigateMode == 'switchTab') uni.switchTab({ url: item.url })
+			else if (item.navigateMode == 'redirectTo') uni.redirectTo({ url: item.url })
+			else if (item.navigateMode == 'reLaunch') uni.reLaunch({ url: item.url })
+			else uni.navigateTo({ url: item.url })
+		} catch (_e) {}
+	}
+
+	function onLinkTap(item: ResolvedLink): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('link', item.index, item.raw)
+		// #ifdef MP-WEIXIN
+		if (item.openType.length > 0) return
+		// #endif
+		navigateUrl(item)
+	}
+
+	function onMpContact(evt: any): void {
+		emit('contact', evt)
+	}
+
+	function onMpOpenSetting(evt: any): void {
+		emit('opensetting', evt)
+	}
+
+	// #ifdef WEB
+	const webLinkCleanups: (() => void)[] = []
+
+	function bindWebLinkA11y(): void {
+		for (let i = 0; i < webLinkCleanups.length; i++) {
+			webLinkCleanups[i]()
+		}
+		webLinkCleanups.length = 0
+		const rawRoot = rootRef.value as any
+		const domRoot: HTMLElement | null =
+			rawRoot != null && rawRoot.$el != null
+				? (rawRoot.$el as HTMLElement)
+				: rawRoot instanceof HTMLElement
+					? rawRoot
+					: null
+		if (domRoot == null) return
+		const nodes = domRoot.querySelectorAll('.ms-footer__link-wrap')
+		const list = normalizedLinks.value
+		for (let i = 0; i < nodes.length && i < list.length; i++) {
+			const el = nodes[i] as HTMLElement
+			const item = list[i]
+			el.setAttribute('role', 'link')
+			el.setAttribute('tabindex', '0')
+			const handler = (evt: KeyboardEvent): void => {
+				if (evt.key == 'Enter' || evt.key == ' ') {
+					evt.preventDefault()
+					onLinkTap(item)
+				}
+			}
+			el.addEventListener('keydown', handler)
+			webLinkCleanups.push(() => {
+				el.removeEventListener('keydown', handler)
+			})
+		}
+	}
+	// #endif
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'contentinfo',
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : msT('a11yFooter', '页脚信息'),
+		})
+		// #ifdef WEB
+		nextTick(() => bindWebLinkA11y())
+		// #endif
+	}
+
+	const linksSignature = computed((): string => {
+		const parts: string[] = [props.ariaLabel]
+		const list = normalizedLinks.value
+		for (let i = 0; i < list.length; i++) {
+			const it = list[i]
+			parts.push(it.name + ':' + it.url + ':' + it.navigateMode + ':' + it.openType)
+		}
+		return parts.join('|')
+	})
+
+	watch(
+		(): string => linksSignature.value,
+		() => syncA11y(),
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		for (let i = 0; i < webLinkCleanups.length; i++) {
+			webLinkCleanups[i]()
+		}
+		webLinkCleanups.length = 0
+		// #endif
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<slot>
+			<view v-if="isLogo" :class="logoClass">
+				<image
+					v-if="logoIcon.length > 0"
+					:class="logoIconClass"
+					:src="logoIcon"
+					mode="aspectFit"
+				/>
+				<text v-if="logoTitle.length > 0" class="ms-footer__logo-title">{{ logoTitle }}</text>
+			</view>
+			<view v-if="showInfo" class="ms-footer__body">
+				<view v-if="normalizedLinks.length > 0" class="ms-footer__links">
+					<view
+						v-for="(item, idx) in normalizedLinks"
+						:key="item.index"
+						class="ms-footer__link-group"
+					>
+						<view
+							class="ms-footer__link-wrap"
+							hover-class="ms-footer__link-wrap--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onLinkTap(item)"
+						>
+							<text class="ms-footer__link" flatten>{{ item.name }}</text>
+							<!-- #ifdef MP-WEIXIN -->
+							<button
+								v-if="item.openType.length > 0"
+								class="ms-footer__mp-btn"
+								:open-type="item.openType"
+								@contact="onMpContact"
+								@opensetting="onMpOpenSetting"
+							></button>
+							<!-- #endif -->
+						</view>
+						<view
+							v-if="idx < normalizedLinks.length - 1"
+							class="ms-footer__sep-line"
+						/>
+					</view>
+				</view>
+				<text v-if="text.length > 0" :class="textClass">{{ text }}</text>
+			</view>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-footer {
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-footer__body {
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
+	}
+
+	.ms-footer__links {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
+	}
+
+	/* 链接与其右侧细线绑定在同一非折行分组内，杜绝窄屏折行出现行首孤立竖线 */
+	.ms-footer__link-group {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-footer__link-wrap {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		min-height: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-footer__link-wrap:hover {
+		opacity: 0.78;
+	}
+
+	.ms-footer__link-wrap:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-footer__link-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-footer__link {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-footer__sep-line {
+		width: 1px;
+		height: 12px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-footer__mp-btn {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		min-width: 0;
+		line-height: 1;
+		opacity: 0;
+		padding: 0;
+		margin: 0;
+		border-width: 0;
+		background-color: transparent;
+	}
+	/* #endif */
+
+	.ms-footer__text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-footer__text--gap {
+		margin-top: $ms-space-1;
+	}
+
+	.ms-footer__logo {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-footer__logo--gap {
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-footer__logo-icon {
+		width: $ms-footer-logo-size;
+		height: $ms-footer-logo-size;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-footer__logo-icon--gap {
+		margin-right: $ms-space-2;
+	}
+
+	.ms-footer__logo-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

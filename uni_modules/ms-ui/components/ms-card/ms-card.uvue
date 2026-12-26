@@ -1,0 +1,387 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	import { useMsConfig } from '../../common/config-context'
+	defineOptions({
+		name: 'MsCard',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Radius = 'md' | 'lg'
+	type ImageHeight = 'sm' | 'md' | 'lg'
+
+	type Props = {
+		/** 标题 */
+		title?: string
+		/** 副标题 */
+		subtitle?: string
+		/** 内容文案 */
+		content?: string
+		/** 图片地址 */
+		image?: string
+		/** 封面图高度档：sm / md / lg */
+		imageHeight?: ImageHeight
+		/** 右上状态图标名 */
+		statusIcon?: string
+		/** 右上状态图标无障碍标签（缺省跟随语言环境） */
+		statusLabel?: string
+		/** 圆角档位 */
+		radius?: Radius
+		/** 是否显示边框 */
+		bordered?: boolean
+		/** 是否投影 */
+		shadow?: boolean
+		/** 是否开启整卡按压缩放与可点光标（不影响 @click 触发） */
+		clickable?: boolean
+		/** 可点击或点状态图标时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		subtitle: '',
+		content: '',
+		image: '',
+		imageHeight: 'md',
+		statusIcon: '',
+		statusLabel: '',
+		radius: 'lg',
+		bordered: false,
+		shadow: false,
+		clickable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'status'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+
+	const rootClass = computed((): string => {
+		const parts = ['ms-card', 'ms-card--radius-' + props.radius, 'custom-class']
+		if (props.bordered) {
+			parts.push('ms-card--bordered')
+		}
+		if (props.shadow) {
+			parts.push(msConfig.allowHeavyShadow.value ? 'ms-card--shadow' : 'ms-card--shadow-flat')
+		}
+		if (props.clickable) {
+			parts.push('ms-card--clickable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-card--no-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const innerClass = computed((): string => {
+		return 'ms-card__inner ms-card--radius-' + props.radius
+	})
+
+	const hasBody = computed((): boolean => {
+		return (
+			hasHeader.value ||
+			hasSubtitle.value ||
+			props.content.length > 0 ||
+			slots['default'] != null ||
+			slots['footer'] != null
+		)
+	})
+
+	const cardHoverClass = computed((): string => {
+		if (!props.clickable) return 'none'
+		return msConfig.reducedMotion.value ? 'ms-card--hover-reduced' : 'ms-card--hover'
+	})
+
+	const statusAriaLabel = computed((): string => {
+		if (props.statusLabel.length > 0) return props.statusLabel
+		return msConfig.t('moreActions', '更多操作')
+	})
+
+	const hasHeader = computed((): boolean => {
+		return (
+			props.title.length > 0 ||
+			props.statusIcon.length > 0 ||
+			slots['title'] != null ||
+			slots['status'] != null
+		)
+	})
+
+	const hasSubtitle = computed((): boolean => {
+		return props.subtitle.length > 0 || slots['subtitle'] != null
+	})
+
+	const subtitleClass = computed((): string => {
+		return hasHeader.value ? 'ms-card__subtitle ms-card__subtitle--gap' : 'ms-card__subtitle'
+	})
+
+	const contentClass = computed((): string => {
+		return hasHeader.value || hasSubtitle.value ? 'ms-card__content ms-card__content--gap' : 'ms-card__content'
+	})
+
+	const imageClass = computed((): string => {
+		return 'ms-card__image ms-card__image--' + props.imageHeight
+	})
+
+	function onClick(): void {
+		if (props.haptic && props.clickable) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function onCardKeydown(e: any): void {
+		if (!props.clickable) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onClick()
+		}
+	}
+
+	function onStatusClick(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('status')
+	}
+
+	function onStatusKeydown(e: any): void {
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			onStatusClick()
+		}
+	}
+</script>
+
+<template>
+	<view
+		:class="rootClass"
+		:ref="(el: any) => bindMsA11y(el, { role: clickable ? 'button' : undefined, tabindex: clickable ? 0 : undefined })"
+		:hover-class="cardHoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown="onCardKeydown"
+	>
+		<view :class="innerClass">
+			<slot name="image">
+				<image v-if="image.length > 0" :class="imageClass" :src="image" mode="aspectFill" />
+			</slot>
+			<view v-if="hasBody" class="ms-card__body">
+				<view v-if="hasHeader" class="ms-card__header">
+					<slot name="title">
+						<text v-if="title.length > 0" class="ms-card__title">{{ title }}</text>
+					</slot>
+					<slot name="status">
+						<view
+							v-if="statusIcon.length > 0"
+							class="ms-card__status"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': statusAriaLabel })"
+							hover-class="ms-card__status--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click.stop="onStatusClick"
+							@keydown.stop="onStatusKeydown"
+						>
+							<ms-icon :name="statusIcon" size="lg" tone="secondary" :pressable="false" />
+						</view>
+					</slot>
+				</view>
+				<slot name="subtitle">
+					<text v-if="subtitle.length > 0" :class="subtitleClass">{{ subtitle }}</text>
+				</slot>
+				<slot>
+					<text v-if="content.length > 0" :class="contentClass">{{ content }}</text>
+				</slot>
+				<slot name="footer" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	/* 外层负责圆角阴影与边框（overflow: visible 不裁阴影），内层负责图片圆角裁切 */
+	.ms-card {
+		flex-direction: column;
+		width: 100%;
+		overflow: visible;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		opacity: 1;
+	}
+
+	.ms-card__inner {
+		flex-direction: column;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-card--clickable {
+		transform: scale(1);
+		transition-property: opacity, transform, background-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-card--clickable:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-card--clickable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-card--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-card--radius-md {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-card--radius-lg {
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-card--shadow {
+		box-shadow: $ms-card-shadow;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-card--shadow-flat {
+		box-shadow: none;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-card--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-card--hover {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.985);
+	}
+
+	.ms-card--hover-reduced {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-card__image {
+		width: 100%;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-card__image--sm {
+		height: $ms-card-image-sm;
+	}
+
+	.ms-card__image--md {
+		height: $ms-card-image-md;
+	}
+
+	.ms-card__image--lg {
+		height: $ms-card-image-lg;
+	}
+
+	.ms-card__body {
+		flex-direction: column;
+		overflow: visible;
+		padding: $ms-card-padding;
+	}
+
+	.ms-card__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		overflow: visible;
+	}
+
+	.ms-card__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-card__status {
+		margin-left: $ms-space-2;
+		margin-top: -6px;
+		margin-bottom: -6px;
+		margin-right: -8px;
+		min-width: 36px;
+		min-height: 36px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		opacity: 1;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-card__status:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-card__status:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-card__status--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-card__subtitle {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-card__subtitle--gap {
+		margin-top: $ms-space-1;
+	}
+
+	.ms-card__content {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-card__content--gap {
+		margin-top: $ms-space-2;
+	}
+</style>

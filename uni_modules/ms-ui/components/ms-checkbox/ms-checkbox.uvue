@@ -1,0 +1,624 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsFormField } from '../../common/form-field'
+
+	defineOptions({
+		name: 'MsCheckbox',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type IconShape = 'square' | 'circle' | 'line' | 'none'
+	type Placement = 'left' | 'right'
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: boolean
+		/** 在 checkbox-group 中的选项值 */
+		value?: string
+		/** 标签文案 */
+		label?: string
+		/** 次要说明文案 */
+		content?: string
+		/** 点内容区不切换；仅点图标切换 */
+		contentDisabled?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 半选态 */
+		indeterminate?: boolean
+		/** 图标形状 */
+		icon?: IconShape
+		/** 图标相对文案位置 */
+		placement?: Placement
+		/** 是否通栏 */
+		block?: boolean
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: false,
+		value: '',
+		label: '',
+		content: '',
+		contentDisabled: false,
+		disabled: false,
+		indeterminate: false,
+		icon: 'square',
+		placement: 'left',
+		block: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
+	const rootRef = ref<UniElement | null>(null)
+
+	const innerChecked = ref(props.modelValue)
+
+	const groupChecked = inject<(value: string) => boolean>(
+		'msCheckboxChecked',
+		(value: string): boolean => false,
+	)
+	const groupDisabled = inject<(value: string) => boolean>(
+		'msCheckboxDisabled',
+		(value: string): boolean => false,
+	)
+	const groupHardDisabled = inject<() => boolean>(
+		'msCheckboxHardDisabled',
+		(): boolean => false,
+	)
+	const groupToggle = inject<(value: string) => void>(
+		'msCheckboxToggle',
+		(value: string): void => {},
+	)
+	const groupRegister = inject<(value: string, disabled: boolean) => void>(
+		'msCheckboxRegister',
+		(_value: string, _disabled: boolean): void => {},
+	)
+	const groupUnregister = inject<(value: string) => void>(
+		'msCheckboxUnregister',
+		(_value: string): void => {},
+	)
+	const groupTick = inject('msCheckboxGroupTick', computed((): number => -1))
+	const groupInline = inject('msCheckboxInline', computed((): boolean => false))
+
+	const formField = useMsFormField()
+	const checked = computed((): boolean => {
+		if (groupTick.value >= 0) {
+			return groupChecked(props.value)
+		}
+		return innerChecked.value
+	})
+
+	const isHardDisabled = computed((): boolean => {
+		if (props.disabled || formField.formDisabled.value || formField.formReadonly.value) {
+			return true
+		}
+		if (groupTick.value >= 0) {
+			return groupHardDisabled()
+		}
+		return false
+	})
+
+	const isDisabled = computed((): boolean => {
+		if (isHardDisabled.value) {
+			return true
+		}
+		if (groupTick.value >= 0) {
+			return groupDisabled(props.value)
+		}
+		return false
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-checkbox', 'custom-class']
+		parts.push('ms-checkbox--' + props.placement)
+		if (groupInline.value) {
+			parts.push('ms-checkbox--inline')
+		}
+		if (props.block) {
+			parts.push('ms-checkbox--block')
+		}
+		if (props.content.length > 0) {
+			parts.push('ms-checkbox--with-content')
+		}
+		if (isDisabled.value) {
+			parts.push('ms-checkbox--disabled')
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-checkbox--disabled-fade')
+			}
+		} else {
+			parts.push('ms-checkbox--interactive')
+		}
+		if (checked.value || props.indeterminate) {
+			parts.push('ms-checkbox--checked')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-checkbox--no-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const boxClass = computed((): string => {
+		const parts: string[] = ['ms-checkbox__box']
+		parts.push('ms-checkbox__box--' + props.icon)
+		if (!isDisabled.value) {
+			parts.push('ms-checkbox__box--interactive')
+		}
+		if (props.content.length > 0) {
+			parts.push('ms-checkbox__box--top')
+		}
+		if (checked.value || props.indeterminate) {
+			parts.push(
+				props.icon == 'line'
+					? 'ms-checkbox__box--line-active'
+					: 'ms-checkbox__box--active',
+			)
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-checkbox__box--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const boxHoverClass = computed((): string => {
+		if (isDisabled.value) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-checkbox__box--pressed-static' : 'ms-checkbox__box--pressed'
+	})
+
+	const glyphClass = computed((): string => {
+		const parts: string[] = ['ms-checkbox__glyph']
+		if (showIcon.value) {
+			parts.push('ms-checkbox__glyph--on')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-checkbox__glyph--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	/* 框在右侧时文字贴内容区左缘；icon=none 时无选框不留左右内缩 */
+	const flushClass = computed((): string => {
+		if (props.icon == 'none') {
+			return ' ms-checkbox__text--bare'
+		}
+		return props.placement == 'right' ? ' ms-checkbox__text--flush' : ''
+	})
+
+	const labelClass = computed((): string => {
+		const base = isDisabled.value ? 'ms-checkbox__label ms-checkbox__label--disabled' : 'ms-checkbox__label'
+		return base + flushClass.value
+	})
+
+	const iconTone = computed((): string => {
+		return props.icon == 'line' ? 'primary' : 'on-primary'
+	})
+
+	const showIcon = computed((): boolean => {
+		return checked.value && !props.indeterminate
+	})
+
+	const showDash = computed((): boolean => {
+		return props.indeterminate
+	})
+
+	const dashClass = computed((): string => {
+		const parts: string[] = ['ms-checkbox__dash']
+		if (props.icon == 'line') {
+			parts.push('ms-checkbox__dash--line')
+		}
+		if (showDash.value) {
+			parts.push('ms-checkbox__dash--on')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-checkbox__dash--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const bodyClass = computed((): string => {
+		return props.contentDisabled
+			? 'ms-checkbox__body ms-checkbox__body--content-disabled'
+			: 'ms-checkbox__body'
+	})
+
+	function onTap(): void {
+		if (props.disabled || formField.formDisabled.value || formField.formReadonly.value) {
+			return
+		}
+		if (groupTick.value >= 0) {
+			if (groupHardDisabled()) {
+				return
+			}
+			groupToggle(props.value)
+			return
+		}
+		const next = !innerChecked.value
+		innerChecked.value = next
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function onBodyTap(): void {
+		if (props.contentDisabled) {
+			return
+		}
+		onTap()
+	}
+
+	function onRootTap(): void {
+		if (props.contentDisabled) {
+			return
+		}
+		onTap()
+	}
+
+	function onKeydown(evt: any): void {
+		if (isHardDisabled.value) {
+			return
+		}
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != ' ' && key != 'Spacebar' && key != 'Enter') {
+			return
+		}
+		if (evt != null && typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		onTap()
+	}
+
+	watch(
+		(): boolean => props.modelValue,
+		(next: boolean) => {
+			innerChecked.value = next
+		},
+	)
+
+	watch(
+		(): boolean => props.disabled,
+		(next: boolean) => {
+			if (groupTick.value >= 0 && props.value.length > 0) {
+				groupRegister(props.value, next)
+			}
+		},
+	)
+
+	watch(
+		(): string => props.value,
+		(next: string, prev: string) => {
+			if (groupTick.value >= 0 && next != prev) {
+				if (prev.length > 0) {
+					groupUnregister(prev)
+				}
+				if (next.length > 0) {
+					groupRegister(next, props.disabled)
+				}
+			}
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'checkbox',
+			'aria-checked': props.indeterminate ? 'mixed' : checked.value ? 'true' : 'false',
+			'aria-disabled': isDisabled.value ? 'true' : 'false',
+			'aria-label': props.label.length > 0 ? props.label : undefined,
+		})
+	}
+
+	watch(
+		(): string =>
+			checked.value.toString() +
+			'|' +
+			props.indeterminate.toString() +
+			'|' +
+			isDisabled.value.toString() +
+			'|' +
+			props.label,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		innerChecked.value = props.modelValue
+		if (groupTick.value >= 0 && props.value.length > 0) {
+			groupRegister(props.value, props.disabled)
+		}
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		if (groupTick.value >= 0 && props.value.length > 0) {
+			groupUnregister(props.value)
+		}
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'checkbox', tabindex: isHardDisabled ? -1 : 0, 'aria-checked': indeterminate ? 'mixed' : (checked ? 'true' : 'false'), 'aria-disabled': isDisabled ? 'true' : 'false', 'aria-label': label.length > 0 ? label : undefined }) }"
+		:class="rootClass"
+		:hover-class="isDisabled || contentDisabled ? 'none' : 'ms-checkbox--pressed'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onRootTap"
+		@keydown="onKeydown"
+	>
+		<view
+			v-if="icon != 'none' && placement == 'left'"
+			:class="boxClass"
+			:hover-class="boxHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click.stop="onTap"
+		>
+			<view :class="glyphClass">
+				<ms-icon name="check-line" :size="icon == 'line' ? 'md' : 'sm'" :tone="iconTone" :pressable="false" />
+			</view>
+			<view v-if="showDash" :class="dashClass" />
+		</view>
+		<view :class="bodyClass" @click.stop="onBodyTap">
+			<text v-if="label.length > 0" :class="labelClass">{{ label }}</text>
+			<text
+				v-if="content.length > 0"
+				:class="'ms-checkbox__content' + flushClass">{{ content }}</text>
+			<view v-if="hasDefaultSlot" :class="'ms-checkbox__slot' + flushClass">
+				<slot :checked="checked" :value="props.value" :disabled="isDisabled" />
+			</view>
+		</view>
+		<view
+			v-if="icon != 'none' && placement == 'right'"
+			:class="boxClass"
+			:hover-class="boxHoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click.stop="onTap"
+		>
+			<view :class="glyphClass">
+				<ms-icon name="check-line" :size="icon == 'line' ? 'md' : 'sm'" :tone="iconTone" :pressable="false" />
+			</view>
+			<view v-if="showDash" :class="dashClass" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-checkbox {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 9px;
+		padding-bottom: 9px;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-checkbox--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-checkbox--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef WEB */
+	.ms-checkbox--interactive:hover {
+		opacity: 0.88;
+	}
+
+	.ms-checkbox--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-checkbox__box--interactive:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+	/* #endif */
+
+	/* 在横排的分组里：和下一项之间留 20 */
+	.ms-checkbox--inline {
+		margin-right: $ms-space-5;
+	}
+
+	.ms-checkbox--with-content {
+		align-items: flex-start;
+	}
+
+	.ms-checkbox--right {
+		justify-content: space-between;
+	}
+
+	.ms-checkbox--block {
+		width: 100%;
+	}
+
+	.ms-checkbox--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-checkbox--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-checkbox__body {
+		flex-direction: column;
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-checkbox__body--content-disabled {
+		/* #ifdef WEB */
+		cursor: default;
+		/* #endif */
+	}
+
+	.ms-checkbox__box {
+		position: relative;
+		width: $ms-checkbox-size;
+		height: $ms-checkbox-size;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		background-color: transparent;
+		transform: scale(1);
+		transition-property: border-color, opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-checkbox__box--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-checkbox__box--top {
+		margin-top: 2px;
+	}
+
+	.ms-checkbox__glyph {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+		opacity: 0;
+		transform: scale(0.84);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-checkbox__glyph--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-checkbox__glyph--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-checkbox__box--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.92);
+	}
+
+	.ms-checkbox__box--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-checkbox__box--square {
+		border-radius: 4px;
+	}
+
+	.ms-checkbox__box--circle {
+		border-radius: $ms-radius-pill;
+	}
+
+	/* 未选时保留基础浅描边占位，否则线条式在右侧 placement 下视觉消失；选中走 --line-active 透明边 + 线条勾 */
+	.ms-checkbox__box--line {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-checkbox__box--active {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-checkbox__box--line-active {
+		background-color: transparent;
+		border-color: transparent;
+	}
+
+	.ms-checkbox__dash {
+		width: 10px;
+		height: 2px;
+		border-radius: 1px;
+		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		opacity: 0;
+		transform: scale(0.84);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-checkbox__dash--on {
+		opacity: 1;
+		transform: scale(1);
+	}
+
+	.ms-checkbox__dash--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-checkbox__dash--line {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-checkbox__label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-left: $ms-space-2;
+	}
+
+	.ms-checkbox__label--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 自定义标签与 label 同内缩 */
+	.ms-checkbox__slot {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-checkbox__content {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-left: $ms-space-2;
+		margin-top: $ms-space-1;
+		line-height: 1.4;
+	}
+
+	/* 文字只留左距（与选框的间隔），不带尾距：横排靠右时右缘齐、不因尾距折行。
+	 * 选框在右（文字在前）时改用右距隔开选框 */
+	.ms-checkbox__text--flush {
+		margin-left: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.ms-checkbox__text--bare {
+		margin-left: 0;
+		margin-right: 0;
+	}
+</style>

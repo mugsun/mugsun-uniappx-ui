@@ -1,0 +1,333 @@
+<script setup lang="ts">
+	/**
+	 * 单选组：支持 options 极简数据驱动与插槽双用法、组级 icon/placement/block/readonly 透传、
+	 * 支持 value="" 合法空串选项与类型安全取消选中、零冗余 tick 广播、ms-form 联动与 Web 方向键导航。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsFormField } from '../../common/form-field'
+
+	defineOptions({
+		name: 'MsRadioGroup',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type RadioValue = string | number | null
+	type Direction = 'vertical' | 'horizontal' | ''
+	type IconShape = 'circle' | 'line' | 'dot' | 'none' | ''
+	type Placement = 'left' | 'right' | ''
+
+	export type MsRadioOption = {
+		label: string
+		value: string | number
+		content?: string
+		disabled?: boolean
+	}
+
+	type NormalizedOption = {
+		label: string
+		value: string | number
+		content: string
+		disabled: boolean
+	}
+
+	type Props = {
+		/** 绑定值（v-model，支持 string | number | null；空串 '' 与数字 0 均为有效值） */
+		modelValue?: RadioValue
+		/** 快捷数据驱动选项数组（传 string[] 或 { label, value, content?, disabled? }[]） */
+		options?: (string | MsRadioOption)[]
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否只读 */
+		readonly?: boolean
+		/** 是否横向（与 direction="horizontal" 等价，保持向后兼容） */
+		horizontal?: boolean
+		/** 排列方向：vertical / horizontal；留空时跟随 horizontal */
+		direction?: Direction
+		/** 组级统一图标形状（透传给子 ms-radio） */
+		icon?: IconShape
+		/** 组级统一图标位置（透传给子 ms-radio） */
+		placement?: Placement
+		/** 组级统一通栏展示（透传给子 ms-radio） */
+		block?: boolean | null
+		/** 是否允许取消选中 */
+		allowUncheck?: boolean
+		/** 取消选中时回写的值（null 时数字态写 null、字符串态写 ''） */
+		uncheckValue?: RadioValue | undefined
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: null,
+		options: (): (string | MsRadioOption)[] => [],
+		disabled: false,
+		readonly: false,
+		horizontal: false,
+		direction: '',
+		icon: '',
+		placement: '',
+		block: null,
+		allowUncheck: false,
+		uncheckValue: undefined,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change'])
+	const msConfig = useMsConfig()
+
+	const formField = useMsFormField()
+
+	const rootRef = ref<UniElement | null>(null)
+	const selected = ref<RadioValue>(props.modelValue)
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value)
+	const effectiveReadonly = computed((): boolean => props.readonly || formField.formReadonly.value)
+
+	function isSameValue(a: RadioValue, b: RadioValue): boolean {
+		return typeof a == typeof b && a == b
+	}
+
+	function isValidOptionValue(v: RadioValue): boolean {
+		return v != null
+	}
+
+	const normalizedOptions = computed((): NormalizedOption[] => {
+		const out: NormalizedOption[] = []
+		for (let i = 0; i < props.options.length; i++) {
+			const item = props.options[i]
+			if (typeof item == 'string') {
+				out.push({ label: item, value: item, content: '', disabled: false })
+			} else if (item != null) {
+				out.push({
+					label: item.label,
+					value: item.value,
+					content: item.content != null ? item.content : '',
+					disabled: item.disabled == true,
+				})
+			}
+		}
+		return out
+	})
+
+	const isHorizontal = computed((): boolean => {
+		if (props.direction == 'horizontal') return true
+		if (props.direction == 'vertical') return false
+		return props.horizontal
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-radio-group', 'custom-class']
+		if (isHorizontal.value) parts.push('ms-radio-group--horizontal')
+		if (effectiveDisabled.value) parts.push('ms-radio-group--disabled')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	function isChecked(value: RadioValue): boolean {
+		return isValidOptionValue(value) && isSameValue(selected.value, value)
+	}
+
+	function itemDisabled(_value: RadioValue): boolean {
+		return effectiveDisabled.value
+	}
+
+	function resolveUncheckedVal(prev: RadioValue): RadioValue {
+		if (typeof props.uncheckValue != 'undefined') return props.uncheckValue
+		if (typeof prev == 'number' || (typeof prev == 'string' && prev == '')) return null
+		return ''
+	}
+
+	function pick(value: RadioValue): void {
+		if (effectiveDisabled.value || effectiveReadonly.value || !isValidOptionValue(value)) return
+		let next: RadioValue = value
+		if (isSameValue(selected.value, value)) {
+			if (!props.allowUncheck) return
+			next = resolveUncheckedVal(selected.value)
+		}
+		selected.value = next
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	type SlottedRadioEntry = {
+		id: number
+		getValue: () => RadioValue
+		getDisabled: () => boolean
+	}
+
+	let nextSlotRadioId = 1
+	const slottedRadios: SlottedRadioEntry[] = []
+
+	function registerSlottedRadio(getValue: () => RadioValue, getDisabled: () => boolean): () => void {
+		const id = nextSlotRadioId++
+		slottedRadios.push({ id, getValue, getDisabled })
+		return () => {
+			const idx = slottedRadios.findIndex((item: SlottedRadioEntry) => item.id == id)
+			if (idx >= 0) slottedRadios.splice(idx, 1)
+		}
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (effectiveDisabled.value || effectiveReadonly.value) return
+		const values: RadioValue[] = []
+		if (normalizedOptions.value.length > 0) {
+			for (let i = 0; i < normalizedOptions.value.length; i++) {
+				const o = normalizedOptions.value[i]
+				if (!o.disabled && isValidOptionValue(o.value)) values.push(o.value)
+			}
+		} else {
+			for (let i = 0; i < slottedRadios.length; i++) {
+				const entry = slottedRadios[i]
+				const v = entry.getValue()
+				if (!entry.getDisabled() && isValidOptionValue(v)) values.push(v)
+			}
+		}
+		if (values.length == 0) return
+		let delta = 0
+		if (evt.key == 'ArrowRight' || evt.key == 'ArrowDown') delta = 1
+		else if (evt.key == 'ArrowLeft' || evt.key == 'ArrowUp') delta = -1
+		else if (evt.key == 'Home') {
+			evt.preventDefault()
+			pick(values[0])
+			focusActiveRadioDom()
+			return
+		} else if (evt.key == 'End') {
+			evt.preventDefault()
+			pick(values[values.length - 1])
+			focusActiveRadioDom()
+			return
+		}
+		if (delta == 0) return
+		evt.preventDefault()
+		let curIdx = values.findIndex((v: RadioValue) => isSameValue(v, selected.value))
+		if (curIdx < 0) curIdx = delta > 0 ? 0 : values.length - 1
+		else curIdx = (curIdx + delta + values.length) % values.length
+		pick(values[curIdx])
+		focusActiveRadioDom()
+	}
+
+	function focusActiveRadioDom(): void {
+		nextTick(() => {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof HTMLElement) {
+				const checkedEl = domEl.querySelector('[role="radio"][aria-checked="true"]') as HTMLElement | null
+				if (checkedEl != null && typeof checkedEl.focus == 'function') {
+					checkedEl.focus()
+				}
+			}
+		})
+	}
+	// #endif
+
+	provide('msRadioInGroup', true)
+	provide('msRadioRegister', registerSlottedRadio)
+	provide('msRadioChecked', isChecked)
+	provide('msRadioDisabled', itemDisabled)
+	provide('msRadioReadonly', effectiveReadonly)
+	provide('msRadioPick', pick)
+	provide('msRadioInline', isHorizontal)
+	provide(
+		'msRadioGroupConfig',
+		computed(() => ({
+			icon: props.icon,
+			placement: props.placement,
+			block: props.block,
+		})),
+	)
+
+	watch(
+		(): RadioValue => props.modelValue,
+		(next: RadioValue) => {
+			if (!isSameValue(selected.value, next)) {
+				selected.value = next
+			}
+		},
+	)
+
+	watch(
+		(): boolean => effectiveDisabled.value,
+		(dis: boolean) => {
+			syncMsA11y(rootRef.value, {
+				role: 'radiogroup',
+				'aria-disabled': dis ? 'true' : 'false',
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, {
+			role: 'radiogroup',
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+		// #ifdef WEB
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			domEl.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			domEl.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'radiogroup', 'aria-orientation': isHorizontal ? 'horizontal' : 'vertical', 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-readonly': effectiveReadonly ? 'true' : 'false' }) }"
+		:class="rootClass"
+	>
+		<slot>
+			<ms-radio
+				v-for="(opt, idx) in normalizedOptions"
+				:key="idx.toString() + '-' + String(opt.value)"
+				:value="opt.value"
+				:label="opt.label"
+				:content="opt.content"
+				:disabled="opt.disabled"
+			/>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-radio-group {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-radio-group--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-radio-group--horizontal {
+		width: 100%;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		/* #ifdef WEB || MP-WEIXIN */
+		column-gap: $ms-space-5;
+		/* #endif */
+	}
+</style>

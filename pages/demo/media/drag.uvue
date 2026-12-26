@@ -1,0 +1,390 @@
+<template>
+	<scroll-view :class="pageClass" :direction="dragLock ? 'none' : 'vertical'" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">拖拽排序</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-drag</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">长按拖拽，给列表或宫格换序。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">列表排序</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-drag id="probe-drag" :list="list1" @change="onChange1" @start="onStart" @end="onEnd">
+					<ms-drag-item v-for="(item, index) in list1" :key="itemLabel(item)" :order="index">
+						<view class="demo-drag-row">
+							<text class="demo-drag-label">长按条目 {{ itemLabel(item) }} 排序</text>
+						</view>
+					</ms-drag-item>
+				</ms-drag>
+				<text id="demo-drag-order" class="demo-drag-order">当前顺序：{{ list1OrderText }}</text>
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-drag-rotate" size="xs" variant="outline" theme="primary" @click="onRotateList1">置顶末项</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-drag-reset" size="xs" variant="outline" @click="onResetList1">恢复顺序</ms-button>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">含固定项</text>
+					<ms-drag :list="listFixed" @change="onChangeFixed">
+						<ms-drag-item
+							v-for="(item, index) in listFixed"
+							:key="'f-' + itemLabel(item)"
+							:order="index"
+							:disabled="index == 1"
+						>
+							<view class="demo-drag-row">
+								<text class="demo-drag-label">{{ index == 1 ? '固定在第 2 位' : '长按条目 ' + itemLabel(item) }}</text>
+							</view>
+						</ms-drag-item>
+					</ms-drag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">宫格排序</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">三列宫格</text>
+				<view class="demo-drag-grid-wrap">
+					<ms-drag :col="3" :list="list3" @change="onChange3">
+						<ms-drag-item v-for="(item, index) in list3" :key="'g3-' + itemLabel(item)" :order="index">
+							<view class="demo-drag-cell">
+								<text class="demo-drag-label">{{ itemLabel(item) }}</text>
+							</view>
+						</ms-drag-item>
+					</ms-drag>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">禁用整表</text>
+					<ms-drag :list="listDisabled" disabled>
+						<ms-drag-item v-for="(item, index) in listDisabled" :key="'d-' + itemLabel(item)" :order="index">
+							<view class="demo-drag-row">
+								<text class="demo-drag-label">不可拖 · 条目 {{ itemLabel(item) }}</text>
+							</view>
+						</ms-drag-item>
+					</ms-drag>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义行高与轻点防误触</text>
+			</view>
+			<ms-sheet id="demo-section-height" radius="lg" padding="md" class="demo-section">
+				<view class="demo-drag-btn-grid">
+					<view class="demo-drag-btn-cell">
+						<ms-button
+							size="sm"
+							block
+							:variant="cardHeight == 72 ? 'solid' : 'outline'"
+							@click="setCardHeight(72)"
+						>
+							中号
+						</ms-button>
+					</view>
+					<view class="demo-drag-btn-cell">
+						<ms-button
+							size="sm"
+							block
+							:variant="cardHeight == 96 ? 'solid' : 'outline'"
+							@click="setCardHeight(96)"
+						>
+							大号
+						</ms-button>
+					</view>
+					<view class="demo-drag-btn-cell">
+						<ms-button
+							size="sm"
+							block
+							:variant="cardHeight == 0 ? 'solid' : 'outline'"
+							@click="setCardHeight(0)"
+						>
+							默认
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-drag-hint">
+					按钮点击 {{ tapCount }} 次 · 拖拽排序 {{ cardDragCount }} 次
+				</text>
+				<ms-drag
+					id="probe-drag-height"
+					:list="listCard"
+					:item-height="cardHeight"
+					@change="onChangeCard"
+					@start="onCardDragStart"
+					@end="onCardDragEnd"
+				>
+					<ms-drag-item v-for="(item, index) in listCard" :key="'c-' + itemLabel(item)" :order="index">
+						<view class="demo-drag-card">
+							<view class="demo-drag-card-info">
+								<text class="demo-drag-card-title">{{ itemTitle(item) }}</text>
+								<text class="demo-drag-card-sub">{{ itemDesc(item) }}</text>
+							</view>
+							<ms-button size="xs" variant="soft" theme="primary" @click.stop="onTapCardBtn(item)">
+								轻点 +1
+							</ms-button>
+						</view>
+					</ms-drag-item>
+				</ms-drag>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-drag-tap-count" class="demo-probe-line">tap={{ tapCount }} drag={{ cardDragCount }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	function makeItems(count: number): Record<string, any>[] {
+		const items: Record<string, any>[] = [] as Record<string, any>[]
+		for (let n = 1; n <= count; n++) {
+			items.push({ id: n } as Record<string, any>)
+		}
+		return items
+	}
+
+	const lastClick = ref('none')
+	const dragLock = ref(false)
+	const list1 = ref(makeItems(4))
+	const list1OrderText = computed((): string => {
+		const parts: string[] = []
+		for (let i = 0; i < list1.value.length; i++) {
+			parts.push(itemLabel(list1.value[i]))
+		}
+		return parts.join(' → ')
+	})
+	const listFixed = ref(makeItems(4))
+	const list3 = ref(makeItems(6))
+	const listDisabled = ref(makeItems(2))
+	const cardHeight = ref(72)
+	const tapCount = ref(0)
+	const cardDragCount = ref(0)
+	const listCard = ref<Record<string, any>[]>([
+		{ id: 101, title: '晨间日程卡片', desc: '双行内容 · 轻点右侧按钮不触发拖拽' } as Record<string, any>,
+		{ id: 102, title: '设计评审清单', desc: '按住拖动即可排序，松手自动落位' } as Record<string, any>,
+		{ id: 103, title: '版本发布核对', desc: '支持运行期动态切换行高重排' } as Record<string, any>,
+	] as Record<string, any>[])
+
+	function itemLabel(item: Record<string, any>): string {
+		const id = item['id'] as number | null
+		return id == null ? '?' : id.toString()
+	}
+
+	function itemTitle(item: Record<string, any>): string {
+		const t = item['title'] as string | null
+		return t == null ? '' : t
+	}
+
+	function itemDesc(item: Record<string, any>): string {
+		const d = item['desc'] as string | null
+		return d == null ? '' : d
+	}
+
+	function setCardHeight(h: number): void {
+		cardHeight.value = h
+		lastClick.value = 'ms-drag height ' + h.toString()
+	}
+
+	function onTapCardBtn(item: Record<string, any>): void {
+		tapCount.value = tapCount.value + 1
+		lastClick.value = 'ms-drag tap ' + itemLabel(item)
+	}
+
+	function onChangeCard(next: Record<string, any>[]): void {
+		listCard.value = next
+		lastClick.value = 'ms-drag card change'
+	}
+
+	function onCardDragStart(): void {
+		dragLock.value = true
+		cardDragCount.value = cardDragCount.value + 1
+		lastClick.value = 'ms-drag card start'
+	}
+
+	function onCardDragEnd(): void {
+		dragLock.value = false
+		lastClick.value = 'ms-drag card end'
+	}
+
+	function onRotateList1(): void {
+		const cur = list1.value.slice(0)
+		if (cur.length > 1) {
+			const tail = cur.pop()!
+			cur.unshift(tail)
+			list1.value = cur
+		}
+		lastClick.value = 'ms-drag rotate'
+	}
+
+	function onResetList1(): void {
+		list1.value = makeItems(4)
+		lastClick.value = 'ms-drag reset'
+	}
+
+	function onChange1(next: Record<string, any>[]): void {
+		list1.value = next
+		lastClick.value = 'ms-drag change'
+	}
+
+	function onChangeFixed(next: Record<string, any>[]): void {
+		listFixed.value = next
+		lastClick.value = 'ms-drag fixed change'
+	}
+
+	function onChange3(next: Record<string, any>[]): void {
+		list3.value = next
+		lastClick.value = 'ms-drag grid change'
+	}
+
+	function onStart(): void {
+		dragLock.value = true
+		lastClick.value = 'ms-drag start'
+	}
+
+	function onEnd(): void {
+		dragLock.value = false
+		lastClick.value = 'ms-drag end'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			dragTap(): void {
+				lastClick.value = 'ms-drag ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-drag-row {
+		flex: 1;
+		margin: 3px 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		justify-content: center;
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-drag-grid-wrap {
+		margin-left: -3px;
+		margin-right: -3px;
+	}
+
+	.demo-drag-cell {
+		flex: 1;
+		margin: 3px;
+		padding: $ms-space-2;
+		justify-content: center;
+		align-items: center;
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-drag-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-drag-order {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-drag-btn-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-drag-btn-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+
+	.demo-drag-hint {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: $ms-space-1;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-drag-card {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin: 4px 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-drag-card-info {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-drag-card-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.demo-drag-card-sub {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-top: 2px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+</style>

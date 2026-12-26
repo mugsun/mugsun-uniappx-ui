@@ -1,0 +1,279 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">轮播</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-swiper</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">循环或定向滑动展示一组图片与内容卡片。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">实景图集与指示器</text>
+			</view>
+			<view class="demo-stage">
+				<text class="demo-subtitle">默认圆点指示器</text>
+				<ms-swiper id="probe-swiper" :items="imageSlides" @change="onDotsChange" />
+				<view class="demo-swiper-gap">
+					<text class="demo-subtitle">画廊缩放动效</text>
+					<ms-swiper id="probe-swiper-scale" :items="imageSlides" :current="1" :height="156" effect="scale" navigation="dots-bar" />
+				</view>
+				<view class="demo-swiper-gap">
+					<text class="demo-subtitle">分式页码</text>
+					<ms-swiper id="probe-swiper-fraction" :items="imageSlides" :current="2" :height="156" navigation="fraction" @change="onFractionChange" />
+				</view>
+				<view class="demo-swiper-gap">
+					<text class="demo-subtitle">长条指示器</text>
+					<ms-swiper id="probe-swiper-bar" :items="imageSlides" :current="3" :height="156" navigation="dots-bar" @change="onBarChange" />
+				</view>
+				<view class="demo-swiper-gap">
+					<text class="demo-subtitle">左右切换按钮</text>
+					<ms-swiper id="probe-swiper-controls" :items="slides" :height="148" navigation="controls" @change="onControlsChange" />
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义卡片插槽与浅底样式</text>
+			</view>
+			<view class="demo-stage">
+				<ms-swiper id="probe-swiper-slot" :items="featureSlides" :height="120" navigation="dots-bar">
+					<template #item="{ item, index }">
+						<view class="demo-slot-card">
+							<view class="demo-slot-badge">
+								<text class="demo-slot-badge-text">0{{ index + 1 }}</text>
+							</view>
+							<view class="demo-slot-body">
+								<text class="demo-slot-title">{{ item.title }}</text>
+								<text class="demo-slot-desc">{{ item.desc }}</text>
+							</view>
+						</view>
+					</template>
+				</ms-swiper>
+				<view class="demo-swiper-gap">
+					<ms-swiper id="probe-swiper-muted" :items="mutedSlides" :height="100" navigation="fraction" />
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自动播放与纵向</text>
+			</view>
+			<view class="demo-stage">
+				<text class="demo-subtitle">自动播放</text>
+				<ms-swiper id="probe-swiper-autoplay" :items="slides" :height="136" autoplay :interval="2400" @change="onAutoChange" />
+				<view class="demo-swiper-gap">
+					<text class="demo-subtitle">纵向滑动</text>
+					<ms-swiper id="probe-swiper-vertical" :items="slides" :height="136" vertical @change="onVerticalChange" />
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">受控与程序化切页</text>
+			</view>
+			<view class="demo-stage">
+				<ms-swiper
+					ref="ctrlSwiper"
+					v-model:current="modelCurrent"
+					:items="slides"
+					:height="128"
+					:loop="false"
+					navigation="fraction"
+				/>
+				<view class="demo-swiper-actions">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-swiper-prev-btn" size="sm" variant="outline" @click="onSwiperPrev">上一页</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-swiper-next-btn" size="sm" variant="outline" theme="primary" @click="onSwiperNext">下一页</ms-button>
+						</view>
+					</view>
+					<text class="demo-result">当前受控页码：第 {{ modelCurrent + 1 }} / {{ slides.length }} 页</text>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const slides = [
+		{ label: '第一屏', tone: 'brand' } as Record<string, any>,
+		{ label: '第二屏', tone: 'success' } as Record<string, any>,
+		{ label: '第三屏', tone: 'warning' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const mutedSlides = [
+		{ label: '默认浅底 · 第一屏' } as Record<string, any>,
+		{ label: '默认浅底 · 第二屏' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const imageSlides = [
+		{ image: '/static/demo-cover-coast.jpg', label: '晨曦海岸' } as Record<string, any>,
+		{ image: '/static/demo-cover-city.jpg', label: '蓝调城市' } as Record<string, any>,
+		{ image: '/static/demo-cover-coffee.jpg', label: '午后手冲' } as Record<string, any>,
+		{ image: '/static/demo-cover-arch.jpg', label: '极简建筑' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const featureSlides = [
+		{ title: '高帧率原生滑动', desc: '全端流畅跟手滑动，触底回弹与首尾衔接自然顺滑' } as Record<string, any>,
+		{ title: '五种导航器形态', desc: '圆点、长条、分式页码、切换按钮与无指示器自由切换' } as Record<string, any>,
+		{ title: '一键图集预览', desc: '开启大图预览后点击任意配图即可沉浸式缩放浏览' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const lastClick = ref('none')
+	const lastAction = ref('第一屏')
+	const autoTick = ref(0)
+	const modelCurrent = ref(1)
+	const ctrlSwiper = ref<MsSwiperComponentPublicInstance | null>(null)
+
+	function labelOf(index: number): string {
+		const labels = ['第一屏', '第二屏', '第三屏']
+		return labels[index]
+	}
+
+	function onDotsChange(current: number): void {
+		lastClick.value = 'ms-swiper dots ' + current.toString()
+	}
+
+	function onBarChange(current: number): void {
+		lastClick.value = 'ms-swiper bar ' + current.toString()
+	}
+
+	function onFractionChange(current: number): void {
+		lastClick.value = 'ms-swiper fraction ' + current.toString()
+	}
+
+	function onControlsChange(current: number): void {
+		lastClick.value = 'ms-swiper controls ' + current.toString()
+	}
+
+	/** 自动播放不写探针文案，避免定时切换覆盖交互探针结果 */
+	function onAutoChange(current: number): void {
+		autoTick.value = current
+	}
+
+	function onVerticalChange(current: number): void {
+		lastAction.value = labelOf(current)
+		lastClick.value = 'ms-swiper vertical ' + current.toString()
+	}
+
+	function onSwiperPrev(): void {
+		ctrlSwiper.value?.prev()
+		lastClick.value = 'ms-swiper prev'
+	}
+
+	function onSwiperNext(): void {
+		ctrlSwiper.value?.next()
+		lastClick.value = 'ms-swiper next'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			swiperNext(): void {
+				onControlsChange(1)
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-swiper-gap {
+		margin-top: $ms-space-4;
+	}
+
+	.demo-swiper-actions {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-slot-card {
+		width: 100%;
+		height: 100%;
+		padding: $ms-space-4;
+		box-sizing: border-box;
+		flex-direction: row;
+		align-items: flex-start;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-slot-badge {
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.demo-slot-badge-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-slot-body {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+	}
+
+	.demo-slot-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		line-height: 1.4;
+	}
+
+	.demo-slot-desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		line-height: 1.45;
+	}
+</style>

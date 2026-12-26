@@ -1,0 +1,177 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">条形码</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-barcode</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">单画布整数像素绘制的一维条形码，支持 7 种常用制式。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认样式</text>
+			</view>
+			<ms-sheet id="demo-section-default" radius="lg" padding="md" class="demo-section">
+				<ms-barcode value="6970980210024" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">制式切换</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap demo-gap-b">
+					<view v-for="(item, idx) in presets" :key="item.encode" class="demo-wrap-cell">
+						<ms-button
+							size="sm"
+							:theme="activeIdx == idx ? 'primary' : 'default'"
+							:variant="activeIdx == idx ? 'solid' : 'outline'"
+							@click="selectPreset(idx)"
+						>
+							{{ item.label }}
+						</ms-button>
+					</view>
+				</view>
+				<ms-barcode
+					ref="barRef"
+					id="probe-barcode"
+					:value="currentPreset.value"
+					:encode="currentPreset.encode"
+					copyable
+					@click="onBarcodeClick"
+					@copy="onCopyBarcode"
+					@save="onSaveBarcode"
+				/>
+				<view class="demo-wrap demo-action-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-barcode-copy" size="sm" variant="outline" @click="doCopyBarcode">复制码值</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-barcode-save" size="sm" theme="primary" @click="doSaveBarcode">保存条码</ms-button>
+					</view>
+				</view>
+				<text id="demo-barcode-feedback" class="demo-result">{{ actionFeedback }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与隐藏文字</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<ms-barcode value="6970980210024" encode="ean13" size="sm" :show-text="false" />
+				<view class="demo-subsection">
+					<ms-barcode value="MS2026" encode="code128" size="lg" />
+				</view>
+				<view class="demo-subsection">
+					<ms-barcode value="INVALID-中文" encode="ean13" size="sm" @error="onErrorBarcode" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import type { BarcodeEncodeKind } from '@/uni_modules/ms-ui/components/ms-barcode/barcode-encode'
+
+	type BarcodePreset = {
+		label: string
+		encode: BarcodeEncodeKind
+		value: string
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const presets: BarcodePreset[] = [
+		{ label: 'EAN-13', encode: 'ean13', value: '6970980210024' } as BarcodePreset,
+		{ label: 'Code128', encode: 'code128', value: 'MS20260401' } as BarcodePreset,
+		{ label: 'Code39', encode: 'code39', value: 'CODE39' } as BarcodePreset,
+		{ label: 'EAN-8', encode: 'ean8', value: '96385074' } as BarcodePreset,
+		{ label: 'UPC-A', encode: 'upca', value: '036000291452' } as BarcodePreset,
+		{ label: 'ITF-25', encode: 'itf25', value: '12345678' } as BarcodePreset,
+		{ label: 'Codabar', encode: 'codabar', value: 'A123456A' } as BarcodePreset,
+	]
+
+	const activeIdx = ref(0)
+	const barRef = ref<MsBarcodeComponentPublicInstance | null>(null)
+	const currentPreset = computed((): BarcodePreset => presets[activeIdx.value])
+	const lastClick = ref('none')
+	const actionFeedback = ref('点击条码或按钮可复制或导出 PNG')
+
+	function selectPreset(idx: number): void {
+		activeIdx.value = idx
+		lastClick.value = 'encode:' + presets[idx].encode
+		actionFeedback.value = '当前制式：' + presets[idx].label + '（' + presets[idx].value + '）'
+	}
+
+	function onBarcodeClick(): void {
+		lastClick.value = 'barcode-click:' + currentPreset.value.encode
+	}
+
+	function doCopyBarcode(): void {
+		barRef.value?.copyValue()
+	}
+
+	function doSaveBarcode(): void {
+		barRef.value?.saveToAlbum('mugsun-barcode.png')
+	}
+
+	function onCopyBarcode(val: string): void {
+		lastClick.value = 'barcode-copy:' + val
+		actionFeedback.value = '已复制码值：' + val
+	}
+
+	function onSaveBarcode(payload: Record<string, any>): void {
+		const ok = payload['ok'] == true
+		lastClick.value = ok ? 'barcode-save-ok' : 'barcode-save-fail'
+		actionFeedback.value = ok ? '已导出条形码图片' : '导出失败，请检查相册权限'
+	}
+
+	function onErrorBarcode(payload: Record<string, any>): void {
+		lastClick.value = 'barcode-error:' + (payload['reason'] ?? '')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			barcodePing(): void {
+				lastClick.value = 'ms-barcode ready'
+			},
+			barcodeAuditInventory(): string {
+				return 'demo-page demo-head demo-part ms-barcode EAN-13 Code128 EAN-8 UPC-A Code39 ITF-25 Codabar 6970980210024 MS20260401 A123456A'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

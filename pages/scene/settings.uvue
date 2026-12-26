@@ -1,0 +1,732 @@
+<template>
+	<view :class="pageClass">
+		<ms-page
+			title="设置"
+			surface="page"
+			:left-arrow="true"
+			:auto-back="true"
+			:navbar-transparent="!scrolled"
+			:navbar-fixed="false"
+			:navbar-border="scrolled"
+			:scrollable="true"
+			:safe-area-inset-bottom="true"
+			@scroll="onScroll"
+		>
+			<template #backdrop>
+				<!-- 光晕背景：固定在页面顶部，不跟着内容滚动 -->
+				<view class="st-backdrop">
+					<view class="st-glow"></view>
+				</view>
+			</template>
+
+			<view class="st-pane">
+				<!-- 账号卡：头像、名字，和跟着下面三个安全开关变化的安全等级 -->
+				<view class="st-hero-wrap">
+					<view
+						id="st-hero"
+						class="st-hero"
+						hover-class="st-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onTap('个人资料')"
+					>
+						<view class="st-hero-top">
+							<view class="st-face-ring">
+								<ms-avatar text="M" size="md" tone="primary" />
+							</view>
+							<view class="st-hero-text">
+								<view class="st-hero-name-row">
+									<text class="st-hero-name">Mugsun</text>
+									<view class="st-hero-tag-wrap">
+										<ms-tag size="sm" shape="round" variant="light" theme="primary">已实名</ms-tag>
+									</view>
+								</view>
+								<text class="st-hero-sub">华东销售部 · 客户经理</text>
+							</view>
+							<ms-icon name="chevron-forward" size="lg" tone="inverse" :pressable="false" />
+						</view>
+						<view class="st-safe">
+							<view class="st-safe-head">
+								<text class="st-safe-label">账号安全</text>
+								<text id="st-safe-level" class="st-safe-level">{{ safeLevel }}</text>
+							</view>
+							<view class="st-safe-progress">
+								<ms-progress
+									:percentage="safePercent"
+									:label="false"
+									:stroke-width="6"
+									color="#ffffff"
+									track-color="rgba(255, 255, 255, 0.24)"
+								/>
+							</view>
+							<text id="st-safe-tip" class="st-safe-tip">{{ safeTip }}</text>
+						</view>
+					</view>
+				</view>
+
+				<view class="st-group">
+					<ms-cell-group theme="card" title="安全">
+						<ms-cell title="两步验证" description="登录时再验证一次短信验证码">
+							<template #icon>
+								<view class="st-chip st-tint--green">
+									<ms-icon name="shield-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-two-step" v-model="twoStep" />
+							</template>
+						</ms-cell>
+						<ms-cell title="登录提醒" description="有新设备登录时通知我">
+							<template #icon>
+								<view class="st-chip st-tint--orange">
+									<ms-icon name="notification-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-login" v-model="loginAlert" />
+							</template>
+						</ms-cell>
+						<ms-cell title="应用锁" description="打开应用时验证指纹或面容">
+							<template #icon>
+								<view class="st-chip st-tint--indigo">
+									<ms-icon name="lock-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-lock" v-model="appLock" />
+							</template>
+						</ms-cell>
+						<ms-cell title="修改密码" arrow :bordered="false" @click="onTap('修改密码')">
+							<template #icon>
+								<view class="st-chip st-tint--violet">
+									<ms-icon name="key-2-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+					</ms-cell-group>
+				</view>
+
+				<view class="st-group">
+					<ms-cell-group theme="card" title="通知">
+						<ms-cell title="消息通知">
+							<template #icon>
+								<view class="st-chip st-tint--blue">
+									<ms-icon name="chat-3-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-msg" v-model="notifyMsg" />
+							</template>
+						</ms-cell>
+						<ms-cell title="营销推送" :bordered="false">
+							<template #icon>
+								<view class="st-chip st-tint--pink">
+									<ms-icon name="megaphone-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-promo" v-model="notifyPromo" />
+							</template>
+						</ms-cell>
+					</ms-cell-group>
+				</view>
+
+				<view class="st-group">
+					<ms-cell-group theme="card" title="通用">
+						<ms-cell title="外观跟随系统">
+							<template #icon>
+								<view class="st-chip st-tint--violet">
+									<ms-icon name="contrast-outline" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-auto" :model-value="followSystem" @change="onFollowChange" />
+							</template>
+						</ms-cell>
+						<ms-cell title="深色模式">
+							<template #icon>
+								<view class="st-chip st-tint--indigo">
+									<ms-icon name="moon-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-dark" :model-value="dark" :disabled="followSystem" @change="onDarkChange" />
+							</template>
+						</ms-cell>
+						<ms-cell id="st-cell-preset" title="品牌气质" :note="presetText" arrow @click="onAskPreset">
+							<template #icon>
+								<view class="st-chip st-tint--blue">
+									<ms-icon name="color-palette" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="适老化大字模式" description="放大全局组件与表单字号">
+							<template #icon>
+								<view class="st-chip st-tint--green">
+									<ms-icon name="document-text" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+							<template #note>
+								<ms-switch id="st-switch-scale" :model-value="scaleLg" @change="onScaleChange" />
+							</template>
+						</ms-cell>
+						<ms-cell id="st-cell-language" title="语言" :note="languageText" arrow @click="onAskLanguage">
+							<template #icon>
+								<view class="st-chip st-tint--teal">
+									<ms-icon name="global-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell id="st-cell-cache" title="清除缓存" :note="cacheText" arrow @click="onAskClear">
+							<template #icon>
+								<view class="st-chip st-tint--orange">
+									<ms-icon name="delete-bin-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="关于" note="1.0.0" arrow :bordered="false" @click="onTap('关于')">
+							<template #icon>
+								<view class="st-chip st-tint--blue">
+									<ms-icon name="information-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+					</ms-cell-group>
+				</view>
+
+				<view class="st-logout-wrap">
+					<ms-button id="st-logout" theme="danger" variant="light" size="lg" block @click="onAskLogout">退出登录</ms-button>
+				</view>
+			</view>
+		</ms-page>
+
+		<ms-modal
+			id="st-modal-clear"
+			:visible="showClear"
+			title="清除缓存？"
+			:content="clearContent"
+			confirm-text="清除"
+			show-cancel
+			@update:visible="onClearVisible"
+			@confirm="onClearConfirm"
+		/>
+
+		<ms-modal
+			id="st-modal-logout"
+			:visible="showLogout"
+			title="退出登录？"
+			content="退出后要重新登录才能收到消息"
+			theme="danger"
+			confirm-text="退出"
+			show-cancel
+			@update:visible="onLogoutVisible"
+			@confirm="onLogoutConfirm"
+		/>
+
+		<ms-action-sheet
+			id="st-sheet-language"
+			:visible="showLanguage"
+			:items="languageItems"
+			description="选择界面语言（即时同步组件内置文案）"
+			@update:visible="onLanguageVisible"
+			@select="onPickLanguage"
+		/>
+
+		<ms-action-sheet
+			id="st-sheet-preset"
+			:visible="showPreset"
+			:items="presetItems"
+			description="选择全局品牌气质预设"
+			@update:visible="onPresetVisible"
+			@select="onPickPreset"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import {
+		msBrandPreset,
+		msBrandPresetLabel,
+		msFontScale,
+		msLocale,
+		msThemeClass,
+		msThemeDark,
+		msThemeMode,
+		setMsBrandPreset,
+		setMsFontScale,
+		setMsLocale,
+		setMsTheme,
+		syncMsNavBar,
+	} from '@/uni_modules/ms-ui'
+	import type { MsBrandPreset, MsLocale } from '@/uni_modules/ms-ui'
+
+	/** 内容滚过这么多以后，顶栏垫上底色 */
+	const SOLID_AFTER = 6
+	/** 参与安全等级的开关有几个：两步验证、登录提醒、应用锁 */
+	const SAFE_TOTAL = 3
+	/** 示例里的缓存大小（MB）。清除时每隔 CLEAR_TICK 毫秒减掉 CLEAR_STEP，数字一路掉到 0 */
+	const CACHE_MB = 128
+	const CLEAR_STEP = 16
+	const CLEAR_TICK = 50
+
+	const languages: string[] = ['简体中文', 'English']
+	const localeValues: MsLocale[] = ['zh-CN', 'en-US']
+	const presetKeys: MsBrandPreset[] = ['default', 'obsidian', 'wechat', 'indigo']
+
+	function buildLanguageItems(): Record<string, any>[] {
+		const items: Record<string, any>[] = []
+		for (let i = 0; i < languages.length; i++) {
+			items.push({ label: languages[i] } as Record<string, any>)
+		}
+		return items
+	}
+
+	function buildPresetItems(): Record<string, any>[] {
+		const items: Record<string, any>[] = []
+		for (let i = 0; i < presetKeys.length; i++) {
+			items.push({ label: msBrandPresetLabel(presetKeys[i]) } as Record<string, any>)
+		}
+		return items
+	}
+
+	const languageItems: Record<string, any>[] = buildLanguageItems()
+	const presetItems: Record<string, any>[] = buildPresetItems()
+	const clearContent = '会清掉图片和文件的本地缓存，共 ' + CACHE_MB.toString() + ' MB，不影响聊天记录。'
+
+	/** 内容有没有滚上来 */
+	const scrolled = ref(false)
+
+	const twoStep = ref(true)
+	const loginAlert = ref(true)
+	const appLock = ref(false)
+	const notifyMsg = ref(true)
+	const notifyPromo = ref(false)
+
+	const cacheSize = ref(CACHE_MB)
+
+	const showClear = ref(false)
+	const showLogout = ref(false)
+	const showLanguage = ref(false)
+	const showPreset = ref(false)
+
+	let clearTimer = 0
+
+	const pageClass = computed((): string => {
+		return msThemeClass('st-page')
+	})
+
+	const dark = computed((): boolean => {
+		return msThemeDark.value
+	})
+
+	const followSystem = computed((): boolean => {
+		return msThemeMode.value == 'auto'
+	})
+
+	const scaleLg = computed((): boolean => {
+		return msFontScale.value == 'lg'
+	})
+
+	const presetText = computed((): string => {
+		return msBrandPresetLabel(msBrandPreset.value)
+	})
+
+	/** 三个安全开关开了几个 */
+	const safeCount = computed((): number => {
+		let count = 0
+		if (twoStep.value) {
+			count++
+		}
+		if (loginAlert.value) {
+			count++
+		}
+		if (appLock.value) {
+			count++
+		}
+		return count
+	})
+
+	const safeLevel = computed((): string => {
+		const count = safeCount.value
+		if (count >= SAFE_TOTAL) {
+			return '很安全'
+		}
+		if (count == 2) {
+			return '良好'
+		}
+		if (count == 1) {
+			return '一般'
+		}
+		return '有风险'
+	})
+
+	const safeTip = computed((): string => {
+		const count = safeCount.value
+		if (count >= SAFE_TOTAL) {
+			return '三项保护都已开启'
+		}
+		return '已开启 ' + count.toString() + ' / ' + SAFE_TOTAL.toString() + ' 项保护，全部打开更安全'
+	})
+
+	const languageText = computed((): string => {
+		return msLocale.value == 'en-US' ? 'English' : '简体中文'
+	})
+
+	const cacheText = computed((): string => {
+		return cacheSize.value.toString() + ' MB'
+	})
+
+	/** 安全等级进度百分比 */
+	const safePercent = computed((): number => {
+		return Math.round((safeCount.value * 100) / SAFE_TOTAL)
+	})
+
+	function onScroll(event: UniScrollEvent): void {
+		const next = event.detail.scrollTop > SOLID_AFTER
+		// 只在跨过阈值时改一次，滚动期间不反复触发更新
+		if (next != scrolled.value) {
+			scrolled.value = next
+		}
+	}
+
+	function onTap(name: string): void {
+		showMsToast('已打开「' + name + '」')
+	}
+
+	/** 外观是整个工程共用的状态：这里切了，返回以后其他页面也跟着变 */
+	function onDarkChange(next: boolean): void {
+		setMsTheme(next ? 'dark' : 'light')
+	}
+
+	/** 关掉「跟随系统」时停在现在这个亮暗上，界面不跳 */
+	function onFollowChange(next: boolean): void {
+		if (next) {
+			setMsTheme('auto')
+		} else {
+			setMsTheme(msThemeDark.value ? 'dark' : 'light')
+		}
+	}
+
+	function onScaleChange(next: boolean): void {
+		setMsFontScale(next ? 'lg' : 'normal')
+		showMsToast(next ? '已开启适老化大字模式' : '已恢复标准字号')
+	}
+
+	function onAskPreset(): void {
+		showPreset.value = true
+	}
+
+	function onPresetVisible(visible: boolean): void {
+		showPreset.value = visible
+	}
+
+	function onPickPreset(index: number): void {
+		if (index >= 0 && index < presetKeys.length) {
+			const next = presetKeys[index]
+			setMsBrandPreset(next)
+			showMsToast('已切换为「' + msBrandPresetLabel(next) + '」')
+		}
+	}
+
+	function onAskLanguage(): void {
+		showLanguage.value = true
+	}
+
+	function onLanguageVisible(visible: boolean): void {
+		showLanguage.value = visible
+	}
+
+	function onPickLanguage(index: number): void {
+		if (index >= 0 && index < localeValues.length) {
+			setMsLocale(localeValues[index])
+			showMsToast('语言已切换为 ' + languages[index])
+		}
+	}
+
+	function onAskClear(): void {
+		if (clearTimer != 0) {
+			return
+		}
+		if (cacheSize.value == 0) {
+			showMsToast('没有可清除的缓存')
+			return
+		}
+		showClear.value = true
+	}
+
+	function onClearVisible(visible: boolean): void {
+		showClear.value = visible
+	}
+
+	function stopClearTimer(): void {
+		if (clearTimer != 0) {
+			clearInterval(clearTimer)
+			clearTimer = 0
+		}
+	}
+
+	/** 示例里没有真的缓存可清：用定时器让数字一路掉到 0，再提示清完了 */
+	function onClearConfirm(): void {
+		if (clearTimer != 0) {
+			return
+		}
+		clearTimer = setInterval(() => {
+			const left = cacheSize.value - CLEAR_STEP
+			if (left > 0) {
+				cacheSize.value = left
+				return
+			}
+			cacheSize.value = 0
+			stopClearTimer()
+			showMsToast('已清除 ' + CACHE_MB.toString() + ' MB 缓存')
+		}, CLEAR_TICK)
+	}
+
+	function onAskLogout(): void {
+		showLogout.value = true
+	}
+
+	function onLogoutVisible(visible: boolean): void {
+		showLogout.value = visible
+	}
+
+	function onLogoutConfirm(): void {
+		showMsToast('已退出登录（示例）')
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onUnload(() => {
+		stopClearTimer()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	$st-gutter: $ms-space-4;
+
+	/* 投影用固定颜色，亮暗两套主题下都用这一组 */
+	$st-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+	$st-hero-shadow: 0 8px 18px rgba(79, 70, 229, 0.3);
+
+	/*
+	 * 账号卡和图标块的颜色是装饰色，写死在这里，亮暗两套主题下相同，不跟主题变量走。
+	 * 上面放的都是白色内容：图标块（-a 到 -b）上只放图标，对比度不低于 3；
+	 * 账号卡（-b 到 -c）上要放文字，颜色更深，对比度不低于 4.5。
+	 */
+	$st-on-tint: #ffffff;
+	$st-hero-chip: rgba(255, 255, 255, 0.18);
+	$st-hero-ring: rgba(255, 255, 255, 0.3);
+
+	$st-blue-a: #60a5fa;
+	$st-blue-b: #2563eb;
+	$st-indigo-a: #818cf8;
+	$st-indigo-b: #4f46e5;
+	$st-indigo-c: #3730a3;
+	$st-violet-a: #a78bfa;
+	$st-violet-b: #7c3aed;
+	$st-pink-a: #f472b6;
+	$st-pink-b: #db2777;
+	$st-orange-a: #f97316;
+	$st-orange-b: #c2410c;
+	$st-green-a: #10b981;
+	$st-green-b: #047857;
+	$st-teal-a: #14b8a6;
+	$st-teal-b: #0f766e;
+
+	.st-page {
+		position: relative;
+		flex: 1;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.st-press {
+		opacity: 0.82;
+	}
+
+	/* —— 光晕背景：主色从顶部往下渐渐融进页面底色 —— */
+	.st-backdrop {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 320px;
+		overflow: hidden;
+	}
+
+	.st-glow {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-image: linear-gradient(
+			to bottom,
+			var(--ms-color-primary-light, #{$ms-color-primary-light}),
+			var(--ms-color-bg-page, #{$ms-color-bg-page})
+		);
+	}
+
+	.st-pane {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-5;
+	}
+
+	/* —— 账号卡：渐变底，白字。外面包一层，四周的留白给投影用 —— */
+	.st-hero-wrap {
+		padding: 6px $st-gutter 22px;
+	}
+
+	.st-hero {
+		position: relative;
+		padding: 18px $ms-space-4 $ms-space-4;
+		border-radius: 16px;
+		background-image: linear-gradient(to bottom right, $st-indigo-b, $st-indigo-c);
+		box-shadow: $st-hero-shadow;
+		overflow: hidden;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.st-hero-top {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	/* 头像外环：半透明白边包裹 ms-avatar */
+	.st-face-ring {
+		padding: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: $st-hero-ring;
+	}
+
+	.st-hero-text {
+		flex: 1;
+		margin-left: $ms-space-3;
+	}
+
+	.st-hero-name-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.st-hero-name {
+		font-size: 20px;
+		line-height: 28px;
+		font-weight: $ms-font-weight-semibold;
+		color: $st-on-tint;
+	}
+
+	.st-hero-tag-wrap {
+		margin-left: $ms-space-2;
+	}
+
+	.st-hero-sub {
+		margin-top: 2px;
+		font-size: 13px;
+		line-height: 18px;
+		color: $st-on-tint;
+		opacity: 0.85;
+	}
+
+	/* —— 安全等级进度条 —— */
+	.st-safe {
+		position: relative;
+		margin-top: $ms-space-4;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: $st-hero-chip;
+	}
+
+	.st-safe-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.st-safe-label {
+		font-size: 13px;
+		line-height: 18px;
+		color: $st-on-tint;
+		opacity: 0.85;
+	}
+
+	.st-safe-level {
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: $ms-font-weight-semibold;
+		color: $st-on-tint;
+	}
+
+	.st-safe-progress {
+		margin-top: $ms-space-2;
+	}
+
+	.st-safe-tip {
+		margin-top: $ms-space-2;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: $st-on-tint;
+		opacity: 0.85;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* —— 分组：直接交由 ms-cell-group theme="card" 管理外边距与圆角 —— */
+	.st-group {
+		margin-bottom: $ms-space-3;
+	}
+
+	.st-logout-wrap {
+		padding: $ms-space-2 $st-gutter $ms-space-3;
+	}
+
+	/* 行首的彩色图标块：渐变底配白色图标 */
+	.st-chip {
+		width: 28px;
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-md;
+	}
+
+	.st-tint--blue {
+		background-image: linear-gradient(to bottom right, $st-blue-a, $st-blue-b);
+	}
+
+	.st-tint--indigo {
+		background-image: linear-gradient(to bottom right, $st-indigo-a, $st-indigo-b);
+	}
+
+	.st-tint--violet {
+		background-image: linear-gradient(to bottom right, $st-violet-a, $st-violet-b);
+	}
+
+	.st-tint--pink {
+		background-image: linear-gradient(to bottom right, $st-pink-a, $st-pink-b);
+	}
+
+	.st-tint--orange {
+		background-image: linear-gradient(to bottom right, $st-orange-a, $st-orange-b);
+	}
+
+	.st-tint--green {
+		background-image: linear-gradient(to bottom right, $st-green-a, $st-green-b);
+	}
+
+	.st-tint--teal {
+		background-image: linear-gradient(to bottom right, $st-teal-a, $st-teal-b);
+	}
+</style>

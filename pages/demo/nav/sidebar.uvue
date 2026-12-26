@@ -1,0 +1,276 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">侧边栏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-sidebar</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">左侧纵向分类导航，联动右侧内容区。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<view class="demo-sidebar-box">
+				<ms-sidebar
+					id="probe-sidebar"
+					v-model:value="baseIndex"
+					:items="baseItems"
+					@change="onBaseChange"
+				>
+					<text id="demo-sidebar-base-title" class="demo-sidebar-title">{{ baseTitle }}</text>
+					<text class="demo-sidebar-body">{{ baseDesc }}</text>
+				</ms-sidebar>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标与徽标</text>
+			</view>
+			<view class="demo-sidebar-box">
+				<ms-sidebar
+					id="probe-sidebar-badge"
+					v-model:value="badgeIndex"
+					:items="badgeItems"
+					:height="240"
+					@change="onBadgeChange"
+				>
+					<text class="demo-sidebar-title">{{ badgeTitle }}</text>
+					<text class="demo-sidebar-body">支持前置图标、数字计数、文字标签与红点提醒。</text>
+				</ms-sidebar>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">含禁用项</text>
+			</view>
+			<view class="demo-sidebar-box">
+				<ms-sidebar
+					id="probe-sidebar-disabled"
+					v-model:value="disabledIndex"
+					:items="disabledItems"
+					:height="200"
+					@change="onDisabledChange"
+				>
+					<text class="demo-sidebar-title">{{ disabledTitle }}</text>
+					<text class="demo-sidebar-body">禁用项不可点击，状态样式自动降对比。</text>
+				</ms-sidebar>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">右侧侧栏与空态</text>
+			</view>
+			<view class="demo-row demo-sidebar-ctrl-row">
+				<ms-button id="probe-sidebar-pos" class="demo-row-gap" size="xs" variant="outline" @click="toggleSidePos">{{ sidePos == 'right' ? '右侧' : '左侧' }}</ms-button>
+				<ms-button id="probe-sidebar-empty" class="demo-row-gap" size="xs" variant="outline" @click="toggleSideEmpty">{{ sideEmpty ? '恢复数据' : '查看空态' }}</ms-button>
+				<ms-button id="probe-sidebar-locale" class="demo-row-gap" size="xs" variant="outline" @click="toggleSideLocale">{{ sbLocale == 'zh-CN' ? '中文' : 'EN' }}</ms-button>
+			</view>
+			<ms-config-provider :locale="sbLocale">
+				<view class="demo-sidebar-box">
+					<ms-sidebar
+						id="probe-sidebar-switch"
+						v-model:value="switchIndex"
+						:items="sideEmpty ? emptyItems : switchItems"
+						:position="sidePos"
+						:height="196"
+						@change="onSwitchChange"
+					>
+						<view v-if="sideEmpty" class="demo-sidebar-panel">
+							<text class="demo-sidebar-title">{{ sbLocale == 'zh-CN' ? '暂无可展示内容' : 'No content available' }}</text>
+							<text class="demo-sidebar-body">{{ sbLocale == 'zh-CN' ? '当分类列表为空时，侧栏自动呈现占位提示。' : 'Placeholder message shown when the category list is empty.' }}</text>
+						</view>
+						<view v-else-if="switchIndex == 0" class="demo-sidebar-panel">
+							<text class="demo-sidebar-title">推荐精选</text>
+							<text class="demo-sidebar-body">按热度排序的精选单品与口碑榜单。</text>
+						</view>
+						<view v-else-if="switchIndex == 1" class="demo-sidebar-panel">
+							<text class="demo-sidebar-title">当季新品</text>
+							<text class="demo-sidebar-body">最近七天上架的新款清单与设计亮点。</text>
+						</view>
+						<view v-else class="demo-sidebar-panel">
+							<text class="demo-sidebar-title">限时活动</text>
+							<text class="demo-sidebar-body">满减与组合优惠专场内容。</text>
+						</view>
+					</ms-sidebar>
+				</view>
+			</ms-config-provider>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const baseItems = [
+		{ label: '精选推荐' } as Record<string, any>,
+		{ label: '数码影音' } as Record<string, any>,
+		{ label: '家居生活' } as Record<string, any>,
+		{ label: '户外出行' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const badgeItems = [
+		{ label: '推荐', icon: 'home', activeIcon: 'home-fill', badge: 'Hot' } as Record<string, any>,
+		{ label: '消息', icon: 'megaphone', activeIcon: 'megaphone-fill', count: 6 } as Record<string, any>,
+		{ label: '动态', icon: 'compass', activeIcon: 'compass-fill', dot: true } as Record<string, any>,
+		{ label: '我的', icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const disabledItems = [
+		{ label: '常用分类' } as Record<string, any>,
+		{ label: '已停用', disabled: true } as Record<string, any>,
+		{ label: '拓展配件' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const switchItems = [
+		{ label: '推荐' } as Record<string, any>,
+		{ label: '新品' } as Record<string, any>,
+		{ label: '活动' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const emptyItems = [] as Record<string, any>[]
+
+	const baseIndex = ref(0)
+	const badgeIndex = ref(0)
+	const disabledIndex = ref(0)
+	const switchIndex = ref(0)
+	const sidePos = ref('right' as 'left' | 'right')
+	const sideEmpty = ref(false)
+	const sbLocale = ref('zh-CN' as 'zh-CN' | 'en-US')
+	const lastClick = ref('none')
+
+	const baseTitle = computed((): string => {
+		const labels = ['精选推荐', '数码影音', '家居生活', '户外出行']
+		return labels[baseIndex.value] ?? labels[0]
+	})
+
+	const baseDesc = computed((): string => {
+		const descs = [
+			'汇集本周高频好评单品与编辑精选，点击左侧分类即时切换。',
+			'无线降噪耳机、便携音箱与桌面外设，支持方向键快速切换。',
+			'极简灯具、香氛与收纳好物，提升居家日常质感。',
+			'轻量化背包、保温杯与露营装备，满足短途周末出行。',
+		]
+		return descs[baseIndex.value] ?? descs[0]
+	})
+
+	const badgeTitle = computed((): string => {
+		const labels = ['推荐', '消息', '动态', '我的']
+		return labels[badgeIndex.value] ?? labels[0]
+	})
+
+	const disabledTitle = computed((): string => {
+		const labels = ['常用分类', '已停用', '拓展配件']
+		return labels[disabledIndex.value] ?? labels[0]
+	})
+
+	function toggleSidePos(): void {
+		sidePos.value = sidePos.value == 'right' ? 'left' : 'right'
+		lastClick.value = 'pos:' + sidePos.value
+	}
+
+	function toggleSideEmpty(): void {
+		sideEmpty.value = !sideEmpty.value
+		lastClick.value = 'empty:' + (sideEmpty.value ? '1' : '0')
+	}
+
+	function toggleSideLocale(): void {
+		sbLocale.value = sbLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'locale:' + sbLocale.value
+	}
+
+	function onBaseChange(index: number): void {
+		baseIndex.value = index
+		lastClick.value = 'ms-sidebar base ' + index.toString()
+	}
+
+	function onBadgeChange(index: number): void {
+		lastClick.value = 'ms-sidebar badge ' + index.toString()
+	}
+
+	function onDisabledChange(index: number): void {
+		lastClick.value = 'ms-sidebar disabled ' + index.toString()
+	}
+
+	function onSwitchChange(index: number): void {
+		lastClick.value = 'ms-sidebar switch ' + index.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			sidebarTap(): void {
+				onBaseChange(1)
+			},
+			getSidebarIndex(): number {
+				return baseIndex.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sidebar-ctrl-row {
+		margin-top: $ms-space-2;
+		margin-bottom: 0;
+	}
+
+	.demo-sidebar-box {
+		margin-top: $ms-space-2;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+	}
+
+	.demo-sidebar-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-sidebar-body {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		line-height: 20px;
+	}
+
+	.demo-sidebar-panel {
+		flex-direction: column;
+	}
+</style>

@@ -1,0 +1,1241 @@
+<script setup lang="ts">
+	/**
+	 * 颜色选择器：连续 0-360° 彩虹色相滑条（精确到 1°）+ 饱和度/明度/透明度滑块 + 可编辑 Hex/RGB 输入 +
+	 * 棋盘格透明度预览 + 归一化色板匹配 + 一键复制即时「已复制」反馈 + 灰度/纯黑白保色相不跳红。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	// #ifdef WEB
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
+	// #endif
+	import { useWindowSize } from '../../common/window'
+	import {
+		parseColor,
+		rgbToHsl,
+		hslToRgb,
+		rgbToHex,
+		formatColor,
+		colorRgbaKey,
+		isValidColorString,
+	} from './color-convert'
+
+	defineOptions({
+		name: 'MsColorPicker',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type SwatchEntry = {
+		raw: string
+		rgbaKey: string
+	}
+
+	type Props = {
+		/** 当前色值，hex / hex8 / rgb / rgba / hsl / hsla 可入 */
+		modelValue?: string
+		/** base 仅色板；multiple 色板 + 滑块 */
+		type?: string
+		/** 输出格式：hex / hex8 / rgb / hsl */
+		format?: string
+		/** 是否开透明度滑块 */
+		enableAlpha?: boolean
+		/** 预设色，空则用内置 */
+		swatchColors?: string[]
+		/** 色板每行格数 */
+		columns?: number
+		/** 是否显示预览块与色值 */
+		showPreview?: boolean
+		/** 是否展示手动色值输入框（支持粘贴 Hex/RGB/HSL） */
+		showInput?: boolean
+		/** 禁用 */
+		disabled?: boolean
+		/** 点击预览色值是否一键复制到剪贴板 */
+		copyable?: boolean
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '#007aff',
+		type: 'multiple',
+		format: 'hex',
+		enableAlpha: false,
+		swatchColors: (): string[] => [] as string[],
+		columns: 6,
+		showPreview: true,
+		showInput: true,
+		disabled: false,
+		copyable: true,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'pick', 'copy'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const hueBarRef = ref<UniElement | null>(null)
+	const hueStageRef = ref<UniElement | null>(null)
+	const hueThumbRef = ref<UniElement | null>(null)
+	const hueStageWidth = ref<number>(0)
+
+	// 真源是 RGB + alpha（0~100）；hue 独立保留，避免饱和度 0% 或明度 0/100% 丢失色相跳回正红
+	const red = ref<number>(0)
+	const green = ref<number>(122)
+	const blue = ref<number>(255)
+	const hue = ref<number>(211)
+	const sat = ref<number>(100)
+	const light = ref<number>(50)
+	const alpha = ref<number>(100)
+	const copied = ref<boolean>(false)
+	const inputDraft = ref<string>('')
+	const inputFocused = ref<boolean>(false)
+
+	let copiedTimer = -1
+	let hueBarLeft = 0
+	let hueBarWidth = 0
+	let hueDragging = false
+	let pendingTapX = -1
+	let pendingTapCommit = false
+	let isDestroy = false
+	// #ifdef WEB
+	let attachedHueDom: HTMLElement | null = null
+	let webMouseDragging = false
+	// #endif
+
+	const DEFAULT_SWATCHES: string[] = [
+		'#007aff', '#002fa7', '#ff3b30', '#ff6b00',
+		'#6c3082', '#129f40', '#004225', '#e3a857',
+		'#ffcf00', '#1a1a1a', '#8c9099', '#ffffff',
+	]
+
+	function syncHslFromRgb(keepHue: boolean): void {
+		const hsl = rgbToHsl(red.value, green.value, blue.value, keepHue ? hue.value : undefined)
+		hue.value = hsl[0]
+		sat.value = hsl[1]
+		light.value = hsl[2]
+	}
+
+	function syncRgbFromHsl(): void {
+		const rgb = hslToRgb(hue.value, sat.value, light.value)
+		red.value = rgb[0]
+		green.value = rgb[1]
+		blue.value = rgb[2]
+	}
+
+	function applyInput(value: string, keepHueOnGray: boolean = false): void {
+		const rgba = parseColor(value)
+		red.value = rgba[0]
+		green.value = rgba[1]
+		blue.value = rgba[2]
+		alpha.value = props.enableAlpha ? rgba[3] : 100
+		syncHslFromRgb(keepHueOnGray)
+	}
+
+	applyInput(props.modelValue, false)
+
+	const currentHex = computed((): string => rgbToHex(red.value, green.value, blue.value))
+	const currentOutput = computed((): string => formatColor(props.format, red.value, green.value, blue.value, alpha.value, hue.value))
+	const currentRgbaKey = computed((): string => {
+		return red.value.toString() + ',' + green.value.toString() + ',' + blue.value.toString() + ',' + alpha.value.toString()
+	})
+	const previewOpacity = computed((): number => alpha.value / 100)
+
+	const pureHueHex = computed((): string => {
+		const rgb = hslToRgb(hue.value, 100, 50)
+		return rgbToHex(rgb[0], rgb[1], rgb[2])
+	})
+
+	const inputPlaceholder = computed((): string => {
+		if (props.format == 'rgb') return props.enableAlpha ? 'rgba(0,122,255,1)' : 'rgb(0,122,255)'
+		if (props.format == 'hsl') return props.enableAlpha ? 'hsla(211,100%,50%,1)' : 'hsl(211,100%,50%)'
+		if (props.format == 'hex8') return '#007affff'
+		return '#007aff'
+	})
+
+	const hueThumbStyle = computed((): Record<string, string | number> => {
+		const clamped = Math.min(359, Math.max(0, hue.value))
+		const w = hueStageWidth.value > 0 ? hueStageWidth.value : Math.max(180, winSize.width.value - 64)
+		const usable = Math.max(0, w - 24)
+		const tx = Math.round((clamped / 359) * usable * 100) / 100
+		return {
+			transform: 'translateX(' + tx.toString() + 'px)',
+			'background-color': pureHueHex.value,
+		}
+	})
+
+	function paintHueThumbDirect(nextHue: number): void {
+		// #ifndef MP-WEIXIN
+		const thumb = hueThumbRef.value
+		const w = hueBarWidth > 0 ? hueBarWidth : hueStageWidth.value
+		if (thumb != null && w > 0) {
+			const usable = Math.max(0, w - 24)
+			const tx = Math.round((Math.min(359, Math.max(0, nextHue)) / 359) * usable * 100) / 100
+			thumb.style.setProperty('transform', 'translateX(' + tx.toString() + 'px)')
+		}
+		// #endif
+	}
+
+	const swatchEntries = computed((): SwatchEntry[] => {
+		const src = props.swatchColors.length > 0 ? props.swatchColors : DEFAULT_SWATCHES
+		const out: SwatchEntry[] = []
+		for (let i = 0; i < src.length; i++) {
+			out.push({
+				raw: src[i],
+				rgbaKey: colorRgbaKey(src[i], props.enableAlpha),
+			})
+		}
+		return out
+	})
+
+	const swatchWidth = computed((): number => {
+		let columns = props.columns
+		if (columns < 4) columns = 4
+		if (columns > 10) columns = 10
+		return Math.floor(10000 / columns) / 100
+	})
+
+	const showSliders = computed((): boolean => props.type != 'base')
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-color-picker', 'custom-class']
+		if (effectiveDisabled.value) {
+			parts.push('ms-color-picker--disabled')
+			if (!formField.formItemDisabled.value) parts.push('ms-color-picker--disabled-fade')
+		}
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const copyHoverClass = computed((): string => {
+		return props.copyable && !effectiveDisabled.value ? 'ms-color-picker__preview-value--press' : 'none'
+	})
+
+	const swatchHoverClass = computed((): string => {
+		return effectiveDisabled.value ? 'none' : 'ms-color-picker__swatch--press'
+	})
+
+	function swatchRingClass(entry: SwatchEntry): string {
+		const parts: string[] = ['ms-color-picker__ring']
+		if (!effectiveDisabled.value) parts.push('ms-color-picker__ring--interactive')
+		if (entry.rgbaKey == currentRgbaKey.value) parts.push('ms-color-picker__ring--on')
+		if (msConfig.reducedMotion.value) parts.push('ms-color-picker__ring--static')
+		return parts.join(' ')
+	}
+
+	function isSwatchSelected(entry: SwatchEntry): boolean {
+		return entry.rgbaKey == currentRgbaKey.value
+	}
+
+	function onCopyKeydown(e: any): void {
+		// #ifdef WEB
+		if (effectiveDisabled.value || !props.copyable) return
+		const k = e != null ? e.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof e.preventDefault == 'function') e.preventDefault()
+			onCopyOutput()
+		}
+		// #endif
+	}
+
+	function onSwatchKeydown(e: any, entry: SwatchEntry): void {
+		// #ifdef WEB
+		if (effectiveDisabled.value) return
+		const k = e != null ? e.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof e.preventDefault == 'function') e.preventDefault()
+			onSwatch(entry)
+		}
+		// #endif
+	}
+
+	function onHueKeydown(e: any): void {
+		// #ifdef WEB
+		if (effectiveDisabled.value) return
+		const k = e != null ? e.key : ''
+		const step = e != null && e.shiftKey ? 10 : 1
+		let next = -1
+		if (k == 'ArrowLeft' || k == 'ArrowDown') next = Math.max(0, hue.value - step)
+		else if (k == 'ArrowRight' || k == 'ArrowUp') next = Math.min(359, hue.value + step)
+		else if (k == 'Home') next = 0
+		else if (k == 'End') next = 359
+		if (next < 0) return
+		if (typeof e.preventDefault == 'function') e.preventDefault()
+		if (next != hue.value) {
+			hue.value = next
+			paintHueThumbDirect(next)
+			syncRgbFromHsl()
+			if (props.haptic) msConfig.triggerHaptic('light')
+			commit(true)
+		}
+		// #endif
+	}
+
+	function commit(emitChange: boolean = true): void {
+		const out = currentOutput.value
+		if (!inputFocused.value) {
+			inputDraft.value = out
+		}
+		emit('update:modelValue', out)
+		if (emitChange) {
+			emit('change', out)
+		}
+		formField.notifyChange()
+	}
+
+	function measureHueBar(then?: () => void): void {
+		// #ifdef WEB
+		const rawStage = hueStageRef.value as any
+		const stageDom = rawStage != null && rawStage.$el != null ? rawStage.$el : rawStage
+		if (stageDom instanceof HTMLElement) {
+			const r = stageDom.getBoundingClientRect()
+			if (r.width > 0) {
+				hueBarLeft = r.left
+				hueBarWidth = r.width
+				hueStageWidth.value = r.width
+				if (then != null) then()
+				return
+			}
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = hueStageRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((r: DOMRect) => {
+					if (!isDestroy && r.width > 0) {
+						hueBarLeft = r.left
+						hueBarWidth = r.width
+						hueStageWidth.value = r.width
+					}
+					if (!isDestroy && then != null) then()
+				})
+				.catch(() => {
+					if (!isDestroy && then != null) then()
+				})
+			return
+		}
+		// #endif
+		if (instance == null || instance.proxy == null) {
+			if (then != null) then()
+			return
+		}
+		uni.createSelectorQuery()
+			.in(instance.proxy)
+			.select('.ms-color-picker__hue-stage')
+			.boundingClientRect()
+			.exec((ret: any) => {
+				if (!isDestroy && Array.isArray(ret) && ret[0] != null && ret[0].width > 0) {
+					hueBarLeft = ret[0].left
+					hueBarWidth = ret[0].width
+					hueStageWidth.value = ret[0].width
+				}
+				if (!isDestroy && then != null) then()
+			})
+	}
+
+	function applyHueClientX(clientX: number, emitChange: boolean): void {
+		if (hueBarWidth <= 0) return
+		const usable = Math.max(1, hueBarWidth - 24)
+		let ratio = (clientX - hueBarLeft - 12) / usable
+		if (ratio < 0) ratio = 0
+		if (ratio > 1) ratio = 1
+		// 映射到 0..359°，拖到最右侧保持在 359° 不回绕跳回左侧 0%
+		const nextHue = Math.min(359, Math.max(0, Math.round(ratio * 359)))
+		paintHueThumbDirect(nextHue)
+		if (nextHue != hue.value) {
+			hue.value = nextHue
+			syncRgbFromHsl()
+			commit(emitChange)
+		} else if (emitChange) {
+			commit(true)
+		}
+	}
+
+	function onHueTouchStart(e: UniTouchEvent): void {
+		if (effectiveDisabled.value || e.touches.length == 0) return
+		hueDragging = true
+		pendingTapX = e.touches[0].clientX
+		pendingTapCommit = false
+		if (props.haptic) msConfig.triggerHaptic('light')
+		measureHueBar(() => {
+			if (hueBarWidth <= 0) return
+			if (hueDragging && pendingTapX >= 0) {
+				applyHueClientX(pendingTapX, false)
+			} else if (pendingTapCommit && pendingTapX >= 0) {
+				const tapX = pendingTapX
+				pendingTapX = -1
+				pendingTapCommit = false
+				applyHueClientX(tapX, true)
+			}
+		})
+	}
+
+	function onHueTouchMove(e: UniTouchEvent): void {
+		if (!hueDragging || effectiveDisabled.value || e.touches.length == 0) return
+		// #ifdef WEB
+		if (e.cancelable) e.preventDefault()
+		// #endif
+		pendingTapX = e.touches[0].clientX
+		applyHueClientX(pendingTapX, false)
+	}
+
+	function onHueTouchEnd(e: UniTouchEvent): void {
+		if (!hueDragging) return
+		hueDragging = false
+		const endX = e.changedTouches.length > 0 ? e.changedTouches[0].clientX : pendingTapX
+		if (hueBarWidth > 0 && endX >= 0) {
+			pendingTapX = -1
+			pendingTapCommit = false
+			applyHueClientX(endX, true)
+		} else if (endX >= 0) {
+			// 首次快点早于异步测量回调返回：保留坐标，待测量完成后提交
+			pendingTapX = endX
+			pendingTapCommit = true
+		} else {
+			pendingTapX = -1
+			pendingTapCommit = false
+			commit(true)
+		}
+	}
+
+	function onHueTouchCancel(): void {
+		if (!hueDragging) return
+		hueDragging = false
+		pendingTapX = -1
+		pendingTapCommit = false
+		commit(true)
+	}
+
+	// #ifdef WEB
+	function detachHueWebMouse(): void {
+		if (!webMouseDragging) return
+		webMouseDragging = false
+		window.removeEventListener('mousemove', onHueWebMouseMove)
+		window.removeEventListener('mouseup', onHueWebMouseUp)
+	}
+
+	function onHueWebMouseMove(evt: MouseEvent): void {
+		if (!webMouseDragging || effectiveDisabled.value) return
+		applyHueClientX(evt.clientX, false)
+	}
+
+	function onHueWebMouseUp(evt: MouseEvent): void {
+		if (!webMouseDragging) return
+		detachHueWebMouse()
+		applyHueClientX(evt.clientX, true)
+	}
+
+	function onHueWebMouseDown(evt: MouseEvent): void {
+		if (effectiveDisabled.value || evt.button != 0) return
+		measureHueBar()
+		webMouseDragging = true
+		applyHueClientX(evt.clientX, false)
+		window.addEventListener('mousemove', onHueWebMouseMove)
+		window.addEventListener('mouseup', onHueWebMouseUp)
+	}
+	// #endif
+
+	function onSat(value: number): void {
+		if (effectiveDisabled.value) return
+		sat.value = Math.round(value)
+		syncRgbFromHsl()
+		commit(true)
+	}
+
+	function onLight(value: number): void {
+		if (effectiveDisabled.value) return
+		light.value = Math.round(value)
+		syncRgbFromHsl()
+		commit(true)
+	}
+
+	function onAlpha(value: number): void {
+		if (effectiveDisabled.value) return
+		alpha.value = Math.round(value)
+		commit(true)
+	}
+
+	function onSwatch(entry: SwatchEntry): void {
+		if (effectiveDisabled.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		applyInput(entry.raw, true)
+		const out = currentOutput.value
+		inputDraft.value = out
+		emit('update:modelValue', out)
+		emit('change', out)
+		emit('pick', out)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function onColorInput(e: UniInputEvent): void {
+		inputDraft.value = e.detail.value
+	}
+
+	function onColorInputFocus(): void {
+		inputFocused.value = true
+	}
+
+	function commitColorInput(): void {
+		inputFocused.value = false
+		const raw = inputDraft.value.trim()
+		if (isValidColorString(raw)) {
+			applyInput(raw, true)
+			commit(true)
+		} else {
+			inputDraft.value = currentOutput.value
+		}
+	}
+
+	function clearCopiedTimer(): void {
+		if (copiedTimer != -1) {
+			clearTimeout(copiedTimer)
+			copiedTimer = -1
+		}
+	}
+
+	function onCopyOutput(): void {
+		if (effectiveDisabled.value || !props.copyable) return
+		const val = currentOutput.value
+		uni.setClipboardData({
+			data: val,
+			showToast: false,
+			success: () => {
+				if (isDestroy) return
+				if (props.haptic) msConfig.triggerHaptic('light')
+				copied.value = true
+				clearCopiedTimer()
+				copiedTimer = setTimeout(() => {
+					copiedTimer = -1
+					if (!isDestroy) copied.value = false
+				}, 1600)
+				emit('copy', val)
+			},
+			fail: () => {
+				if (!isDestroy && props.haptic) msConfig.triggerHaptic('medium')
+			},
+		})
+	}
+
+	watch(
+		(): string => props.format,
+		() => {
+			if (!inputFocused.value) {
+				inputDraft.value = currentOutput.value
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.enableAlpha,
+		(enabled: boolean) => {
+			if (!enabled && alpha.value != 100) {
+				alpha.value = 100
+				commit(true)
+			}
+		},
+	)
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next == currentOutput.value) return
+			applyInput(next, true)
+			if (!inputFocused.value) {
+				inputDraft.value = currentOutput.value
+			}
+		},
+	)
+
+	inputDraft.value = currentOutput.value
+
+	// #ifdef WEB
+	function bindWebHueStage(): void {
+		if (attachedHueDom != null) {
+			attachedHueDom.removeEventListener('mousedown', onHueWebMouseDown)
+			attachedHueDom = null
+		}
+		const rawEl = hueBarRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedHueDom = domEl
+			attachedHueDom.addEventListener('mousedown', onHueWebMouseDown)
+		}
+	}
+	// #endif
+
+	watch(
+		(): UniElement | null => hueStageRef.value,
+		(el: UniElement | null) => {
+			// #ifdef WEB
+			bindWebHueStage()
+			// #endif
+			if (el != null) {
+				nextTick(() => {
+					if (!isDestroy) measureHueBar()
+				})
+			} else {
+				hueBarWidth = 0
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (!isDestroy && showSliders.value) {
+				nextTick(() => {
+					if (!isDestroy) measureHueBar()
+				})
+			}
+		},
+	)
+
+	// #ifdef WEB
+	function applyA11y(): void {
+		const root = rootRef.value
+		syncMsA11y(root, { role: 'group', 'aria-label': msConfig.t('a11yColorPicker', '颜色选择器') })
+		syncMsA11y(hueBarRef.value, {
+			role: 'slider',
+			'aria-label': msConfig.t('a11yColorHue', '色相'),
+			'aria-valuemin': '0',
+			'aria-valuemax': '359',
+			'aria-valuenow': hue.value.toString(),
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+			tabindex: effectiveDisabled.value ? '-1' : '0',
+		})
+		syncMsWebA11ySel(root, '.ms-color-picker__copy-btn', {
+			role: 'button',
+			tabindex: '0',
+			'aria-label': copied.value ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制'),
+		})
+		const canCopyVal = props.copyable && !effectiveDisabled.value
+		syncMsWebA11ySel(root, '.ms-color-picker__preview-value', {
+			role: canCopyVal ? 'button' : undefined,
+			tabindex: canCopyVal ? 0 : -1,
+			'aria-label': canCopyVal ? (copied.value ? msConfig.t('copied', '已复制') : msConfig.t('copy', '复制') + ' ' + currentOutput.value) : currentOutput.value,
+		})
+		syncMsWebA11ySel(root, '.ms-color-picker__swatches', { role: 'radiogroup' })
+		const entries = swatchEntries.value
+		syncMsWebA11ySel(root, '.ms-color-picker__swatch', (_el, i) => {
+			const entry = entries[i]
+			if (entry == null) return {}
+			return {
+				role: 'radio',
+				tabindex: effectiveDisabled.value ? -1 : 0,
+				'aria-checked': isSwatchSelected(entry) ? 'true' : 'false',
+				'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+				'aria-label': entry.raw,
+			}
+		})
+	}
+
+	onUpdated(applyA11y)
+	// #endif
+
+	onMounted(() => {
+		isDestroy = false
+		// #ifdef WEB
+		applyA11y()
+		bindWebHueStage()
+		// #endif
+		if (showSliders.value) {
+			nextTick(() => {
+				if (!isDestroy) measureHueBar()
+			})
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearCopiedTimer()
+		// #ifdef WEB
+		detachHueWebMouse()
+		if (attachedHueDom != null) {
+			attachedHueDom.removeEventListener('mousedown', onHueWebMouseDown)
+			attachedHueDom = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		getHex(): string {
+			return currentHex.value
+		},
+		getRgba(): string {
+			return 'rgba(' + red.value.toString() + ',' + green.value.toString() + ',' + blue.value.toString() + ',' + (alpha.value / 100).toString() + ')'
+		},
+		getAlpha(): number {
+			return alpha.value / 100
+		},
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="showPreview" class="ms-color-picker__preview">
+			<view v-if="enableAlpha" class="ms-color-picker__preview-split">
+				<view class="ms-color-picker__checker" />
+				<view class="ms-color-picker__preview-half" :style="{ backgroundColor: currentHex }" />
+				<view
+					class="ms-color-picker__preview-half"
+					:style="{ backgroundColor: currentHex, opacity: previewOpacity }"
+				/>
+			</view>
+			<view
+				v-else
+				class="ms-color-picker__preview-chip"
+				:style="{ backgroundColor: currentHex }"
+			/>
+			<input
+				v-if="showInput && !effectiveDisabled"
+				:class="msConfig.reducedMotion.value ? 'ms-color-picker__input ms-color-picker__input--static' : 'ms-color-picker__input'"
+				type="text"
+				:value="inputDraft"
+				:placeholder="inputPlaceholder"
+				:adjust-position="true"
+				:cursor-spacing="16"
+				@input="onColorInput"
+				@focus="onColorInputFocus"
+				@blur="commitColorInput"
+				@confirm="commitColorInput"
+			/>
+			<view
+				v-if="showInput && !effectiveDisabled && copyable"
+				:class="msConfig.reducedMotion.value ? 'ms-color-picker__copy-btn ms-color-picker__copy-btn--static' : 'ms-color-picker__copy-btn'"
+				:hover-class="copyHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCopyOutput"
+				@keydown="onCopyKeydown"
+			>
+				<ms-icon
+					:name="copied ? 'check-line' : 'copy'"
+					size="sm"
+					:tone="copied ? 'success' : 'secondary'"
+					:pressable="false"
+				/>
+				<text v-if="copied" class="ms-color-picker__copied-label">{{ msConfig.t('copied', '已复制') }}</text>
+			</view>
+			<view
+				v-if="!showInput || effectiveDisabled"
+				:class="[
+					'ms-color-picker__preview-value',
+					copyable && !effectiveDisabled ? 'ms-color-picker__preview-value--interactive' : '',
+					msConfig.reducedMotion.value ? 'ms-color-picker__preview-value--static' : '',
+				]"
+				:hover-class="copyHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCopyOutput"
+				@keydown="onCopyKeydown"
+			>
+				<text class="ms-color-picker__preview-text" :max-lines="1" flatten>{{ copied ? msConfig.t('copied', '已复制') : currentOutput }}</text>
+				<ms-icon
+					v-if="copyable && !effectiveDisabled"
+					:name="copied ? 'check-line' : 'copy'"
+					size="xs"
+					:tone="copied ? 'success' : 'tertiary'"
+					:pressable="false"
+				/>
+			</view>
+		</view>
+
+		<view class="ms-color-picker__swatches">
+			<view
+				v-for="(entry, index) in swatchEntries"
+				:key="index"
+				:class="[
+					'ms-color-picker__swatch',
+					effectiveDisabled ? 'ms-color-picker__swatch--disabled' : 'ms-color-picker__swatch--interactive',
+				]"
+				:style="{ width: swatchWidth + '%' }"
+				:hover-class="swatchHoverClass"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onSwatch(entry)"
+				@keydown="onSwatchKeydown($event, entry)"
+			>
+				<view :class="swatchRingClass(entry)">
+					<view class="ms-color-picker__swatch-chip" :style="{ backgroundColor: entry.raw }" />
+				</view>
+			</view>
+		</view>
+
+		<view v-if="showSliders" class="ms-color-picker__sliders">
+			<view class="ms-color-picker__slider-row">
+				<view class="ms-color-picker__slider-head">
+					<text class="ms-color-picker__slider-label" flatten>{{ msConfig.t('hue', '色相') }}</text>
+					<text class="ms-color-picker__slider-val" flatten>{{ hue }}°</text>
+				</view>
+				<view
+					ref="hueBarRef"
+					class="ms-color-picker__hue-bar"
+					@touchstart="onHueTouchStart"
+					@touchmove.stop.prevent="onHueTouchMove"
+					@touchend="onHueTouchEnd"
+					@touchcancel="onHueTouchCancel"
+					@keydown="onHueKeydown"
+				>
+					<view ref="hueStageRef" class="ms-color-picker__hue-stage">
+						<view class="ms-color-picker__hue-track">
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--1" />
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--2" />
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--3" />
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--4" />
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--5" />
+							<view class="ms-color-picker__hue-seg ms-color-picker__hue-seg--6" />
+						</view>
+						<view ref="hueThumbRef" class="ms-color-picker__hue-thumb" :style="hueThumbStyle" />
+					</view>
+				</view>
+			</view>
+
+			<view class="ms-color-picker__slider-row">
+				<view class="ms-color-picker__slider-head">
+					<text class="ms-color-picker__slider-label" flatten>{{ msConfig.t('saturation', '饱和度') }}</text>
+					<text class="ms-color-picker__slider-val" flatten>{{ sat }}%</text>
+				</view>
+				<view class="ms-color-picker__slider-body">
+					<ms-slider :model-value="sat" :min="0" :max="100" :disabled="effectiveDisabled" @change="onSat" />
+				</view>
+			</view>
+
+			<view :class="enableAlpha ? 'ms-color-picker__slider-row' : 'ms-color-picker__slider-row ms-color-picker__slider-row--last'">
+				<view class="ms-color-picker__slider-head">
+					<text class="ms-color-picker__slider-label" flatten>{{ msConfig.t('brightness', '明度') }}</text>
+					<text class="ms-color-picker__slider-val" flatten>{{ light }}%</text>
+				</view>
+				<view class="ms-color-picker__slider-body">
+					<ms-slider :model-value="light" :min="0" :max="100" :disabled="effectiveDisabled" @change="onLight" />
+				</view>
+			</view>
+
+			<view v-if="enableAlpha" class="ms-color-picker__slider-row ms-color-picker__slider-row--last">
+				<view class="ms-color-picker__slider-head">
+					<text class="ms-color-picker__slider-label" flatten>{{ msConfig.t('alpha', '透明度') }}</text>
+					<text class="ms-color-picker__slider-val" flatten>{{ alpha }}%</text>
+				</view>
+				<view class="ms-color-picker__slider-body">
+					<ms-slider :model-value="alpha" :min="0" :max="100" :disabled="effectiveDisabled" @change="onAlpha" />
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-color-picker {
+		width: 100%;
+	}
+
+	.ms-color-picker--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-color-picker--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-color-picker__preview {
+		flex-direction: row;
+		align-items: center;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-color-picker__preview-chip {
+		width: $ms-color-picker-chip;
+		height: $ms-color-picker-chip;
+		flex-shrink: 0;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-color-picker__preview-split {
+		position: relative;
+		width: $ms-color-picker-chip;
+		height: $ms-color-picker-chip;
+		flex-shrink: 0;
+		flex-direction: row;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		overflow: hidden;
+	}
+
+	.ms-color-picker__checker {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		/* #ifdef WEB || MP-WEIXIN */
+		background-image: linear-gradient(45deg, var(--ms-color-border, #{$ms-color-border}) 25%, transparent 25%, transparent 75%, var(--ms-color-border, #{$ms-color-border}) 75%),
+			linear-gradient(45deg, var(--ms-color-border, #{$ms-color-border}) 25%, transparent 25%, transparent 75%, var(--ms-color-border, #{$ms-color-border}) 75%);
+		background-size: 10px 10px;
+		background-position: 0 0, 5px 5px;
+		/* #endif */
+	}
+
+	.ms-color-picker__preview-half {
+		position: relative;
+		z-index: 1;
+		flex: 1;
+		height: 100%;
+	}
+
+	.ms-color-picker__preview-value {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		margin-left: $ms-space-2;
+		min-width: 0;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: background-color, border-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__preview-value--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-color-picker__preview-value--interactive:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-color-picker__preview-value--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-color-picker__copy-btn {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		min-width: 40px;
+		height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		margin-left: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		flex-shrink: 0;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: background-color, border-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__copy-btn--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-color-picker__copy-btn:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-color-picker__copy-btn:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-color-picker__copied-label {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-color-picker__preview-value--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-color-picker__preview-text {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-color-picker__input {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-2;
+		height: 40px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		box-sizing: border-box;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+		/* #ifdef WEB */
+		transition-property: border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__input--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-color-picker__input:focus-visible {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-color-picker__swatches {
+		flex-direction: row;
+		flex-wrap: wrap;
+	}
+
+	.ms-color-picker__swatch {
+		min-height: 40px;
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-1;
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__swatch--interactive:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-color-picker__swatch--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-color-picker__ring {
+		width: $ms-color-picker-swatch + 8px;
+		height: $ms-color-picker-swatch + 8px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		border-width: 2px;
+		border-style: solid;
+		border-color: transparent;
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		transition-property: border-color, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-color-picker__ring--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__ring--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-color-picker__ring--interactive:hover {
+		transform: scale(1.06);
+	}
+	/* #endif */
+
+	.ms-color-picker__swatch-chip {
+		width: $ms-color-picker-swatch;
+		height: $ms-color-picker-swatch;
+		border-radius: $ms-radius-pill;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-color-picker__swatch--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-color-picker__sliders {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-color-picker__slider-row {
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-color-picker__slider-row--last {
+		margin-bottom: 0;
+	}
+
+	.ms-color-picker__slider-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-color-picker__slider-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-color-picker__slider-val {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-color-picker__slider-body {
+		width: 100%;
+	}
+
+	.ms-color-picker__hue-bar {
+		width: 100%;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		box-sizing: border-box;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-color-picker__hue-bar:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-color-picker__hue-stage {
+		position: relative;
+		width: 100%;
+		height: 40px;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.ms-color-picker__hue-track {
+		width: 100%;
+		height: 14px;
+		flex-direction: row;
+		border-radius: $ms-radius-pill;
+		overflow: hidden;
+	}
+
+	.ms-color-picker__hue-seg {
+		flex: 1;
+		height: 14px;
+	}
+
+	.ms-color-picker__hue-seg--1 {
+		background-image: linear-gradient(to right, #ff0000, #ffff00);
+	}
+
+	.ms-color-picker__hue-seg--2 {
+		background-image: linear-gradient(to right, #ffff00, #00ff00);
+	}
+
+	.ms-color-picker__hue-seg--3 {
+		background-image: linear-gradient(to right, #00ff00, #00ffff);
+	}
+
+	.ms-color-picker__hue-seg--4 {
+		background-image: linear-gradient(to right, #00ffff, #0000ff);
+	}
+
+	.ms-color-picker__hue-seg--5 {
+		background-image: linear-gradient(to right, #0000ff, #ff00ff);
+	}
+
+	.ms-color-picker__hue-seg--6 {
+		background-image: linear-gradient(to right, #ff00ff, #ff0000);
+	}
+
+	.ms-color-picker__hue-thumb {
+		position: absolute;
+		left: 0;
+		top: 8px;
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		border-width: 3px;
+		border-style: solid;
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		box-shadow: $ms-shadow-sm;
+		box-sizing: border-box;
+		pointer-events: none;
+	}
+</style>

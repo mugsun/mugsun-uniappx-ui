@@ -1,0 +1,532 @@
+<script setup lang="ts">
+	/**
+	 * 一键复制：内置 uni.setClipboardData + Web execCommand 降级 + 瞬间对勾反馈 + 轻触觉 + 自动复原。
+	 * 默认 text 为空串（空文本自动静默禁点，绝不写入演示假数据）；inline 态防宽跳变与单行省略；
+	 * 支持默认插槽、文本变更重置态、防并发点击、ARIA 无障碍播报与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { showMsToast } from '../../common/feedback'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsCopy',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Variant = 'inline' | 'chip' | 'button' | 'icon'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+
+	type Props = {
+		/** 待复制的文本（默认空串；为空时静默拦截复制） */
+		text?: string
+		/** 未复制时展示的文案（inline 模式下默认显示 text） */
+		label?: string
+		/** 复制成功后展示的反馈文案 */
+		copiedLabel?: string
+		/** 外观形态 */
+		variant?: Variant
+		/** 尺寸阶梯 */
+		size?: Size
+		/** 复制后保持成功态的时长（ms） */
+		resetDelay?: number
+		/** 复制成功是否调用系统轻提示 */
+		toast?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 复制成功是否触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		text: '',
+		label: '',
+		copiedLabel: '已复制',
+		variant: 'chip',
+		resetDelay: 1800,
+		toast: false,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['copy', 'error'])
+	const msConfig = useMsConfig()
+	const _i18nCopiedLabel = computed((): string => msConfig.tDefault(props.copiedLabel, '已复制', 'copied'))
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const rootRef = ref<UniElement | null>(null)
+	const copied = ref(false)
+	const lockedMinWidth = ref(0)
+	let copying = false
+	let copySeq = 0
+	let resetTimer = -1
+	let destroyed = false
+
+	const isEffectivelyDisabled = computed((): boolean => {
+		return props.disabled || props.text.length == 0
+	})
+
+	const iconSize = computed((): string => {
+		if (effectiveSize.value == 'xs' || effectiveSize.value == 'sm') return 'xs'
+		if (effectiveSize.value == 'lg' || effectiveSize.value == 'xl') return 'md'
+		return 'sm'
+	})
+
+	const displayLabel = computed((): string => {
+		if (props.variant == 'icon') return ''
+		// inline 态保持原文本不替换为短词「已复制」，避免同行宽度剧烈跳变（Layout Shift）
+		if (props.variant == 'inline') {
+			if (props.label.length > 0) return props.label
+			return props.text.length > 0 ? props.text : msConfig.t('copy', '复制')
+		}
+		if (copied.value) return _i18nCopiedLabel.value
+		if (props.label.length > 0) return props.label
+		return msConfig.t('copy', '复制')
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-copy', 'custom-class', 'ms-copy--' + props.variant]
+		if (props.variant == 'icon') {
+			parts.push('ms-copy--icon-' + effectiveSize.value)
+		} else if (props.variant != 'inline') {
+			parts.push('ms-copy--' + effectiveSize.value)
+		}
+		if (copied.value && props.variant != 'inline') {
+			if (props.variant == 'button') {
+				parts.push('ms-copy--button-copied')
+			} else {
+				parts.push('ms-copy--copied')
+			}
+		}
+		if (isEffectivelyDisabled.value) {
+			parts.push('ms-copy--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-copy--static')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (copied.value && lockedMinWidth.value > 0 && props.variant != 'inline' && props.variant != 'icon') {
+			style['min-width'] = lockedMinWidth.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const textClass = computed((): string => {
+		const parts: string[] = ['ms-copy__text', 'ms-copy__text--' + effectiveSize.value]
+		if (props.variant == 'button') {
+			parts.push(copied.value ? 'ms-copy__text--button-copied' : 'ms-copy__text--button')
+		} else if (copied.value) {
+			parts.push('ms-copy__text--copied')
+		}
+		return parts.join(' ')
+	})
+
+	const iconTone = computed((): string => {
+		if (props.variant == 'button') {
+			return copied.value ? 'on-success' : 'on-primary'
+		}
+		if (copied.value) return 'success'
+		return 'primary'
+	})
+
+	function syncA11y(): void {
+		const labelText =
+			copied.value
+				? _i18nCopiedLabel.value
+				: props.label.length > 0
+					? props.label
+					: props.text.length > 0
+						? msConfig.tf('copyPrefix', { text: props.text }, '复制 ' + props.text)
+						: msConfig.t('copy', '复制')
+		syncMsA11y(rootRef.value, {
+			role: 'button',
+			'aria-label': labelText,
+			'aria-disabled': isEffectivelyDisabled.value ? 'true' : 'false',
+			'aria-live': 'polite',
+		})
+	}
+
+	function clearResetTimer(): void {
+		if (resetTimer != -1) {
+			clearTimeout(resetTimer)
+			resetTimer = -1
+		}
+	}
+
+	function markCopied(copiedText: string, mpHandledToast: boolean): void {
+		copying = false
+		copied.value = true
+		syncA11y()
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.toast && !mpHandledToast) {
+			showMsToast({ message: _i18nCopiedLabel.value, type: 'success' })
+		}
+		emit('copy', copiedText)
+		clearResetTimer()
+		if (props.resetDelay > 0) {
+			resetTimer = setTimeout(() => {
+				resetTimer = -1
+				if (!destroyed) {
+					copied.value = false
+					lockedMinWidth.value = 0
+					syncA11y()
+				}
+			}, props.resetDelay)
+		}
+	}
+
+	function snapshotWidthForLock(): void {
+		if (props.variant == 'inline' || props.variant == 'icon') return
+		// #ifdef WEB
+		const webEl = rootRef.value as any
+		if (webEl != null && typeof webEl.getBoundingClientRect == 'function') {
+			const rect = webEl.getBoundingClientRect()
+			const w = Math.ceil((rect?.width as number) ?? 0)
+			if (w > 0) {
+				lockedMinWidth.value = w
+				return
+			}
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((rect: any) => {
+					if (!destroyed && rect != null) {
+						const w = Math.ceil((rect.width as number) ?? 0)
+						if (w > 0) lockedMinWidth.value = w
+					}
+				})
+				.catch(() => {})
+		}
+		// #endif
+	}
+
+	// #ifdef WEB
+	function webExecCommandCopy(value: string): boolean {
+		if (typeof document == 'undefined' || document.body == null) return false
+		const ta = document.createElement('textarea')
+		ta.value = value
+		ta.setAttribute('readonly', 'readonly')
+		ta.style.position = 'fixed'
+		ta.style.opacity = '0'
+		ta.style.left = '-9999px'
+		document.body.appendChild(ta)
+		ta.select()
+		let ok = false
+		try {
+			ok = document.execCommand('copy')
+		} catch (_e) {
+			ok = false
+		}
+		document.body.removeChild(ta)
+		return ok
+	}
+	// #endif
+
+	function copy(): void {
+		if (isEffectivelyDisabled.value || copying) return
+		snapshotWidthForLock()
+		const targetText = props.text
+		const seq = ++copySeq
+		copying = true
+		let useNativeToast = false
+		// #ifdef MP-WEIXIN
+		// 小程序端由 setClipboardData 自身控制 toast，避免部分基础库忽略 showToast:false 导致弹双提示
+		useNativeToast = props.toast
+		// #endif
+		uni.setClipboardData({
+			data: targetText,
+			showToast: useNativeToast,
+			success: () => {
+				if (!destroyed && seq == copySeq) {
+					markCopied(targetText, useNativeToast)
+				}
+			},
+			fail: (err: any) => {
+				if (destroyed || seq != copySeq) return
+				// #ifdef WEB
+				try {
+					if (typeof navigator != 'undefined' && navigator.clipboard != null) {
+						navigator.clipboard.writeText(targetText).then(
+							() => {
+								if (!destroyed && seq == copySeq) markCopied(targetText, false)
+							},
+							() => {
+								if (destroyed || seq != copySeq) return
+								if (webExecCommandCopy(targetText)) {
+									markCopied(targetText, false)
+								} else {
+									copying = false
+									emit('error', err)
+								}
+							},
+						)
+						return
+					}
+					if (webExecCommandCopy(targetText)) {
+						if (!destroyed && seq == copySeq) markCopied(targetText, false)
+						return
+					}
+				} catch (_e) {
+					/* ignore */
+				}
+				// #endif
+				copying = false
+				if (!destroyed && seq == copySeq) emit('error', err)
+			},
+		})
+	}
+
+	watch(
+		(): string => props.text,
+		() => {
+			copySeq = copySeq + 1
+			clearResetTimer()
+			copying = false
+			if (copied.value) copied.value = false
+			lockedMinWidth.value = 0
+			syncA11y()
+		},
+	)
+
+	watch(isEffectivelyDisabled, () => {
+		syncA11y()
+	})
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		copySeq = copySeq + 1
+		copying = false
+		clearResetTimer()
+	})
+
+	function onKeydown(evt: any): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			copy()
+		}
+	}
+
+	defineExpose({ copy })
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { tabindex: isEffectivelyDisabled ? -1 : 0 }) }"
+		:class="rootClass"
+		:style="rootStyle"
+		:hover-class="isEffectivelyDisabled ? 'none' : 'ms-copy--pressed'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="copy"
+		@keydown="onKeydown"
+	>
+		<slot :copied="copied" :copy="copy" :disabled="isEffectivelyDisabled">
+			<ms-icon
+				:name="copied ? 'check-line' : 'file-copy-line'"
+				:size="iconSize"
+				:tone="iconTone"
+				:pressable="false"
+			/>
+			<text v-if="displayLabel.length > 0" :class="textClass">{{ displayLabel }}</text>
+		</slot>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-copy {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB || MP-WEIXIN */
+		width: fit-content;
+		max-width: 100%;
+		/* #endif */
+		box-sizing: border-box;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-copy--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-copy--inline {
+		min-height: 36px;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+	}
+
+	.ms-copy--chip {
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-copy--button {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-width: 1px;
+		border-style: solid;
+		border-color: transparent;
+	}
+
+	.ms-copy--icon {
+		width: $ms-btn-height-sm;
+		height: $ms-btn-height-sm;
+		padding-left: 0;
+		padding-right: 0;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-copy--icon-xs {
+		width: $ms-btn-height-xs;
+		height: $ms-btn-height-xs;
+	}
+
+	.ms-copy--icon-sm {
+		width: 36px;
+		height: 36px;
+	}
+
+	.ms-copy--icon-md {
+		width: $ms-btn-height-md;
+		height: $ms-btn-height-md;
+	}
+
+	.ms-copy--icon-lg {
+		width: $ms-btn-height-lg;
+		height: $ms-btn-height-lg;
+	}
+
+	.ms-copy--icon-xl {
+		width: 52px;
+		height: 52px;
+	}
+
+	.ms-copy--xs {
+		height: $ms-btn-height-xs;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-copy--sm {
+		height: 36px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-copy--md {
+		height: $ms-btn-height-md;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-copy--lg {
+		height: $ms-btn-height-lg;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-copy--xl {
+		height: 52px;
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+	}
+
+	.ms-copy--copied {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		border-color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-copy--button-copied {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+		border-color: transparent;
+	}
+
+	.ms-copy--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-copy--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-copy__text {
+		margin-left: $ms-space-1;
+		min-width: 0;
+		flex-shrink: 1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-copy__text--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-copy__text--md {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-copy__text--lg,
+	.ms-copy__text--xl {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-copy__text--button {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-copy__text--button-copied {
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-copy__text--copied {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+</style>

@@ -1,0 +1,818 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 验证码 / PIN 分格输入：跨端安全隐藏 <input>（App/MP 移出视口杜绝原生光标穿透，
+	 * Web 端支持 autocomplete="one-time-code" 与带空格粘贴拆分），
+	 * 真实闪烁光标（全端纯 CSS @keyframes，零 JS 动画句柄）、规整实心密文圆点、错误震动与严格边缘对齐。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+	import { cancelMsAnim } from '../../common/dom-util'
+
+	defineOptions({
+		name: 'MsOtpInput',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Variant = 'box' | 'underline' | 'filled' | 'pill'
+	type ShapeCompat = '' | 'square' | 'round' | 'underline'
+	type Size = 'sm' | 'md' | 'lg'
+
+	type OtpCell = {
+		idx: number
+		cls: string
+		char: string
+		showDot: boolean
+		showCaret: boolean
+		charCls: string
+		dotCls: string
+	}
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string | null
+		/** 兼容旧 :value 绑定 */
+		value?: string
+		/** 格子位数（常用 4 或 6，自动钳位 1–12） */
+		length?: number
+		/** 外观形态（box / underline / filled / pill） */
+		variant?: Variant
+		/** 形态别名（兼容旧 code-input：square / round / underline） */
+		shape?: ShapeCompat
+		/** 尺寸档位：sm / md（默认）/ lg */
+		size?: Size
+		/** 格间距 px（默认 8，首尾格与容器边缘严格对齐） */
+		gutter?: number
+		/** 仅允许数字（默认开启，短信验证码 / PIN） */
+		numeric?: boolean
+		/** 是否密文掩码显示（如 6 位支付密码） */
+		mask?: boolean
+		/** 密文延迟 ms（>0 时末位先明文瞬显再转密文圆点） */
+		maskDelay?: number
+		/** 是否显示错误态红框并抖动 */
+		error?: boolean
+		/** 错误态下方提示文案 */
+		errorText?: string
+		/** 自动聚焦 */
+		autoFocus?: boolean
+		/** 只读态（禁止拉起系统键盘，可配合外部自定义键盘使用） */
+		readonly?: boolean
+		/** 只读态下是否显式展示聚焦高亮与闪烁光标（如支付密码面板内联） */
+		activeCursor?: boolean
+		/** 键盘弹起时是否自动上推页面 */
+		adjustPosition?: boolean
+		/** 光标与键盘的距离 px */
+		cursorSpacing?: number
+		/** 焦点时点击页面不收起键盘 */
+		holdKeyboard?: boolean
+		/** 禁用态 */
+		disabled?: boolean
+		/** 满位与输入轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: null,
+		value: '',
+		length: 6,
+		variant: 'box',
+		shape: '',
+		gutter: 8,
+		numeric: true,
+		mask: false,
+		maskDelay: 0,
+		error: false,
+		errorText: '',
+		autoFocus: false,
+		readonly: false,
+		activeCursor: false,
+		adjustPosition: true,
+		cursorSpacing: 24,
+		holdKeyboard: false,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value)
+	const _effReadonly = computed((): boolean => props.readonly || _formField.formReadonly.value)
+
+	const emit = defineEmits(['update:modelValue', 'update:value', 'change', 'complete', 'focus', 'blur'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+
+	const rootRef = ref<UniElement | null>(null)
+	const inputRef = ref<UniElement | null>(null)
+
+	let isDestroy = false
+	let shakeAnim: UniAnimation | null = null
+	let focusTimer = -1
+	let maskTimer = -1
+	let retriggeringFocus = false
+
+	const safeLength = computed((): number => {
+		const n = Math.floor(props.length)
+		if (n < 1) return 1
+		if (n > 12) return 12
+		return n
+	})
+
+	const nativeMaxLength = computed((): number => Math.max(32, safeLength.value * 3))
+
+	/** Web 下 input[type=number] 拒收带空格粘贴与 setSelectionRange，改用 tel + inputmode="numeric" */
+	const nativeInputType = computed((): string => {
+		// #ifdef WEB
+		return props.numeric ? 'tel' : 'text'
+		// #endif
+		// #ifndef WEB
+		return props.numeric ? 'number' : 'text'
+		// #endif
+	})
+
+	function normalize(raw: string): string {
+		let clean = raw
+		if (props.numeric) {
+			clean = clean.replace(/[^0-9]/g, '')
+		} else {
+			clean = clean.replace(/\s+/g, '')
+		}
+		if (clean.length > safeLength.value) {
+			clean = clean.slice(0, safeLength.value)
+		}
+		return clean
+	}
+
+	function readPropVal(): string {
+		return props.modelValue != null ? props.modelValue : props.value
+	}
+
+	const focused = ref<boolean>(props.autoFocus && !_effDisabled.value && !_effReadonly.value)
+	const nativeFocusProp = ref<boolean>(focused.value)
+	const innerVal = ref<string>(normalize(readPropVal()))
+	const inputBindVal = ref<string>(innerVal.value)
+	const revealIdx = ref<number>(-1)
+
+	const isCursorVisible = computed((): boolean => {
+		if (_effDisabled.value) return false
+		if (_effReadonly.value) return props.activeCursor
+		return focused.value
+	})
+
+	const resolvedVariant = computed((): Variant => {
+		if (props.shape == 'underline') return 'underline'
+		if (props.shape == 'round') return 'pill'
+		if (props.shape == 'square') return 'box'
+		return props.variant
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-otp', 'custom-class', 'ms-otp--' + resolvedVariant.value]
+		if (_effDisabled.value) {
+			parts.push('ms-otp--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-otp--disabled-fade')
+			}
+		}
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const cellStyle = computed((): Record<string, string | number> => {
+		const g = props.gutter >= 0 ? props.gutter : 8
+		return { marginRight: g.toString() + 'px' }
+	})
+
+	/** 预计算每个格子的状态，消除模板内重复函数调用 */
+	const cellList = computed((): OtpCell[] => {
+		const count = safeLength.value
+		const val = innerVal.value
+		const len = val.length
+		const showActive = isCursorVisible.value
+		const activeIdx = len >= count ? count - 1 : len
+		const caretIdx = showActive && len < count ? len : -1
+		const compactChar = count >= 7
+		const charCls = compactChar
+			? 'ms-otp__char ms-otp__char--compact'
+			: 'ms-otp__char ms-otp__char--' + effectiveSize.value
+		const dotCls = 'ms-otp__dot ms-otp__dot--' + effectiveSize.value
+		const variant = resolvedVariant.value
+		const out: OtpCell[] = []
+
+		for (let i = 0; i < count; i++) {
+			const parts: string[] = [
+				'ms-otp__cell',
+				'ms-otp__cell--' + variant,
+				'ms-otp__cell--' + effectiveSize.value,
+			]
+			if (i < len) parts.push('ms-otp__cell--has-val')
+			if (showActive && i == activeIdx) {
+				parts.push(variant == 'underline' ? 'ms-otp__cell--active-underline' : 'ms-otp__cell--active')
+			}
+			if ((props.error || _formField.formStatus.value == 'error')) parts.push('ms-otp__cell--error')
+			if (i == count - 1) parts.push('ms-otp__cell--last')
+
+			const hasChar = i < len
+			const isMasked = hasChar && props.mask && i != revealIdx.value
+			out.push({
+				idx: i,
+				cls: parts.join(' '),
+				char: hasChar && !isMasked ? val.charAt(i) : '',
+				showDot: isMasked,
+				showCaret: i == caretIdx,
+				charCls,
+				dotCls,
+			})
+		}
+		return out
+	})
+
+	function clearFocusTimer(): void {
+		if (focusTimer != -1) {
+			clearTimeout(focusTimer)
+			focusTimer = -1
+		}
+	}
+
+	function clearMaskTimer(): void {
+		if (maskTimer != -1) {
+			clearTimeout(maskTimer)
+			maskTimer = -1
+		}
+	}
+
+	// #ifdef APP-HARMONY
+	const hmCellsReady = ref(true)
+	let hmCellsTimer = -1
+	function clearHmCellsTimer(): void {
+		if (hmCellsTimer != -1) {
+			clearTimeout(hmCellsTimer)
+			hmCellsTimer = -1
+		}
+	}
+	function kickHmCellsLayout(): void {
+		clearHmCellsTimer()
+		hmCellsReady.value = false
+		hmCellsTimer = setTimeout(() => {
+			hmCellsTimer = -1
+			if (!isDestroy) {
+				hmCellsReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+
+	const cellsWrapStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY
+		style['paddingTop'] = hmCellsReady.value ? '0px' : '1px'
+		// #endif
+		return style
+	})
+
+	function playErrorShake(): void {
+		shakeAnim = cancelMsAnim(shakeAnim)
+		if (msConfig.reducedMotion.value) return
+		// #ifndef MP-WEIXIN
+		const el = rootRef.value
+		if (el != null && typeof el.animate == 'function') {
+			try {
+				shakeAnim = el.animate(
+					[
+						{ transform: 'translateX(0px)' },
+						{ transform: 'translateX(-6px)' },
+						{ transform: 'translateX(6px)' },
+						{ transform: 'translateX(-4px)' },
+						{ transform: 'translateX(4px)' },
+						{ transform: 'translateX(0px)' },
+					],
+					{ duration: 300, easing: 'ease-out' },
+				)
+			} catch (_e) {}
+		}
+		// #endif
+	}
+
+	function syncNativeWebInput(val: string): void {
+		// #ifdef WEB
+		const rawEl = inputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl != null) {
+			const inner = domEl instanceof HTMLInputElement ? domEl : domEl.querySelector?.('input')
+			if (inner instanceof HTMLInputElement) {
+				if (inner.value != val) inner.value = val
+				try {
+					inner.setSelectionRange(val.length, val.length)
+				} catch (_e) {}
+			}
+		}
+		// #endif
+	}
+
+	function setupWebInputAttrs(): void {
+		// #ifdef WEB
+		const rawEl = inputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl != null) {
+			const inner = domEl instanceof HTMLInputElement ? domEl : domEl.querySelector?.('input')
+			if (inner instanceof HTMLInputElement) {
+				inner.setAttribute('autocomplete', 'one-time-code')
+				inner.setAttribute('inputmode', props.numeric ? 'numeric' : 'text')
+				inner.setAttribute('aria-label', msConfig.t('a11yOtpInputShort', '分格验证码输入'))
+			}
+		}
+		// #endif
+	}
+
+	function setFocusedState(next: boolean): void {
+		if (next == focused.value) return
+		focused.value = next
+		emit(next ? 'focus' : 'blur')
+	}
+
+	function forceResyncNativeValue(rawVal: string, cleanVal: string): void {
+		syncNativeWebInput(cleanVal)
+		// #ifndef WEB
+		if (rawVal != cleanVal) {
+			inputBindVal.value = rawVal
+			nextTick(() => {
+				if (!isDestroy) inputBindVal.value = innerVal.value
+			})
+		} else {
+			inputBindVal.value = cleanVal
+		}
+		// #endif
+		// #ifdef WEB
+		inputBindVal.value = cleanVal
+		// #endif
+	}
+
+	function commit(raw: string): string {
+		const next = normalize(raw)
+		if (next == innerVal.value) {
+			forceResyncNativeValue(raw, next)
+			return next
+		}
+		const prevLen = innerVal.value.length
+		innerVal.value = next
+		inputBindVal.value = next
+		syncNativeWebInput(next)
+		clearMaskTimer()
+		if (props.mask && props.maskDelay > 0 && next.length > prevLen) {
+			revealIdx.value = next.length - 1
+			maskTimer = setTimeout(() => {
+				maskTimer = -1
+				if (!isDestroy) revealIdx.value = -1
+			}, props.maskDelay)
+		} else {
+			revealIdx.value = -1
+		}
+		emit('update:modelValue', next)
+		emit('update:value', next)
+		emit('change', next)
+		_formField.notifyChange()
+		if (next.length == safeLength.value && prevLen < safeLength.value) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('complete', next)
+		} else if (next.length > prevLen && props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		return next
+	}
+
+	function onInput(evt: UniInputEvent): string {
+		if (_effDisabled.value || _effReadonly.value) return innerVal.value
+		return commit(evt.detail.value)
+	}
+
+	function onFocus(): void {
+		if (_effDisabled.value || _effReadonly.value) return
+		retriggeringFocus = false
+		nativeFocusProp.value = true
+		syncNativeWebInput(innerVal.value)
+		setFocusedState(true)
+	}
+
+	function onBlur(): void {
+		if (retriggeringFocus) return
+		nativeFocusProp.value = false
+		setFocusedState(false)
+		_formField.notifyBlur()
+	}
+
+	/** 强制重触发聚焦：独立管理 nativeFocusProp，既可重新唤起键盘又不吞掉 focus 事件 */
+	function focus(): void {
+		if (_effDisabled.value || _effReadonly.value) return
+		// #ifdef WEB
+		const rawEl = inputRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const inner = domEl instanceof HTMLInputElement ? domEl : domEl?.querySelector?.('input')
+		if (inner instanceof HTMLInputElement) {
+			inner.focus()
+			try {
+				inner.setSelectionRange(innerVal.value.length, innerVal.value.length)
+			} catch (_e) {}
+		}
+		setFocusedState(true)
+		return
+		// #endif
+		// #ifndef WEB
+		if (nativeFocusProp.value) {
+			retriggeringFocus = true
+			nativeFocusProp.value = false
+			clearFocusTimer()
+			focusTimer = setTimeout(() => {
+				focusTimer = -1
+				if (!isDestroy && !_effDisabled.value && !_effReadonly.value) {
+					nativeFocusProp.value = true
+					setFocusedState(true)
+				}
+				retriggeringFocus = false
+			}, 30)
+		} else {
+			nativeFocusProp.value = true
+			setFocusedState(true)
+		}
+		// #endif
+	}
+
+	function blur(): void {
+		clearFocusTimer()
+		retriggeringFocus = false
+		nativeFocusProp.value = false
+		// #ifndef WEB
+		try {
+			uni.hideKeyboard()
+		} catch (_e) {}
+		// #endif
+		// #ifdef WEB
+		if (typeof document != 'undefined' && document.activeElement instanceof HTMLElement) {
+			document.activeElement.blur()
+		}
+		// #endif
+		setFocusedState(false)
+	}
+
+	function clear(): void {
+		commit('')
+	}
+
+	watch(
+		(): string => readPropVal(),
+		(next: string) => {
+			const clean = normalize(next)
+			if (clean != innerVal.value) {
+				innerVal.value = clean
+				inputBindVal.value = clean
+				syncNativeWebInput(clean)
+			}
+		},
+	)
+
+	watch(
+		(): number => safeLength.value,
+		() => {
+			const trimmed = normalize(innerVal.value)
+			if (trimmed != innerVal.value) {
+				innerVal.value = trimmed
+				inputBindVal.value = trimmed
+				emit('update:modelValue', trimmed)
+				emit('update:value', trimmed)
+			}
+		},
+	)
+
+	watch(
+		(): boolean => (props.error || _formField.formStatus.value == 'error'),
+		(now: boolean, prev: boolean) => {
+			if (now && !prev) {
+				if (props.haptic) msConfig.triggerHaptic('medium')
+				playErrorShake()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.numeric,
+		() => setupWebInputAttrs(),
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'textbox',
+			'aria-label': msConfig.tf('a11yCodeInput', { n: safeLength.value }, '验证码输入框，共 ' + safeLength.value.toString() + ' 位'),
+			'aria-disabled': _effDisabled.value ? 'true' : 'false',
+			'aria-invalid': props.error || _formField.formStatus.value == 'error' ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string =>
+			(_effDisabled.value ? '1' : '0') +
+			'|' +
+			(props.error || _formField.formStatus.value == 'error' ? '1' : '0') +
+			'|' +
+			safeLength.value.toString() +
+			'|' +
+			msConfig.locale.value,
+		() => {
+			syncA11y()
+			setupWebInputAttrs()
+		},
+	)
+
+	// #ifdef APP-HARMONY
+	watch(
+		(): string => innerVal.value + '|' + (props.mask ? '1' : '0') + '|' + revealIdx.value.toString() + '|' + (focused.value ? '1' : '0'),
+		() => {
+			kickHmCellsLayout()
+		},
+	)
+	// #endif
+
+	onMounted(() => {
+		isDestroy = false
+		syncA11y()
+		setupWebInputAttrs()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearFocusTimer()
+		clearMaskTimer()
+		// #ifdef APP-HARMONY
+		clearHmCellsTimer()
+		// #endif
+		shakeAnim = cancelMsAnim(shakeAnim)
+	})
+
+	defineExpose({ focus, blur, clear })
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" @click="focus">
+		<view class="ms-otp__cells" :style="cellsWrapStyle">
+			<view
+				v-for="cell in cellList"
+				:key="cell.idx"
+				:class="cell.cls"
+				:style="cell.idx < cellList.length - 1 ? cellStyle : {}"
+			>
+				<view v-if="cell.showDot" :class="cell.dotCls" />
+				<view
+					v-else-if="cell.showCaret"
+					:class="'ms-otp__caret ms-otp__caret--' + effectiveSize + (msConfig.reducedMotion.value ? ' ms-otp__caret--static' : '')"
+				/>
+				<text v-else :class="cell.charCls">{{ cell.char }}</text>
+			</view>
+			<input
+				v-if="!_effReadonly"
+				ref="inputRef"
+				class="ms-otp__native"
+				:type="nativeInputType"
+				:value="inputBindVal"
+				:maxlength="nativeMaxLength"
+				:focus="nativeFocusProp"
+				:disabled="_effDisabled"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="cursorSpacing"
+				:hold-keyboard="holdKeyboard"
+				@input="onInput"
+				@focus="onFocus"
+				@blur="onBlur"
+			/>
+		</view>
+		<text v-if="(error || _formField.formStatus.value == 'error') && errorText.length > 0" class="ms-otp__error-text">{{ errorText }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-otp {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-otp--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-otp--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-otp__cells {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+	}
+
+	.ms-otp__cell {
+		flex: 1;
+		min-width: 0;
+		max-width: 56px;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-otp__cell--sm {
+		height: 40px;
+	}
+
+	.ms-otp__cell--md {
+		height: 48px;
+	}
+
+	.ms-otp__cell--lg {
+		height: 54px;
+	}
+
+	.ms-otp__cell--last {
+		margin-right: 0;
+	}
+
+	.ms-otp__cell--box {
+		border-radius: $ms-radius-md;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-otp__cell--filled {
+		border-radius: $ms-radius-md;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-otp__cell--pill {
+		border-radius: $ms-radius-pill;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-otp__cell--underline {
+		border-radius: 0;
+		border-bottom-width: 2px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-otp__cell--active {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-bottom-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-otp__cell--active-underline {
+		border-bottom-width: 2px;
+		border-bottom-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-otp__cell--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+		border-bottom-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-otp__char {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.2;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-otp__char--sm {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-otp__char--md {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-otp__char--lg {
+		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
+	}
+
+	.ms-otp__char--compact {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-otp__dot {
+		width: 10px;
+		height: 10px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-otp__dot--sm {
+		width: 8px;
+		height: 8px;
+	}
+
+	.ms-otp__dot--md {
+		width: 10px;
+		height: 10px;
+	}
+
+	.ms-otp__dot--lg {
+		width: 12px;
+		height: 12px;
+	}
+
+	.ms-otp__caret {
+		width: 2px;
+		height: 22px;
+		border-radius: 1px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		animation-name: ms-otp-caret-blink;
+		animation-duration: 1s;
+		animation-timing-function: linear;
+		animation-iteration-count: infinite;
+	}
+
+	.ms-otp__caret--static {
+		animation-name: none;
+		opacity: 1;
+	}
+
+	.ms-otp__caret--sm {
+		height: 18px;
+	}
+
+	.ms-otp__caret--md {
+		height: 22px;
+	}
+
+	.ms-otp__caret--lg {
+		height: 26px;
+	}
+
+	@keyframes ms-otp-caret-blink {
+		0% {
+			opacity: 1;
+		}
+		45% {
+			opacity: 1;
+		}
+		55% {
+			opacity: 0;
+		}
+		95% {
+			opacity: 0;
+		}
+		100% {
+			opacity: 1;
+		}
+	}
+
+	.ms-otp__error-text {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-otp__native {
+		position: absolute;
+		top: 0;
+		opacity: 0;
+		/* #ifdef WEB */
+		left: 0;
+		width: 100%;
+		height: 100%;
+		z-index: 2;
+		cursor: text;
+		caret-color: transparent;
+		color: transparent;
+		font-size: 1px;
+		text-indent: -9999px;
+		user-select: none;
+		/* #endif */
+		/* #ifndef WEB */
+		left: -9999px;
+		width: 1px;
+		height: 1px;
+		pointer-events: none;
+		/* #endif */
+	}
+</style>

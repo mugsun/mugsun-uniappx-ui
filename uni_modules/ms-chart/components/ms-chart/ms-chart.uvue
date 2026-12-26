@@ -1,0 +1,1102 @@
+<script setup lang="ts">
+	/**
+	 * 数据图表组件（Apache ECharts 6 驱动）：
+	 * - 支持标准 ECharts `:option` 直接传入（零造轮子，完整支持折线/面积/柱状/饼图/环形/雷达/散点/漏斗/仪表盘与双轴混合）。
+	 * - 100% 向下兼容简明 `:type` / `:list` / `:compare-list` / `smooth` / `stack` 语法，自动编译为随亮暗与品牌色同步的旗舰级图表配置。
+	 * - Web 端原生 DOM 挂载，App（Android/iOS/HarmonyOS）与微信小程序通过 ECharts Canvas 2D 适配器原生渲染并支持 richText 交互浮层。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsChart',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	// #ifdef MP-WEIXIN
+	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
+	// #endif
+	// #ifndef WEB
+	import { paintMpCanvasChart, type MpHitState } from '../../common/mp-canvas-chart'
+	// #endif
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { msActiveFontScaleLg, msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../../ms-ui/common/brand'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
+	// #ifdef WEB
+	import { ensureMsECharts } from '../../common/echarts-core'
+	import {
+		buildMsChartOption,
+		normalizeCustomOption,
+	} from '../../common/chart-options'
+	// #endif
+	import {
+		buildThemeTokens,
+		formatChartValue,
+	} from '../../common/chart-options'
+
+	type Props = {
+		/** 原生 Apache ECharts Option 配置（传入后优先按 ECharts 原生渲染，兼容全量 ECharts 能力） */
+		option?: Record<string, any> | null
+		/** 简明图表类型：line / area / bar / pie / ring / radar / scatter / funnel */
+		type?: string
+		/** 数据列表 */
+		list?: Record<string, any>[]
+		/** 第二系列（折线/面积/柱对比）；饼图忽略 */
+		compareList?: Record<string, any>[]
+		/** 高度（px） */
+		height?: number
+		/** 是否显示网格 */
+		showGrid?: boolean
+		/** 是否显示标签 */
+		showLabel?: boolean
+		/** 是否显示图例 */
+		showLegend?: boolean
+		/** 是否平滑曲线 */
+		smooth?: boolean
+		/** 点选后在图下展示数据提示条 */
+		showTip?: boolean
+		/** 柱/面积 + compareList 时按堆叠绘制 */
+		stack?: boolean
+		/** 主系列图例名 */
+		seriesName?: string
+		/** 对比系列图例名 */
+		compareName?: string
+		/** 点击数据点与切换图例是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义系列色板（为空时使用内置协调色板） */
+		palette?: string[]
+		/** 空数据占位文案 */
+		emptyText?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		option: null,
+		type: 'line',
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		compareList: (): Record<string, any>[] => [] as Record<string, any>[],
+		height: 220,
+		showGrid: true,
+		showLabel: true,
+		showLegend: false,
+		smooth: false,
+		showTip: false,
+		stack: false,
+		seriesName: '系列一',
+		compareName: '系列二',
+		haptic: true,
+		palette: (): string[] => [] as string[],
+		emptyText: '暂无数据',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['item-click', 'ready', 'export'])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+	const _i18nSeriesName = computed((): string => msConfig.tDefault(props.seriesName, '系列一', 'chartSeries1'))
+	const _i18nCompareName = computed((): string => msConfig.tDefault(props.compareName, '系列二', 'chartSeries2'))
+	const _i18nTotalLabel = computed((): string => msConfig.t('chartTotal', '总计'))
+
+	const { width: winWidth, height: winHeight } = useWindowSize()
+	const rootRef = ref<UniElement | null>(null)
+	const stageRef = ref<UniElement | null>(null)
+	const tipText = ref('')
+	const showSeries0 = ref(true)
+	const showSeries1 = ref(true)
+
+	const instance = getCurrentInstance()
+	const canvasId = 'ms-chart-' + Math.floor(Math.random() * 100000000).toString()
+	const rootDomId = 'msch-' + Math.floor(Math.random() * 100000000).toString() + '-root'
+
+	let chartInst: any = null
+	const imperativeOption = ref<Record<string, any> | null>(null)
+	// #ifndef WEB
+	let mpCtx: CanvasRenderingContext2D | null = null
+	let mpHit: MpHitState | null = null
+	let mpSelectedIndex = -1
+	// #endif
+	let boardEl: UniCanvasElement | null = null
+	let boardGen = 0
+	let asking = false
+	let pendingRedraw = false
+	let gone = false
+	let drawTimer = -1
+	let drawDue = 0
+	let tipIndex = -1
+	let readyEmitted = false
+	const FRAME_MS = 16
+
+	// #ifdef WEB
+	let themeObserver: MutationObserver | null = null
+	let docThemeObserver: MutationObserver | null = null
+	// #endif
+
+	const effectiveOption = computed((): Record<string, any> | null => imperativeOption.value ?? props.option)
+	const hasCustomOption = computed((): boolean => effectiveOption.value != null && Object.keys(effectiveOption.value).length > 0)
+	const isEmpty = computed((): boolean => !hasCustomOption.value && props.list.length == 0)
+	const isPie = computed((): boolean => props.type == 'pie' || props.type == 'ring')
+	const isRadar = computed((): boolean => props.type == 'radar')
+	const isScatter = computed((): boolean => props.type == 'scatter')
+	const isFunnel = computed((): boolean => props.type == 'funnel')
+	const hasCompare = computed(
+		(): boolean =>
+			!hasCustomOption.value &&
+			!isPie.value &&
+			!isRadar.value &&
+			!isScatter.value &&
+			!isFunnel.value &&
+			props.compareList.length > 0,
+	)
+	const seriesLegendOn = computed((): boolean => !hasCustomOption.value && props.showLegend && hasCompare.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-chart']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const canvasStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		style['height'] = props.height.toString() + 'px'
+		return style
+	})
+
+	function isDarkMode(): boolean {
+		if (msConfig.isDark.value) return true
+		// #ifdef WEB
+		if (typeof document != 'undefined') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof Element && domEl.closest('.ms-theme-dark') != null) return true
+			if (document.documentElement != null && document.documentElement.classList.contains('ms-theme-dark')) return true
+		}
+		// #endif
+		return false
+	}
+
+	function isLargeScale(): boolean {
+		if (msActiveFontScaleLg.value) return true
+		// #ifdef WEB
+		if (typeof document != 'undefined') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof Element && domEl.closest('.ms-scale-lg') != null) return true
+			if (document.documentElement != null && document.documentElement.classList.contains('ms-scale-lg')) return true
+		}
+		// #endif
+		return false
+	}
+
+	function resolvedPrimaryHex(): string {
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			if (domEl instanceof Element) {
+				const v = window.getComputedStyle(domEl).getPropertyValue('--ms-color-primary').trim()
+				if (v.length > 0) return v
+			}
+		}
+		// #endif
+		return msPrimaryHex(isDarkMode())
+	}
+
+	function currentTokens() {
+		let isWeb = false
+		// #ifdef WEB
+		isWeb = true
+		// #endif
+		return buildThemeTokens(isDarkMode(), isLargeScale(), resolvedPrimaryHex(), props.palette, isWeb)
+	}
+
+	function colorAt(idx: number): string {
+		const pal = currentTokens().palette
+		return pal[idx % pal.length]
+	}
+
+	function labelOf(i: number): string {
+		if (i < 0 || i >= props.list.length) return ''
+		const v = props.list[i]?.['label'] ?? props.list[i]?.['name']
+		return v == null ? '' : String(v)
+	}
+
+	function toFiniteNum(v: any): number {
+		if (v == null) return 0
+		const n = Number(v)
+		return Number.isFinite(n) ? n : 0
+	}
+
+	function dataValue(i: number): number {
+		if (i < 0 || i >= props.list.length) return 0
+		const row = props.list[i]
+		if (row == null) return 0
+		return row['value'] != null ? toFiniteNum(row['value']) : toFiniteNum(row['y'])
+	}
+
+	function compareValue(i: number): number {
+		if (i < 0 || i >= props.compareList.length) return 0
+		return toFiniteNum(props.compareList[i]?.['value'])
+	}
+
+	function compareLabel(i: number): string {
+		if (i < 0 || i >= props.compareList.length) return ''
+		const v = props.compareList[i]?.['label']
+		return v == null ? '' : String(v)
+	}
+
+	function tipFor(index: number): string {
+		let tip = labelOf(index)
+		if (showSeries0.value) {
+			tip = tip + ' ' + formatChartValue(dataValue(index))
+		}
+		if (hasCompare.value && showSeries1.value) {
+			tip = tip + (showSeries0.value ? ' / ' : ' ') + formatChartValue(compareValue(index))
+		}
+		return tip
+	}
+
+	function refreshTip(): void {
+		if (tipIndex < 0) return
+		if (props.showTip && !hasCustomOption.value && tipIndex < props.list.length) {
+			tipText.value = tipFor(tipIndex)
+		} else {
+			tipIndex = -1
+			tipText.value = ''
+		}
+	}
+
+	function emitItem(index: number, rawParams?: Record<string, any>): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const payload: Record<string, any> = {}
+		payload['index'] = index
+		if (hasCustomOption.value) {
+			payload['label'] = rawParams != null && rawParams['name'] != null ? String(rawParams['name']) : ''
+			payload['value'] = rawParams != null && rawParams['value'] != null ? rawParams['value'] : 0
+			if (rawParams != null && rawParams['seriesName'] != null) {
+				payload['seriesName'] = String(rawParams['seriesName'])
+			}
+			if (props.showTip && payload['label'].length > 0) {
+				tipText.value = payload['label'] + ' ' + String(payload['value'])
+			}
+		} else {
+			payload['label'] = labelOf(index)
+			payload['value'] = showSeries0.value ? dataValue(index) : 0
+			if (hasCompare.value) {
+				payload['compareValue'] = showSeries1.value ? compareValue(index) : 0
+				payload['compareLabel'] = compareLabel(index)
+			}
+			if (props.showTip) {
+				tipIndex = index
+				tipText.value = tipFor(index)
+			}
+		}
+		emit('item-click', payload)
+	}
+
+	// #ifdef WEB
+	function computeOption(): Record<string, any> {
+		const tokens = currentTokens()
+		if (hasCustomOption.value && effectiveOption.value != null) {
+			return normalizeCustomOption(effectiveOption.value, tokens)
+		}
+		return buildMsChartOption({
+			type: props.type,
+			list: props.list,
+			compareList: props.compareList,
+			showGrid: props.showGrid,
+			showLabel: props.showLabel,
+			showLegend: props.showLegend,
+			smooth: props.smooth,
+			showTip: props.showTip,
+			stack: props.stack,
+			seriesName: _i18nSeriesName.value,
+			compareName: _i18nCompareName.value,
+			showSeries0: showSeries0.value,
+			showSeries1: showSeries1.value,
+			totalLabel: _i18nTotalLabel.value,
+			tokens,
+		})
+	}
+
+	function bindChartEvents(chart: any): void {
+		if (chart == null || typeof chart.on != 'function') return
+		chart.off('click')
+		chart.on('click', (params: any) => {
+			if (gone) return
+			const idx = params != null && typeof params.dataIndex == 'number' ? (params.dataIndex as number) : 0
+			emitItem(idx, params as Record<string, any>)
+		})
+	}
+
+	function applyOptionToChart(chart: any): void {
+		if (chart == null || gone) return
+		const opt = computeOption()
+		chart.setOption(opt, { notMerge: true, lazyUpdate: false })
+		if (!readyEmitted) {
+			readyEmitted = true
+			const payload: Record<string, any> = {}
+			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			emit('ready', payload)
+		}
+	}
+	// #endif
+
+	// #ifndef WEB
+	function paintMp(ctx: CanvasRenderingContext2D, board: UniCanvasElement): void {
+		let cw = board.offsetWidth
+		let ch = board.offsetHeight
+		if (cw <= 0) cw = Math.max(240, winWidth.value - 48)
+		if (ch <= 0) ch = props.height
+		const dprRaw = uni.getWindowInfo().pixelRatio
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const bufW = Math.floor(cw * dpr)
+		const bufH = Math.floor(ch * dpr)
+		// #ifdef APP-IOS
+		// iOS 蒸汽 Canvas 2D 重绘同尺寸画布时须重设宽高以触发原生层刷新提交，避免数据更新后画布滞留首帧
+		board.width = bufW
+		board.height = bufH
+		// #endif
+		// #ifndef APP-IOS
+		if (board.width != bufW) board.width = bufW
+		if (board.height != bufH) board.height = bufH
+		// #endif
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.scale(dpr, dpr)
+		mpHit = paintMpCanvasChart({
+			ctx,
+			cw,
+			ch,
+			type: props.type,
+			option: effectiveOption.value,
+			list: props.list,
+			compareList: props.compareList,
+			showGrid: props.showGrid,
+			showLabel: props.showLabel,
+			showLegend: props.showLegend,
+			smooth: props.smooth,
+			stack: props.stack,
+			showSeries0: showSeries0.value,
+			showSeries1: showSeries1.value,
+			selectedIndex: mpSelectedIndex,
+			totalLabel: _i18nTotalLabel.value,
+			tokens: currentTokens(),
+		})
+		ctx.restore()
+		if (!readyEmitted) {
+			readyEmitted = true
+			const payload: Record<string, any> = {}
+			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			emit('ready', payload)
+		}
+	}
+	// #endif
+
+	function disposeChart(): void {
+		// #ifdef WEB
+		if (chartInst != null) {
+			try {
+				chartInst.dispose()
+			} catch (_e) {
+				/* ignore */
+			}
+			chartInst = null
+		}
+		// #endif
+		// #ifndef WEB
+		mpCtx = null
+		mpHit = null
+		// #endif
+		boardEl = null
+		readyEmitted = false
+		boardGen++
+	}
+
+	function draw(): void {
+		if (gone || isEmpty.value) {
+			return
+		}
+		// #ifndef WEB
+		if (mpCtx != null && boardEl != null) {
+			pendingRedraw = false
+			paintMp(mpCtx, boardEl)
+			return
+		}
+		if (asking) {
+			pendingRedraw = true
+			return
+		}
+		if (instance?.proxy == null) return
+		asking = true
+		pendingRedraw = false
+		const gen = boardGen
+		const canvasComp = (instance.proxy as any)?.$scope ?? instance.proxy
+		uni.createCanvasContextAsync({
+			id: canvasId,
+			component: canvasComp,
+			success: (context) => {
+				asking = false
+				if (gone) return
+				if (gen != boardGen) {
+					draw()
+					return
+				}
+				const ctx = context.getContext('2d')
+				if (ctx == null || ctx.canvas == null) return
+				mpCtx = ctx
+				boardEl = ctx.canvas
+				paintMp(ctx, ctx.canvas)
+				if (pendingRedraw) {
+					pendingRedraw = false
+					scheduleDraw(16)
+				}
+			},
+			fail: () => {
+				asking = false
+			},
+		})
+		return
+		// #endif
+
+		// #ifdef WEB
+		const ec = ensureMsECharts()
+		const rawStage = stageRef.value as any
+		const domEl: HTMLElement | null =
+			rawStage != null && rawStage.$el != null
+				? (rawStage.$el as HTMLElement)
+				: rawStage instanceof HTMLElement
+					? rawStage
+					: null
+		if (domEl == null) {
+			scheduleDraw(60)
+			return
+		}
+		if (chartInst != null) {
+			try {
+				const cw = domEl.clientWidth
+				const ch = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+				if (cw > 0 && ch > 0) {
+					chartInst.resize({ width: cw, height: ch })
+				}
+				applyOptionToChart(chartInst)
+				return
+			} catch (_e) {
+				disposeChart()
+			}
+		}
+		const w = domEl.clientWidth > 0 ? domEl.clientWidth : Math.max(240, winWidth.value - 48)
+		const h = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+		chartInst = ec.init(domEl, null, {
+			renderer: 'canvas',
+			width: w,
+			height: h,
+		})
+		bindChartEvents(chartInst)
+		applyOptionToChart(chartInst)
+		// #endif
+	}
+
+	function armDraw(delay: number): void {
+		drawTimer = setTimeout(() => {
+			drawTimer = -1
+			draw()
+			const left = drawDue - Date.now()
+			if (left > FRAME_MS) {
+				armDraw(left)
+			}
+		}, delay)
+	}
+
+	function scheduleDraw(delay: number): void {
+		if (gone) return
+		const due = Date.now() + delay
+		if (due > drawDue) {
+			drawDue = due
+		}
+		if (drawTimer == -1) {
+			armDraw(delay)
+		}
+	}
+
+	function clearDrawTimer(): void {
+		if (drawTimer != -1) {
+			clearTimeout(drawTimer)
+			drawTimer = -1
+		}
+	}
+
+	function toggleSeries(which: number): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (which == 0) {
+			showSeries0.value = !showSeries0.value
+		} else {
+			showSeries1.value = !showSeries1.value
+		}
+		refreshTip()
+		scheduleDraw(16)
+	}
+
+	function select(index: number): void {
+		if (!hasCustomOption.value && (index < 0 || index >= props.list.length)) {
+			return
+		}
+		// #ifdef WEB
+		if (chartInst != null) {
+			try {
+				chartInst.dispatchAction({ type: 'highlight', seriesIndex: 0, dataIndex: index })
+				chartInst.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: index })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+		// #ifndef WEB
+		mpSelectedIndex = index
+		scheduleDraw(0)
+		// #endif
+		emitItem(index)
+	}
+
+	function clearSelection(): void {
+		tipIndex = -1
+		tipText.value = ''
+		// #ifdef WEB
+		if (chartInst != null) {
+			try {
+				chartInst.dispatchAction({ type: 'downplay' })
+				chartInst.dispatchAction({ type: 'hideTip' })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+		// #ifndef WEB
+		mpSelectedIndex = -1
+		scheduleDraw(0)
+		// #endif
+	}
+
+	function setOption(opt: Record<string, any>, notMerge: boolean = true): void {
+		if (opt == null) return
+		imperativeOption.value = opt
+		// #ifdef WEB
+		if (chartInst != null) {
+			chartInst.setOption(normalizeCustomOption(opt, currentTokens()), { notMerge })
+		} else {
+			scheduleDraw(0)
+		}
+		// #endif
+		// #ifndef WEB
+		scheduleDraw(0)
+		// #endif
+	}
+
+	function exportFile(): Promise<string> {
+		return new Promise<string>((resolve) => {
+			if (gone || isEmpty.value) {
+				resolve('')
+				return
+			}
+			// #ifdef WEB
+			try {
+				if (chartInst != null && typeof chartInst.getDataURL == 'function') {
+					const dataUrl = chartInst.getDataURL({
+						type: 'png',
+						pixelRatio: 2,
+						backgroundColor: currentTokens().surfaceBg,
+					}) as string
+					if (dataUrl != null && dataUrl.length > 0) {
+						emit('export', { path: dataUrl } as Record<string, any>)
+						resolve(dataUrl)
+						return
+					}
+				}
+			} catch (_e) {
+				/* ignore */
+			}
+			resolve('')
+			// #endif
+			// #ifdef APP
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el == null) {
+				resolve('')
+				return
+			}
+			el.takeSnapshot({
+				format: 'png',
+				success: (res) => {
+					const fp = gone ? '' : res.tempFilePath
+					if (fp.length > 0) {
+						emit('export', { path: fp } as Record<string, any>)
+					}
+					resolve(fp)
+				},
+				fail: () => resolve(''),
+			})
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (boardEl == null) {
+				resolve('')
+				return
+			}
+			exportMpCanvasPng(boardEl, instance?.proxy, 'ms_chart').then((rawFp: string) => {
+				const fp = gone ? '' : rawFp
+				if (fp.length > 0) {
+					emit('export', { path: fp } as Record<string, any>)
+				}
+				resolve(fp)
+			})
+			// #endif
+			// #ifndef APP || WEB || MP-WEIXIN
+			resolve('')
+			// #endif
+		})
+	}
+
+	// #ifndef WEB
+	const TAP_SLOP = 10
+	let pressed = false
+	let pressX = 0
+	let pressY = 0
+
+	function queryCanvasLocal(clientX: number, clientY: number, cb: (lx: number, ly: number) => void): void {
+		if (instance?.proxy == null) return
+		uni.createSelectorQuery()
+			.in(instance.proxy)
+			.select('.ms-chart__canvas')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (gone || ret == null || ret.length == 0 || ret[0] == null) return
+				const rect = ret[0] as Record<string, any>
+				const l = typeof rect['left'] == 'number' ? (rect['left'] as number) : 0
+				const t = typeof rect['top'] == 'number' ? (rect['top'] as number) : 0
+				cb(clientX - l, clientY - t)
+			})
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		if (evt.changedTouches.length == 0) return
+		const t = evt.changedTouches[0]
+		pressed = true
+		pressX = t.clientX
+		pressY = t.clientY
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		if (evt.changedTouches.length == 0) {
+			pressed = false
+			return
+		}
+		const t = evt.changedTouches[0]
+		const dx = t.clientX - pressX
+		const dy = t.clientY - pressY
+		const isTap = pressed && dx * dx + dy * dy <= TAP_SLOP * TAP_SLOP
+		pressed = false
+		if (isTap && mpHit != null) {
+			queryCanvasLocal(t.clientX, t.clientY, (lx: number, ly: number) => {
+				const h = mpHit
+				if (h == null) return
+				if (h.isPie) {
+					const ddx = lx - h.pieCx
+					const ddy = ly - h.pieCy
+					if (Math.sqrt(ddx * ddx + ddy * ddy) > h.pieR + 8) return
+					let a = Math.atan2(ddy, ddx)
+					if (a < -Math.PI / 2) a += Math.PI * 2
+					for (let i = 0; i < h.pieStart.length; i++) {
+						if (a >= h.pieStart[i] && a < h.pieEnd[i]) {
+							mpSelectedIndex = i
+							scheduleDraw(0)
+							emitItem(i)
+							return
+						}
+					}
+					return
+				}
+				for (let i = 0; i < h.hitX.length; i++) {
+					if (lx >= h.hitX[i] && lx <= h.hitX[i] + h.hitW[i] && ly >= h.hitY[i] && ly <= h.hitY[i] + h.hitH[i]) {
+						const idx = h.hitIndex[i]
+						mpSelectedIndex = idx
+						scheduleDraw(0)
+						emitItem(idx)
+						return
+					}
+				}
+			})
+		}
+	}
+
+	function onTouchCancel(): void {
+		pressed = false
+	}
+	// #endif
+
+	function onLegendKeydown(evt: any, idx: number): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			toggleSeries(idx)
+		}
+	}
+
+	function drawKey(): string {
+		if (hasCustomOption.value) {
+			try {
+				return 'opt|' + props.height.toString() + '|' + JSON.stringify(effectiveOption.value)
+			} catch (_e) {
+				return 'opt|' + props.height.toString() + '|' + Date.now().toString()
+			}
+		}
+		const parts: string[] = [
+			props.type,
+			props.height.toString(),
+			props.showGrid ? '1' : '0',
+			props.showLabel ? '1' : '0',
+			props.showLegend ? '1' : '0',
+			props.smooth ? '1' : '0',
+			props.stack ? '1' : '0',
+			props.palette.join(','),
+			props.list.length.toString(),
+			props.compareList.length.toString(),
+		]
+		for (let i = 0; i < props.list.length; i++) {
+			const row = props.list[i]
+			parts.push(labelOf(i) + ':' + dataValue(i).toString() + ':' + String(row?.['x'] ?? ''))
+		}
+		for (let i = 0; i < props.compareList.length; i++) {
+			parts.push(compareLabel(i) + ':' + compareValue(i).toString())
+		}
+		return parts.join('|')
+	}
+
+	watch(
+		() => props.option,
+		() => {
+			imperativeOption.value = null
+		},
+	)
+
+	watch(
+		(): string => drawKey(),
+		() => {
+			refreshTip()
+			scheduleDraw(40)
+		},
+	)
+
+	watch(isEmpty, (empty: boolean) => {
+		if (empty) {
+			disposeChart()
+		} else {
+			scheduleDraw(60)
+		}
+	})
+
+	watch(
+		[winWidth, winHeight, msPrimaryLight, msPrimaryDark, msActiveFontScaleLg, () => msConfig.isDark.value],
+		() => {
+			if (!gone && !isEmpty.value) {
+				scheduleDraw(60)
+			}
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncMsA11y(rootRef.value, { role: 'img', 'aria-label': msConfig.t('a11yChart', '数据图表') })
+			if (!gone && !isEmpty.value) {
+				scheduleDraw(40)
+			}
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'img', 'aria-label': msConfig.t('a11yChart', '数据图表') })
+		scheduleDraw(80)
+		// #ifdef WEB
+		if (typeof MutationObserver != 'undefined') {
+			const onMutate = (): void => {
+				if (!gone && !isEmpty.value) {
+					scheduleDraw(40)
+				}
+			}
+			const rawEl = rootRef.value as any
+			const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+			let target: Element | null = domEl instanceof Element ? domEl.closest('.demo-page, uni-page-body, body') : null
+			if (target == null && typeof document != 'undefined') {
+				target = document.body
+			}
+			if (target != null) {
+				themeObserver = new MutationObserver(onMutate)
+				themeObserver.observe(target, { attributes: true, attributeFilter: ['class', 'style'] })
+			}
+			if (typeof document != 'undefined' && document.documentElement != null && document.documentElement != target) {
+				docThemeObserver = new MutationObserver(onMutate)
+				docThemeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
+			}
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		gone = true
+		clearDrawTimer()
+		disposeChart()
+		// #ifdef WEB
+		if (themeObserver != null) {
+			themeObserver.disconnect()
+			themeObserver = null
+		}
+		if (docThemeObserver != null) {
+			docThemeObserver.disconnect()
+			docThemeObserver = null
+		}
+		// #endif
+	})
+
+	defineExpose({
+		redraw: draw,
+		select,
+		clearSelection,
+		exportFile,
+		setOption,
+		getChart: (): any => chartInst,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :id="rootDomId" :class="rootClass">
+		<!-- #ifdef WEB -->
+		<view
+			v-if="!isEmpty"
+			ref="stageRef"
+			class="ms-chart__stage"
+			:style="canvasStyle"
+		></view>
+		<!-- #endif -->
+		<!-- #ifndef WEB -->
+		<canvas
+			v-if="!isEmpty"
+			:id="canvasId"
+			type="2d"
+			class="ms-chart__canvas"
+			:style="canvasStyle"
+			@touchstart="onTouchStart"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		></canvas>
+		<!-- #endif -->
+		<view v-if="showTip && tipText.length > 0" class="ms-chart__tip">
+			<view class="ms-chart__tip-dot" />
+			<text class="ms-chart__tip-text">{{ tipText }}</text>
+		</view>
+		<view v-if="seriesLegendOn" class="ms-chart__legend">
+			<view
+				class="ms-chart__legend-item"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-pressed': showSeries0 ? 'true' : 'false' })"
+				hover-class="ms-chart__legend-item--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="toggleSeries(0)"
+				@keydown="(e: any) => onLegendKeydown(e, 0)"
+			>
+				<view
+					class="ms-chart__legend-swatch"
+					:class="showSeries0 ? '' : 'ms-chart__legend-swatch--off'"
+					:style="{ backgroundColor: colorAt(0) }"
+				></view>
+				<text
+					class="ms-chart__legend-text"
+					:class="showSeries0 ? '' : 'ms-chart__legend-text--off'"
+				>{{ _i18nSeriesName }}</text>
+			</view>
+			<view
+				class="ms-chart__legend-item ms-chart__legend-item--last"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-pressed': showSeries1 ? 'true' : 'false' })"
+				hover-class="ms-chart__legend-item--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="toggleSeries(1)"
+				@keydown="(e: any) => onLegendKeydown(e, 1)"
+			>
+				<view
+					class="ms-chart__legend-swatch"
+					:class="showSeries1 ? '' : 'ms-chart__legend-swatch--off'"
+					:style="{ backgroundColor: colorAt(1) }"
+				></view>
+				<text
+					class="ms-chart__legend-text"
+					:class="showSeries1 ? '' : 'ms-chart__legend-text--off'"
+				>{{ _i18nCompareName }}</text>
+			</view>
+		</view>
+		<view v-if="isEmpty" class="ms-chart__empty-wrap" :style="canvasStyle">
+			<ms-empty v-if="height >= 168" size="sm" preset="chart" :description="_i18nEmptyText" />
+			<view v-else class="ms-chart__empty-compact">
+				<IllustrationArt name="chart" :width="72" :height="64" />
+				<text class="ms-chart__empty-text">{{ _i18nEmptyText }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-chart {
+		width: 100%;
+		flex-direction: column;
+		align-items: stretch;
+		justify-content: flex-start;
+		overflow: hidden;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-chart__stage {
+		width: 100%;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-chart__canvas {
+		width: 100%;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-chart__tip {
+		padding-top: 8px;
+		padding-bottom: 8px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-direction: row;
+		align-items: center;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-chart__tip-dot {
+		width: 6px;
+		height: 6px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: 8px;
+		flex-shrink: 0;
+	}
+
+	.ms-chart__tip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-chart__legend {
+		padding-top: 8px;
+		padding-bottom: 8px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-wrap: wrap;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-chart__legend-item {
+		flex-direction: row;
+		align-items: center;
+		margin-right: $ms-space-2;
+		min-height: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-chart__legend-item:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-chart__legend-item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-chart__legend-item--last {
+		margin-right: 0;
+	}
+
+	.ms-chart__legend-item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-chart__legend-swatch {
+		width: 8px;
+		height: 8px;
+		border-radius: $ms-radius-pill;
+		margin-right: 6px;
+	}
+
+	.ms-chart__legend-swatch--off {
+		opacity: 0.4;
+	}
+
+	.ms-chart__legend-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-chart__legend-text--off {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		text-decoration-line: line-through;
+	}
+
+	.ms-chart__empty-wrap {
+		width: 100%;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-chart__empty-compact {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-chart__empty-text {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

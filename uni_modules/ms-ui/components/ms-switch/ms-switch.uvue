@@ -1,0 +1,484 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	import { useMsConfig } from '../../common/config-context'
+
+	/**
+	 * 开关：正圆滑块现代原生比例，纯 CSS 变量（--ms-color-switch-on/off/thumb），无样式 props。
+	 * 滑块用 GPU transform translateX 平滑滑动；基类显式声明 transform: scale(1) 避免 Android 蒸汽按压后不复位；
+	 * 支持可选同步/异步 beforeChange 拦截并自动展示滑块 loading。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	defineOptions({
+		name: 'MsSwitch',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Size = 'sm' | 'md' | 'lg'
+	type BeforeChangeFn = (next: boolean) => boolean | Promise<boolean>
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否加载中 */
+		loading?: boolean
+		/** 尺寸：sm / md / lg */
+		size?: Size
+		/** 滑块上的字 [开启时, 关闭时]；不是两项就不显示 */
+		label?: string[]
+		/** 开启态图标 */
+		activeIcon?: string
+		/** 关闭态图标 */
+		voidIcon?: string
+		/** 切换前校验钩子（同步布尔或异步 Promise<boolean>）；异步期间自动展示滑块加载圈并防重复点击 */
+		beforeChange?: BeforeChangeFn
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍读屏标签 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: false,
+		disabled: false,
+		loading: false,
+		label: (): string[] => [] as string[],
+		activeIcon: '',
+		voidIcon: '',
+		beforeChange: undefined,
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => {
+		return msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg'])
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits(['update:modelValue', 'change', 'click'])
+
+	const pending = ref(false)
+	let destroyed = false
+	let toggleSeq = 0
+
+	const isLoading = computed((): boolean => {
+		return props.loading || pending.value
+	})
+
+	const canTap = computed((): boolean => {
+		return !_effDisabled.value && !isLoading.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts = ['ms-switch', 'ms-switch--' + effectiveSize.value, 'custom-class']
+		if (props.modelValue) {
+			parts.push('ms-switch--on')
+		} else {
+			parts.push('ms-switch--off')
+		}
+		if (_effDisabled.value) {
+			parts.push('ms-switch--disabled')
+			if (!_formField.formItemDisabled.value) {
+				parts.push('ms-switch--disabled-fade')
+			}
+		}
+		if (isLoading.value) {
+			parts.push('ms-switch--loading')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-switch--static')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const trackClass = computed((): string => {
+		const parts = ['ms-switch__track', 'ms-switch__track--' + effectiveSize.value]
+		if (props.modelValue) {
+			parts.push('ms-switch__track--on')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-switch__track--static')
+		}
+		return parts.join(' ')
+	})
+
+	const thumbClass = computed((): string => {
+		const sz = effectiveSize.value
+		const parts = ['ms-switch__thumb', 'ms-switch__thumb--' + sz]
+		if (props.modelValue) {
+			parts.push('ms-switch__thumb--on-' + sz)
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-switch__thumb--static')
+		}
+		return parts.join(' ')
+	})
+
+	const labelClass = computed((): string => {
+		if (props.modelValue) {
+			return 'ms-switch__label ms-switch__label--on'
+		}
+		return 'ms-switch__label'
+	})
+
+	const showLabel = computed((): boolean => {
+		return props.label.length == 2
+	})
+
+	const showIcon = computed((): boolean => {
+		return props.activeIcon.length > 0 || props.voidIcon.length > 0
+	})
+
+	const labelText = computed((): string => {
+		if (!showLabel.value) {
+			return ''
+		}
+		return props.modelValue ? props.label[0] : props.label[1]
+	})
+
+	const currentIcon = computed((): string => {
+		if (!showIcon.value) {
+			return ''
+		}
+		return props.modelValue ? props.activeIcon : props.voidIcon
+	})
+
+	const iconSize = computed((): string => {
+		if (effectiveSize.value == 'lg') {
+			return 'sm'
+		}
+		return 'xs'
+	})
+
+	function isPromiseLike(val: unknown): boolean {
+		if (val == null || typeof val != 'object') {
+			return false
+		}
+		return typeof (val as Record<string, unknown>)['then'] == 'function'
+	}
+
+	function commitToggle(next: boolean): void {
+		if (destroyed) {
+			return
+		}
+		msConfig.triggerHaptic('light', props.haptic)
+		emit('update:modelValue', next)
+		emit('change', next)
+		_formField.notifyChange()
+	}
+
+	async function onTap(): Promise<void> {
+		emit('click', props.modelValue)
+		if (!canTap.value) {
+			return
+		}
+		const next = !props.modelValue
+		const guard = props.beforeChange
+		if (guard == null) {
+			commitToggle(next)
+			return
+		}
+		let ret: boolean | Promise<boolean> = false
+		try {
+			ret = guard(next)
+		} catch (_e) {
+			msConfig.triggerHaptic('medium', props.haptic)
+			return
+		}
+		if (!isPromiseLike(ret)) {
+			if (ret == true) {
+				commitToggle(next)
+			} else {
+				msConfig.triggerHaptic('medium', props.haptic)
+			}
+			return
+		}
+		const seq = ++toggleSeq
+		pending.value = true
+		try {
+			const ok = await (ret as Promise<boolean>)
+			if (!destroyed && seq == toggleSeq) {
+				if (ok == true) {
+					commitToggle(next)
+				} else {
+					msConfig.triggerHaptic('medium', props.haptic)
+				}
+			}
+		} catch (_e) {
+			if (!destroyed && seq == toggleSeq) {
+				msConfig.triggerHaptic('medium', props.haptic)
+			}
+		} finally {
+			if (!destroyed && seq == toggleSeq) {
+				pending.value = false
+			}
+		}
+	}
+
+	const switchRef = ref<UniElement | null>(null)
+
+	watch(
+		(): boolean => props.modelValue,
+		() => {
+			// 外部受控值变更时使在途异步 beforeChange 失效，防旧结果覆盖新状态
+			toggleSeq = toggleSeq + 1
+			pending.value = false
+		},
+	)
+
+	// #ifdef WEB
+	function syncWebA11y(): void {
+		const el = switchRef.value as any
+		if (el == null || typeof el.setAttribute != 'function') {
+			return
+		}
+		el.setAttribute('role', 'switch')
+		el.setAttribute('aria-checked', props.modelValue ? 'true' : 'false')
+		el.setAttribute('aria-disabled', _effDisabled.value || isLoading.value ? 'true' : 'false')
+		el.setAttribute('aria-busy', isLoading.value ? 'true' : 'false')
+		el.setAttribute('tabindex', _effDisabled.value || isLoading.value ? '-1' : '0')
+		if (props.ariaLabel.length > 0) {
+			el.setAttribute('aria-label', props.ariaLabel)
+		} else if (typeof el.removeAttribute == 'function') {
+			el.removeAttribute('aria-label')
+		}
+	}
+
+	onMounted(() => {
+		syncWebA11y()
+	})
+
+	watch(
+		(): string => (props.modelValue ? '1' : '0') + '|' + (_effDisabled.value ? '1' : '0') + '|' + (isLoading.value ? '1' : '0') + '|' + props.ariaLabel,
+		() => {
+			syncWebA11y()
+		},
+	)
+	// #endif
+
+	onBeforeUnmount(() => {
+		destroyed = true
+	})
+</script>
+
+<template>
+	<view
+		ref="switchRef"
+		:class="rootClass"
+		:hover-class="canTap ? 'ms-switch--pressed' : 'none'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown.space.prevent="onTap"
+		@keydown.enter.prevent="onTap"
+	>
+		<view :class="trackClass">
+			<view :class="thumbClass">
+				<!-- #ifndef MP -->
+				<loading v-if="isLoading" class="ms-switch__spinner" />
+				<!-- #endif -->
+				<!-- #ifdef MP -->
+				<view v-if="isLoading" class="ms-switch__spinner ms-switch__mp-ring" />
+				<!-- #endif -->
+				<text v-if="!isLoading && showLabel" :class="labelClass">{{ labelText }}</text>
+				<ms-icon
+					v-else-if="!isLoading && currentIcon.length > 0"
+					:name="currentIcon"
+					:size="iconSize"
+					:tone="modelValue ? 'success' : 'secondary'"
+					:pressable="false"
+				/>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-switch {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		opacity: 1;
+		transform: scale(1);
+		transition-property: transform, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-switch:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+		border-radius: $ms-radius-pill;
+	}
+	/* #endif */
+
+	.ms-switch--static,
+	.ms-switch__track--static,
+	.ms-switch__thumb--static {
+		transition-duration: 0ms;
+	}
+
+	/* 根节点和轨道一样宽：竖着排时不会被父容器拉成整行宽，能点的范围就是开关本身 */
+	.ms-switch--sm {
+		width: $ms-switch-width-sm;
+	}
+
+	.ms-switch--md {
+		width: $ms-switch-width;
+	}
+
+	.ms-switch--lg {
+		width: $ms-switch-width-lg;
+	}
+
+	.ms-switch--pressed {
+		opacity: 0.92;
+		transform: scale(0.96);
+	}
+
+	.ms-switch__track {
+		position: relative;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-switch-off, #{$ms-color-switch-off});
+		transition-property: background-color;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-switch__track--on {
+		background-color: var(--ms-color-switch-on, #{$ms-color-switch-on});
+	}
+
+	/* 滑块两套主题都是白色，里面的文字、图标、加载圈要按白底取色：在滑块上把次要文字色与成功色固定成亮色主题的值，
+	   暗色页面里它们也保持高对比度，不会跟着主题变浅 */
+	.ms-switch__thumb {
+		--ms-color-text-secondary: #{$ms-color-text-secondary};
+		--ms-color-success: #{$ms-color-success};
+		position: absolute;
+		top: $ms-switch-inset;
+		left: $ms-switch-inset;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-switch-thumb, #{$ms-color-switch-thumb});
+		box-shadow: $ms-shadow-sm;
+		transform: translateX(0px);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.ms-switch__track--md {
+		width: $ms-switch-width;
+		height: $ms-switch-height;
+	}
+
+	.ms-switch__thumb--md {
+		width: $ms-switch-thumb-width;
+		height: $ms-switch-thumb-height;
+	}
+
+	.ms-switch__thumb--on-md {
+		transform: translateX(#{$ms-switch-thumb-on-left - $ms-switch-inset});
+	}
+
+	.ms-switch__track--sm {
+		width: $ms-switch-width-sm;
+		height: $ms-switch-height-sm;
+	}
+
+	.ms-switch__thumb--sm {
+		width: $ms-switch-thumb-width-sm;
+		height: $ms-switch-thumb-height-sm;
+	}
+
+	.ms-switch__thumb--on-sm {
+		transform: translateX(#{$ms-switch-thumb-on-left-sm - $ms-switch-inset});
+	}
+
+	.ms-switch__track--lg {
+		width: $ms-switch-width-lg;
+		height: $ms-switch-height-lg;
+	}
+
+	.ms-switch__thumb--lg {
+		width: $ms-switch-thumb-width-lg;
+		height: $ms-switch-thumb-height-lg;
+	}
+
+	.ms-switch__thumb--on-lg {
+		transform: translateX(#{$ms-switch-thumb-on-left-lg - $ms-switch-inset});
+	}
+
+	.ms-switch__label {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.2;
+		font-weight: $ms-font-weight-medium;
+		text-align: center;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 开启态的文字用成功色：比轨道的绿深一档，白底上看得清 */
+	.ms-switch__label--on {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	/* 圈不设颜色就是平台默认的黑色；这里读到的是滑块上固定的那个灰 */
+	.ms-switch__spinner {
+		width: 14px;
+		height: 14px;
+		border-color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* #ifdef MP */
+	.ms-switch__mp-ring {
+		border-width: 2px;
+		border-style: solid;
+		border-top-color: transparent;
+		border-radius: 999px;
+		box-sizing: border-box;
+		animation: ms-switch-mp-spin 0.8s linear infinite;
+	}
+
+	@keyframes ms-switch-mp-spin {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	/* #endif */
+
+	.ms-switch--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-switch--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-switch--loading {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+</style>

@@ -1,0 +1,275 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">吸底操作栏</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-footer-bar</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">自带底部安全区与等高占位，告别列表末行被遮挡。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">默认流内样式</text>
+				</view>
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-footer-bar
+						id="probe-footer-inline"
+						:fixed="false"
+						:border="false"
+						:safe-area-inset-bottom="false"
+						primary-text="保存设置"
+						@primary-click="onAction('inline-save')"
+					/>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">{{ isEn ? 'Switch Footer Mode' : '切换底部操作模式' }}</text>
+					<view class="demo-fb-lang">
+						<view class="demo-fb-lang-gap">
+							<ms-button size="xs" :variant="!isEn ? 'solid' : 'outline'" theme="primary" @click="setBarLocale('zh-CN')">中文</ms-button>
+						</view>
+						<ms-button size="xs" :variant="isEn ? 'solid' : 'outline'" theme="primary" @click="setBarLocale('en-US')">EN</ms-button>
+					</view>
+				</view>
+				<ms-sheet radius="lg" padding="md" class="demo-section">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button
+								id="probe-mode-dual"
+								size="sm"
+								:variant="mode == 'dual' ? 'solid' : 'outline'"
+								@click="setMode('dual')"
+							>{{ isEn ? 'Dual CTA' : '主次双按钮' }}</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								id="probe-mode-danger"
+								size="sm"
+								:variant="mode == 'danger' ? 'solid' : 'outline'"
+								@click="setMode('danger')"
+							>{{ isEn ? 'Destructive' : '危险操作' }}</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								id="probe-mode-left"
+								size="sm"
+								:variant="mode == 'left' ? 'solid' : 'outline'"
+								@click="setMode('left')"
+							>{{ isEn ? 'Price Summary' : '左侧金额汇总' }}</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								id="probe-mode-slot"
+								size="sm"
+								:variant="mode == 'slot' ? 'solid' : 'outline'"
+								@click="setMode('slot')"
+							>{{ isEn ? 'Batch Export' : '批量操作底栏' }}</ms-button>
+						</view>
+					</view>
+					<text id="demo-fb-status" class="demo-result">{{ actionLabel }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">占位验证（滑到底部不被遮挡）</text>
+				</view>
+				<view class="demo-sheet-margin-frame demo-section">
+					<ms-cell-group theme="card">
+						<ms-cell title="自动安全区" note="已开启" />
+						<ms-cell title="等高占位" note="防止末行被压住" />
+						<ms-cell title="提交中防连点" :note="submitting ? '提交中' : '就绪'" />
+					</ms-cell-group>
+				</view>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-config-provider :locale="barLocale">
+			<ms-footer-bar
+				id="probe-footer-fixed"
+				:visible="mode == 'dual' || mode == 'danger'"
+				:primary-text="mode == 'danger' ? (isEn ? 'Delete Account' : '确认注销') : (isEn ? 'Submit Now' : '立即提交')"
+				:primary-theme="mode == 'danger' ? 'danger' : 'primary'"
+				:primary-loading="submitting"
+				:secondary-text="mode == 'dual' ? (isEn ? 'Save Draft' : '存草稿') : ''"
+				@primary-click="onSubmit"
+				@secondary-click="onAction('draft')"
+			/>
+			<ms-footer-bar
+				id="probe-footer-left"
+				:visible="mode == 'left'"
+				:primary-text="isEn ? 'Pay Now' : '立即支付'"
+				:primary-loading="submitting"
+				@primary-click="onSubmit"
+			>
+				<template #left>
+					<view class="demo-custom-meta">
+						<text class="demo-custom-label">{{ isEn ? '$29.90' : '¥ 199.00' }}</text>
+						<text class="demo-custom-sub">{{ isEn ? 'Tax included' : '已优惠 ¥ 20' }}</text>
+					</view>
+				</template>
+			</ms-footer-bar>
+			<ms-footer-bar id="probe-footer-slot" :visible="mode == 'slot'">
+				<view class="demo-custom-bar">
+					<view class="demo-custom-meta">
+						<text class="demo-custom-label">{{ isEn ? '3 selected' : '已选 3 项' }}</text>
+						<text class="demo-custom-sub">{{ isEn ? 'Ready for batch export' : '支持批量导出' }}</text>
+					</view>
+					<ms-button size="md" @click="onAction('export')">{{ isEn ? 'Export' : '导出所选' }}</ms-button>
+				</view>
+			</ms-footer-bar>
+		</ms-config-provider>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type BarMode = 'dual' | 'danger' | 'left' | 'slot'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const barLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const isEn = computed((): boolean => barLocale.value == 'en-US')
+	const mode = ref<BarMode>('dual')
+	const submitting = ref(false)
+	const lastClick = ref('none')
+	const actionLabel = computed((): string => {
+		if (isEn.value) {
+			if (lastClick.value == 'none') return 'Tap the bottom bar buttons to preview feedback'
+			if (lastClick.value == 'inline-save') return 'Settings saved'
+			if (lastClick.value == 'mode:dual') return 'Switched: Dual CTA mode'
+			if (lastClick.value == 'mode:danger') return 'Switched: Destructive mode'
+			if (lastClick.value == 'mode:left') return 'Switched: Price summary mode'
+			if (lastClick.value == 'mode:slot') return 'Switched: Batch export bar'
+			if (lastClick.value == 'draft') return 'Draft saved'
+			if (lastClick.value == 'export') return 'Selected items exported'
+			if (lastClick.value == 'submit-start') return 'Submitting...'
+			if (lastClick.value == 'submit-done') return 'Submitted'
+			return lastClick.value
+		}
+		if (lastClick.value == 'none') return '点击下方底栏按钮查看反馈'
+		if (lastClick.value == 'inline-save') return '已保存设置'
+		if (lastClick.value == 'mode:dual') return '已切换：双按钮模式'
+		if (lastClick.value == 'mode:danger') return '已切换：危险操作模式'
+		if (lastClick.value == 'mode:left') return '已切换：左侧金额汇总'
+		if (lastClick.value == 'mode:slot') return '已切换：批量操作底栏'
+		if (lastClick.value == 'draft') return '已保存草稿'
+		if (lastClick.value == 'export') return '已导出所选项'
+		if (lastClick.value == 'submit-start') return '正在提交…'
+		if (lastClick.value == 'submit-done') return '提交完成'
+		return lastClick.value
+	})
+	let submitTimer = -1
+
+	function setBarLocale(next: 'zh-CN' | 'en-US'): void {
+		barLocale.value = next
+	}
+
+	function setMode(next: BarMode): void {
+		mode.value = next
+		lastClick.value = 'mode:' + next
+	}
+
+	function onAction(tag: string): void {
+		lastClick.value = tag
+	}
+
+	function onSubmit(): void {
+		if (submitting.value) {
+			return
+		}
+		submitting.value = true
+		lastClick.value = 'submit-start'
+		submitTimer = setTimeout(() => {
+			submitTimer = -1
+			submitting.value = false
+			lastClick.value = 'submit-done'
+		}, 600)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getMode: (): string => mode.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		if (submitTimer != -1) {
+			clearTimeout(submitTimer)
+			submitTimer = -1
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-fb-lang {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-fb-lang-gap {
+		margin-right: $ms-space-2;
+	}
+
+	.demo-custom-bar {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+	}
+
+	.demo-custom-meta {
+		flex-direction: column;
+	}
+
+	.demo-custom-label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 24px;
+		/* #ifdef WEB */
+		line-height: 1.4;
+		/* #endif */
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-custom-sub {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		/* #ifdef WEB */
+		line-height: 1.4;
+		/* #endif */
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

@@ -1,0 +1,870 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { parseDate, parseStrictDate, formatDate, dateKey, addDays, startOfWeek, weekNames } from './week-util'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsWeekbar',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type WeekDay = {
+		date: string
+		label: string
+		name: string
+		key: number
+		outside: boolean
+		today: boolean
+		marked: boolean
+		dayDisabled: boolean
+	}
+
+	type Props = {
+		/** 选中日期 YYYY-MM-DD */
+		modelValue?: string
+		/** 可选范围起（含） */
+		startDate?: string
+		/** 可选范围止（含） */
+		endDate?: string
+		/** 选中态：rect / circular / none */
+		mode?: string
+		/** 一周起始：0 周一 … 6 周日 */
+		firstDay?: number
+		/** 自定义周名（固定按周一到周日传入 7 项，内部自动按 firstDay 重排） */
+		weekNames?: string[]
+		/** 是否在顶部显示当前周所属年月标头 */
+		showMonth?: boolean
+		/** 是否显示左右切周按钮 */
+		showAction?: boolean
+		/** 打点日期 */
+		markedDates?: string[]
+		/** 禁用日期（仍可见，不可点） */
+		disabledDates?: string[]
+		/** 空值时是否默认选中今天 */
+		autoSelectToday?: boolean
+		/** 整体禁用 */
+		disabled?: boolean
+		/** 是否允许左右滑动切换周 */
+		swipeable?: boolean
+		/** 点选日期与切周时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** showMonth 开启时是否在顶栏右侧显示「今天」快捷按钮 */
+		showTodayBtn?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		startDate: '',
+		endDate: '',
+		mode: 'rect',
+		firstDay: 0,
+		weekNames: (): string[] => [] as string[],
+		showMonth: false,
+		showAction: true,
+		markedDates: (): string[] => [] as string[],
+		disabledDates: (): string[] => [] as string[],
+		autoSelectToday: true,
+		disabled: false,
+		swipeable: true,
+		haptic: true,
+		showTodayBtn: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'weekchange'])
+	const msConfig = useMsConfig()
+	const todayLabel = computed((): string => msConfig.t('today', '今天'))
+	const prevWeekLabel = computed((): string => msConfig.t('prevWeek', '上一周'))
+	const nextWeekLabel = computed((): string => msConfig.t('nextWeek', '下一周'))
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+	const { width: winWidth } = useWindowSize()
+	const isNarrow = computed((): boolean => winWidth.value > 0 && winWidth.value < 360)
+	const rootRef = ref<UniElement | null>(null)
+
+	function normalizedFirstDay(): number {
+		let value = Math.round(props.firstDay)
+		if (value < 0) {
+			value = 0
+		}
+		if (value > 6) {
+			value = 6
+		}
+		return value
+	}
+
+	function anchorDate(): Date {
+		if (props.modelValue.length > 0) {
+			return parseDate(props.modelValue)
+		}
+		return new Date()
+	}
+
+	// App 首帧就要有数据，初始同步放 setup（LESSONS-LEARNED L18）
+	const weekStart = ref(startOfWeek(anchorDate(), normalizedFirstDay()))
+	const selectedKey = ref(props.modelValue.length > 0 || props.autoSelectToday ? dateKey(anchorDate()) : 0)
+
+	const startKey = computed((): number => {
+		const dt = parseStrictDate(props.startDate)
+		return dt != null ? dateKey(dt) : 0
+	})
+
+	const endKey = computed((): number => {
+		const dt = parseStrictDate(props.endDate)
+		return dt != null ? dateKey(dt) : 99999999
+	})
+
+	const markedSet = computed((): Set<number> => {
+		const set = new Set<number>()
+		for (let i = 0; i < props.markedDates.length; i++) {
+			const dt = parseStrictDate(props.markedDates[i])
+			if (dt != null) {
+				set.add(dateKey(dt))
+			}
+		}
+		return set
+	})
+
+	const disabledSet = computed((): Set<number> => {
+		const set = new Set<number>()
+		for (let i = 0; i < props.disabledDates.length; i++) {
+			const dt = parseStrictDate(props.disabledDates[i])
+			if (dt != null) {
+				set.add(dateKey(dt))
+			}
+		}
+		return set
+	})
+
+	function resolvedWeekNames(firstDay: number): string[] {
+		if (props.weekNames.length == 7) {
+			const out: string[] = []
+			for (let i = 0; i < 7; i++) {
+				out.push(props.weekNames[(i + firstDay) % 7])
+			}
+			return out
+		}
+		return weekNames(firstDay, msConfig.t)
+	}
+
+	const days = computed((): WeekDay[] => {
+		const names = resolvedWeekNames(normalizedFirstDay())
+		const todayKey = dateKey(new Date())
+		const marks = markedSet.value
+		const bans = disabledSet.value
+		const list: WeekDay[] = []
+		const narrow = isNarrow.value
+		for (let i = 0; i < 7; i++) {
+			const day = addDays(weekStart.value, i)
+			const key = dateKey(day)
+			const rawName = names[i]
+			const displayName = narrow && rawName.length > 2 ? rawName.slice(0, 2) : rawName
+			list.push({
+				date: formatDate(day),
+				label: day.getDate().toString(),
+				name: displayName,
+				key: key,
+				outside: key < startKey.value || key > endKey.value,
+				today: key == todayKey,
+				marked: marks.has(key),
+				dayDisabled: bans.has(key),
+			} as WeekDay)
+		}
+		return list
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-weekbar']
+		if (effectiveDisabled.value) {
+			parts.push('ms-weekbar--disabled')
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-weekbar--disabled-fade')
+			}
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const monthTitle = computed((): string => {
+		const first = weekStart.value
+		const last = addDays(first, 6)
+		const y1 = first.getFullYear()
+		const m1 = first.getMonth() + 1
+		const y2 = last.getFullYear()
+		const m2 = last.getMonth() + 1
+		const fm = (m: number): string => (m < 10 ? '0' + m.toString() : m.toString())
+		if (y1 == y2 && m1 == m2) {
+			return msConfig.tf('weekRangeSameMonth', { y: y1, m: m1, m2: fm(m1) }, y1.toString() + '年' + m1.toString() + '月')
+		}
+		if (y1 == y2) {
+			return msConfig.tf(
+				'weekRangeSameYear',
+				{ y: y1, m1: m1, m2: m2, m1_2: fm(m1), m2_2: fm(m2) },
+				y1.toString() + '年' + m1.toString() + '–' + m2.toString() + '月',
+			)
+		}
+		return msConfig.tf(
+			'weekRangeCrossYear',
+			{ y1: y1, m1: m1, y2: y2, m2: m2, m1_2: fm(m1), m2_2: fm(m2) },
+			y1.toString() + '年' + m1.toString() + '月 – ' + y2.toString() + '年' + m2.toString() + '月',
+		)
+	})
+
+	const prevOff = computed((): boolean => {
+		if (effectiveDisabled.value) {
+			return true
+		}
+		return dateKey(addDays(weekStart.value, -1)) < startKey.value
+	})
+
+	const nextOff = computed((): boolean => {
+		if (effectiveDisabled.value) {
+			return true
+		}
+		return dateKey(addDays(weekStart.value, 7)) > endKey.value
+	})
+
+	function isDayOff(day: WeekDay): boolean {
+		return day.outside || day.dayDisabled || effectiveDisabled.value
+	}
+
+	function isDaySelected(day: WeekDay): boolean {
+		return !isDayOff(day) && day.key == selectedKey.value
+	}
+
+	function actionClass(off: boolean): string {
+		const parts: string[] = ['ms-weekbar__action']
+		if (isNarrow.value) parts.push('ms-weekbar__action--narrow')
+		if (off) {
+			parts.push('ms-weekbar__action--off')
+			if (!effectiveDisabled.value) {
+				parts.push('ms-weekbar__action--off-fade')
+			}
+		} else {
+			parts.push('ms-weekbar__action--interactive')
+		}
+		return parts.join(' ')
+	}
+
+	function actionHoverClass(off: boolean): string {
+		return off ? 'none' : 'ms-weekbar__action--pressed'
+	}
+
+	function dayHoverClass(day: WeekDay): string {
+		if (isDayOff(day)) {
+			return 'none'
+		}
+		return 'ms-weekbar__day--pressed'
+	}
+
+	function dayClass(day: WeekDay): string {
+		const parts: string[] = ['ms-weekbar__day']
+		if (isDayOff(day)) {
+			parts.push('ms-weekbar__day--off')
+			if (!effectiveDisabled.value) {
+				parts.push('ms-weekbar__day--off-fade')
+			}
+		} else {
+			parts.push('ms-weekbar__day--interactive')
+			if (day.key == selectedKey.value) {
+				parts.push('ms-weekbar__day--on')
+			} else if (day.today) {
+				parts.push('ms-weekbar__day--today')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	function chipClass(day: WeekDay): string {
+		const parts: string[] = ['ms-weekbar__chip']
+		if (isNarrow.value) {
+			parts.push('ms-weekbar__chip--narrow')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-weekbar__chip--no-motion')
+		}
+		const on = isDaySelected(day)
+		if (props.mode == 'circular') {
+			parts.push('ms-weekbar__chip--circular')
+			if (on) {
+				parts.push('ms-weekbar__chip--on')
+			}
+		} else if (props.mode == 'rect') {
+			parts.push('ms-weekbar__chip--rect')
+			if (on) {
+				parts.push('ms-weekbar__chip--on')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	function dateClass(day: WeekDay): string {
+		const parts: string[] = ['ms-weekbar__date']
+		if (isNarrow.value) {
+			parts.push('ms-weekbar__date--narrow')
+		}
+		const on = isDaySelected(day)
+		if (on && props.mode != 'none') {
+			parts.push('ms-weekbar__date--invert')
+		} else if (on) {
+			parts.push('ms-weekbar__date--accent')
+		} else if (!isDayOff(day) && day.today) {
+			parts.push('ms-weekbar__date--accent')
+		}
+		return parts.join(' ')
+	}
+
+	let swipeStartX = 0
+	let swipeStartY = 0
+	let swipeTracking = false
+	let lastSwipeAt = 0
+
+	function onWeekTouchStart(e: UniTouchEvent): void {
+		if (!props.swipeable || effectiveDisabled.value || e.touches.length == 0) {
+			swipeTracking = false
+			return
+		}
+		swipeStartX = e.touches[0].clientX
+		swipeStartY = e.touches[0].clientY
+		swipeTracking = true
+	}
+
+	function onWeekTouchEnd(e: UniTouchEvent): void {
+		if (!swipeTracking || !props.swipeable || effectiveDisabled.value) {
+			swipeTracking = false
+			return
+		}
+		swipeTracking = false
+		if (e.changedTouches.length == 0) {
+			return
+		}
+		const dx = e.changedTouches[0].clientX - swipeStartX
+		const dy = e.changedTouches[0].clientY - swipeStartY
+		const absX = Math.abs(dx)
+		const absY = Math.abs(dy)
+		if (absX >= 44 && absX > absY * 1.3) {
+			lastSwipeAt = Date.now()
+			shiftWeek(dx < 0 ? 1 : -1)
+		}
+	}
+
+	function onWeekTouchCancel(): void {
+		swipeTracking = false
+	}
+
+	function emitWeek(): void {
+		const list: string[] = []
+		const rows = days.value
+		for (let i = 0; i < rows.length; i++) {
+			list.push(rows[i].date)
+		}
+		emit('weekchange', list)
+	}
+
+
+	function onDay(day: WeekDay): void {
+		if (effectiveDisabled.value || day.outside || day.dayDisabled) {
+			return
+		}
+		if (Date.now() - lastSwipeAt < 250) {
+			return
+		}
+		selectedKey.value = day.key
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:modelValue', day.date)
+		emit('change', day.date)
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function shiftWeek(step: number): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		if (step < 0 && prevOff.value) {
+			return
+		}
+		if (step > 0 && nextOff.value) {
+			return
+		}
+		weekStart.value = addDays(weekStart.value, step * 7)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emitWeek()
+	}
+
+	watch((): string => props.modelValue, (next: string) => {
+		if (next.length == 0) {
+			selectedKey.value = props.autoSelectToday ? dateKey(new Date()) : 0
+			return
+		}
+		const date = parseStrictDate(next)
+		if (date == null) {
+			return
+		}
+		selectedKey.value = dateKey(date)
+		weekStart.value = startOfWeek(date, normalizedFirstDay())
+	})
+
+	watch((): number => props.firstDay, () => {
+		weekStart.value = startOfWeek(weekStart.value, normalizedFirstDay())
+	})
+
+	function toToday(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		const today = new Date()
+		const tk = dateKey(today)
+		const outside = tk < startKey.value || tk > endKey.value
+		const banned = disabledSet.value.has(tk)
+		if (outside) {
+			return
+		}
+		const prevWeekKey = dateKey(weekStart.value)
+		weekStart.value = startOfWeek(today, normalizedFirstDay())
+		if (dateKey(weekStart.value) != prevWeekKey) {
+			emitWeek()
+		}
+		if (banned) {
+			return
+		}
+		selectedKey.value = tk
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:modelValue', formatDate(today))
+		emit('change', formatDate(today))
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function focusDayAt(idx: number): void {
+		// #ifdef WEB
+		nextTick(() => {
+			const raw = rootRef.value as any
+			const dom = raw != null && raw.$el != null ? raw.$el : raw
+			if (dom != null && typeof dom.querySelectorAll == 'function') {
+				const nodes = dom.querySelectorAll('.ms-weekbar__day')
+				const target = nodes[idx] as any
+				if (target != null && typeof target.focus == 'function') {
+					target.focus()
+				}
+			}
+		})
+		// #endif
+	}
+
+	function onDayArrow(curIdx: number, delta: number): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		const rows = days.value
+		let next = curIdx + delta
+		while (next >= 0 && next < rows.length && isDayOff(rows[next])) {
+			next = next + delta
+		}
+		if (next >= 0 && next < rows.length) {
+			onDay(rows[next])
+			focusDayAt(next)
+			return
+		}
+		const step = delta < 0 ? -1 : 1
+		if ((step < 0 && prevOff.value) || (step > 0 && nextOff.value)) {
+			return
+		}
+		shiftWeek(step)
+		nextTick(() => {
+			const nextRows = days.value
+			let targetIdx = step > 0 ? 0 : nextRows.length - 1
+			while (targetIdx >= 0 && targetIdx < nextRows.length && isDayOff(nextRows[targetIdx])) {
+				targetIdx = targetIdx + step
+			}
+			if (targetIdx >= 0 && targetIdx < nextRows.length) {
+				onDay(nextRows[targetIdx])
+				focusDayAt(targetIdx)
+			}
+		})
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'group',
+			'aria-label': msConfig.t('a11yCalendar', '日历选择'),
+			'aria-disabled': effectiveDisabled.value ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => (effectiveDisabled.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	defineExpose({
+		getWeek(): string[] {
+			const list: string[] = []
+			const rows = days.value
+			for (let i = 0; i < rows.length; i++) {
+				list.push(rows[i].date)
+			}
+			return list
+		},
+		prevWeek(): void {
+			shiftWeek(-1)
+		},
+		nextWeek(): void {
+			shiftWeek(1)
+		},
+		toToday,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view v-if="showMonth" class="ms-weekbar__month">
+			<text class="ms-weekbar__month-text" flatten>{{ monthTitle }}</text>
+			<view
+				v-if="showTodayBtn && !effectiveDisabled"
+				class="ms-weekbar__today-btn"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': todayLabel })"
+				hover-class="ms-weekbar__action--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="toToday"
+				@keydown.enter.prevent="toToday"
+				@keydown.space.prevent="toToday"
+			>
+				<text class="ms-weekbar__today-text" flatten>{{ todayLabel }}</text>
+			</view>
+		</view>
+		<view class="ms-weekbar__body">
+			<view
+				v-if="showAction"
+				:class="actionClass(prevOff)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: prevOff ? -1 : 0, 'aria-label': prevWeekLabel, 'aria-disabled': prevOff ? 'true' : 'false' })"
+				:hover-class="actionHoverClass(prevOff)"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="shiftWeek(-1)"
+				@keydown.enter.prevent="shiftWeek(-1)"
+				@keydown.space.prevent="shiftWeek(-1)"
+			>
+				<view class="ms-weekbar__action-pad" flatten></view>
+				<view :class="isNarrow ? 'ms-weekbar__action-chip ms-weekbar__action-chip--narrow' : 'ms-weekbar__action-chip'" flatten>
+					<ms-icon name="arrow-left-s-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+
+			<view class="ms-weekbar__week" @touchstart="onWeekTouchStart" @touchend="onWeekTouchEnd" @touchcancel="onWeekTouchCancel">
+				<view
+					v-for="(day, dayIdx) in days"
+					:key="dayIdx"
+					:class="dayClass(day)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: isDayOff(day) ? -1 : 0, 'aria-label': day.date, 'aria-selected': isDaySelected(day) ? 'true' : 'false', 'aria-disabled': isDayOff(day) ? 'true' : 'false' })"
+					:hover-class="dayHoverClass(day)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onDay(day)"
+					@keydown.enter.prevent="onDay(day)"
+					@keydown.space.prevent="onDay(day)"
+					@keydown.left.prevent="onDayArrow(dayIdx, -1)"
+					@keydown.right.prevent="onDayArrow(dayIdx, 1)"
+				>
+					<slot name="day" :day="day" :selected="!effectiveDisabled && day.key == selectedKey">
+						<text :class="isNarrow ? 'ms-weekbar__name ms-weekbar__name--narrow' : 'ms-weekbar__name'" flatten>{{ day.name }}</text>
+						<view :class="chipClass(day)">
+							<text :class="dateClass(day)" flatten>{{ day.label }}</text>
+							<view v-if="mode == 'none' && isDaySelected(day)" class="ms-weekbar__underline" />
+						</view>
+						<view v-if="day.marked" class="ms-weekbar__dot"></view>
+					</slot>
+				</view>
+			</view>
+
+			<view
+				v-if="showAction"
+				:class="actionClass(nextOff)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: nextOff ? -1 : 0, 'aria-label': nextWeekLabel, 'aria-disabled': nextOff ? 'true' : 'false' })"
+				:hover-class="actionHoverClass(nextOff)"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="shiftWeek(1)"
+				@keydown.enter.prevent="shiftWeek(1)"
+				@keydown.space.prevent="shiftWeek(1)"
+			>
+				<view class="ms-weekbar__action-pad" flatten></view>
+				<view :class="isNarrow ? 'ms-weekbar__action-chip ms-weekbar__action-chip--narrow' : 'ms-weekbar__action-chip'" flatten>
+					<ms-icon name="arrow-right-s-line" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-weekbar {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-weekbar--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-weekbar--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-weekbar__month {
+		position: relative;
+		flex-direction: row;
+		min-height: 36px;
+		margin-bottom: $ms-space-2;
+		padding-left: 48px;
+		padding-right: 48px;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-weekbar__today-btn {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		min-height: 36px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-weekbar__today-btn:hover,
+	.ms-weekbar__action--interactive:hover,
+	.ms-weekbar__day--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-weekbar__today-btn:focus-visible,
+	.ms-weekbar__action--interactive:focus-visible,
+	.ms-weekbar__day--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-weekbar__today-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-weekbar__month-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-weekbar__body {
+		flex-direction: row;
+		align-items: flex-start;
+		width: 100%;
+	}
+
+	/* 与 __day 同构（周名占位 + 日格），扩宽至 36px 兼顾 44px 触控热区与 7 日格空间 */
+	.ms-weekbar__action {
+		width: 36px;
+		min-height: 44px;
+		flex-shrink: 0;
+		align-items: center;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-weekbar__action--narrow {
+		width: 28px;
+	}
+
+	.ms-weekbar__action-pad {
+		height: $ms-weekbar-name-h;
+	}
+
+	.ms-weekbar__action-chip {
+		width: 36px;
+		height: $ms-weekbar-chip;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-weekbar__action-chip--narrow {
+		width: 28px;
+		height: 30px;
+	}
+
+	.ms-weekbar__action--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-weekbar__day--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-weekbar__action--off {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-weekbar__action--off-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-weekbar__week {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+	}
+
+	.ms-weekbar__day {
+		flex: 1;
+		min-width: 0;
+		align-items: center;
+		/* 打点行只在下方追加高度，不能让 chip 被居中上移（否则与箭头中心失准） */
+		justify-content: flex-start;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-weekbar__day--off {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-weekbar__day--off-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-weekbar__name {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: $ms-weekbar-name-h;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-weekbar__name--narrow {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+	}
+
+	.ms-weekbar__chip {
+		position: relative;
+		width: $ms-weekbar-chip;
+		height: $ms-weekbar-chip;
+		flex-shrink: 0;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-weekbar__chip--narrow {
+		width: 30px;
+		height: 30px;
+	}
+
+	.ms-weekbar__chip--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-weekbar__chip--rect {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-weekbar__chip--circular {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-weekbar__chip--on {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-weekbar__date {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-weekbar__date--narrow {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-weekbar__date--invert {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-weekbar__date--accent {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-weekbar__underline {
+		position: absolute;
+		bottom: 2px;
+		width: 16px;
+		height: 2.5px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-weekbar__dot {
+		margin-top: 3px;
+		width: $ms-weekbar-dot;
+		height: $ms-weekbar-dot;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

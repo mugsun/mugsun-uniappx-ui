@@ -1,0 +1,813 @@
+<script setup lang="ts">
+	/**
+	 * 倒计时：整秒/整百毫秒余数对齐调度 + uni.onAppShow 回前台即时校准，
+	 * 支持 time 毫秒时长与 targetTime 截止时间戳、全 token 格式（DD/D/HH/H/mm/m/ss/s/SSS/SS/S）、
+	 * 自定义单位与分隔符、xs–xl 全尺寸阶梯、语义色盒（primary/danger/warning/success/neutral）、
+	 * App 等宽防抖、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	// #ifdef WEB
+	import { Comment } from 'vue'
+	// #endif
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsCountdown',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'round' | 'square'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+	type Tone = 'primary' | 'danger' | 'warning' | 'success' | 'neutral'
+	type CdStatus = 'initial' | 'running' | 'paused' | 'finished'
+
+	export type CountdownUnits = {
+		day?: string
+		hour?: string
+		minute?: string
+		second?: string
+		millisecond?: string
+	}
+
+	type Seg = {
+		digit: string
+		sep: string
+		isMs: boolean
+	}
+
+	type TimeParts = {
+		d: number
+		h: number
+		m: number
+		s: number
+		ms: number
+		days: string
+		hours: string
+		minutes: string
+		seconds: string
+		milliseconds: string
+	}
+
+	type Props = {
+		/** 倒计时总时长（ms，负值自动钳至 0） */
+		time?: number
+		/** 截止时间戳（ms，优先级高于 time，如 Date.now() + 60000） */
+		targetTime?: number
+		/** 格式（支持 DD/D、HH/H、mm/m、ss/s、SSS/SS/S 与自定义分隔符） */
+		format?: string
+		/** 是否自动开始 */
+		autoStart?: boolean
+		/** 是否按 100ms 刷新（显示毫秒） */
+		millisecond?: boolean
+		/** 外观形态 */
+		theme?: Theme
+		/** 盒装语义色（primary / danger / warning / success / neutral） */
+		tone?: Tone
+		/** 尺寸（xs | sm | md | lg | xl） */
+		size?: Size
+		/** 分隔处是否显示单位字（否则保留 format 分隔符或 : / .） */
+		splitWithUnit?: boolean
+		/** 自定义单位文案（默认 天/时/分/秒/毫秒） */
+		units?: CountdownUnits | null
+		/** 倒计时结束时是否触发轻触觉 */
+		finishHaptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		time: 0,
+		targetTime: 0,
+		format: 'HH:mm:ss',
+		autoStart: true,
+		millisecond: false,
+		theme: 'default',
+		tone: 'primary',
+		splitWithUnit: false,
+		units: null,
+		finishHaptic: false,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'finish', 'start', 'pause'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const plainRef = ref<UniElement | null>(null)
+
+	const hasDefaultSlot = computed((): boolean => {
+		const fn = slots['default']
+		if (fn == null) return false
+		// #ifdef WEB
+		try {
+			// 使用静态探针参数避免在 computed 中依赖 remain.value 导致每次 tick 重建 VNode 子树
+			const nodes = fn({
+				status: 'initial',
+				remain: 0,
+				formatted: '',
+				days: '00',
+				hours: '00',
+				minutes: '00',
+				seconds: '00',
+				milliseconds: '000',
+			})
+			if (!Array.isArray(nodes) || nodes.length == 0) return false
+			return nodes.some((n: any) => n != null && n.type != Comment)
+		} catch (_e) {
+			return true
+		}
+		// #endif
+		// #ifndef WEB
+		return true
+		// #endif
+	})
+
+	function resolveDuration(): number {
+		if (Number.isFinite(props.targetTime) && props.targetTime > 0) {
+			const diff = props.targetTime - Date.now()
+			return diff > 0 ? Math.floor(diff) : 0
+		}
+		if (Number.isFinite(props.time) && props.time > 0) {
+			return Math.floor(props.time)
+		}
+		return 0
+	}
+
+	const remain = ref<number>(resolveDuration())
+	const status = ref<CdStatus>('initial')
+	let timerId: number = 0
+	let endAt: number = 0
+	let isDestroy = false
+	let appShowCb: (() => void) | null = null
+
+	const normSize = computed((): Size => {
+		if (
+			effectiveSize.value == 'xs' ||
+			effectiveSize.value == 'sm' ||
+			effectiveSize.value == 'md' ||
+			effectiveSize.value == 'lg' ||
+			effectiveSize.value == 'xl'
+		) {
+			return effectiveSize.value
+		}
+		return 'md'
+	})
+
+	const normTone = computed((): Tone => {
+		if (
+			props.tone == 'danger' ||
+			props.tone == 'warning' ||
+			props.tone == 'success' ||
+			props.tone == 'neutral'
+		) {
+			return props.tone
+		}
+		return 'primary'
+	})
+
+	const normTheme = computed((): Theme => {
+		if (props.theme == 'round' || props.theme == 'square') return props.theme
+		return 'default'
+	})
+
+	function padNum(n: number, len: number): string {
+		let s = Math.floor(n < 0 ? 0 : n).toString()
+		while (s.length < len) {
+			s = '0' + s
+		}
+		return s
+	}
+
+	function extractParts(ms: number): TimeParts {
+		const safe = ms < 0 || !Number.isFinite(ms) ? 0 : ms
+		const d = Math.floor(safe / 86400000)
+		const h = Math.floor((safe % 86400000) / 3600000)
+		const m = Math.floor((safe % 3600000) / 60000)
+		const s = Math.floor((safe % 60000) / 1000)
+		const millis = Math.floor(safe % 1000)
+		return {
+			d: d,
+			h: h,
+			m: m,
+			s: s,
+			ms: millis,
+			days: padNum(d, 2),
+			hours: padNum(h, 2),
+			minutes: padNum(m, 2),
+			seconds: padNum(s, 2),
+			milliseconds: padNum(millis, 3),
+		} as TimeParts
+	}
+
+	function unitText(kind: string): string {
+		const u = props.units
+		if (kind == 'd') return u?.day != null ? u.day : msConfig.t('unitDay', '天')
+		if (kind == 'h') return u?.hour != null ? u.hour : msConfig.t('unitHour', '时')
+		if (kind == 'm') return u?.minute != null ? u.minute : msConfig.t('unitMinute', '分')
+		if (kind == 's') return u?.second != null ? u.second : msConfig.t('unitSecond', '秒')
+		return u?.millisecond != null ? u.millisecond : msConfig.t('unitMs', '毫秒')
+	}
+
+	type ParsedToken = {
+		kind: 'd' | 'h' | 'm' | 's' | 'ms'
+		raw: string
+		after: string
+	}
+
+	const formatTokens = computed((): ParsedToken[] => {
+		const fmt = props.format.length > 0 ? props.format : 'HH:mm:ss'
+		const re = /(DD|D|HH|H|mm|m|ss|s|SSS|SS|S)/g
+		const matches: { kind: 'd' | 'h' | 'm' | 's' | 'ms'; raw: string; start: number; end: number }[] = []
+		let m: RegExpExecArray | null = re.exec(fmt)
+		while (m != null) {
+			const raw = m[0]
+			let kind: 'd' | 'h' | 'm' | 's' | 'ms' = 's'
+			if (raw.startsWith('D')) kind = 'd'
+			else if (raw.startsWith('H')) kind = 'h'
+			else if (raw.startsWith('m')) kind = 'm'
+			else if (raw.startsWith('S')) kind = 'ms'
+			else kind = 's'
+			matches.push({ kind, raw, start: m.index, end: m.index + raw.length })
+			m = re.exec(fmt)
+		}
+		const out: ParsedToken[] = []
+		for (let i = 0; i < matches.length; i++) {
+			const cur = matches[i]
+			const nextStart = i + 1 < matches.length ? matches[i + 1].start : fmt.length
+			out.push({
+				kind: cur.kind,
+				raw: cur.raw,
+				after: fmt.slice(cur.end, nextStart),
+			})
+		}
+		return out
+	})
+
+	function formatTokenValue(tok: ParsedToken, safe: number, parts: TimeParts, hasDay: boolean, hasHour: boolean, hasMin: boolean): string {
+		if (tok.kind == 'd') {
+			return tok.raw.length >= 2 ? parts.days : parts.d.toString()
+		}
+		if (tok.kind == 'h') {
+			const val = hasDay ? parts.h : Math.floor(safe / 3600000)
+			return tok.raw.length >= 2 ? padNum(val, 2) : val.toString()
+		}
+		if (tok.kind == 'm') {
+			const val = hasDay || hasHour ? parts.m : Math.floor(safe / 60000)
+			return tok.raw.length >= 2 ? padNum(val, 2) : val.toString()
+		}
+		if (tok.kind == 's') {
+			const val = hasDay || hasHour || hasMin ? parts.s : Math.floor(safe / 1000)
+			return tok.raw.length >= 2 ? padNum(val, 2) : val.toString()
+		}
+		if (tok.raw == 'S') return Math.floor(parts.ms / 100).toString()
+		if (tok.raw == 'SS') return padNum(Math.floor(parts.ms / 10), 2)
+		return parts.milliseconds
+	}
+
+	const timeParts = computed((): TimeParts => extractParts(remain.value))
+
+	const computedDisplay = computed((): { formatted: string; segs: Seg[] } => {
+		const safe = remain.value < 0 ? 0 : remain.value
+		const parts = timeParts.value
+		const toks = formatTokens.value
+		let hasDay = false
+		let hasHour = false
+		let hasMin = false
+		for (let i = 0; i < toks.length; i++) {
+			if (toks[i].kind == 'd') hasDay = true
+			if (toks[i].kind == 'h') hasHour = true
+			if (toks[i].kind == 'm') hasMin = true
+		}
+		const segs: Seg[] = [] as Seg[]
+		let textOut = ''
+		for (let i = 0; i < toks.length; i++) {
+			const tok = toks[i]
+			const digit = formatTokenValue(tok, safe, parts, hasDay, hasHour, hasMin)
+			const nextTok = i + 1 < toks.length ? toks[i + 1] : null
+			let sep = ''
+			if (props.splitWithUnit) {
+				sep = unitText(tok.kind)
+			} else if (nextTok != null) {
+				const rawSep = tok.after.trim()
+				if (nextTok.kind == 'ms' && (rawSep.length == 0 || rawSep == ':')) {
+					sep = '.'
+				} else {
+					sep = rawSep.length > 0 ? tok.after : ':'
+				}
+			} else if (tok.after.length > 0) {
+				sep = tok.after
+			}
+			segs.push({
+				digit: digit,
+				sep: sep,
+				isMs: tok.kind == 'ms',
+			} as Seg)
+			textOut = textOut + digit + (props.splitWithUnit ? unitText(tok.kind) : i + 1 < toks.length ? sep : tok.after)
+		}
+		return { formatted: textOut, segs: segs }
+	})
+
+	const formattedTime = computed((): string => computedDisplay.value.formatted)
+	const segments = computed((): Seg[] => computedDisplay.value.segs)
+
+	const usePlain = computed((): boolean => {
+		return normTheme.value == 'default' && !props.splitWithUnit
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-countdown',
+			'ms-countdown--' + normTheme.value,
+			'ms-countdown--' + normSize.value,
+			'custom-class',
+		]
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const plainClass = computed((): string => {
+		const parts: string[] = [
+			'ms-countdown__plain',
+			'ms-countdown__plain--' + normSize.value,
+		]
+		if (normTone.value != 'primary') {
+			parts.push('ms-countdown__plain--tone-' + normTone.value)
+		}
+		return parts.join(' ')
+	})
+
+	function digitClassOf(seg: Seg): string {
+		const sz = normSize.value
+		const parts: string[] = ['ms-countdown__digit', 'ms-countdown__digit--' + sz]
+		if (normTheme.value == 'square' || normTheme.value == 'round') {
+			parts.push(
+				'ms-countdown__digit--boxed',
+				'ms-countdown__digit--boxed-' + normTheme.value,
+				'ms-countdown__digit--boxed-size-' + sz,
+				'ms-countdown__digit--tone-' + normTone.value,
+			)
+			if (seg.isMs) {
+				parts.push('ms-countdown__digit--ms-' + sz)
+			}
+		} else if (normTone.value != 'primary') {
+			parts.push('ms-countdown__digit--plain-tone-' + normTone.value)
+		}
+		return parts.join(' ')
+	}
+
+	function splitClassAt(index: number): string {
+		const parts: string[] = ['ms-countdown__split', 'ms-countdown__split--' + normSize.value]
+		if (props.splitWithUnit) {
+			parts.push('ms-countdown__split--unit')
+			if (index == segments.value.length - 1) {
+				parts.push('ms-countdown__split--last')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	function clearTimer(): void {
+		if (timerId != 0) {
+			clearTimeout(timerId)
+			timerId = 0
+		}
+	}
+
+	function finishNow(): void {
+		remain.value = 0
+		status.value = 'finished'
+		clearTimer()
+		emit('change', 0)
+		emit('finish')
+		if (props.finishHaptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function scheduleNextTick(left: number): void {
+		clearTimer()
+		// 整秒 / 整百毫秒余数对齐，避免抖动或 pause/resume 出现跳秒断层
+		const step = props.millisecond ? 100 : 1000
+		const mod = left % step
+		const aligned = mod > 0 ? mod : step
+		const delay = Math.max(16, Math.min(left, aligned))
+		timerId = setTimeout(() => {
+			timerId = 0
+			tick()
+		}, delay) as number
+	}
+
+	function tick(): void {
+		if (isDestroy || status.value != 'running') {
+			return
+		}
+		const left = endAt - Date.now()
+		if (left <= 0) {
+			finishNow()
+			return
+		}
+		remain.value = left
+		emit('change', left)
+		scheduleNextTick(left)
+	}
+
+	function start(): void {
+		if (status.value == 'running') return
+		if (remain.value <= 0) {
+			remain.value = resolveDuration()
+		}
+		if (remain.value <= 0) {
+			if (status.value != 'finished') {
+				status.value = 'finished'
+			}
+			return
+		}
+		status.value = 'running'
+		endAt = Date.now() + remain.value
+		emit('start')
+		scheduleNextTick(remain.value)
+	}
+
+	function pause(): void {
+		if (status.value != 'running') return
+		const left = endAt - Date.now()
+		clearTimer()
+		if (left <= 0) {
+			finishNow()
+			return
+		}
+		remain.value = left
+		status.value = 'paused'
+		emit('pause')
+	}
+
+	function reset(): void {
+		clearTimer()
+		const dur = resolveDuration()
+		remain.value = dur
+		status.value = dur == 0 && props.autoStart ? 'finished' : 'initial'
+		emit('change', dur)
+		if (props.autoStart && dur > 0) {
+			start()
+		}
+	}
+
+	function getStatus(): string {
+		return status.value
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'timer',
+			'aria-live': 'off',
+			'aria-label':
+				props.ariaLabel.length > 0
+					? props.ariaLabel
+					: msConfig.tf('a11yCountdown', { time: formattedTime.value }, '倒计时 ' + formattedTime.value),
+		})
+	}
+
+	watch(
+		(): string => props.time.toString() + '|' + props.targetTime.toString(),
+		() => {
+			reset()
+		},
+	)
+
+	watch(
+		(): string => props.ariaLabel + '|' + status.value + '|' + msConfig.locale.value,
+		() => syncA11y(),
+	)
+
+	onMounted(() => {
+		const dur = resolveDuration()
+		remain.value = dur
+		if (dur == 0 && props.autoStart) {
+			status.value = 'finished'
+		}
+		syncA11y()
+		// 监听回前台立即校准（后台定时器被系统冻结后瞬间补齐精确剩余时间）
+		appShowCb = () => {
+			if (isDestroy || status.value != 'running') return
+			clearTimer()
+			tick()
+		}
+		try {
+			if (typeof uni.onAppShow == 'function') {
+				uni.onAppShow(appShowCb)
+			}
+		} catch (_e) {}
+		if (props.autoStart && dur > 0) {
+			start()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearTimer()
+		if (appShowCb != null) {
+			try {
+				if (typeof uni.offAppShow == 'function') {
+					uni.offAppShow(appShowCb)
+				}
+			} catch (_e) {}
+			appShowCb = null
+		}
+	})
+
+	defineExpose({
+		start,
+		pause,
+		reset,
+		getStatus,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<slot
+			v-if="hasDefaultSlot"
+			:status="status"
+			:remain="remain"
+			:formatted="formattedTime"
+			:days="timeParts.days"
+			:hours="timeParts.hours"
+			:minutes="timeParts.minutes"
+			:seconds="timeParts.seconds"
+			:milliseconds="timeParts.milliseconds"
+		/>
+		<text v-else-if="usePlain" ref="plainRef" :class="plainClass">{{ formattedTime }}</text>
+		<view v-else class="ms-countdown__row">
+			<view
+				v-for="(seg, index) in segments"
+				:key="index"
+				class="ms-countdown__cell"
+			>
+				<text :class="digitClassOf(seg)">{{ seg.digit }}</text>
+				<text
+					v-if="seg.sep.length > 0"
+					:class="splitClassAt(index)"
+				>{{ seg.sep }}</text>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-countdown {
+		flex-direction: row;
+		align-items: center;
+		flex-shrink: 0;
+		opacity: 1;
+	}
+
+	.ms-countdown__plain {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		opacity: 1;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+		/* #ifdef APP */
+		font-family: monospace;
+		/* #endif */
+	}
+
+	.ms-countdown__plain--xs {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+	}
+
+	.ms-countdown__plain--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-countdown__plain--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-countdown__plain--xl {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-countdown__plain--tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-countdown__plain--tone-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-countdown__plain--tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-countdown__plain--tone-neutral {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-countdown__row {
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.ms-countdown__cell {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-countdown__digit {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		text-align: center;
+		opacity: 1;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+		/* #ifdef APP */
+		font-family: monospace;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--plain-tone-danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-countdown__digit--plain-tone-warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-countdown__digit--plain-tone-success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-countdown__digit--plain-tone-neutral {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-countdown__split {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		margin-left: 2px;
+		margin-right: 2px;
+	}
+
+	.ms-countdown__split--unit {
+		margin-left: 3px;
+		margin-right: 6px;
+	}
+
+	.ms-countdown__split--last {
+		margin-right: 0;
+	}
+
+	.ms-countdown__split--xs,
+	.ms-countdown__split--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-countdown__split--lg,
+	.ms-countdown__split--xl {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-countdown__digit--xs {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+	}
+
+	.ms-countdown__digit--sm {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-countdown__digit--lg {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-countdown__digit--xl {
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+	}
+
+	.ms-countdown__digit--boxed {
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		padding-top: 3px;
+		padding-bottom: 3px;
+		min-width: 24px;
+		line-height: 1.3;
+		/* #ifdef WEB */
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: 24px;
+		line-height: 1.25;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--tone-primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-countdown__digit--tone-danger {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-on-danger, #{$ms-color-on-danger});
+	}
+
+	.ms-countdown__digit--tone-warning {
+		background-color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-on-warning, #{$ms-color-on-warning});
+	}
+
+	.ms-countdown__digit--tone-success {
+		background-color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-on-success, #{$ms-color-on-success});
+	}
+
+	.ms-countdown__digit--tone-neutral {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-countdown__digit--boxed-square {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-countdown__digit--boxed-round {
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-countdown__digit--boxed-size-xs {
+		min-width: 18px;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		line-height: 1.25;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		/* #ifdef WEB */
+		min-height: 18px;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--boxed-size-sm {
+		min-width: 20px;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		line-height: 1.25;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		/* #ifdef WEB */
+		min-height: 20px;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--boxed-size-lg {
+		min-width: 28px;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		line-height: 1.3;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #ifdef WEB */
+		min-height: 28px;
+		line-height: 1.25;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--boxed-size-xl {
+		min-width: 34px;
+		padding-top: 5px;
+		padding-bottom: 5px;
+		line-height: 1.3;
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		/* #ifdef WEB */
+		min-height: 34px;
+		line-height: 1.25;
+		/* #endif */
+	}
+
+	.ms-countdown__digit--ms-xs,
+	.ms-countdown__digit--ms-sm {
+		min-width: 30px;
+	}
+
+	.ms-countdown__digit--ms-md {
+		min-width: 34px;
+	}
+
+	.ms-countdown__digit--ms-lg {
+		min-width: 40px;
+	}
+
+	.ms-countdown__digit--ms-xl {
+		min-width: 46px;
+	}
+</style>

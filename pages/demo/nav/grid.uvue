@@ -1,0 +1,224 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">宫格</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-grid</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">等分宫格布局，用于功能入口与快捷导航。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与列数</text>
+			</view>
+			<ms-sheet id="demo-section-column" radius="lg" padding="md" class="demo-section">
+				<ms-grid>
+					<ms-grid-item id="probe-grid-first" icon="home-3-line" text="首页" @click="onItemClick('首页')" />
+					<ms-grid-item icon="search-line" text="搜索" dot @click="onItemClick('搜索')" />
+					<ms-grid-item icon="notification-line" text="消息" :count="5" @click="onItemClick('消息')" />
+					<ms-grid-item icon="settings-3-line" text="设置" @click="onItemClick('设置')" />
+				</ms-grid>
+				<view class="demo-subsection">
+					<ms-grid :column="3" border>
+						<ms-grid-item icon="home-3-line" text="首页" description="常用入口" />
+						<ms-grid-item icon="search-line" text="搜索" description="全局查找" />
+						<ms-grid-item icon="settings-3-line" text="设置" description="偏好设置" />
+					</ms-grid>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">卡片风格与禁用</text>
+			</view>
+			<view id="demo-section-card" class="demo-stage">
+				<ms-grid :column="3" border theme="card">
+					<ms-grid-item icon="home-3-line" text="首页" />
+					<ms-grid-item icon="image-line" text="相册" />
+					<ms-grid-item id="probe-grid-disabled" icon="lock-line" text="已禁用" disabled @click="onItemClick('禁用误触')" />
+					<ms-grid-item icon="search-line" text="搜索" />
+					<ms-grid-item icon="notification-line" text="消息" />
+					<ms-grid-item icon="apps-line" text="更多" />
+				</ms-grid>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义插槽</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">角标入口与默认项混排</text>
+				<ms-grid :column="4" border>
+					<ms-grid-item @click="onItemClick('待办')">
+						<view class="demo-grid-slot-icon">
+							<ms-badge :count="8" size="sm" theme="danger">
+								<ms-icon name="notification-line" size="lg" tone="primary" :pressable="false" />
+							</ms-badge>
+						</view>
+						<text class="demo-grid-slot-label">待办</text>
+					</ms-grid-item>
+					<ms-grid-item @click="onItemClick('动态')">
+						<view class="demo-grid-slot-icon">
+							<ms-badge dot size="sm" theme="danger">
+								<ms-icon name="apps-line" size="lg" tone="primary" :pressable="false" />
+							</ms-badge>
+						</view>
+						<text class="demo-grid-slot-label">动态</text>
+					</ms-grid-item>
+					<ms-grid-item disabled @click="onItemClick('受限')">
+						<view class="demo-grid-slot-icon">
+							<ms-icon name="lock-line" size="lg" tone="secondary" :pressable="false" />
+						</view>
+						<text class="demo-grid-slot-label">受限项</text>
+					</ms-grid-item>
+					<ms-grid-item icon="settings-3-line" text="内置项" @click="onItemClick('内置项')" />
+				</ms-grid>
+
+				<view class="demo-subsection">
+					<text class="demo-subtitle">KPI 指标宫格</text>
+					<ms-grid :column="3" border>
+						<ms-grid-item @click="onItemClick('今日订单')">
+							<text class="demo-grid-kpi-value">128</text>
+							<text class="demo-grid-kpi-label">今日订单</text>
+						</ms-grid-item>
+						<ms-grid-item @click="onItemClick('转化率')">
+							<text class="demo-grid-kpi-value">64.2%</text>
+							<text class="demo-grid-kpi-label">转化率</text>
+						</ms-grid-item>
+						<ms-grid-item disabled @click="onItemClick('锁定指标')">
+							<text class="demo-grid-kpi-value">--</text>
+							<text class="demo-grid-kpi-label">维护中</text>
+						</ms-grid-item>
+					</ms-grid>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">横排间距与数据简写</text>
+			</view>
+			<view id="demo-section-horizontal" class="demo-stage">
+				<ms-grid
+					id="probe-grid-horizontal"
+					:column="2"
+					:gutter="10"
+					direction="horizontal"
+					theme="card"
+					border
+					:items="quickItems"
+					@item-click="onQuickItemClick"
+				/>
+				<text id="demo-grid-status" class="demo-grid-status">最近点击：{{ activeLabel }}</text>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-grid">
+				<ms-grid :column="3">
+					<ms-grid-item icon="home-3-line" text="探针" @click="onGridClick" />
+				</ms-grid>
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('')
+	const activeLabel = ref('暂无')
+	const quickItems = [
+		{ icon: 'receipt', text: '订单中心', description: '待处理 3 单', count: 3 },
+		{ icon: 'wallet', text: '资金明细', description: '本月入账' },
+		{ icon: 'headset', text: '专属客服', description: '在线响应', dot: true },
+		{ icon: 'shield-checkmark', text: '安全中心', description: '已开启保护' },
+	]
+
+	function onGridClick(): void {
+		lastClick.value = 'ms-grid-item click'
+	}
+
+	function onItemClick(name: string): void {
+		lastClick.value = 'ms-grid-item ' + name
+		activeLabel.value = name
+		showMsToast('点击了：' + name)
+	}
+
+	function onQuickItemClick(item: Record<string, any>, index: number): void {
+		const name = item != null && typeof item['text'] == 'string' ? (item['text'] as string) : String(index)
+		onItemClick(name)
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			gridTap: (): void => onGridClick(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-grid-slot-icon {
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.demo-grid-slot-label {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.demo-grid-kpi-value {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-align: center;
+	}
+
+	.demo-grid-kpi-label {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.demo-grid-status {
+		margin-top: $ms-space-3;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

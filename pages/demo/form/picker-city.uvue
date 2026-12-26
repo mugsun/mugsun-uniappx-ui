@@ -1,0 +1,293 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">城市选择</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-picker-city</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">省、市、区三级联动滚轮选择，支持快捷回显、内嵌滚轮与禁用态。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹层选择</text>
+			</view>
+			<view class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-picker-city
+						id="probe-picker-city-zero"
+						v-model="zeroConfigValue"
+						field-label="全国省市区"
+						placeholder="请选择所在地区"
+						@confirm="onZeroConfirm"
+					/>
+					<ms-picker-city
+						id="probe-picker-city"
+						v-model:value="popupValue"
+						:options="regions"
+						title="选择地区"
+						@confirm="onPopupConfirm"
+					>
+						<ms-cell title="所在地区" :note="popupLabel" arrow />
+					</ms-picker-city>
+					<ms-picker-city
+						v-model:value="customValue"
+						:options="regions"
+						separator=" · "
+						title="选择发货地"
+						cancel-text="关闭"
+						confirm-text="选用"
+						@confirm="onCustomConfirm"
+					>
+						<ms-cell title="发货地址" :note="customLabel" arrow :bordered="false" />
+					</ms-picker-city>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">内嵌滚轮</text>
+			</view>
+			<view id="demo-section-inline" class="demo-section">
+				<ms-picker-city
+					id="probe-pc-inline"
+					v-model:value="inlineValue"
+					:options="regions"
+					:use-popup="false"
+					title="省市区选择"
+					@confirm="onInlineConfirm"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">省市两级</text>
+			</view>
+			<view id="demo-section-two" class="demo-section">
+				<ms-picker-city
+					v-model:value="twoValue"
+					:options="regions"
+					:level="2"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+					title="省市两级"
+					@confirm="onTwoConfirm"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">快捷切换地区</text>
+			</view>
+			<ms-sheet id="demo-section-assign" radius="lg" padding="md" class="demo-section">
+				<view class="demo-row">
+					<ms-button class="demo-row-gap" size="sm" @click="assignFuzhou">切换为福州鼓楼</ms-button>
+					<ms-button class="demo-row-gap" size="sm" theme="default" @click="assignShanghai">重置为上海徐汇</ms-button>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">占位、禁用与空态</text>
+			</view>
+			<view id="demo-section-trigger" class="demo-sheet-margin-frame demo-section">
+				<ms-cell-group theme="card">
+					<ms-picker-city
+						id="probe-picker-city-empty"
+						v-model:value="emptyPickValue"
+						:options="regions"
+						field-label="常住城市"
+						placeholder="请选择省市区"
+						title="选择常住城市"
+						@confirm="onEmptyPickConfirm"
+					/>
+					<ms-picker-city
+						v-model:value="slotValue"
+						:options="regions"
+						separator=" - "
+						title="选择收货地区"
+						@confirm="onSlotConfirm"
+					>
+						<template #default="{ label }">
+							<ms-cell title="收货地区" :note="label" arrow />
+						</template>
+					</ms-picker-city>
+					<ms-picker-city
+						v-model:value="slotValue"
+						:options="regions"
+						disabled
+						title="锁定地区"
+					>
+						<template #default="{ label, disabled }">
+							<ms-cell title="锁定地区" :note="label" :disabled="disabled" />
+						</template>
+					</ms-picker-city>
+					<ms-picker-city
+						id="probe-pc-empty-data"
+						:options="emptyRegions"
+						title="选择地区"
+					>
+						<template #default="{ label }">
+							<ms-cell title="空区划数据" :note="label.length > 0 ? label : '暂无数据'" arrow :bordered="false" />
+						</template>
+					</ms-picker-city>
+				</ms-cell-group>
+			</view>
+			<view class="demo-section demo-group-gap">
+				<text class="picker-city-demo-sub">只读内嵌滚轮</text>
+				<ms-picker-city
+					v-model:value="slotValue"
+					:options="regions"
+					:item-height="36"
+					:visible-item-count="3"
+					:use-popup="false"
+					disabled
+					title="只读地区"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('none')
+	const emptyRegions: Record<string, any>[] = []
+
+	const regions = [
+		{ value: '110000', label: '北京市', parent: '' },
+		{ value: '110100', label: '北京城区', parent: '110000' },
+		{ value: '110101', label: '东城区', parent: '110100' },
+		{ value: '110102', label: '西城区', parent: '110100' },
+		{ value: '110105', label: '朝阳区', parent: '110100' },
+		{ value: '310000', label: '上海市', parent: '' },
+		{ value: '310100', label: '上海城区', parent: '310000' },
+		{ value: '310101', label: '黄浦区', parent: '310100' },
+		{ value: '310104', label: '徐汇区', parent: '310100' },
+		{ value: '310106', label: '静安区', parent: '310100' },
+		{ value: '350000', label: '福建省', parent: '' },
+		{ value: '350100', label: '福州市', parent: '350000' },
+		{ value: '350102', label: '鼓楼区', parent: '350100' },
+		{ value: '350103', label: '台江区', parent: '350100' },
+		{ value: '350200', label: '厦门市', parent: '350000' },
+		{ value: '350203', label: '思明区', parent: '350200' },
+		{ value: '350205', label: '海沧区', parent: '350200' },
+	] as Record<string, any>[]
+
+	const zeroConfigValue = ref<string[]>([])
+	const popupValue = ref<string[]>(['310000', '310100', '310104'])
+	const popupLabel = ref<string>('上海市 / 上海城区 / 徐汇区')
+	const customValue = ref<string[]>(['350000', '350100', '350102'])
+	const customLabel = ref<string>('福建省 · 福州市 · 鼓楼区')
+	const inlineValue = ref<string[]>(['310000', '310100', '310104'])
+	const twoValue = ref<string[]>(['350000', '350200'])
+	const slotValue = ref<string[]>(['350000', '350200', '350203'])
+	const emptyPickValue = ref<string[]>([])
+
+	function onZeroConfirm(_values: string[], label: string): void {
+		lastClick.value = 'ms-picker-city zero ' + label
+	}
+
+	function onPopupConfirm(_values: string[], label: string): void {
+		popupLabel.value = label
+		lastClick.value = 'ms-picker-city confirm ' + label
+	}
+
+	function onCustomConfirm(_values: string[], label: string): void {
+		customLabel.value = label
+		lastClick.value = 'ms-picker-city custom ' + label
+	}
+
+	function onInlineConfirm(_values: string[], label: string): void {
+		lastClick.value = 'ms-picker-city inline ' + label
+		showMsToast(label)
+	}
+
+	function onTwoConfirm(_values: string[], label: string): void {
+		lastClick.value = 'ms-picker-city two ' + label
+		showMsToast(label)
+	}
+
+	function onSlotConfirm(_values: string[], label: string): void {
+		lastClick.value = 'ms-picker-city slot ' + label
+	}
+
+	function onEmptyPickConfirm(_values: string[], label: string): void {
+		lastClick.value = 'ms-picker-city empty-pick ' + label
+	}
+
+	function assignFuzhou(): void {
+		popupValue.value = ['350000', '350100', '350102']
+		popupLabel.value = '福建省 / 福州市 / 鼓楼区'
+		inlineValue.value = ['350000', '350100', '350102']
+		slotValue.value = ['350000', '350100', '350102']
+		lastClick.value = 'ms-picker-city assign 350102'
+	}
+
+	function assignShanghai(): void {
+		popupValue.value = ['310000', '310100', '310104']
+		popupLabel.value = '上海市 / 上海城区 / 徐汇区'
+		inlineValue.value = ['310000', '310100', '310104']
+		slotValue.value = ['310000', '310100', '310104']
+		lastClick.value = 'ms-picker-city assign 310104'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			pickerCityTap(): void {
+				lastClick.value = 'picker-city-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+	@import '../../../uni_modules/ms-ui/styles/tokens.scss';
+
+	.picker-city-demo-sub {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+</style>

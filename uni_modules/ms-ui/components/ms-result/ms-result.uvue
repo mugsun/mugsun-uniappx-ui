@@ -1,0 +1,424 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+	import { syncMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { useMsConfig } from '../../common/config-context'
+	import { cancelMsAnim } from '../../common/dom-util'
+	import type { MsIllustrationName } from '../../common/illustration-svg'
+	import IllustrationArt from '../ms-empty/illustration-art.uvue'
+	/**
+	 * 结果页三段式；挂载/主题切换可选 UniElement.animate 淡入。
+	 * cite: unielement.md#animate · view.md
+	 */
+	defineOptions({
+		name: 'MsResult',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'default' | 'success' | 'warning' | 'error' | 'danger'
+
+	type Props = {
+		/** 主题色（兼容 danger / error 别名） */
+		theme?: Theme
+		/** 标题 */
+		title?: string
+		/** 描述文案 */
+		description?: string
+		/** description 别名：描述文案 */
+		desc?: string
+		/** 覆盖主题默认图标；'none' 表示不显示图标 */
+		icon?: string
+		/** 图片地址，有值时优先于图标 */
+		image?: string
+		/** 是否强制渲染操作区（传默认插槽时也会自动显示） */
+		showActions?: boolean
+		/** 是否开启入场/主题切换淡入动效（默认 true） */
+		animated?: boolean
+		/** 是否在挂载/切到语义结果态时触发轻触觉（默认 false） */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		theme: 'default',
+		title: '',
+		description: '',
+		desc: '',
+		icon: '',
+		image: '',
+		showActions: false,
+		animated: true,
+		haptic: false,
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+
+	const slots = useSlots()
+	const { isWide } = useWindowSize()
+	const imageFailed = ref(false)
+
+	watch(
+		(): string => props.image,
+		() => {
+			imageFailed.value = false
+		},
+	)
+
+	const normalizedTheme = computed((): 'default' | 'success' | 'warning' | 'error' => {
+		if (props.theme == 'danger' || props.theme == 'error') return 'error'
+		if (props.theme == 'success' || props.theme == 'warning') return props.theme
+		return 'default'
+	})
+	const resolvedDesc = computed((): string => (props.description.length > 0 ? props.description : props.desc))
+
+	const hasIconSlot = computed((): boolean => slots['icon'] != null)
+	const hasExtraSlot = computed((): boolean => slots['extra'] != null)
+	const hasTitleSlot = computed((): boolean => slots['title'] != null)
+	const hasDescSlot = computed((): boolean => slots['description'] != null)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-result']
+		if (isWide.value) {
+			parts.push('ms-result--wide')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const iconName = computed((): string => {
+		if (props.icon.length > 0) {
+			return props.icon
+		}
+		if (normalizedTheme.value == 'success') {
+			return 'check-line'
+		}
+		if (normalizedTheme.value == 'warning') {
+			return 'alert-line'
+		}
+		if (normalizedTheme.value == 'error') {
+			return 'close-circle-line'
+		}
+		return 'information-line'
+	})
+
+	const resultIllustrationName = computed((): MsIllustrationName => {
+		if (normalizedTheme.value == 'success') return 'success'
+		if (normalizedTheme.value == 'warning') return 'warning'
+		if (normalizedTheme.value == 'error') return 'result-error'
+		return 'info'
+	})
+
+	const showImage = computed((): boolean => props.image.length > 0 && !imageFailed.value && !hasIconSlot.value)
+
+	const showDefaultArt = computed((): boolean => !hasIconSlot.value && !showImage.value && props.icon.length == 0)
+
+	const showIcon = computed((): boolean => {
+		if (hasIconSlot.value || showImage.value || showDefaultArt.value) {
+			return false
+		}
+		return props.icon != 'none' && iconName.value != 'none'
+	})
+
+	const hasVisual = computed((): boolean => {
+		return hasIconSlot.value || showImage.value || showDefaultArt.value || showIcon.value
+	})
+
+	function onImageError(): void {
+		imageFailed.value = true
+	}
+
+	const hasActions = computed((): boolean => {
+		return props.showActions || slots['default'] != null
+	})
+
+	const titleClass = computed((): string => {
+		return hasVisual.value ? 'ms-result__title ms-result__title--gap' : 'ms-result__title'
+	})
+
+	const iconTone = computed((): string => {
+		if (normalizedTheme.value == 'success') {
+			return 'success'
+		}
+		if (normalizedTheme.value == 'warning') {
+			return 'warning'
+		}
+		if (normalizedTheme.value == 'error') {
+			return 'danger'
+		}
+		return 'primary'
+	})
+
+	// 主题底色拼成单类，避免 .a.b 复合选择器
+	const iconWrapClass = computed((): string => {
+		return 'ms-result__icon-wrap ms-result__icon-wrap--' + normalizedTheme.value
+	})
+
+	const FADE_MS = 180
+	const idPrefix = ref('msrs' + Math.floor(Math.random() * 100000000).toString())
+	let fadeTimer = -1
+	let fadeSeq = 0
+	let isDestroy = false
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	function rootElId(): string {
+		return idPrefix.value + '-root'
+	}
+
+	let fadeAnim: UniAnimation | null = null
+
+	function clearFadeTimer(): void {
+		fadeAnim = cancelMsAnim(fadeAnim)
+		if (fadeTimer != -1) {
+			clearTimeout(fadeTimer)
+			fadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	/** 宿主传入 id 会覆盖根节点 id，取根元素优先走模板 ref */
+	const rootRef = ref<UniElement | null>(null)
+
+	/** cite: unielement.md#animate —— 结果态出现淡入 */
+	function fadeInRoot(): void {
+		clearFadeTimer()
+		if (!props.animated || msConfig.reducedMotion.value) {
+			const el = rootRef.value
+			if (el != null && el.style != null) {
+				el.style.setProperty('opacity', '1')
+			}
+			return
+		}
+		fadeSeq = fadeSeq + 1
+		const seq = fadeSeq
+		nextTick(() => {
+			if (isDestroy || seq != fadeSeq) {
+				return
+			}
+			const el = rootRef.value ?? uni.getElementById(rootElId())
+			if (el == null) {
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(fadeJob, el, ['0.72', '1'], FADE_MS, 'ease-out', false, null)
+			// #endif
+			// #ifndef MP-WEIXIN
+			const style = el.style
+			try {
+				fadeAnim = cancelMsAnim(fadeAnim)
+				const animOpt: UniAnimationOption = {
+					duration: FADE_MS,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					// #ifdef APP
+					fill: 'forwards',
+					// #endif
+				} as UniAnimationOption
+				fadeAnim = el.animate(
+					[
+						{ opacity: '0.72', transform: 'translateY(4px)' } as UniAnimationKeyframe,
+						{ opacity: '1', transform: 'translateY(0px)' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					animOpt,
+				)
+			} catch (_e) {
+				/* ignore */
+			}
+			fadeTimer = setTimeout(() => {
+				fadeTimer = -1
+				if (isDestroy || seq != fadeSeq) {
+					return
+				}
+				if (style != null) {
+					style.setProperty('opacity', '1')
+					style.setProperty('transform', 'translateY(0px)')
+				}
+			}, FADE_MS + 24) as number
+			// #endif
+		})
+	}
+
+	function triggerSemanticHaptic(): void {
+		if (!props.haptic) {
+			return
+		}
+		if (normalizedTheme.value == 'error' || normalizedTheme.value == 'warning') {
+			msConfig.triggerHaptic('medium')
+		} else {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function applyA11y(): void {
+		const summary = [props.title, resolvedDesc.value].filter((s: string) => s.length > 0).join('，')
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-label': summary,
+		})
+	}
+
+	watch(
+		(): string => props.theme,
+		() => {
+			triggerSemanticHaptic()
+			fadeInRoot()
+		},
+	)
+
+	watch([rootRef, (): string => props.title, (): string => resolvedDesc.value], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		applyA11y()
+		triggerSemanticHaptic()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearFadeTimer()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :id="rootElId()" :class="rootClass">
+		<slot v-if="hasIconSlot" name="icon" />
+		<image
+			v-else-if="showImage"
+			class="ms-result__image"
+			:src="image"
+			mode="aspectFit"
+			@error="onImageError"
+		/>
+		<IllustrationArt
+			v-else-if="showDefaultArt"
+			:key="resultIllustrationName"
+			:name="resultIllustrationName"
+			:width="96"
+			:height="86"
+			:animated="animated"
+		/>
+		<view v-else-if="showIcon" :class="iconWrapClass">
+			<ms-icon :name="iconName" size="xl" :tone="iconTone" :pressable="false" />
+		</view>
+
+		<view v-if="hasTitleSlot" :class="hasVisual ? 'ms-result__slot-wrap ms-result__title--gap' : 'ms-result__slot-wrap'">
+			<slot name="title" />
+		</view>
+		<text v-else-if="title.length > 0" :class="titleClass">{{ title }}</text>
+
+		<view v-if="hasDescSlot" class="ms-result__slot-wrap ms-result__desc-wrap">
+			<slot name="description" />
+		</view>
+		<text v-else-if="resolvedDesc.length > 0" :class="isWide ? 'ms-result__desc ms-result__desc--wide' : 'ms-result__desc'">{{ resolvedDesc }}</text>
+
+		<view v-if="hasExtraSlot" class="ms-result__extra">
+			<slot name="extra" />
+		</view>
+
+		<view v-if="hasActions" class="ms-result__actions">
+			<slot />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-result {
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
+		opacity: 1;
+		overflow: visible;
+	}
+
+	.ms-result__image {
+		width: $ms-result-image-size;
+		height: $ms-result-image-size;
+	}
+
+	.ms-result__icon-wrap {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		width: $ms-result-icon-size;
+		height: $ms-result-icon-size;
+		border-radius: $ms-radius-pill;
+	}
+
+	.ms-result__icon-wrap--default {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-result__icon-wrap--success {
+		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+	}
+
+	.ms-result__icon-wrap--warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+	}
+
+	.ms-result__icon-wrap--error {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-result__title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		text-align: center;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-result__title--gap {
+		margin-top: $ms-space-3;
+	}
+
+	.ms-result__slot-wrap {
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-result__desc-wrap {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-result__desc {
+		margin-top: $ms-space-2;
+		max-width: 300px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		text-align: center;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-result__desc--wide {
+		max-width: 420px;
+	}
+
+	.ms-result__extra {
+		width: 100%;
+		flex-direction: column;
+		align-items: center;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-result__actions {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		margin-top: $ms-space-4;
+		overflow: visible;
+	}
+</style>

@@ -1,0 +1,239 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">文本</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-text</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">统一正文与辅助文案的字号、语义色、关键词/正则高亮、划线与一键复制。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认与语义色</text>
+			</view>
+			<ms-sheet id="demo-section-body" radius="lg" padding="md" class="demo-section">
+				<ms-text>默认正文，直接写入文字即可使用。</ms-text>
+				<view class="demo-subsection">
+					<view class="demo-text-chip-grid">
+						<view class="demo-text-chip-row">
+							<view class="demo-text-chip demo-chip--secondary">
+								<ms-text variant="secondary" align="center">次要</ms-text>
+							</view>
+							<view class="demo-text-chip demo-chip--secondary">
+								<ms-text variant="tertiary" align="center">辅助</ms-text>
+							</view>
+							<view class="demo-text-chip demo-text-chip--last demo-chip--primary">
+								<ms-text variant="primary" align="center">主色</ms-text>
+							</view>
+						</view>
+						<view class="demo-text-chip-row demo-text-chip-row--last">
+							<view class="demo-text-chip demo-chip--danger">
+								<ms-text variant="danger" align="center">危险</ms-text>
+							</view>
+							<view class="demo-text-chip demo-chip--success">
+								<ms-text variant="success" align="center">成功</ms-text>
+							</view>
+							<view class="demo-text-chip demo-text-chip--last demo-chip--warning">
+								<ms-text variant="warning" align="center">警告</ms-text>
+							</view>
+						</view>
+					</view>
+				</view>
+				<view class="demo-subsection demo-text-scale">
+					<view class="demo-text-scale-row"><ms-text size="xs" variant="tertiary">极小 · 时间戳与角标说明</ms-text></view>
+					<view class="demo-text-scale-row"><ms-text size="sm" variant="secondary">小号 · 列表辅助描述</ms-text></view>
+					<view class="demo-text-scale-row"><ms-text size="md">中号 · 默认正文展示</ms-text></view>
+					<view class="demo-text-scale-row"><ms-text size="lg" bold>大号加粗 · 小节标题</ms-text></view>
+					<view class="demo-text-scale-row demo-text-scale-row--last"><ms-text size="xl" bold>超大号 · 页面主标题</ms-text></view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">关键词与正则高亮</text>
+			</view>
+			<ms-sheet id="demo-section-highlight" radius="lg" padding="md" class="demo-section">
+				<ms-text
+					id="probe-hl-kw"
+					:highlight="['蒸汽模式', 'C++', 'API']"
+					text="搜索命中：uni-app x 蒸汽模式下的 C++ 与 api 均安全高亮且保留原文大小写。"
+					@highlight-click="onHighlightClick"
+				/>
+				<view class="demo-subsection">
+					<ms-text
+						id="probe-hl-reg"
+						:highlight-reg="['1[3-9]\\d{9}', '[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}', '《[^》]+》']"
+						highlight-tone="primary"
+						text="点击高亮项可响应：客服 13800138000、邮箱 hi@mugsun.com，请先阅读《用户协议》与《隐私政策》。"
+						@highlight-click="onHighlightClick"
+					/>
+				</view>
+				<text id="probe-text-hit" class="demo-result">点击高亮片段：{{ hitSegment }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">对齐、装饰线与一键复制</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-text align="left">左对齐文本</ms-text>
+				<ms-text bold align="center">居中加粗文本</ms-text>
+				<ms-text align="right" variant="secondary">右对齐辅助文案</ms-text>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-text class="demo-row-gap" variant="danger" bold>¥199</ms-text>
+						<ms-text class="demo-row-gap" size="sm" variant="tertiary" decoration="line-through">¥299</ms-text>
+						<ms-text class="demo-row-gap" size="sm" variant="primary" decoration="underline" @click="onTextClick">查看计费说明</ms-text>
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<ms-text
+						id="probe-copy-text"
+						text="MS202612170088"
+						variant="primary"
+						copyable
+						copy-tip="订单号已复制"
+						@copy="onCopy"
+					/>
+					<text id="probe-text-copy-log" class="demo-result">点击上方单号一键复制 · 复制状态：{{ copiedLog }}</text>
+				</view>
+				<view class="demo-subsection">
+					<ms-text
+						id="probe-call-text"
+						text="400 800 8820"
+						variant="primary"
+						call
+						@call="onCall"
+					/>
+					<text id="probe-text-call-log" class="demo-result">点击上方号码一键拨号 · 拨号状态：{{ callLog }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多行省略与长按选字</text>
+			</view>
+			<ms-sheet id="demo-section-interaction" radius="lg" padding="md" class="demo-section">
+				<view id="probe-lines-2">
+					<ms-text :lines="2">
+						这是一段较长的摘要文字，用来验证两行截断与省略号收尾效果。超出两行后自动以省略号结束，保持列表卡片高度一致。
+					</ms-text>
+				</view>
+				<view class="demo-subsection">
+					<ms-text selectable variant="secondary">长按或拖选可自由复制本段说明文字</ms-text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const hitSegment = ref('未点击')
+	const copiedLog = ref('等待复制')
+	const callLog = ref('等待拨号')
+
+	function onTextClick(): void {
+		lastClick.value = '查看计费说明'
+		showMsToast('已打开计费说明')
+	}
+
+	function onHighlightClick(e: Record<string, any>): void {
+		const txt = e['text'] == null ? '' : e['text'].toString()
+		hitSegment.value = txt
+		lastClick.value = 'highlight:' + txt
+	}
+
+	function onCopy(val: string): void {
+		copiedLog.value = '已复制 ' + val
+		lastClick.value = 'copy:' + val
+	}
+
+	function onCall(phone: string): void {
+		callLog.value = '已发起 ' + phone
+		lastClick.value = 'call:' + phone
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			textClick: onTextClick,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-text-scale-row {
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-text-scale-row--last {
+		margin-bottom: 0;
+	}
+
+	.demo-text-chip-grid {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.demo-text-chip-row {
+		flex-direction: row;
+		width: 100%;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-text-chip-row--last {
+		margin-bottom: 0;
+	}
+
+	.demo-text-chip {
+		flex: 1;
+		margin-right: $ms-space-2;
+		padding: $ms-space-1 $ms-space-2;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-text-chip--last {
+		margin-right: 0;
+	}
+</style>

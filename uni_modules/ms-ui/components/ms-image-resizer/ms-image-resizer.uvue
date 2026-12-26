@@ -1,0 +1,1633 @@
+<script setup lang="ts">
+	/**
+	 * 图片裁剪：可调裁剪框 + 平移/围绕捏合点双指缩放/滚轮缩放 + 90° 步进旋转 + 镜像翻转 + Canvas 2D 高清/临时文件导出。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/canvas.html
+	 *       https://doc.dcloud.net.cn/uni-app-x/api/create-canvas-context-async.html
+	 */
+	import { msT } from '../../common/i18n'
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		calcCoverSize,
+		calcPinch,
+		clampCornerResize,
+		clampExistingFrame,
+		clampTranslate,
+		fitInitialFrame,
+		normalizeRotation,
+		rotateOffset90,
+		type CornerKey,
+		type CropFrame,
+		type Offset2D,
+		type Point2D,
+		type StageBounds,
+	} from './resizer-math'
+
+	defineOptions({
+		name: 'MsImageResizer',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 资源地址 */
+		src?: string
+		/** 初始裁剪宽度（px） */
+		cropWidth?: number
+		/** 初始裁剪高度（px） */
+		cropHeight?: number
+		/** 舞台高度（px） */
+		height?: number
+		/** 输出图片质量 0–1 */
+		quality?: number
+		/** 输出格式：'dataURL'（默认兼容）| 'tempFilePath'（优先走 canvasToTempFilePath） */
+		outputType?: 'dataURL' | 'tempFilePath'
+		/** 可选导出目标像素宽（<= 0 时按逻辑裁剪框宽 × dpr 导出） */
+		outputWidth?: number
+		/** 是否隐藏翻转按钮 */
+		hideFlip?: boolean
+		/** 是否允许拖拽四角调整裁剪框尺寸 */
+		resizable?: boolean
+		/** 裁剪框宽/高最小像素下限（px） */
+		minCropSize?: number
+		/** 裁剪框锁定宽高比（width / height），<= 0 表示自由比例 */
+		aspectRatio?: number
+		/** 是否隐藏 90° 旋转按钮 */
+		hideRotate?: boolean
+		/** 最大缩放倍率 */
+		maxScale?: number
+		/** 是否在裁切窗口内叠加圆形头像参考环 */
+		circleGuide?: boolean
+		/** 圆形参考环模式下导出时是否按圆形透明蒙版裁切 */
+		clipCircle?: boolean
+		/** 旋转、翻转、复位与导出时是否触发语义轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		cropWidth: 240,
+		cropHeight: 240,
+		height: 320,
+		quality: 1,
+		outputType: 'dataURL',
+		outputWidth: 0,
+		hideFlip: false,
+		resizable: true,
+		minCropSize: 64,
+		aspectRatio: 0,
+		hideRotate: false,
+		maxScale: 3,
+		circleGuide: false,
+		clipCircle: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['confirm', 'cancel', 'error', 'change'])
+	const msConfig = useMsConfig()
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const canvasId = 'ms-image-resizer-' + Math.floor(Math.random() * 100000).toString()
+	const STAGE_PAD = 12
+	/** 44×44px 触控热区半宽 */
+	const HANDLE_HALF = 22
+
+	const rootRef = ref<UniElement | null>(null)
+	const stageRef = ref<UniElement | null>(null)
+	const windowRef = ref<UniElement | null>(null)
+	const imgRef = ref<UniElement | null>(null)
+	const tlRef = ref<UniElement | null>(null)
+	const trRef = ref<UniElement | null>(null)
+	const blRef = ref<UniElement | null>(null)
+	const brRef = ref<UniElement | null>(null)
+	const maskTopRef = ref<UniElement | null>(null)
+	const maskBottomRef = ref<UniElement | null>(null)
+	const maskLeftRef = ref<UniElement | null>(null)
+	const maskRightRef = ref<UniElement | null>(null)
+
+	const stageW = ref(320)
+	const stageLeft = ref(0)
+	const stageTop = ref(0)
+	const frameLeft = ref(40)
+	const frameTop = ref(40)
+	const frameW = ref(240)
+	const frameH = ref(240)
+	/** 离屏 canvas 尺寸仅在导出前同步，避免拖框期间 60Hz 重建画布缓冲区 */
+	const exportCanvasW = ref(240)
+	const exportCanvasH = ref(240)
+
+	const scale = ref(1)
+	const offsetX = ref(0)
+	const offsetY = ref(0)
+	const flipX = ref(false)
+	const flipY = ref(false)
+	const rotation = ref(0)
+	const busy = ref(false)
+	const ready = ref(false)
+	const loadingImg = ref(false)
+	const interacting = ref(false)
+
+	let rawW = 0
+	let rawH = 0
+	let cachedLocalSrc = ''
+	let userModifiedFrame = false
+	let stageMeasuredOnce = false
+
+	const baseDrawW = ref(0)
+	const baseDrawH = ref(0)
+	const baseBoundW = ref(0)
+	const baseBoundH = ref(0)
+
+	let dragging = false
+	let pinching = false
+	let startX = 0
+	let startY = 0
+	let startOffX = 0
+	let startOffY = 0
+	let liveScale = 1
+	let liveOffX = 0
+	let liveOffY = 0
+	let pinchP1Start: Point2D = { x: 0, y: 0 } as Point2D
+	let pinchP2Start: Point2D = { x: 0, y: 0 } as Point2D
+	let pinchBaseScale = 1
+	let pinchBaseOff: Offset2D = { x: 0, y: 0 } as Offset2D
+
+	let activeCorner: CornerKey | '' = ''
+	let cornerStartX = 0
+	let cornerStartY = 0
+	let cornerStartFrame: CropFrame = { left: 0, top: 0, width: 240, height: 240 } as CropFrame
+	let liveFrame: CropFrame = { left: 40, top: 40, width: 240, height: 240 } as CropFrame
+
+	let isDestroy = false
+	let loadSeq = 0
+	let stageMeasureTimer = -1
+	let stageRetryTimer = -1
+	// #ifdef WEB
+	let webMouseListenersBound = false
+	const webCleanups: (() => void)[] = []
+	const webCornerCleanups: (() => void)[] = []
+	// #endif
+
+	const stageH = computed((): number => (props.height > 0 ? props.height : 320))
+	const resolvedMaxScale = computed((): number => (props.maxScale > 1 ? props.maxScale : 3))
+	const resolvedMinCrop = computed((): number => (props.minCropSize >= 24 ? props.minCropSize : 64))
+	const resolvedAspectRatio = computed((): number => (props.aspectRatio > 0 ? props.aspectRatio : 0))
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-image-resizer', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const stageStyle = computed((): Record<string, string | number> => ({
+		height: stageH.value.toString() + 'px',
+	}))
+
+	const canvasStyle = computed((): Record<string, string | number> => ({
+		width: exportCanvasW.value.toString() + 'px',
+		height: exportCanvasH.value.toString() + 'px',
+	}))
+
+	const windowStyle = computed((): Record<string, string | number> => ({
+		left: frameLeft.value.toString() + 'px',
+		top: frameTop.value.toString() + 'px',
+		width: frameW.value.toString() + 'px',
+		height: frameH.value.toString() + 'px',
+	}))
+
+	const maskTopStyle = computed((): Record<string, string | number> => ({
+		left: '0px',
+		right: '0px',
+		top: '0px',
+		height: Math.max(0, frameTop.value).toString() + 'px',
+	}))
+
+	const maskBottomStyle = computed((): Record<string, string | number> => ({
+		left: '0px',
+		right: '0px',
+		top: (frameTop.value + frameH.value).toString() + 'px',
+		bottom: '0px',
+	}))
+
+	const maskLeftStyle = computed((): Record<string, string | number> => ({
+		left: '0px',
+		top: frameTop.value.toString() + 'px',
+		width: Math.max(0, frameLeft.value).toString() + 'px',
+		height: frameH.value.toString() + 'px',
+	}))
+
+	const maskRightStyle = computed((): Record<string, string | number> => ({
+		left: (frameLeft.value + frameW.value).toString() + 'px',
+		right: '0px',
+		top: frameTop.value.toString() + 'px',
+		height: frameH.value.toString() + 'px',
+	}))
+
+	const handleTlStyle = computed((): Record<string, string | number> => ({
+		left: (frameLeft.value - HANDLE_HALF).toString() + 'px',
+		top: (frameTop.value - HANDLE_HALF).toString() + 'px',
+	}))
+
+	const handleTrStyle = computed((): Record<string, string | number> => ({
+		left: (frameLeft.value + frameW.value - HANDLE_HALF).toString() + 'px',
+		top: (frameTop.value - HANDLE_HALF).toString() + 'px',
+	}))
+
+	const handleBlStyle = computed((): Record<string, string | number> => ({
+		left: (frameLeft.value - HANDLE_HALF).toString() + 'px',
+		top: (frameTop.value + frameH.value - HANDLE_HALF).toString() + 'px',
+	}))
+
+	const handleBrStyle = computed((): Record<string, string | number> => ({
+		left: (frameLeft.value + frameW.value - HANDLE_HALF).toString() + 'px',
+		top: (frameTop.value + frameH.value - HANDLE_HALF).toString() + 'px',
+	}))
+
+	const gridClass = computed((): string => {
+		return interacting.value
+			? 'ms-image-resizer__grid ms-image-resizer__grid--active'
+			: 'ms-image-resizer__grid'
+	})
+
+	function pxStr(val: number): string {
+		const rounded = Math.round(val * 100) / 100
+		return (rounded == 0 ? 0 : rounded).toString() + 'px'
+	}
+
+	function buildTransformCss(): string {
+		const sx = flipX.value ? -1 : 1
+		const sy = flipY.value ? -1 : 1
+		return 'rotate(' + rotation.value.toString() + 'deg) scale(' + sx.toString() + ', ' + sy.toString() + ')'
+	}
+
+	/** 非 MP 拖动图片/双指缩放期间直写 imgRef.style，避免 60Hz 响应式 diff */
+	function paintDirectImage(sc: number, ox: number, oy: number): void {
+		liveScale = sc
+		liveOffX = ox
+		liveOffY = oy
+		// #ifndef MP-WEIXIN
+		const el = imgRef.value
+		if (el != null && el.style != null) {
+			const w = baseDrawW.value * sc
+			const h = baseDrawH.value * sc
+			el.style.setProperty('width', pxStr(w))
+			el.style.setProperty('height', pxStr(h))
+			el.style.setProperty('left', pxStr(frameW.value / 2 - w / 2 + ox))
+			el.style.setProperty('top', pxStr(frameH.value / 2 - h / 2 + oy))
+			return
+		}
+		// #endif
+		scale.value = sc
+		offsetX.value = ox
+		offsetY.value = oy
+	}
+
+	const imgStyle = computed((): Record<string, string | number> => {
+		const w = baseDrawW.value * scale.value
+		const h = baseDrawH.value * scale.value
+		return {
+			width: pxStr(w),
+			height: pxStr(h),
+			left: pxStr(frameW.value / 2 - w / 2 + offsetX.value),
+			top: pxStr(frameH.value / 2 - h / 2 + offsetY.value),
+			transform: buildTransformCss(),
+		}
+	})
+
+	const sliderValue = computed((): number => Math.round(scale.value * 100))
+	const maxSliderValue = computed((): number => Math.round(resolvedMaxScale.value * 100))
+	const scalePercent = computed((): string => Math.round(scale.value * 100).toString() + '%')
+
+	function currentStageBounds(): StageBounds {
+		return { width: stageW.value, height: stageH.value, pad: STAGE_PAD } as StageBounds
+	}
+
+	function currentCropCenter(): Point2D {
+		return {
+			x: stageLeft.value + frameLeft.value + frameW.value / 2,
+			y: stageTop.value + frameTop.value + frameH.value / 2,
+		}
+	}
+
+	/** 非 MP 拖动四角调框期间直写 UniElement.style，避免 10 个响应式 ref 60-120Hz 全量 diff */
+	function paintDirectFrame(next: CropFrame): void {
+		liveFrame = { left: next.left, top: next.top, width: next.width, height: next.height } as CropFrame
+		// #ifndef MP-WEIXIN
+		const wEl = windowRef.value
+		if (wEl != null && wEl.style != null) {
+			wEl.style.setProperty('left', next.left.toString() + 'px')
+			wEl.style.setProperty('top', next.top.toString() + 'px')
+			wEl.style.setProperty('width', next.width.toString() + 'px')
+			wEl.style.setProperty('height', next.height.toString() + 'px')
+			const mt = maskTopRef.value
+			if (mt != null && mt.style != null) {
+				mt.style.setProperty('height', Math.max(0, next.top).toString() + 'px')
+			}
+			const mb = maskBottomRef.value
+			if (mb != null && mb.style != null) {
+				mb.style.setProperty('top', (next.top + next.height).toString() + 'px')
+			}
+			const ml = maskLeftRef.value
+			if (ml != null && ml.style != null) {
+				ml.style.setProperty('top', next.top.toString() + 'px')
+				ml.style.setProperty('width', Math.max(0, next.left).toString() + 'px')
+				ml.style.setProperty('height', next.height.toString() + 'px')
+			}
+			const mr = maskRightRef.value
+			if (mr != null && mr.style != null) {
+				mr.style.setProperty('left', (next.left + next.width).toString() + 'px')
+				mr.style.setProperty('top', next.top.toString() + 'px')
+				mr.style.setProperty('height', next.height.toString() + 'px')
+			}
+			const tl = tlRef.value
+			if (tl != null && tl.style != null) {
+				tl.style.setProperty('left', (next.left - HANDLE_HALF).toString() + 'px')
+				tl.style.setProperty('top', (next.top - HANDLE_HALF).toString() + 'px')
+			}
+			const tr = trRef.value
+			if (tr != null && tr.style != null) {
+				tr.style.setProperty('left', (next.left + next.width - HANDLE_HALF).toString() + 'px')
+				tr.style.setProperty('top', (next.top - HANDLE_HALF).toString() + 'px')
+			}
+			const bl = blRef.value
+			if (bl != null && bl.style != null) {
+				bl.style.setProperty('left', (next.left - HANDLE_HALF).toString() + 'px')
+				bl.style.setProperty('top', (next.top + next.height - HANDLE_HALF).toString() + 'px')
+			}
+			const br = brRef.value
+			if (br != null && br.style != null) {
+				br.style.setProperty('left', (next.left + next.width - HANDLE_HALF).toString() + 'px')
+				br.style.setProperty('top', (next.top + next.height - HANDLE_HALF).toString() + 'px')
+			}
+			const iEl = imgRef.value
+			if (iEl != null && iEl.style != null && rawW > 0 && rawH > 0) {
+				const cover = calcCoverSize(rawW, rawH, next.width, next.height, rotation.value)
+				const dw = cover.drawW * liveScale
+				const dh = cover.drawH * liveScale
+				const clamped = clampTranslate(
+					liveOffX,
+					liveOffY,
+					cover.boundW * liveScale,
+					cover.boundH * liveScale,
+					next.width,
+					next.height,
+				)
+				iEl.style.setProperty('width', pxStr(dw))
+				iEl.style.setProperty('height', pxStr(dh))
+				iEl.style.setProperty('left', pxStr(next.width / 2 - dw / 2 + clamped.x))
+				iEl.style.setProperty('top', pxStr(next.height / 2 - dh / 2 + clamped.y))
+			}
+			return
+		}
+		// #endif
+		applyFrame(next)
+		recomputeCover()
+	}
+
+	function applyFrame(frame: CropFrame): void {
+		frameLeft.value = frame.left
+		frameTop.value = frame.top
+		frameW.value = frame.width
+		frameH.value = frame.height
+		liveFrame = { left: frame.left, top: frame.top, width: frame.width, height: frame.height } as CropFrame
+	}
+
+	function initFrame(): void {
+		const reqW = props.cropWidth > 0 ? props.cropWidth : 240
+		const reqH = props.cropHeight > 0 ? props.cropHeight : 240
+		const next = fitInitialFrame(
+			reqW,
+			reqH,
+			currentStageBounds(),
+			resolvedMinCrop.value,
+			resolvedAspectRatio.value,
+		)
+		applyFrame(next)
+		exportCanvasW.value = next.width
+		exportCanvasH.value = next.height
+	}
+
+	function notifyChange(): void {
+		emit('change', {
+			scale: scale.value,
+			flipX: flipX.value,
+			flipY: flipY.value,
+			rotation: rotation.value,
+			cropWidth: frameW.value,
+			cropHeight: frameH.value,
+		})
+	}
+
+	function clampLive(sc: number, ox: number, oy: number): Offset2D {
+		return clampTranslate(ox, oy, baseBoundW.value * sc, baseBoundH.value * sc, frameW.value, frameH.value)
+	}
+
+	function clampOffset(): void {
+		const clamped = clampLive(scale.value, offsetX.value, offsetY.value)
+		offsetX.value = clamped.x
+		offsetY.value = clamped.y
+		liveOffX = clamped.x
+		liveOffY = clamped.y
+		liveScale = scale.value
+	}
+
+	function recomputeCover(): void {
+		if (rawW <= 0 || rawH <= 0) {
+			return
+		}
+		const cover = calcCoverSize(rawW, rawH, frameW.value, frameH.value, rotation.value)
+		baseDrawW.value = cover.drawW
+		baseDrawH.value = cover.drawH
+		baseBoundW.value = cover.boundW
+		baseBoundH.value = cover.boundH
+		clampOffset()
+	}
+
+	function applyStageRect(rawWidth: number, rawLeft: number, rawTop: number): void {
+		if (isDestroy || rawWidth <= 0) {
+			return
+		}
+		stageLeft.value = rawLeft
+		stageTop.value = rawTop
+		const nextW = Math.round(rawWidth)
+		if (stageMeasuredOnce && Math.abs(nextW - stageW.value) <= 2) {
+			return
+		}
+		stageW.value = nextW
+		if (!stageMeasuredOnce || !userModifiedFrame) {
+			stageMeasuredOnce = true
+			initFrame()
+		} else {
+			applyFrame(
+				clampExistingFrame(
+					{ left: frameLeft.value, top: frameTop.value, width: frameW.value, height: frameH.value },
+					currentStageBounds(),
+					resolvedMinCrop.value,
+					resolvedAspectRatio.value,
+				),
+			)
+		}
+		recomputeCover()
+	}
+
+	function measureStage(): void {
+		if (isDestroy) return
+		// #ifndef MP-WEIXIN
+		const el = stageRef.value
+		if (el != null) {
+			el.getBoundingClientRectAsync()
+				.then((rect) => {
+					applyStageRect(rect.width, rect.left, rect.top)
+				})
+				.catch(() => {})
+			return
+		}
+		// #endif
+		if (instance == null || instance.proxy == null) return
+		uni.createSelectorQuery()
+			.in(instance.proxy)
+			.select('.ms-image-resizer__stage')
+			.boundingClientRect()
+			.exec((ret) => {
+				if (isDestroy || ret.length == 0 || ret[0] == null) return
+				const box = ret[0] as NodeInfo
+				if (box.width != null) {
+					applyStageRect(box.width, box.left != null ? box.left : 0, box.top != null ? box.top : 0)
+				}
+			})
+	}
+
+	function loadImage(): void {
+		loadSeq = loadSeq + 1
+		const seq = loadSeq
+		cachedLocalSrc = ''
+		if (props.src.length == 0) {
+			ready.value = false
+			loadingImg.value = false
+			return
+		}
+		loadingImg.value = true
+		uni.getImageInfo({
+			src: props.src,
+			success: (res) => {
+				if (isDestroy || seq != loadSeq) return
+				rawW = res.width
+				rawH = res.height
+				cachedLocalSrc = res.path != null && res.path.length > 0 ? res.path : props.src
+				scale.value = 1
+				offsetX.value = 0
+				offsetY.value = 0
+				liveScale = 1
+				liveOffX = 0
+				liveOffY = 0
+				rotation.value = 0
+				recomputeCover()
+				loadingImg.value = false
+				ready.value = true
+			},
+			fail: (_err) => {
+				if (isDestroy || seq != loadSeq) return
+				loadingImg.value = false
+				ready.value = false
+				emit('error', msT('loadFailed', '图片加载失败'))
+			},
+		})
+	}
+
+	function commitLiveGesture(): void {
+		scale.value = liveScale
+		offsetX.value = liveOffX
+		offsetY.value = liveOffY
+		clampOffset()
+	}
+
+	function preventTouchDefault(evt: UniTouchEvent): void {
+		if (typeof (evt as any).preventDefault == 'function') {
+			try {
+				if ((evt as any).cancelable != false) evt.preventDefault()
+			} catch (_e) {}
+		}
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		if (!ready.value || activeCorner != '') return
+		preventTouchDefault(evt)
+		measureStage()
+		if (evt.touches.length >= 2) {
+			dragging = false
+			pinching = true
+			interacting.value = true
+			pinchP1Start = { x: evt.touches[0].clientX, y: evt.touches[0].clientY }
+			pinchP2Start = { x: evt.touches[1].clientX, y: evt.touches[1].clientY }
+			pinchBaseScale = liveScale
+			pinchBaseOff = { x: liveOffX, y: liveOffY }
+			return
+		}
+		if (evt.touches.length == 1) {
+			pinching = false
+			dragging = true
+			interacting.value = true
+			startX = evt.touches[0].clientX
+			startY = evt.touches[0].clientY
+			startOffX = liveOffX
+			startOffY = liveOffY
+		}
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		if (activeCorner != '') return
+		if (pinching && evt.touches.length >= 2) {
+			preventTouchDefault(evt)
+			const p1Now: Point2D = { x: evt.touches[0].clientX, y: evt.touches[0].clientY }
+			const p2Now: Point2D = { x: evt.touches[1].clientX, y: evt.touches[1].clientY }
+			const next = calcPinch(
+				pinchP1Start,
+				pinchP2Start,
+				p1Now,
+				p2Now,
+				pinchBaseScale,
+				pinchBaseOff,
+				1,
+				resolvedMaxScale.value,
+				currentCropCenter(),
+			)
+			const clamped = clampLive(next.scale, next.offsetX, next.offsetY)
+			paintDirectImage(next.scale, clamped.x, clamped.y)
+			return
+		}
+		if (!dragging || evt.touches.length != 1) return
+		preventTouchDefault(evt)
+		const rawOx = startOffX + (evt.touches[0].clientX - startX)
+		const rawOy = startOffY + (evt.touches[0].clientY - startY)
+		const clamped = clampLive(liveScale, rawOx, rawOy)
+		paintDirectImage(liveScale, clamped.x, clamped.y)
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		if (!dragging && !pinching) return
+		commitLiveGesture()
+		if (pinching && evt.touches.length == 1) {
+			pinching = false
+			dragging = true
+			startX = evt.touches[0].clientX
+			startY = evt.touches[0].clientY
+			startOffX = offsetX.value
+			startOffY = offsetY.value
+			notifyChange()
+			return
+		}
+		dragging = false
+		pinching = false
+		interacting.value = false
+		notifyChange()
+	}
+
+	function onCornerStart(corner: CornerKey, evt: UniTouchEvent): void {
+		if (!props.resizable || evt.touches.length == 0) return
+		preventTouchDefault(evt)
+		dragging = false
+		pinching = false
+		activeCorner = corner
+		userModifiedFrame = true
+		interacting.value = true
+		cornerStartX = evt.touches[0].clientX
+		cornerStartY = evt.touches[0].clientY
+		cornerStartFrame = { left: frameLeft.value, top: frameTop.value, width: frameW.value, height: frameH.value }
+		liveFrame = { left: frameLeft.value, top: frameTop.value, width: frameW.value, height: frameH.value }
+	}
+
+	function onCornerMove(evt: UniTouchEvent): void {
+		if (activeCorner == '' || evt.touches.length == 0) return
+		preventTouchDefault(evt)
+		const dx = evt.touches[0].clientX - cornerStartX
+		const dy = evt.touches[0].clientY - cornerStartY
+		const next = clampCornerResize(
+			activeCorner,
+			dx,
+			dy,
+			cornerStartFrame,
+			currentStageBounds(),
+			resolvedMinCrop.value,
+			resolvedAspectRatio.value,
+		)
+		paintDirectFrame(next)
+	}
+
+	function onCornerEnd(): void {
+		if (activeCorner == '') return
+		activeCorner = ''
+		applyFrame(liveFrame)
+		recomputeCover()
+		interacting.value = false
+		notifyChange()
+	}
+
+	// #ifdef WEB
+	function detachWebMouse(): void {
+		if (!webMouseListenersBound) return
+		webMouseListenersBound = false
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+	}
+
+	function attachWebMouse(): void {
+		if (webMouseListenersBound) return
+		webMouseListenersBound = true
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebMouseMove(evt: MouseEvent): void {
+		if (activeCorner != '') {
+			const dx = evt.clientX - cornerStartX
+			const dy = evt.clientY - cornerStartY
+			const next = clampCornerResize(
+				activeCorner,
+				dx,
+				dy,
+				cornerStartFrame,
+				currentStageBounds(),
+				resolvedMinCrop.value,
+				resolvedAspectRatio.value,
+			)
+			paintDirectFrame(next)
+			return
+		}
+		if (!dragging) return
+		const rawOx = startOffX + (evt.clientX - startX)
+		const rawOy = startOffY + (evt.clientY - startY)
+		const clamped = clampLive(liveScale, rawOx, rawOy)
+		paintDirectImage(liveScale, clamped.x, clamped.y)
+	}
+
+	function onWebMouseUp(): void {
+		detachWebMouse()
+		if (activeCorner != '') {
+			onCornerEnd()
+			return
+		}
+		if (!dragging) return
+		dragging = false
+		interacting.value = false
+		commitLiveGesture()
+		notifyChange()
+	}
+
+	function onWindowMouseDown(evt: MouseEvent): void {
+		if (!ready.value || activeCorner != '' || evt.button != 0) return
+		evt.preventDefault()
+		dragging = true
+		interacting.value = true
+		startX = evt.clientX
+		startY = evt.clientY
+		startOffX = liveOffX
+		startOffY = liveOffY
+		attachWebMouse()
+	}
+
+	function onWindowWheel(evt: WheelEvent): void {
+		if (!ready.value) return
+		evt.preventDefault()
+		const step = evt.deltaY < 0 ? 0.1 : -0.1
+		const maxS = resolvedMaxScale.value
+		const nextS = Math.min(maxS, Math.max(1, Math.round((scale.value + step) * 100) / 100))
+		if (nextS != scale.value) {
+			scale.value = nextS
+			liveScale = nextS
+			clampOffset()
+			notifyChange()
+		}
+	}
+
+	function onCornerMouseDown(corner: CornerKey, evt: MouseEvent): void {
+		if (!props.resizable || evt.button != 0) return
+		evt.preventDefault()
+		evt.stopPropagation()
+		dragging = false
+		activeCorner = corner
+		userModifiedFrame = true
+		interacting.value = true
+		cornerStartX = evt.clientX
+		cornerStartY = evt.clientY
+		cornerStartFrame = { left: frameLeft.value, top: frameTop.value, width: frameW.value, height: frameH.value }
+		liveFrame = { left: frameLeft.value, top: frameTop.value, width: frameW.value, height: frameH.value }
+		attachWebMouse()
+	}
+
+	function onWindowDblClick(): void {
+		if (!ready.value) return
+		reset()
+	}
+	// #endif
+
+	function onSliderInput(val: number): void {
+		const raw = val / 100
+		const maxS = resolvedMaxScale.value
+		scale.value = raw < 1 ? 1 : raw > maxS ? maxS : raw
+		liveScale = scale.value
+		clampOffset()
+		notifyChange()
+	}
+
+	function rotate(deg?: number): void {
+		const step = deg == null ? 90 : deg
+		const rotOff = rotateOffset90(offsetX.value, offsetY.value, step)
+		offsetX.value = rotOff.x
+		offsetY.value = rotOff.y
+		liveOffX = rotOff.x
+		liveOffY = rotOff.y
+		rotation.value = normalizeRotation(rotation.value + step)
+		recomputeCover()
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		notifyChange()
+	}
+
+	function toggleFlipX(): void {
+		flipX.value = !flipX.value
+		if (props.haptic) msConfig.triggerHaptic('light')
+		notifyChange()
+	}
+
+	function toggleFlipY(): void {
+		flipY.value = !flipY.value
+		if (props.haptic) msConfig.triggerHaptic('light')
+		notifyChange()
+	}
+
+	function reset(): void {
+		userModifiedFrame = false
+		scale.value = 1
+		offsetX.value = 0
+		offsetY.value = 0
+		liveScale = 1
+		liveOffX = 0
+		liveOffY = 0
+		flipX.value = false
+		flipY.value = false
+		rotation.value = 0
+		initFrame()
+		recomputeCover()
+		if (props.haptic) msConfig.triggerHaptic('light')
+		notifyChange()
+	}
+
+	function onToolKeydown(evt: any, fn: () => void): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			fn()
+		}
+	}
+
+	function cancel(): void {
+		emit('cancel')
+	}
+
+	function emitConfirm(src: string, w: number, h: number): void {
+		busy.value = false
+		if (src.length == 0) {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('error', msT('exportFailed', '导出失败'))
+			return
+		}
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('confirm', { src, width: w, height: h })
+	}
+
+	/** 按当前裁剪框尺寸与旋转/翻转矩阵映射到官方 Canvas 2D 导出（复用本地缓存路径 + 支持高清/临时文件/圆形裁切） */
+	function drawAndExport(): void {
+		if (!ready.value) {
+			emit('error', msT('imageNotReady', '图片未就绪'))
+			return
+		}
+		if (busy.value) return
+		if (instance == null || instance.proxy == null) {
+			emit('error', msT('canvasInitFailed', '画布初始化失败'))
+			return
+		}
+		busy.value = true
+		const exportW = frameW.value
+		const exportH = frameH.value
+		exportCanvasW.value = exportW
+		exportCanvasH.value = exportH
+
+		nextTick(() => {
+			if (isDestroy || instance == null || instance.proxy == null) {
+				busy.value = false
+				return
+			}
+			uni.createCanvasContextAsync({
+				id: canvasId,
+				component: instance.proxy,
+				success: (context) => {
+					if (isDestroy) {
+						busy.value = false
+						return
+					}
+					const ctx = context.getContext('2d')!
+					const board = ctx.canvas!
+					const dpr = uni.getWindowInfo().pixelRatio
+					const pixelScale = props.outputWidth > 0 && exportW > 0 ? props.outputWidth / exportW : dpr
+					const outPxW = Math.max(1, Math.round(exportW * pixelScale))
+					const outPxH = Math.max(1, Math.round(exportH * pixelScale))
+					board.width = outPxW
+					board.height = outPxH
+					ctx.scale(pixelScale, pixelScale)
+					ctx.clearRect(0, 0, exportW, exportH)
+
+					const drawW = baseDrawW.value * scale.value
+					const drawH = baseDrawH.value * scale.value
+					const cx = exportW / 2 + offsetX.value
+					const cy = exportH / 2 + offsetY.value
+					const rotRad = (rotation.value * Math.PI) / 180
+					const sx = flipX.value ? -1 : 1
+					const sy = flipY.value ? -1 : 1
+
+					let img: Image | null = null
+					// #ifdef APP-ANDROID || APP-IOS || WEB
+					img = new Image(rawW, rawH)
+					// #endif
+					// #ifdef MP-WEIXIN || APP-HARMONY
+					img = context.createImage()
+					// #endif
+					const image = img!
+					const decodeSrc = cachedLocalSrc.length > 0 ? cachedLocalSrc : props.src
+					// #ifdef WEB
+					if (decodeSrc.startsWith('http://') || decodeSrc.startsWith('https://')) {
+						;(image as any).crossOrigin = 'anonymous'
+					}
+					// #endif
+					image.onload = () => {
+						if (isDestroy) {
+							busy.value = false
+							return
+						}
+						ctx.save()
+						if (props.circleGuide && props.clipCircle) {
+							ctx.beginPath()
+							const r = Math.min(exportW, exportH) / 2
+							ctx.arc(exportW / 2, exportH / 2, r, 0, Math.PI * 2)
+							ctx.closePath()
+							ctx.clip()
+						}
+						ctx.translate(cx, cy)
+						ctx.rotate(rotRad)
+						ctx.scale(sx, sy)
+						ctx.drawImage(image, -drawW / 2, -drawH / 2, drawW, drawH)
+						ctx.restore()
+						finishExport(board, context, exportW, exportH)
+					}
+					image.onerror = () => {
+						busy.value = false
+						if (!isDestroy) emit('error', msT('imageDecodeFailed', '图片解码失败'))
+					}
+					image.src = decodeSrc
+				},
+				fail: (_err) => {
+					busy.value = false
+					if (!isDestroy) emit('error', msT('canvasInitFailed', '画布初始化失败'))
+				},
+			})
+		})
+	}
+
+	function finishExport(
+		board: UniCanvasElement,
+		context: CanvasContext,
+		exportW: number,
+		exportH: number,
+	): void {
+		const q = props.quality > 0 && props.quality <= 1 ? props.quality : 1
+		const useJpg = q < 1 && !(props.circleGuide && props.clipCircle)
+		// #ifdef MP-WEIXIN
+		if (props.outputType == 'tempFilePath' || useJpg) {
+			try {
+				;(uni as any).canvasToTempFilePath(
+					{
+						canvas: board,
+						fileType: useJpg ? 'jpg' : 'png',
+						quality: q,
+						success: (res: any) => {
+							if (!isDestroy) {
+								emitConfirm(res != null && res.tempFilePath ? String(res.tempFilePath) : '', exportW, exportH)
+							}
+						},
+						fail: () => {
+							if (!isDestroy) {
+								let fallback = ''
+								try {
+									fallback = context.toDataURL()
+								} catch (_) {}
+								emitConfirm(fallback, exportW, exportH)
+							}
+						},
+					},
+					instance?.proxy,
+				)
+				return
+			} catch (_) {}
+		}
+		// #endif
+		let src = ''
+		// #ifndef MP
+		try {
+			if (typeof (board as any).toDataURL == 'function') {
+				src = useJpg ? board.toDataURL('image/jpeg', q) : board.toDataURL('image/png')
+			}
+		} catch (_e) {
+			src = ''
+		}
+		if (src.length == 0) {
+			try {
+				src = context.toDataURL()
+			} catch (_e) {
+				src = ''
+			}
+		}
+		// #endif
+		// #ifdef MP
+		try {
+			src = context.toDataURL()
+		} catch (_e) {
+			src = ''
+		}
+		// #endif
+		// #ifdef APP
+		if (props.outputType == 'tempFilePath' && src.startsWith('data:image/')) {
+			const commaIdx = src.indexOf(',')
+			const base64Body = commaIdx >= 0 ? src.slice(commaIdx + 1) : ''
+			const userDir = (uni as any).env != null && (uni as any).env.USER_DATA_PATH ? String((uni as any).env.USER_DATA_PATH) : ''
+			if (base64Body.length > 0 && userDir.length > 0 && typeof uni.getFileSystemManager == 'function') {
+				const ext = useJpg ? 'jpg' : 'png'
+				const filePath = userDir + '/ms-resizer-' + Date.now().toString() + '.' + ext
+				try {
+					uni.getFileSystemManager().writeFile({
+						filePath,
+						data: base64Body,
+						encoding: 'base64',
+						success: () => {
+							if (!isDestroy) emitConfirm(filePath, exportW, exportH)
+						},
+						fail: () => {
+							if (!isDestroy) emitConfirm(src, exportW, exportH)
+						},
+					})
+					return
+				} catch (_) {}
+			}
+		}
+		// #endif
+		emitConfirm(src, exportW, exportH)
+	}
+
+	watch(
+		(): string => props.src,
+		() => {
+			loadImage()
+		},
+	)
+
+	watch(
+		(): string =>
+			props.cropWidth.toString() +
+			'x' +
+			props.cropHeight.toString() +
+			':' +
+			props.aspectRatio.toString() +
+			':' +
+			props.height.toString(),
+		() => {
+			userModifiedFrame = false
+			initFrame()
+			recomputeCover()
+		},
+	)
+
+	watch(
+		(): number => resolvedMaxScale.value,
+		(nextMax: number) => {
+			if (scale.value > nextMax) {
+				scale.value = nextMax
+				liveScale = nextMax
+				clampOffset()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			measureStage()
+		},
+	)
+
+	// #ifdef WEB
+	function bindDom(
+		elRef: Ref<UniElement | null>,
+		evt: string,
+		fn: any,
+		opts?: any,
+		bucket: (() => void)[] = webCleanups,
+	): void {
+		const raw = elRef.value as any
+		const dom = raw != null && raw.$el != null ? raw.$el : raw
+		if (dom instanceof HTMLElement) {
+			dom.addEventListener(evt, fn, opts)
+			bucket.push(() => dom.removeEventListener(evt, fn, opts))
+		}
+	}
+
+	function unbindWebCorners(): void {
+		for (let i = 0; i < webCornerCleanups.length; i++) {
+			webCornerCleanups[i]()
+		}
+		webCornerCleanups.length = 0
+	}
+
+	function bindWebCorners(): void {
+		unbindWebCorners()
+		if (!props.resizable) return
+		bindDom(tlRef, 'mousedown', (e: MouseEvent) => onCornerMouseDown('tl', e), undefined, webCornerCleanups)
+		bindDom(trRef, 'mousedown', (e: MouseEvent) => onCornerMouseDown('tr', e), undefined, webCornerCleanups)
+		bindDom(blRef, 'mousedown', (e: MouseEvent) => onCornerMouseDown('bl', e), undefined, webCornerCleanups)
+		bindDom(brRef, 'mousedown', (e: MouseEvent) => onCornerMouseDown('br', e), undefined, webCornerCleanups)
+	}
+	// #endif
+
+	watch(
+		(): boolean => props.resizable,
+		() => {
+			// #ifdef WEB
+			nextTick(() => {
+				if (!isDestroy) bindWebCorners()
+			})
+			// #endif
+		},
+	)
+
+	onMounted(() => {
+		initFrame()
+		loadImage()
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msT('a11yImageResizer', '图片裁剪器') })
+		// #ifdef WEB
+		bindDom(windowRef, 'mousedown', onWindowMouseDown)
+		bindDom(windowRef, 'dblclick', onWindowDblClick)
+		bindDom(windowRef, 'wheel', onWindowWheel, { passive: false })
+		bindWebCorners()
+		// #endif
+		stageMeasureTimer = setTimeout(() => {
+			stageMeasureTimer = -1
+			measureStage()
+		}, 32)
+		stageRetryTimer = setTimeout(() => {
+			stageRetryTimer = -1
+			measureStage()
+		}, 280)
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		// #ifdef WEB
+		detachWebMouse()
+		unbindWebCorners()
+		for (let i = 0; i < webCleanups.length; i++) {
+			webCleanups[i]()
+		}
+		webCleanups.length = 0
+		// #endif
+		if (stageMeasureTimer != -1) {
+			clearTimeout(stageMeasureTimer)
+			stageMeasureTimer = -1
+		}
+		if (stageRetryTimer != -1) {
+			clearTimeout(stageRetryTimer)
+			stageRetryTimer = -1
+		}
+	})
+
+	defineExpose({
+		reset,
+		confirm: drawAndExport,
+		rotate,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view ref="stageRef" class="ms-image-resizer__stage" :style="stageStyle">
+			<view ref="maskTopRef" class="ms-image-resizer__mask" :style="maskTopStyle" />
+			<view ref="maskBottomRef" class="ms-image-resizer__mask" :style="maskBottomStyle" />
+			<view ref="maskLeftRef" class="ms-image-resizer__mask" :style="maskLeftStyle" />
+			<view ref="maskRightRef" class="ms-image-resizer__mask" :style="maskRightStyle" />
+
+			<view
+				ref="windowRef"
+				class="ms-image-resizer__window"
+				:style="windowStyle"
+				@touchstart="onTouchStart"
+				@touchmove.stop="onTouchMove"
+				@touchend="onTouchEnd"
+				@touchcancel="onTouchEnd"
+			>
+				<image
+					v-if="ready"
+					ref="imgRef"
+					class="ms-image-resizer__img"
+					:style="imgStyle"
+					:src="src"
+					mode="scaleToFill"
+				/>
+				<text v-else-if="loadingImg" class="ms-image-resizer__empty">{{ msT('loading', '加载中…') }}</text>
+				<text v-else class="ms-image-resizer__empty">{{ msT('noImage', '暂无图片') }}</text>
+				<view :class="gridClass">
+					<view class="ms-image-resizer__grid-v1" flatten />
+					<view class="ms-image-resizer__grid-v2" flatten />
+					<view class="ms-image-resizer__grid-h1" flatten />
+					<view class="ms-image-resizer__grid-h2" flatten />
+				</view>
+				<view v-if="circleGuide" class="ms-image-resizer__circle-guide" />
+			</view>
+
+			<view
+				v-if="resizable"
+				ref="tlRef"
+				class="ms-image-resizer__handle ms-image-resizer__handle--nwse"
+				:style="handleTlStyle"
+				@touchstart.stop="onCornerStart('tl', $event)"
+				@touchmove.stop="onCornerMove"
+				@touchend.stop="onCornerEnd"
+				@touchcancel.stop="onCornerEnd"
+			>
+				<view class="ms-image-resizer__corner-tl" flatten />
+			</view>
+			<view
+				v-if="resizable"
+				ref="trRef"
+				class="ms-image-resizer__handle ms-image-resizer__handle--nesw"
+				:style="handleTrStyle"
+				@touchstart.stop="onCornerStart('tr', $event)"
+				@touchmove.stop="onCornerMove"
+				@touchend.stop="onCornerEnd"
+				@touchcancel.stop="onCornerEnd"
+			>
+				<view class="ms-image-resizer__corner-tr" flatten />
+			</view>
+			<view
+				v-if="resizable"
+				ref="blRef"
+				class="ms-image-resizer__handle ms-image-resizer__handle--nesw"
+				:style="handleBlStyle"
+				@touchstart.stop="onCornerStart('bl', $event)"
+				@touchmove.stop="onCornerMove"
+				@touchend.stop="onCornerEnd"
+				@touchcancel.stop="onCornerEnd"
+			>
+				<view class="ms-image-resizer__corner-bl" flatten />
+			</view>
+			<view
+				v-if="resizable"
+				ref="brRef"
+				class="ms-image-resizer__handle ms-image-resizer__handle--nwse"
+				:style="handleBrStyle"
+				@touchstart.stop="onCornerStart('br', $event)"
+				@touchmove.stop="onCornerMove"
+				@touchend.stop="onCornerEnd"
+				@touchcancel.stop="onCornerEnd"
+			>
+				<view class="ms-image-resizer__corner-br" flatten />
+			</view>
+		</view>
+
+		<view class="ms-image-resizer__slider">
+			<text class="ms-image-resizer__meta" flatten>
+				{{ msT('zoom', '缩放') }} {{ scalePercent }} · {{ msT('rotate', '旋转') }} {{ rotation }}° · {{ frameW }}×{{ frameH }}
+			</text>
+			<view class="ms-image-resizer__slider-wrap">
+				<ms-slider
+					:model-value="sliderValue"
+					:min="100"
+					:max="maxSliderValue"
+					:step="5"
+					:haptic="haptic"
+					@update:modelValue="onSliderInput"
+				/>
+			</view>
+		</view>
+
+		<view class="ms-image-resizer__toolbar">
+			<slot name="toolbar" :rotate="rotate" :toggleFlipX="toggleFlipX" :toggleFlipY="toggleFlipY" :reset="reset">
+				<view
+					v-if="!hideRotate"
+					class="ms-image-resizer__tool"
+					hover-class="ms-image-resizer__tool--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="rotate(90)"
+					@keydown="(e: any) => onToolKeydown(e, () => rotate(90))"
+				>
+					<text class="ms-image-resizer__tool-text" flatten>{{ msT('rotate90', '旋转 90°') }}</text>
+				</view>
+				<view
+					v-if="!hideFlip"
+					class="ms-image-resizer__tool"
+					hover-class="ms-image-resizer__tool--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="toggleFlipX"
+					@keydown="(e: any) => onToolKeydown(e, toggleFlipX)"
+				>
+					<text class="ms-image-resizer__tool-text" flatten>{{ msT('flipH', '左右翻转') }}</text>
+				</view>
+				<view
+					v-if="!hideFlip"
+					class="ms-image-resizer__tool"
+					hover-class="ms-image-resizer__tool--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="toggleFlipY"
+					@keydown="(e: any) => onToolKeydown(e, toggleFlipY)"
+				>
+					<text class="ms-image-resizer__tool-text" flatten>{{ msT('flipV', '上下翻转') }}</text>
+				</view>
+				<view
+					class="ms-image-resizer__tool"
+					hover-class="ms-image-resizer__tool--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
+					@click="reset"
+					@keydown="(e: any) => onToolKeydown(e, reset)"
+				>
+					<text class="ms-image-resizer__tool-text" flatten>{{ msT('reset', '重置') }}</text>
+				</view>
+			</slot>
+		</view>
+
+		<view class="ms-image-resizer__footer">
+			<view class="ms-image-resizer__footer-item ms-image-resizer__footer-item--first">
+				<ms-button size="sm" variant="outline" block @click="cancel">{{ msT('cancel', '取消') }}</ms-button>
+			</view>
+			<view class="ms-image-resizer__footer-item">
+				<ms-button size="sm" theme="primary" block :loading="busy" @click="drawAndExport">{{ msT('confirmCrop', '确认裁剪') }}</ms-button>
+			</view>
+		</view>
+
+		<canvas
+			type="2d"
+			class="ms-image-resizer__canvas"
+			:style="canvasStyle"
+			:id="canvasId"
+			:canvas-id="canvasId"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-image-resizer {
+		width: 100%;
+	}
+
+	.ms-image-resizer__stage {
+		position: relative;
+		width: 100%;
+		height: $ms-image-resizer-h;
+		background-color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-md;
+		box-sizing: border-box;
+		overflow: hidden;
+	}
+
+	.ms-image-resizer__mask {
+		position: absolute;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		pointer-events: none;
+		z-index: 2;
+	}
+
+	.ms-image-resizer__window {
+		position: absolute;
+		overflow: hidden;
+		justify-content: center;
+		align-items: center;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		z-index: 3;
+		/* #ifdef WEB */
+		cursor: grab;
+		touch-action: none;
+		/* #endif */
+	}
+
+	.ms-image-resizer__img {
+		position: absolute;
+	}
+
+	.ms-image-resizer__empty {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		font-size: var(--ms-font-sm, #{$ms-image-resizer-fs});
+		text-align: center;
+	}
+
+	.ms-image-resizer__circle-guide {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		border-radius: 999px;
+		border-width: 1.5px;
+		border-style: dashed;
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		pointer-events: none;
+		z-index: 4;
+	}
+
+	.ms-image-resizer__grid {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		opacity: 0.35;
+		pointer-events: none;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-image-resizer__grid--active {
+		opacity: 0.9;
+	}
+
+	.ms-image-resizer__grid-v1 {
+		position: absolute;
+		left: 33.33%;
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__grid-v2 {
+		position: absolute;
+		left: 66.66%;
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__grid-h1 {
+		position: absolute;
+		top: 33.33%;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__grid-h2 {
+		position: absolute;
+		top: 66.66%;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	/* 44×44px 触控热区（符合移动端人体工学最小 44px 规范），L 形角标居中落在裁剪框角点 */
+	.ms-image-resizer__handle {
+		position: absolute;
+		width: 44px;
+		height: 44px;
+		z-index: 4;
+		/* #ifdef WEB */
+		touch-action: none;
+		/* #endif */
+	}
+
+	.ms-image-resizer__handle--nwse {
+		/* #ifdef WEB */
+		cursor: nwse-resize;
+		/* #endif */
+	}
+
+	.ms-image-resizer__handle--nesw {
+		/* #ifdef WEB */
+		cursor: nesw-resize;
+		/* #endif */
+	}
+
+	.ms-image-resizer__corner-tl {
+		position: absolute;
+		left: 21px;
+		top: 21px;
+		width: 15px;
+		height: 15px;
+		border-top-width: 3px;
+		border-left-width: 3px;
+		border-top-style: solid;
+		border-left-style: solid;
+		border-top-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		border-left-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__corner-tr {
+		position: absolute;
+		right: 21px;
+		top: 21px;
+		width: 15px;
+		height: 15px;
+		border-top-width: 3px;
+		border-right-width: 3px;
+		border-top-style: solid;
+		border-right-style: solid;
+		border-top-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		border-right-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__corner-bl {
+		position: absolute;
+		left: 21px;
+		bottom: 21px;
+		width: 15px;
+		height: 15px;
+		border-bottom-width: 3px;
+		border-left-width: 3px;
+		border-bottom-style: solid;
+		border-left-style: solid;
+		border-bottom-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		border-left-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__corner-br {
+		position: absolute;
+		right: 21px;
+		bottom: 21px;
+		width: 15px;
+		height: 15px;
+		border-bottom-width: 3px;
+		border-right-width: 3px;
+		border-bottom-style: solid;
+		border-right-style: solid;
+		border-bottom-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		border-right-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-image-resizer__slider {
+		width: 100%;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-image-resizer__slider-wrap {
+		width: 100%;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-image-resizer__toolbar {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-top: $ms-space-1;
+		margin-right: -6px;
+	}
+
+	.ms-image-resizer__tool {
+		flex: 1;
+		min-height: 40px;
+		align-items: center;
+		justify-content: center;
+		padding-top: 4px;
+		padding-bottom: 4px;
+		padding-left: 4px;
+		padding-right: 4px;
+		margin-right: 6px;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-image-resizer__tool:hover {
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-image-resizer__tool:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-image-resizer__tool--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-image-resizer__meta {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		font-size: var(--ms-font-sm, #{$ms-image-resizer-fs});
+		line-height: 1.45;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-image-resizer__tool-text {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-sm, #{$ms-image-resizer-fs});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-medium;
+	}
+
+	.ms-image-resizer__footer {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-2;
+	}
+
+	.ms-image-resizer__footer-item {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-image-resizer__footer-item--first {
+		margin-right: $ms-space-3;
+	}
+
+	.ms-image-resizer__canvas {
+		position: absolute;
+		left: -9999px;
+		top: -9999px;
+		pointer-events: none;
+	}
+</style>

@@ -1,0 +1,670 @@
+<script setup lang="ts">
+	/**
+	 * 描述列表：订单详情、账单明细、个人资料等键值成对展示。
+	 *
+	 * - 支持单列 / 双列（340px 以下窄屏自动回落单列）、水平 / 垂直排布、带边框表格态、等宽数字与一键复制。
+	 */
+	import type { MsCompactSize, MsDescriptionItem } from '../../types'
+	import { useMsConfig } from '../../common/config-context'
+	import { showMsToast } from '../../common/feedback'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsDescriptions',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Layout = 'horizontal' | 'vertical'
+
+	type Props = {
+		/** 区块标题 */
+		title?: string
+		/** 右侧辅助文字 */
+		extra?: string
+		/** 键值项列表 */
+		items?: MsDescriptionItem[]
+		/** 每行列数（1 或 2，窄屏自动收敛为 1） */
+		column?: number
+		/** 键值排布：horizontal | vertical */
+		layout?: Layout
+		/** 是否开启网格边框态 */
+		bordered?: boolean
+		/** 水平排布下标签后是否显示冒号 */
+		colon?: boolean
+		/** 紧凑度 */
+		size?: MsCompactSize
+		/** 水平排布左侧标签固定宽度（如 "88px"） */
+		labelWidth?: string
+		/** 复制是否触发轻触觉 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		title: '',
+		extra: '',
+		items: (): MsDescriptionItem[] => [] as MsDescriptionItem[],
+		column: 1,
+		layout: 'horizontal',
+		bordered: false,
+		colon: false,
+		labelWidth: '',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['copy', 'item-click'])
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): MsCompactSize => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const showHeader = computed((): boolean => props.title.length > 0 || props.extra.length > 0 || slots['title'] != null || slots['extra'] != null)
+	const { width: winWidth } = useWindowSize()
+	const copiedIndex = ref(-1)
+	let copyTimer = -1
+	let isDestroyed = false
+
+	const effectiveCol = computed((): number => {
+		const req = props.column >= 2 ? 2 : 1
+		if (req == 2 && winWidth.value > 0 && winWidth.value < 340) {
+			return 1
+		}
+		return req
+	})
+
+	type CellEntry = {
+		key: string
+		index: number
+		label: string
+		value: string
+		tone: string
+		copyable: boolean
+		mono: boolean
+		span: number
+		raw: MsDescriptionItem
+	}
+
+	const rows = computed((): CellEntry[][] => {
+		const col = effectiveCol.value
+		const list = props.items
+		const out: CellEntry[][] = []
+		let cur: CellEntry[] = []
+		let used = 0
+
+		for (let i = 0; i < list.length; i++) {
+			const it = list[i]
+			const span = it.span != null && it.span >= col ? col : 1
+			if (used + span > col && cur.length > 0) {
+				out.push(cur)
+				cur = []
+				used = 0
+			}
+			const rawVal = it.value != null ? it.value.toString() : '—'
+			cur.push({
+				key: 'desc-' + i.toString() + '-' + it.label,
+				index: i,
+				label: it.label,
+				value: rawVal,
+				tone: it.tone != null && it.tone.length > 0 ? it.tone : 'default',
+				copyable: it.copyable == true,
+				mono: it.mono == true,
+				span,
+				raw: it,
+			})
+			used = used + span
+			if (used >= col) {
+				out.push(cur)
+				cur = []
+				used = 0
+			}
+		}
+		if (cur.length > 0) {
+			out.push(cur)
+		}
+		return out
+	})
+
+	const resolvedAriaLabel = computed((): string => {
+		return props.title.length > 0 ? props.title : msConfig.t('descriptions', '详情列表')
+	})
+	const emptyText = computed((): string => msConfig.t('empty', '暂无数据'))
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-desc', 'ms-desc--' + effectiveSize.value, 'custom-class']
+		if (props.bordered) {
+			parts.push('ms-desc--bordered')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const copyBtnClass = computed((): string => {
+		const parts: string[] = ['ms-desc__copy']
+		if (props.layout == 'horizontal' && props.labelWidth.length == 0 && effectiveCol.value == 1) {
+			parts.push('ms-desc__copy--end')
+		} else {
+			parts.push('ms-desc__copy--inline')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-desc__copy--static')
+		}
+		return parts.join(' ')
+	})
+
+	const labelStyle = computed((): Record<string, string | number> => {
+		if (props.layout == 'horizontal' && props.labelWidth.length > 0) {
+			return { width: props.labelWidth }
+		}
+		return {}
+	})
+
+	function rowClass(rIdx: number): string {
+		const parts: string[] = ['ms-desc__row']
+		if (props.bordered) {
+			parts.push('ms-desc__row--bordered')
+		}
+		if (rIdx == rows.value.length - 1) {
+			parts.push('ms-desc__row--last')
+		}
+		return parts.join(' ')
+	}
+
+	function cellClass(cell: CellEntry, cIdx: number, rowLen: number, rIdx: number, totalRows: number): string {
+		const parts: string[] = [
+			'ms-desc__cell',
+			'ms-desc__cell--' + effectiveSize.value,
+			props.layout == 'vertical' ? 'ms-desc__cell--vertical' : 'ms-desc__cell--horizontal',
+		]
+		if (!props.bordered) {
+			parts.push('ms-desc__cell--plain')
+			if (rIdx == 0) {
+				parts.push('ms-desc__cell--plain-first')
+			}
+			if (rIdx == totalRows - 1) {
+				parts.push('ms-desc__cell--plain-last')
+			}
+			if (cIdx < rowLen - 1) {
+				parts.push('ms-desc__cell--plain-gap')
+			}
+		} else if (cIdx < rowLen - 1) {
+			parts.push('ms-desc__cell--split')
+		}
+		if (cell.span > 1) {
+			parts.push('ms-desc__cell--full')
+		}
+		return parts.join(' ')
+	}
+
+	function valWrapClass(): string {
+		const parts: string[] = ['ms-desc__val-wrap']
+		if (props.layout == 'vertical') {
+			parts.push('ms-desc__val-wrap--vertical')
+		} else if (props.labelWidth.length == 0 && effectiveCol.value == 1) {
+			parts.push('ms-desc__val-wrap--end')
+		}
+		return parts.join(' ')
+	}
+
+	function valueClass(cell: CellEntry): string {
+		const parts: string[] = ['ms-desc__val', 'ms-desc__val--' + cell.tone]
+		if (cell.mono) {
+			parts.push('ms-desc__val--mono')
+		}
+		if (props.layout == 'vertical' && cell.copyable) {
+			parts.push('ms-desc__val--vertical-copy')
+		}
+		if (props.layout == 'horizontal' && props.labelWidth.length == 0 && effectiveCol.value == 1) {
+			parts.push('ms-desc__val--right')
+		}
+		return parts.join(' ')
+	}
+
+	function labelText(raw: string): string {
+		if (props.layout == 'horizontal' && props.colon) {
+			return msConfig.locale.value == 'en-US' ? raw + ':' : raw + '：'
+		}
+		return raw
+	}
+
+	function clearCopyTimer(): void {
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
+
+	// #ifdef APP-HARMONY
+	const hmBodyNudge = ref(false)
+	let hmBodyTimer = -1
+	const hmRootStyle = computed((): Record<string, string> => {
+		return hmBodyNudge.value ? { paddingBottom: '1px' } : {}
+	})
+	function triggerHmBodyNudge(): void {
+		if (hmBodyTimer != -1) {
+			clearTimeout(hmBodyTimer)
+			hmBodyTimer = -1
+		}
+		hmBodyNudge.value = true
+		hmBodyTimer = setTimeout(() => {
+			hmBodyTimer = -1
+			if (!isDestroyed) hmBodyNudge.value = false
+		}, 32)
+	}
+	watch(
+		() => [props.items, props.title, props.extra, props.bordered, effectiveSize.value, msConfig.locale.value],
+		() => {
+			triggerHmBodyNudge()
+		},
+	)
+	// #endif
+
+	function copyAriaLabel(cell: CellEntry): string {
+		if (copiedIndex.value == cell.index) {
+			return msConfig.t('copied', '已复制')
+		}
+		return msConfig.t('copyPrefix', '复制 {text}', { text: cell.label })
+	}
+
+	function onCopy(cell: CellEntry): void {
+		if (!cell.copyable || cell.value.length == 0) return
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const markCopied = (): void => {
+			if (isDestroyed) return
+			copiedIndex.value = cell.index
+			clearCopyTimer()
+			copyTimer = setTimeout(() => {
+				copyTimer = -1
+				if (!isDestroyed) {
+					copiedIndex.value = -1
+				}
+			}, 1600)
+			showMsToast({ message: msConfig.t('copied', '已复制'), type: 'success' })
+			emit('copy', cell.raw, cell.index)
+		}
+		uni.setClipboardData({
+			data: cell.value,
+			showToast: false,
+			success: () => {
+				markCopied()
+			},
+			fail: () => {},
+		})
+	}
+
+	function onCopyKeydown(evt: any, cell: CellEntry): void {
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (evt != null && typeof evt.preventDefault == 'function') {
+				evt.preventDefault()
+			}
+			if (evt != null && typeof evt.stopPropagation == 'function') {
+				evt.stopPropagation()
+			}
+			onCopy(cell)
+		}
+	}
+
+	function onCellTap(cell: CellEntry): void {
+		emit('item-click', cell.raw, cell.index)
+	}
+
+	function applyA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'region',
+			'aria-label': resolvedAriaLabel.value,
+		})
+	}
+
+	watch([rootRef, resolvedAriaLabel], () => {
+		applyA11y()
+	})
+
+	onMounted(() => {
+		isDestroyed = false
+		applyA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearCopyTimer()
+		// #ifdef APP-HARMONY
+		if (hmBodyTimer != -1) {
+			clearTimeout(hmBodyTimer)
+			hmBodyTimer = -1
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<!-- #ifdef APP-HARMONY -->
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': resolvedAriaLabel }) }" :class="rootClass" :style="hmRootStyle">
+	<!-- #endif -->
+	<!-- #ifndef APP-HARMONY -->
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': resolvedAriaLabel }) }" :class="rootClass">
+	<!-- #endif -->
+		<view v-if="showHeader" class="ms-desc__header">
+			<slot name="title">
+				<text class="ms-desc__title">{{ title }}</text>
+			</slot>
+			<slot name="extra">
+				<text v-if="extra.length > 0" class="ms-desc__extra">{{ extra }}</text>
+			</slot>
+		</view>
+
+		<view :class="bordered ? 'ms-desc__body ms-desc__body--bordered' : 'ms-desc__body'">
+			<view v-if="rows.length == 0" class="ms-desc__empty">
+				<text class="ms-desc__empty-text">{{ emptyText }}</text>
+			</view>
+
+			<view v-for="(row, rIdx) in rows" :key="'r-' + rIdx" :class="rowClass(rIdx)">
+				<view
+					v-for="(cell, cIdx) in row"
+					:key="'c-' + cIdx"
+					:class="cellClass(cell, cIdx, row.length, rIdx, rows.length)"
+					@click="onCellTap(cell)"
+				>
+					<slot name="label" :item="cell.raw" :index="cell.index">
+						<text class="ms-desc__label" :style="labelStyle">{{ labelText(cell.label) }}</text>
+					</slot>
+					<view :class="valWrapClass()">
+						<slot name="value" :item="cell.raw" :index="cell.index">
+							<text :class="valueClass(cell)">{{ cell.value }}</text>
+						</slot>
+						<view
+							v-if="cell.copyable"
+							:class="copyBtnClass"
+							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': copyAriaLabel(cell) })"
+							hover-class="ms-desc__copy--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click.stop="onCopy(cell)"
+							@keydown="onCopyKeydown($event, cell)"
+						>
+							<ms-icon
+								:name="copiedIndex == cell.index ? 'checkmark' : 'copy'"
+								size="xs"
+								:tone="copiedIndex == cell.index ? 'success' : 'primary'"
+								:pressable="false"
+							/>
+						</view>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-desc {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-desc__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-desc__title {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-desc__extra {
+		flex-shrink: 0;
+		min-width: 84px;
+		text-align: right;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-desc__body {
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-desc__body--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.ms-desc__empty {
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-desc__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-desc__row {
+		width: 100%;
+		flex-direction: row;
+		align-items: stretch;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-desc__row--bordered {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-desc__row--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-desc__cell {
+		flex: 1;
+		min-width: 0;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		box-sizing: border-box;
+	}
+
+	.ms-desc__cell--sm {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-desc__cell--md {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-desc__cell--lg {
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-desc__cell--plain {
+		padding-left: 0;
+		padding-right: 0;
+		padding-top: 10px;
+		padding-bottom: 10px;
+	}
+
+	.ms-desc__cell--plain-first {
+		padding-top: 0;
+	}
+
+	.ms-desc__cell--plain-last {
+		padding-bottom: 0;
+	}
+
+	.ms-desc__cell--plain-gap {
+		padding-right: $ms-space-3;
+	}
+
+	.ms-desc__cell--horizontal {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.ms-desc__cell--vertical {
+		flex-direction: column;
+		align-items: flex-start;
+	}
+
+	.ms-desc__cell--split {
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-desc__cell--full {
+		flex: 1;
+	}
+
+	.ms-desc__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 22px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-desc__val-wrap {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		overflow: visible;
+	}
+
+	.ms-desc__val-wrap--end {
+		justify-content: flex-end;
+	}
+
+	.ms-desc__val-wrap--vertical {
+		margin-top: $ms-space-1;
+		width: 100%;
+	}
+
+	.ms-desc__val {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-medium;
+		word-break: normal;
+		/* #ifndef APP */
+		overflow-wrap: break-word;
+		/* #endif */
+	}
+
+	.ms-desc__val--vertical-copy {
+		flex: 0 1 auto;
+	}
+
+	.ms-desc__val--right {
+		text-align: right;
+	}
+
+	.ms-desc__val--mono {
+		word-break: break-all;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-desc__val--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-desc__val--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-desc__val--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-desc__val--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-desc__copy {
+		margin-left: $ms-space-1;
+		margin-top: -8px;
+		margin-bottom: -8px;
+		margin-right: 0;
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-desc__copy--end {
+		margin-right: -13px;
+	}
+
+	.ms-desc__copy--inline {
+		margin-left: -4px;
+	}
+
+	.ms-desc__copy--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	/* #ifdef WEB */
+	.ms-desc__copy--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-desc__copy:hover {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-desc__copy:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+</style>

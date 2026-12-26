@@ -1,0 +1,443 @@
+<script setup lang="ts">
+	/**
+	 * 矢量图显示：自动补全 xmlns + 不区分大小写/默认 fill 着色 + 微信小程序 base64 编码 +
+	 * 零重建就地改色 + 规范尺寸阶梯 + #error 降级插槽。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/image.html#svg-support
+	 */
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { encodeMsSvgDataUri } from '../../../ms-ui/common/svg-src'
+	// #ifdef APP-HARMONY
+	import { getCachedHarmonySvgPath, writeHarmonySvgFile } from '../../../ms-ui/common/svg-src'
+	// #endif
+
+	defineOptions({
+		name: 'MsSvg',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 资源地址 */
+		src?: string
+		/** 内联 SVG 源码 */
+		source?: string
+		/** 尺寸（支持数字 px 或 xs/sm/md/lg/xl 规范阶梯） */
+		size?: number | 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+		/** 宽度（px） */
+		width?: number
+		/** 高度（px） */
+		height?: number
+		/** 颜色（作用于内联 source；传实色值如 #007aff，勿传无法在 data URI 中求值的 var()） */
+		color?: string
+		/** 旋转角度（deg） */
+		rotate?: number
+		/** 缩放模式 */
+		mode?: 'aspectFit' | 'scaleToFill' | 'aspectFill'
+		/** 图片懒加载（小程序/App 支持） */
+		lazyLoad?: boolean
+		/** 是否可点击（开启按压反馈） */
+		pressable?: boolean
+		/** pressable 点击时是否触发轻触觉 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		alt?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		source: '',
+		size: 24,
+		width: 0,
+		height: 0,
+		color: '',
+		rotate: 0,
+		mode: 'aspectFit',
+		lazyLoad: false,
+		pressable: false,
+		haptic: true,
+		alt: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['load', 'error', 'click'])
+	const msConfig = useMsConfig()
+
+	const rootRef = ref<UniElement | null>(null)
+	const hasError = ref(false)
+	let isDestroy = false
+	// #ifdef APP-HARMONY
+	const harmonyFileSrc = ref('')
+	const harmonyPending = ref(false)
+	let harmonyWriteSeq = 0
+	// #endif
+
+	const safeSize = computed((): number => {
+		if (typeof props.size == 'string') {
+			if (props.size == 'xs') return 14
+			if (props.size == 'sm') return 18
+			if (props.size == 'md') return 24
+			if (props.size == 'lg') return 32
+			if (props.size == 'xl') return 40
+			return 24
+		}
+		return props.size > 0 ? props.size : 24
+	})
+	const boxWidth = computed((): number => (props.width > 0 ? props.width : safeSize.value))
+	const boxHeight = computed((): number => (props.height > 0 ? props.height : safeSize.value))
+
+	const safeMode = computed((): string => {
+		if (props.mode == 'scaleToFill' || props.mode == 'aspectFill') {
+			return props.mode
+		}
+		return 'aspectFit'
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-svg']
+		if (props.pressable) {
+			parts.push('ms-svg--pressable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-svg--static')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const boxStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		const w = props.pressable ? Math.max(boxWidth.value, 36) : boxWidth.value
+		const h = props.pressable ? Math.max(boxHeight.value, 36) : boxHeight.value
+		style['width'] = w.toString() + 'px'
+		style['height'] = h.toString() + 'px'
+		if (props.rotate != 0) {
+			style['transform'] = 'rotate(' + props.rotate.toString() + 'deg)'
+		}
+		return style
+	})
+
+	const imgStyle = computed((): Record<string, any> => {
+		return {
+			width: boxWidth.value.toString() + 'px',
+			height: boxHeight.value.toString() + 'px',
+		} as Record<string, any>
+	})
+
+	function normalizeInlineSvg(raw: string, color: string, mode: string): string {
+		let markup = raw.trim()
+		if (markup.length == 0) {
+			return ''
+		}
+		// 自动补全 xmlns，防止精简 SVG 在原生/Web 解析器报错
+		if (markup.indexOf('xmlns=') < 0) {
+			markup = markup.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
+		}
+		if (mode == 'scaleToFill' && !/\bpreserveAspectRatio=/i.test(markup)) {
+			markup = markup.replace(/<svg\b/i, '<svg preserveAspectRatio="none"')
+		}
+		const cleanColor = color.trim()
+		if (cleanColor.length > 0 && cleanColor.indexOf('var(') < 0 && cleanColor.toLowerCase() != 'currentcolor') {
+			const hadCurrent = /currentcolor/i.test(markup)
+			if (hadCurrent) {
+				markup = markup.replace(/currentcolor/gi, cleanColor)
+			} else if (!/\bfill=/i.test(markup)) {
+				markup = markup.replace(/<svg\b/i, '<svg fill="' + cleanColor + '"')
+			}
+		}
+		return markup
+	}
+
+	// #ifdef APP-HARMONY
+	function syncHarmonySvgFile(): void {
+		const seq = ++harmonyWriteSeq
+		const inline = props.source
+		if (inline.length == 0) {
+			harmonyPending.value = false
+			harmonyFileSrc.value = ''
+			return
+		}
+		const markup = normalizeInlineSvg(inline, props.color, safeMode.value)
+		if (markup.length == 0) {
+			harmonyPending.value = false
+			harmonyFileSrc.value = ''
+			return
+		}
+		const cached = getCachedHarmonySvgPath(markup)
+		if (cached.length > 0) {
+			harmonyPending.value = false
+			hasError.value = false
+			harmonyFileSrc.value = cached
+			return
+		}
+		harmonyPending.value = true
+		writeHarmonySvgFile(
+			markup,
+			(targetPath: string) => {
+				if (isDestroy || seq != harmonyWriteSeq) return
+				harmonyPending.value = false
+				hasError.value = false
+				harmonyFileSrc.value = targetPath
+			},
+			() => {
+				if (isDestroy || seq != harmonyWriteSeq) return
+				harmonyPending.value = false
+				hasError.value = true
+			},
+			'ms_svg_',
+		)
+	}
+	watch(
+		(): string => props.source + '\u0000' + props.color + '\u0000' + safeMode.value,
+		() => {
+			syncHarmonySvgFile()
+		},
+		{ immediate: true },
+	)
+	// #endif
+
+	const resolvedSrc = computed((): string => {
+		const inline = props.source
+		if (inline.length > 0) {
+			const markup = normalizeInlineSvg(inline, props.color, safeMode.value)
+			if (markup.length == 0) {
+				return ''
+			}
+			// #ifdef APP-HARMONY
+			return harmonyFileSrc.value
+			// #endif
+			// #ifndef APP-HARMONY
+			return encodeMsSvgDataUri(markup)
+			// #endif
+		}
+		return props.src
+	})
+
+	const committedSrc = ref('')
+	const hasImage = computed((): boolean => resolvedSrc.value.length > 0 && !hasError.value)
+	const showPrevLayer = computed((): boolean => hasImage.value && committedSrc.value.length > 0 && committedSrc.value != resolvedSrc.value)
+	const showFallback = computed((): boolean => {
+		if (hasImage.value) return false
+		// #ifdef APP-HARMONY
+		if (harmonyPending.value) return false
+		// #endif
+		return true
+	})
+
+	watch(
+		(): string => resolvedSrc.value,
+		(next: string) => {
+			hasError.value = false
+			if (next.length == 0) {
+				committedSrc.value = ''
+			}
+		},
+	)
+
+	function onLoad(event: UniImageLoadEvent): void {
+		hasError.value = false
+		committedSrc.value = resolvedSrc.value
+		emit('load', { width: event.detail.width, height: event.detail.height } as Record<string, any>)
+	}
+
+	function onError(event: UniImageErrorEvent): void {
+		hasError.value = true
+		committedSrc.value = ''
+		emit('error', { errMsg: event.detail.errMsg } as Record<string, any>)
+	}
+
+	function onTap(): void {
+		if (!props.pressable) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+	}
+
+	function onKeydown(evt: any): void {
+		// #ifdef WEB
+		if (!props.pressable) return
+		const k = evt != null ? evt.key : ''
+		if (k == 'Enter' || k == ' ') {
+			if (typeof evt.preventDefault == 'function') evt.preventDefault()
+			onTap()
+		}
+		// #endif
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: props.pressable ? 'button' : 'img',
+			'aria-label': props.alt.length > 0 ? props.alt : null,
+			tabindex: props.pressable ? '0' : null,
+		})
+	}
+
+	watch(
+		(): string => (props.pressable ? '1' : '0') + '|' + props.alt,
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+	})
+</script>
+
+<template>
+	<view
+		v-if="pressable"
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': alt.length > 0 ? alt : undefined }) }"
+		:class="rootClass"
+		:style="boxStyle"
+		hover-class="ms-svg--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown="onKeydown"
+	>
+		<image
+			v-if="showPrevLayer"
+			class="ms-svg__img ms-svg__img--prev"
+			:style="imgStyle"
+			:src="committedSrc"
+			:mode="safeMode"
+			:fade-show="false"
+		></image>
+		<image
+			v-if="hasImage"
+			class="ms-svg__img"
+			:style="imgStyle"
+			:src="resolvedSrc"
+			:mode="safeMode"
+			:lazy-load="lazyLoad"
+			:fade-show="false"
+			@load="onLoad"
+			@error="onError"
+		></image>
+		<view v-else-if="showFallback" class="ms-svg__fallback-wrap">
+			<slot name="error">
+				<view class="ms-svg__fallback">
+					<ms-icon :name="hasError ? 'alert-circle' : 'image-line'" size="sm" tone="tertiary" :pressable="false" />
+				</view>
+			</slot>
+		</view>
+	</view>
+	<view v-else :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'img', 'aria-label': alt.length > 0 ? alt : undefined }) }" :class="rootClass" :style="boxStyle">
+		<image
+			v-if="showPrevLayer"
+			class="ms-svg__img ms-svg__img--prev"
+			:style="imgStyle"
+			:src="committedSrc"
+			:mode="safeMode"
+			:fade-show="false"
+		></image>
+		<image
+			v-if="hasImage"
+			class="ms-svg__img"
+			:style="imgStyle"
+			:src="resolvedSrc"
+			:mode="safeMode"
+			:lazy-load="lazyLoad"
+			:fade-show="false"
+			@load="onLoad"
+			@error="onError"
+		></image>
+		<view v-else-if="showFallback" class="ms-svg__fallback-wrap">
+			<slot name="error">
+				<view class="ms-svg__fallback">
+					<ms-icon :name="hasError ? 'alert-circle' : 'image-line'" size="sm" tone="tertiary" :pressable="false" />
+				</view>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-svg {
+		position: relative;
+		width: $ms-svg-size;
+		height: $ms-svg-size;
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+		opacity: 1;
+	}
+
+	.ms-svg__img--prev {
+		position: absolute;
+		top: 0;
+		left: 0;
+	}
+
+	.ms-svg--pressable {
+		border-radius: $ms-radius-sm;
+		overflow: visible;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-svg--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-svg--pressable:hover {
+		opacity: 0.85;
+	}
+
+	.ms-svg--pressable:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-svg--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-svg__img {
+		width: $ms-svg-size;
+		height: $ms-svg-size;
+	}
+
+	.ms-svg__fallback-wrap {
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-svg__fallback {
+		width: 100%;
+		height: 100%;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+	}
+</style>

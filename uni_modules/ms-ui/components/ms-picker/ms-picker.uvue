@@ -1,0 +1,994 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 选择器：弹层开合经 ms-popup → UniElement.animate；取消/确定 hover opacity。
+	 * cite: unielement.md#animate · view.md#hover-class · picker-view.md
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import {
+		pickerElevatedMaskBottomStyle,
+		pickerElevatedMaskStyle,
+		pickerElevatedMaskTopStyle,
+		pickerIndicatorStyle,
+		pickerMaskBottomStyle,
+		pickerMaskStyle,
+		pickerMaskTopStyle,
+	} from './picker-view-style'
+
+	defineOptions({
+		name: 'MsPicker',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type PickerOption = {
+		label: string
+		value: string
+		index: number
+		disabled: boolean
+	}
+
+	type PickerColumn = {
+		column: number
+		items: PickerOption[]
+	}
+
+	type Props = {
+		/** 扁平选项：支持字符串简写，或对象 { column, label, value, disabled? } */
+		options?: any[]
+		/** 各列选中项下标（兼容 v-model:value） */
+		value?: number[]
+		/** 各列选中项下标（兼容默认 v-model） */
+		modelValue?: number[] | null
+		/** 是否显示（usePopup 时生效） */
+		visible?: boolean
+		/** 标题；空串则头部只留取消/确定 */
+		title?: string
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 确定按钮文案 */
+		confirmText?: string
+		/** 是否显示头部 */
+		header?: boolean
+		/** 单项高度 px */
+		itemHeight?: number
+		/** 可视项数 */
+		visibleItemCount?: number
+		/** 是否用弹出层包裹；false 则内嵌 */
+		usePopup?: boolean
+		/** 是否禁用：拦截触发点击、open() 与内嵌滚轮改值 */
+		disabled?: boolean
+		/** 各列滚轮项展示单位后缀（按列下标对应，仅用于滚轮展示，不污染 labels/getLabel） */
+		columnUnits?: string[]
+		/** 多列拼接分隔符（作用于 getLabel 与默认触发槽 { label }） */
+		separator?: string
+		/** 一行开箱表单项标题；传非空串且不写默认插槽时自动渲染触发行 */
+		fieldLabel?: string
+		/** 开箱表单项未选占位文案 */
+		placeholder?: string
+		/** 内置触发行是否显示底部分割线（置于卡片末行时传 false） */
+		bordered?: boolean
+		/** 弹层层级（默认 960，低于顶层 dialogPage） */
+		zIndex?: number
+		/** 滚轮切换与确认时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无选项时的空态文案 */
+		emptyText?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		options: (): any[] => [] as any[],
+		value: (): number[] => [] as number[],
+		modelValue: null,
+		visible: false,
+		title: '',
+		cancelText: '取消',
+		confirmText: '确定',
+		header: true,
+		itemHeight: 44,
+		visibleItemCount: 5,
+		usePopup: true,
+		disabled: false,
+		columnUnits: (): string[] => [] as string[],
+		separator: ' ',
+		fieldLabel: '',
+		placeholder: '请选择',
+		bordered: true,
+		zIndex: 0,
+		haptic: true,
+		emptyText: '暂无选项',
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits(['update:visible', 'update:value', 'update:modelValue', 'change', 'pick', 'confirm', 'cancel', 'close'])
+	const msConfig = useMsConfig()
+
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '请选择', 'select'))
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无选项', 'emptyOptionShort'))
+
+	const currentVal = computed((): number[] => {
+		return props.modelValue != null ? props.modelValue! : props.value
+	})
+
+	/** 成品用法：内部开合；仍可用 v-model:visible 受控 */
+	const innerVisible = ref(props.visible)
+	const rootRef = ref<UniElement | null>(null)
+	let pickTimer = -1
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : String(value)
+	}
+
+	function readNumber(row: Record<string, any>, key: string): number {
+		const value = row[key]
+		if (value == null || value == '') {
+			return 0
+		}
+		const n = Number(value)
+		return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0
+	}
+
+	const columns = computed((): PickerColumn[] => {
+		const list: PickerColumn[] = []
+		for (let i = 0; i < props.options.length; i++) {
+			const raw = props.options[i]
+			if (raw == null) {
+				continue
+			}
+			if (typeof raw == 'string' || typeof raw == 'number') {
+				const text = String(raw)
+				if (list.length == 0) {
+					list.push({ column: 0, items: [] as PickerOption[] } as PickerColumn)
+				}
+				list[0].items.push({
+					label: text,
+					value: text,
+					index: list[0].items.length,
+					disabled: false,
+				} as PickerOption)
+				continue
+			}
+			const row = raw as Record<string, any>
+			const column = readNumber(row, 'column')
+			while (list.length <= column) {
+				list.push({ column: list.length, items: [] as PickerOption[] } as PickerColumn)
+			}
+			const bucket = list[column]
+			bucket.items.push({
+				label: readString(row, 'label'),
+				value: readString(row, 'value'),
+				index: bucket.items.length,
+				disabled: row['disabled'] == true,
+			} as PickerOption)
+		}
+		return list
+	})
+
+	const draft = ref<number[]>([] as number[])
+	/** 绑定给 picker-view 的独立数组：当非法/禁用项回弹到原下标时先写原始值再 nextTick 写回，确保滚轮视觉不卡死 */
+	const wheelValue = ref<number[]>([] as number[])
+
+	function nearestEnabledIndex(items: PickerOption[], target: number, preferBackward: boolean = false): number {
+		if (items.length == 0) {
+			return 0
+		}
+		const safe = target < 0 || target >= items.length ? 0 : target
+		if (!items[safe].disabled) {
+			return safe
+		}
+		for (let offset = 1; offset < items.length; offset++) {
+			const first = preferBackward ? safe - offset : safe + offset
+			const second = preferBackward ? safe + offset : safe - offset
+			if (first >= 0 && first < items.length && !items[first].disabled) {
+				return first
+			}
+			if (second >= 0 && second < items.length && !items[second].disabled) {
+				return second
+			}
+		}
+		return safe
+	}
+
+	function clampIndexes(raw: number[], prev: number[] = [] as number[]): number[] {
+		const next: number[] = []
+		for (let i = 0; i < columns.value.length; i++) {
+			const picked = i < raw.length ? raw[i] : 0
+			const before = i < prev.length ? prev[i] : picked
+			const items = columns.value[i].items
+			const size = items.length
+			if (isNaN(picked) || picked < 0 || picked >= size) {
+				next.push(nearestEnabledIndex(items, 0, false))
+			} else {
+				next.push(nearestEnabledIndex(items, picked, picked < before))
+			}
+		}
+		return next
+	}
+
+	function normalizeValue(): number[] {
+		return clampIndexes(currentVal.value)
+	}
+
+	function syncDraft(): void {
+		const normalized = normalizeValue()
+		draft.value = normalized
+		wheelValue.value = normalized.slice()
+	}
+
+	const { height: winHeight } = useWindowSize()
+	const isPicking = ref<boolean>(false)
+	const pendingConfirm = ref<boolean>(false)
+
+	const effectiveVisibleCount = computed((): number => {
+		if (winHeight.value < 460 && props.visibleItemCount > 3) {
+			return 3
+		}
+		return props.visibleItemCount
+	})
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-picker-root custom-class ' + props.customClass
+			: 'ms-picker-root custom-class'
+	})
+
+	const viewStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = (props.itemHeight * effectiveVisibleCount.value).toString() + 'px'
+		return style
+	})
+
+	const itemStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = props.itemHeight.toString() + 'px'
+		return style
+	})
+
+	const indicatorStyle = computed((): string => {
+		return pickerIndicatorStyle(props.itemHeight)
+	})
+
+	function labelsOf(indexes: number[]): string {
+		const parts: string[] = []
+		for (let i = 0; i < columns.value.length; i++) {
+			const items = columns.value[i].items
+			const picked = i < indexes.length ? indexes[i] : 0
+			if (picked >= 0 && picked < items.length) {
+				parts.push(items[picked].label)
+			}
+		}
+		return parts.join(props.separator)
+	}
+
+	function valuesOf(indexes: number[]): string[] {
+		const out: string[] = []
+		for (let i = 0; i < columns.value.length; i++) {
+			const items = columns.value[i].items
+			const picked = i < indexes.length ? indexes[i] : 0
+			if (picked >= 0 && picked < items.length) {
+				out.push(items[picked].value)
+			}
+		}
+		return out
+	}
+
+	const currentLabel = computed((): string => labelsOf(draft.value))
+	const displayLabel = computed((): string => {
+		if (currentVal.value.length == 0) {
+			return ''
+		}
+		return labelsOf(normalizeValue())
+	})
+	const slotValue = computed((): number[] => currentVal.value.slice())
+
+	const triggerClass = computed((): string => {
+		return _effDisabled.value ? 'ms-picker__trigger ms-picker__trigger--disabled' : 'ms-picker__trigger'
+	})
+
+	const inlinePanelClass = computed((): string => {
+		if (!_effDisabled.value) return 'ms-picker ms-picker--inline'
+		return _formField.formItemDisabled.value
+			? 'ms-picker ms-picker--inline ms-picker--disabled'
+			: 'ms-picker ms-picker--inline ms-picker--disabled ms-picker--disabled-fade'
+	})
+
+	const actionWrapClass = computed((): string => {
+		const parts: string[] = ['ms-picker__action-wrap']
+		if (_effDisabled.value) {
+			parts.push('ms-picker__action-wrap--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-picker__action-wrap--static')
+		}
+		return parts.join(' ')
+	})
+
+	function optionText(colIndex: number, label: string): string {
+		const unit = colIndex < props.columnUnits.length ? props.columnUnits[colIndex] : ''
+		return unit.length > 0 ? label + unit : label
+	}
+
+	function isPicked(column: PickerColumn, item: PickerOption): boolean {
+		const picked = column.column < draft.value.length ? draft.value[column.column] : 0
+		return picked == item.index
+	}
+
+	function labelClass(column: PickerColumn, item: PickerOption): string {
+		if (item.disabled) {
+			return 'ms-picker__label ms-picker__label--disabled'
+		}
+		return isPicked(column, item)
+			? 'ms-picker__label ms-picker__label--picked'
+			: 'ms-picker__label ms-picker__label--idle'
+	}
+
+	function setPanelVisible(open: boolean): void {
+		innerVisible.value = open
+		emit('update:visible', open)
+		if (!open) {
+			emit('close')
+		}
+	}
+
+	function syncWheelWithBounce(raw: number[], target: number[]): void {
+		const rawKey = joinNums(raw)
+		const targetKey = joinNums(target)
+		const curWheelKey = joinNums(wheelValue.value)
+		if (rawKey != targetKey && curWheelKey == targetKey) {
+			wheelValue.value = raw.slice()
+			nextTick(() => {
+				wheelValue.value = target.slice()
+			})
+		} else {
+			wheelValue.value = target.slice()
+		}
+	}
+
+	function onPickChange(event: UniPickerViewChangeEvent): void {
+		const raw = event.detail.value.slice()
+		if (_effDisabled.value) {
+			const locked = normalizeValue()
+			draft.value = locked
+			syncWheelWithBounce(raw, locked)
+			return
+		}
+		const prev = draft.value.slice()
+		const next = clampIndexes(raw, prev)
+		let changedColumn = 0
+		let hasDiff = false
+		for (let i = 0; i < next.length; i++) {
+			const before = i < prev.length ? prev[i] : 0
+			if (next[i] != before) {
+				changedColumn = i
+				hasDiff = true
+			}
+		}
+		draft.value = next
+		syncWheelWithBounce(raw, next)
+		if (!hasDiff) {
+			return
+		}
+		if (isPicking.value) {
+			armPickWatchdog()
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('pick', changedColumn, next[changedColumn])
+		emit('change', next.slice(), labelsOf(next))
+		_formField.notifyChange()
+		if (!props.usePopup && !props.header) {
+			emit('update:value', next.slice())
+			emit('update:modelValue', next.slice())
+		}
+	}
+
+	function close(): void {
+		if (props.usePopup && innerVisible.value) {
+			setPanelVisible(false)
+		}
+	}
+
+	function clearPickTimer(): void {
+		if (pickTimer != -1) {
+			clearTimeout(pickTimer)
+			pickTimer = -1
+		}
+	}
+
+	function armPickWatchdog(): void {
+		clearPickTimer()
+		// 仅在滚轮持续无变动达 900ms 时兜底释放 isPicking，既防止漏派发 @pickend 死锁，也不误伤长惯性甩滑
+		pickTimer = setTimeout(() => {
+			pickTimer = -1
+			onPickEnd()
+		}, 900)
+	}
+
+	function onPickStart(): void {
+		isPicking.value = true
+		armPickWatchdog()
+	}
+
+	function onPickEnd(): void {
+		clearPickTimer()
+		isPicking.value = false
+		if (pendingConfirm.value) {
+			pendingConfirm.value = false
+			commitConfirm()
+		}
+	}
+
+	function commitConfirm(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const committed = draft.value.slice()
+		emit('update:value', committed)
+		emit('update:modelValue', committed)
+		emit('confirm', committed, labelsOf(committed))
+		_formField.notifyChange()
+		close()
+	}
+
+	function onCancel(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		clearPickTimer()
+		isPicking.value = false
+		pendingConfirm.value = false
+		syncDraft()
+		emit('cancel')
+		close()
+	}
+
+	function onConfirm(): void {
+		if (_effDisabled.value) {
+			return
+		}
+		if (isPicking.value) {
+			pendingConfirm.value = true
+			return
+		}
+		commitConfirm()
+	}
+
+	const wheelMounted = ref(false)
+
+	function onPopupClosed(): void {
+		if (props.usePopup && !innerVisible.value) {
+			wheelMounted.value = false
+		}
+	}
+
+	watch(
+		(): boolean => innerVisible.value,
+		(open: boolean) => {
+			if (open) {
+				nextTick(() => {
+					if (innerVisible.value) {
+						wheelMounted.value = true
+					}
+				})
+			}
+		},
+		{ immediate: true },
+	)
+
+	function onTriggerTap(): void {
+		if (!props.usePopup || _effDisabled.value) {
+			return
+		}
+		syncDraft()
+		setPanelVisible(true)
+	}
+
+	function onPopupVisible(open: boolean): void {
+		if (!open) {
+			clearPickTimer()
+			isPicking.value = false
+			pendingConfirm.value = false
+			if (innerVisible.value) {
+				syncDraft()
+				setPanelVisible(false)
+			}
+		}
+	}
+
+	function joinNums(list: number[]): string {
+		let key = ''
+		for (let i = 0; i < list.length; i++) {
+			if (i > 0) {
+				key += ','
+			}
+			key += list[i].toString()
+		}
+		return key
+	}
+
+	watch(
+		(): string => joinNums(currentVal.value),
+		(next: string) => {
+			if (next != joinNums(draft.value)) {
+				syncDraft()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.visible,
+		(shown: boolean) => {
+			if (shown && _effDisabled.value) {
+				innerVisible.value = false
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = shown
+			if (shown) {
+				syncDraft()
+			}
+		},
+	)
+
+	watch(
+		(): string => {
+			let sig = ''
+			for (let i = 0; i < columns.value.length; i++) {
+				if (i > 0) {
+					sig += '|'
+				}
+				const items = columns.value[i].items
+				sig += items.length.toString() + ':'
+				for (let j = 0; j < items.length; j++) {
+					if (items[j].disabled) {
+						sig += j.toString() + ','
+					}
+				}
+			}
+			return sig
+		},
+		() => {
+			const next = clampIndexes(draft.value)
+			draft.value = next
+			wheelValue.value = next.slice()
+		},
+	)
+
+	function updateA11y(): void {
+		const lbl = props.title.length > 0 ? props.title : props.fieldLabel.length > 0 ? props.fieldLabel : msConfig.t('select', '选择')
+		syncMsA11y(rootRef.value, {
+			role: 'combobox',
+			'aria-label': lbl,
+			'aria-disabled': _effDisabled.value ? 'true' : 'false',
+			'aria-expanded': props.usePopup ? (innerVisible.value ? 'true' : 'false') : 'true',
+		})
+	}
+
+	watch(
+		(): string => (_effDisabled.value ? '1' : '0') + '|' + (innerVisible.value ? '1' : '0') + '|' + props.title + '|' + props.fieldLabel + '|' + msConfig.locale.value,
+		() => {
+			updateA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncDraft()
+		if (props.visible && !_effDisabled.value) {
+			innerVisible.value = true
+		}
+		updateA11y()
+	})
+
+	onBeforeUnmount(() => {
+		clearPickTimer()
+	})
+
+	defineExpose({
+		getLabel(): string {
+			return currentLabel.value
+		},
+		getValues(): string[] {
+			return valuesOf(draft.value)
+		},
+		confirm: onConfirm,
+		cancel: onCancel,
+		open: onTriggerTap,
+		close,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass">
+		<view
+			v-if="usePopup"
+			:class="triggerClass"
+			@click="onTriggerTap"
+			@keydown.enter.prevent="onTriggerTap"
+			@keydown.space.prevent="onTriggerTap"
+		>
+			<slot :label="displayLabel" :value="slotValue" :disabled="_effDisabled">
+				<ms-cell
+					v-if="fieldLabel.length > 0"
+					:title="fieldLabel"
+					:note="displayLabel.length > 0 ? displayLabel : _i18nPlaceholder"
+					:disabled="_effDisabled"
+					:bordered="bordered"
+					arrow
+				/>
+			</slot>
+		</view>
+		<ms-popup
+			v-if="usePopup"
+			:visible="innerVisible"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPopupVisible"
+			@closed="onPopupClosed"
+		>
+			<view class="ms-picker">
+				<view v-if="header" class="ms-picker__header">
+					<view
+						:class="actionWrapClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
+						:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onCancel"
+						@keydown.enter.prevent="onCancel"
+						@keydown.space.prevent="onCancel"
+					>
+						<text class="ms-picker__action">{{ _i18nCancelText }}</text>
+					</view>
+					<text v-if="title.length > 0" class="ms-picker__title" :max-lines="1">{{ title }}</text>
+					<view
+						:class="actionWrapClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
+						:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onConfirm"
+						@keydown.enter.prevent="onConfirm"
+						@keydown.space.prevent="onConfirm"
+					>
+						<text class="ms-picker__action ms-picker__action--primary">{{ _i18nConfirmText }}</text>
+					</view>
+				</view>
+				<view v-if="columns.length == 0" class="ms-picker__empty" :style="viewStyle">
+					<text class="ms-picker__empty-text">{{ _i18nEmptyText }}</text>
+				</view>
+				<picker-view
+					v-else-if="wheelMounted"
+					class="ms-picker__view"
+					:style="viewStyle"
+					:value="wheelValue"
+					:immediate-change="true"
+					:indicator-style="indicatorStyle"
+					indicator-class="ms-picker__indicator"
+					:mask-style="pickerElevatedMaskStyle"
+					:mask-top-style="pickerElevatedMaskTopStyle"
+					:mask-bottom-style="pickerElevatedMaskBottomStyle"
+					@change="onPickChange"
+					@pickstart="onPickStart"
+					@pickend="onPickEnd"
+				>
+					<picker-view-column v-for="col in columns" :key="col.column">
+						<view v-for="opt in col.items" :key="opt.index" class="ms-picker__opt" :style="itemStyle">
+							<text :class="labelClass(col, opt)" :max-lines="1">{{ optionText(col.column, opt.label) }}</text>
+						</view>
+					</picker-view-column>
+				</picker-view>
+				<view v-else class="ms-picker__view" :style="viewStyle" />
+			</view>
+		</ms-popup>
+		<view v-else :class="inlinePanelClass">
+			<view v-if="header" class="ms-picker__header">
+				<view
+					:class="actionWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
+					:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onCancel"
+					@keydown.enter.prevent="onCancel"
+					@keydown.space.prevent="onCancel"
+				>
+					<text class="ms-picker__action">{{ _i18nCancelText }}</text>
+				</view>
+				<text v-if="title.length > 0" class="ms-picker__title" :max-lines="1">{{ title }}</text>
+				<view
+					:class="actionWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
+					:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onConfirm"
+					@keydown.enter.prevent="onConfirm"
+					@keydown.space.prevent="onConfirm"
+				>
+					<text class="ms-picker__action ms-picker__action--primary">{{ _i18nConfirmText }}</text>
+				</view>
+			</view>
+			<view v-if="columns.length == 0" class="ms-picker__empty" :style="viewStyle">
+				<text class="ms-picker__empty-text">{{ _i18nEmptyText }}</text>
+			</view>
+			<view v-else class="ms-picker__wheel-wrap">
+				<picker-view
+					class="ms-picker__view"
+					:style="viewStyle"
+					:value="wheelValue"
+					:immediate-change="true"
+					:indicator-style="indicatorStyle"
+					indicator-class="ms-picker__indicator"
+					:mask-style="pickerMaskStyle"
+					:mask-top-style="pickerMaskTopStyle"
+					:mask-bottom-style="pickerMaskBottomStyle"
+					@change="onPickChange"
+					@pickstart="onPickStart"
+					@pickend="onPickEnd"
+				>
+					<picker-view-column v-for="col in columns" :key="col.column">
+						<view v-for="opt in col.items" :key="opt.index" class="ms-picker__opt" :style="itemStyle">
+							<text :class="labelClass(col, opt)" :max-lines="1">{{ optionText(col.column, opt.label) }}</text>
+						</view>
+					</picker-view-column>
+				</picker-view>
+				<!-- #ifdef WEB -->
+				<view
+					v-if="_effDisabled"
+					class="ms-picker__lock"
+					@touchstart.stop.prevent
+					@touchmove.stop.prevent
+					@wheel.stop.prevent
+					@click.stop
+				/>
+				<!-- #endif -->
+				<!-- #ifndef WEB -->
+				<view
+					v-if="_effDisabled"
+					class="ms-picker__lock"
+					@touchstart.stop.prevent
+					@touchmove.stop.prevent
+					@click.stop
+				/>
+				<!-- #endif -->
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-picker-root {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-picker__trigger {
+		width: 100%;
+		flex-direction: column;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker__trigger--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker {
+		width: 100%;
+		flex-direction: column;
+		background-color: transparent;
+	}
+
+	.ms-picker--inline {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-picker--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-picker__header {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		height: $ms-picker-header-height;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-picker__title {
+		flex: 1;
+		min-width: 0;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-picker__action-wrap {
+		flex-shrink: 0;
+		min-height: 40px;
+		min-width: 44px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-sm;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-picker__action-wrap--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker__action-wrap--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-picker__action-wrap:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-picker__action-wrap--disabled:hover {
+		background-color: transparent;
+	}
+
+	.ms-picker__action-wrap:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-picker__action-wrap--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-picker__action {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker__action--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker__wheel-wrap {
+		position: relative;
+		width: 100%;
+	}
+
+	.ms-picker__lock {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-picker__empty {
+		width: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-picker__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-picker__view {
+		width: 100%;
+	}
+
+	/* 选中条：5.38+ App 蒸汽与全端统一支持 indicator-class，圆角质感跟随亮暗主题 */
+	/* #ifdef APP */
+	.ms-picker__indicator {
+		border-radius: $ms-radius-sm;
+		/* #ifdef APP-ANDROID */
+		border-radius: 0;
+		/* #endif */
+		background-color: var(--ms-color-picker-indicator, #{$ms-color-picker-indicator});
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+	/* #ifndef APP */
+	.ms-picker__indicator::before,
+	.ms-picker__indicator::after {
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+	/* #endif */
+
+	.ms-picker__opt {
+		width: 100%;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		box-sizing: border-box;
+	}
+
+	.ms-picker__label {
+		width: 100%;
+		text-align: center;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.2;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-picker__label--idle {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-picker__label--picked {
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-picker__label--disabled {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		opacity: $ms-opacity-disabled;
+	}
+</style>

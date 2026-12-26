@@ -1,0 +1,1116 @@
+<script setup lang="ts">
+	/**
+	 * AI 语音输入条：按住说话波纹动画（UniElement.style 直写零 Diff）+ 上滑取消 + Date.now() 精准计时 +
+	 * minDuration 短按防误触 + 可选内置跨端真实录音器（App/MP uni.getRecorderManager、Web MediaRecorder）+ 自定义录音接管。
+	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-recorder-manager.html
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsVoiceInput',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type VoiceFinishPayload = {
+		duration: number
+		durationMs: number
+		tempFilePath?: string
+		fileSize?: number
+		format?: string
+	}
+
+	type Props = {
+		/** 默认态文案 */
+		holdText?: string
+		/** 按住录音中提示 */
+		releaseText?: string
+		/** 上滑进入取消区提示 */
+		cancelText?: string
+		/** 录音时长过短提示文案 */
+		tooShortText?: string
+		/** 上滑取消阈值（px） */
+		cancelThreshold?: number
+		/** 最短有效录音秒数（默认 0.6s，短按拦截防误发空白语音） */
+		minDuration?: number
+		/** 最长录音秒数（0 表示不限） */
+		maxDuration?: number
+		/** 外部实时音量电平（0–1；传入非 null 时驱动波形柱高度） */
+		level?: number | null
+		/** 是否启用内置跨端真实录音器（App/MP uni.getRecorderManager，Web MediaRecorder；无麦克风权限时优雅降级并触发 error） */
+		nativeRecord?: boolean
+		/** 录音采样率（内置原生录音生效） */
+		sampleRate?: number
+		/** 录音音频格式（默认 aac，四端原生全兼容） */
+		format?: 'aac' | 'mp3' | 'pcm'
+		/** 自定义录音接管钩子（传入时优先交给业务方管理录音生命周期） */
+		customRecord?: ((action: 'start' | 'stop' | 'cancel') => void) | null
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		holdText: '按住说话',
+		releaseText: '松开发送，上滑取消',
+		cancelText: '松开取消发送',
+		tooShortText: '说话时间太短',
+		cancelThreshold: 56,
+		minDuration: 0.6,
+		maxDuration: 60,
+		level: null,
+		nativeRecord: false,
+		sampleRate: 16000,
+		format: 'aac',
+		customRecord: null,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['start', 'finish', 'cancel', 'tick', 'too-short', 'error'])
+	const msConfig = useMsConfig()
+
+	const _i18nHoldText = computed((): string => msConfig.tDefault(props.holdText, '按住说话', 'holdToTalk'))
+	const _i18nReleaseText = computed((): string => msConfig.tDefault(props.releaseText, '松开发送，上滑取消', 'releaseOrSlideCancel'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '松开取消发送', 'releaseToCancelSend'))
+	const _i18nTooShortText = computed((): string => msConfig.tDefault(props.tooShortText, '说话时间太短', 'tooShort'))
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+	const btnRef = ref<UniElement | null>(null)
+	const bar0Ref = ref<UniElement | null>(null)
+	const bar1Ref = ref<UniElement | null>(null)
+	const bar2Ref = ref<UniElement | null>(null)
+	const bar3Ref = ref<UniElement | null>(null)
+	const bar4Ref = ref<UniElement | null>(null)
+
+	const recording = ref(false)
+	const canceling = ref(false)
+	const seconds = ref(0)
+	const shortTipVisible = ref(false)
+	const hudReady = ref(false)
+	const hudStyle = ref<Record<string, any>>({
+		left: '16px',
+		right: '16px',
+		top: '120px',
+	})
+	// #ifdef MP-WEIXIN
+	const mpBarScales = ref<number[]>([0.32, 0.72, 1.0, 0.82, 0.46])
+	// #endif
+
+	let startY = 0
+	let startedAt = 0
+	let activeTouchId = -1
+	let wavePhase = 0
+	let secTimer = -1
+	let waveTimer = -1
+	let shortTipTimer = -1
+	let destroyed = false
+	let pendingCancel = false
+	let lastDurationMs = 0
+	// #ifdef APP || MP-WEIXIN
+	let recorderMgr: RecorderManager | null = null
+	let nativeActive = false
+	// #endif
+	// #ifdef WEB
+	let webMouseHolding = false
+	let webKeyHolding = false
+	let webListenersBound = false
+	let webMediaRecorder: any = null
+	let webMediaStream: any = null
+	let webChunks: any[] = []
+	let webAudioCtx: any = null
+	let webAnalyser: any = null
+	let webFreqData: Uint8Array | null = null
+	let webRecordingActive = false
+	// #endif
+
+	const WAVE_PRESET = [0.32, 0.72, 1.0, 0.82, 0.46, 0.64]
+
+	const timeLabel = computed((): string => {
+		const s = seconds.value
+		const mm = Math.floor(s / 60)
+		const ss = s % 60
+		const mStr = mm < 10 ? '0' + mm.toString() : mm.toString()
+		const sStr = ss < 10 ? '0' + ss.toString() : ss.toString()
+		return mStr + ':' + sStr
+	})
+
+	const btnLabel = computed((): string => {
+		if (shortTipVisible.value) {
+			return _i18nTooShortText.value
+		}
+		if (!recording.value) {
+			return _i18nHoldText.value
+		}
+		return canceling.value ? _i18nCancelText.value : _i18nReleaseText.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-voice']
+		if (recording.value) {
+			parts.push('ms-voice--recording')
+		}
+		if (canceling.value) {
+			parts.push('ms-voice--canceling')
+		}
+		if (props.disabled) {
+			parts.push('ms-voice--disabled')
+		} else {
+			parts.push('ms-voice--interactive')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-voice--no-motion')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function waveBarClass(isLast: boolean): string {
+		const parts: string[] = ['ms-voice__bar']
+		if (isLast) parts.push('ms-voice__bar--last')
+		if (canceling.value) parts.push('ms-voice__bar--cancel')
+		if (msConfig.reducedMotion.value) parts.push('ms-voice__bar--no-motion')
+		return parts.join(' ')
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(btnRef.value, {
+			role: 'button',
+			tabindex: props.disabled ? null : '0',
+			'aria-label': btnLabel.value,
+			'aria-disabled': props.disabled ? 'true' : null,
+			'aria-pressed': recording.value ? 'true' : 'false',
+		})
+	}
+
+	function clearTimers(): void {
+		if (secTimer != -1) {
+			clearInterval(secTimer)
+			secTimer = -1
+		}
+		if (waveTimer != -1) {
+			clearInterval(waveTimer)
+			waveTimer = -1
+		}
+	}
+
+	function clearShortTipTimer(): void {
+		if (shortTipTimer != -1) {
+			clearTimeout(shortTipTimer)
+			shortTipTimer = -1
+		}
+	}
+
+	function showTooShortTip(): void {
+		shortTipVisible.value = true
+		clearShortTipTimer()
+		shortTipTimer = setTimeout(() => {
+			shortTipTimer = -1
+			if (!destroyed) {
+				shortTipVisible.value = false
+			}
+		}, 1200)
+	}
+
+	function readLiveLevel(): number | null {
+		if (props.level != null && Number.isFinite(props.level)) {
+			const lv = props.level as number
+			return lv < 0 ? 0 : lv > 1 ? 1 : lv
+		}
+		// #ifdef WEB
+		if (webAnalyser != null && webFreqData != null) {
+			webAnalyser.getByteTimeDomainData(webFreqData)
+			let sumSq = 0
+			for (let i = 0; i < webFreqData.length; i++) {
+				const norm = (webFreqData[i] - 128) / 128
+				sumSq = sumSq + norm * norm
+			}
+			const rms = Math.sqrt(sumSq / webFreqData.length)
+			return Math.min(1, rms * 3.2)
+		}
+		// #endif
+		return null
+	}
+
+	/** Web/App 直写 5 根波形柱 transform 绕开 Vue diff；MP-WEIXIN 降级为响应式样式驱动 */
+	function paintWaveBars(): void {
+		const live = readLiveLevel()
+		const scales: number[] = []
+		for (let i = 0; i < 5; i++) {
+			let sy = 0.32
+			if (recording.value) {
+				if (live != null) {
+					const bias = i == 2 ? 1.0 : i == 1 || i == 3 ? 0.84 : 0.62
+					sy = 0.28 + live * 0.72 * bias
+				} else {
+					const idx = (wavePhase + i * 2) % WAVE_PRESET.length
+					sy = WAVE_PRESET[idx]
+				}
+			}
+			scales.push(sy)
+		}
+		// #ifdef MP-WEIXIN
+		mpBarScales.value = scales
+		// #endif
+		// #ifndef MP-WEIXIN
+		const refs = [bar0Ref.value, bar1Ref.value, bar2Ref.value, bar3Ref.value, bar4Ref.value]
+		for (let i = 0; i < refs.length; i++) {
+			const el = refs[i]
+			if (el != null && el.style != null) {
+				el.style.setProperty('transform', 'scaleY(' + scales[i].toFixed(2) + ')')
+			}
+		}
+		// #endif
+	}
+
+	function applyHudRect(leftRaw: number, topRaw: number, widthRaw: number): void {
+		if (destroyed || !recording.value) {
+			return
+		}
+		const winW = winSize.width.value > 0 ? winSize.width.value : 375
+		const left = Math.max(12, Math.round(leftRaw))
+		const w = Math.max(200, Math.min(Math.round(widthRaw), winW - 24))
+		const top = Math.max(12, Math.round(topRaw - 54))
+		hudStyle.value = {
+			left: left.toString() + 'px',
+			width: w.toString() + 'px',
+			top: top.toString() + 'px',
+		}
+		hudReady.value = true
+		nextTick(() => {
+			if (!destroyed && recording.value) {
+				paintWaveBars()
+			}
+		})
+	}
+
+	function positionHud(): void {
+		hudReady.value = false
+		// #ifdef MP-WEIXIN
+		const proxy = instance?.proxy
+		if (proxy != null) {
+			uni
+				.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-voice')
+				.boundingClientRect((rect: any) => {
+					if (rect != null && typeof rect.top == 'number') {
+						applyHudRect(rect.left ?? 16, rect.top, rect.width ?? 300)
+					} else {
+						hudReady.value = true
+					}
+				})
+				.exec()
+			return
+		}
+		// #endif
+		const el = btnRef.value
+		if (el == null) {
+			hudReady.value = true
+			return
+		}
+		el.getBoundingClientRectAsync()
+			?.then((rect) => {
+				if (rect != null) {
+					applyHudRect(rect.left, rect.top, rect.width)
+				} else {
+					hudReady.value = true
+				}
+			})
+			.catch(() => {
+				if (!destroyed && recording.value) {
+					hudReady.value = true
+				}
+			})
+	}
+
+	function teardownActiveRecording(): void {
+		clearTimers()
+		recording.value = false
+		canceling.value = false
+		hudReady.value = false
+		activeTouchId = -1
+		// #ifdef WEB
+		webMouseHolding = false
+		webKeyHolding = false
+		unbindWebHoldListeners()
+		// #endif
+		syncA11y()
+	}
+
+	function emitFinishPayload(durMs: number, filePath?: string, fileSize?: number): void {
+		const durSec = Math.max(1, Math.round(durMs / 1000))
+		const payload: VoiceFinishPayload = {
+			duration: durSec,
+			durationMs: durMs,
+			format: props.format,
+		}
+		if (filePath != null && filePath.length > 0) {
+			payload.tempFilePath = filePath
+		}
+		if (fileSize != null && fileSize >= 0) {
+			payload.fileSize = fileSize
+		}
+		emit('finish', payload)
+	}
+
+	// #ifdef APP || MP-WEIXIN
+	function ensureNativeRecorder(): RecorderManager | null {
+		if (recorderMgr != null) {
+			return recorderMgr
+		}
+		try {
+			const mgr = uni.getRecorderManager()
+			mgr.onStop((res) => {
+				nativeActive = false
+				const durMs =
+					res != null && typeof res.duration == 'number' && res.duration > 0
+						? res.duration
+						: lastDurationMs > 0
+							? lastDurationMs
+							: Math.max(0, Date.now() - startedAt)
+				if (recording.value) {
+					teardownActiveRecording()
+				}
+				if (destroyed) {
+					return
+				}
+				if (pendingCancel) {
+					pendingCancel = false
+					return
+				}
+				const minMs = props.minDuration > 0 ? Math.round(props.minDuration * 1000) : 0
+				if (durMs < minMs) {
+					showTooShortTip()
+					emit('too-short', { durationMs: durMs })
+					return
+				}
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				emitFinishPayload(durMs, res?.tempFilePath ?? '', res?.fileSize)
+			})
+			mgr.onError((err) => {
+				nativeActive = false
+				pendingCancel = false
+				if (recording.value) {
+					teardownActiveRecording()
+				}
+				if (destroyed) {
+					return
+				}
+				emit('error', { errMsg: err?.errMsg ?? msConfig.t('recordFailed', '录音失败') })
+			})
+			recorderMgr = mgr
+			return mgr
+		} catch (_e) {
+			emit('error', { errMsg: msConfig.t('recordUnsupported', '当前环境不支持原生录音') })
+			return null
+		}
+	}
+	// #endif
+
+	// #ifdef WEB
+	function cleanupWebAudio(): void {
+		if (webAudioCtx != null) {
+			try {
+				webAudioCtx.close()
+			} catch (_e) {
+				/* ignore */
+			}
+			webAudioCtx = null
+			webAnalyser = null
+			webFreqData = null
+		}
+		if (webMediaStream != null) {
+			try {
+				const tracks = webMediaStream.getTracks()
+				for (let i = 0; i < tracks.length; i++) {
+					tracks[i].stop()
+				}
+			} catch (_e) {
+				/* ignore */
+			}
+			webMediaStream = null
+		}
+		webMediaRecorder = null
+		webChunks = []
+		webRecordingActive = false
+	}
+
+	function startWebRecorder(): void {
+		const nav = typeof navigator != 'undefined' ? (navigator as any) : null
+		if (nav == null || nav.mediaDevices == null || typeof nav.mediaDevices.getUserMedia != 'function' || typeof (globalThis as any).MediaRecorder == 'undefined') {
+			emit('error', { errMsg: msConfig.t('recordWebUnsupported', '当前浏览器不支持 MediaRecorder 录音') })
+			return
+		}
+		nav.mediaDevices
+			.getUserMedia({ audio: true })
+			.then((stream: any) => {
+				if (destroyed || !recording.value) {
+					const tracks = stream.getTracks()
+					for (let i = 0; i < tracks.length; i++) {
+						tracks[i].stop()
+					}
+					return
+				}
+				webMediaStream = stream
+				webChunks = []
+				try {
+					const AudioCtx = (globalThis as any).AudioContext || (globalThis as any).webkitAudioContext
+					if (AudioCtx != null) {
+						webAudioCtx = new AudioCtx()
+						const src = webAudioCtx.createMediaStreamSource(stream)
+						webAnalyser = webAudioCtx.createAnalyser()
+						webAnalyser.fftSize = 256
+						src.connect(webAnalyser)
+						webFreqData = new Uint8Array(webAnalyser.fftSize)
+					}
+				} catch (_e) {
+					/* ignore analyser fallback */
+				}
+				const MR = (globalThis as any).MediaRecorder
+				const rec = new MR(stream)
+				webMediaRecorder = rec
+				webRecordingActive = true
+				rec.ondataavailable = (ev: any) => {
+					if (ev != null && ev.data != null && ev.data.size > 0) {
+						webChunks.push(ev.data)
+					}
+				}
+				rec.onstop = () => {
+					const chunks = webChunks.slice()
+					const durMs = lastDurationMs
+					const wasCancel = pendingCancel
+					pendingCancel = false
+					cleanupWebAudio()
+					if (destroyed || wasCancel) {
+						return
+					}
+					const minMs = props.minDuration > 0 ? Math.round(props.minDuration * 1000) : 0
+					if (durMs < minMs) {
+						showTooShortTip()
+						emit('too-short', { durationMs: durMs })
+						return
+					}
+					const blob = new Blob(chunks, { type: 'audio/webm' })
+					const url = typeof URL != 'undefined' && typeof URL.createObjectURL == 'function' ? URL.createObjectURL(blob) : ''
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					emitFinishPayload(durMs, url, blob.size)
+				}
+				rec.start()
+			})
+			.catch((err: any) => {
+				pendingCancel = false
+				if (recording.value) {
+					teardownActiveRecording()
+				}
+				if (!destroyed) {
+					emit('error', { errMsg: err != null && err.message != null ? String(err.message) : msConfig.t('micPermissionDenied', '麦克风权限被拒绝') })
+				}
+			})
+	}
+
+	function bindWebHoldListeners(): void {
+		if (webListenersBound) {
+			return
+		}
+		webListenersBound = true
+		window.addEventListener('mousemove', onWebMouseMove)
+		window.addEventListener('mouseup', onWebMouseUp)
+		window.addEventListener('blur', onWebWindowCancel)
+		document.addEventListener('visibilitychange', onWebVisibilityChange)
+	}
+
+	function unbindWebHoldListeners(): void {
+		if (!webListenersBound) {
+			return
+		}
+		webListenersBound = false
+		window.removeEventListener('mousemove', onWebMouseMove)
+		window.removeEventListener('mouseup', onWebMouseUp)
+		window.removeEventListener('blur', onWebWindowCancel)
+		document.removeEventListener('visibilitychange', onWebVisibilityChange)
+	}
+	// #endif
+
+	function beginHold(clientY: number): void {
+		if (props.disabled || recording.value) {
+			return
+		}
+		clearShortTipTimer()
+		shortTipVisible.value = false
+		startY = clientY
+		startedAt = Date.now()
+		pendingCancel = false
+		lastDurationMs = 0
+		recording.value = true
+		canceling.value = false
+		seconds.value = 0
+		wavePhase = 0
+		positionHud()
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.customRecord != null) {
+			props.customRecord('start')
+		} else if (props.nativeRecord) {
+			// #ifdef APP || MP-WEIXIN
+			const mgr = ensureNativeRecorder()
+			if (mgr != null) {
+				nativeActive = true
+				const maxMs = props.maxDuration > 0 ? props.maxDuration * 1000 : 60000
+				mgr.start({
+					duration: maxMs,
+					sampleRate: props.sampleRate,
+					format: props.format,
+				})
+			}
+			// #endif
+			// #ifdef WEB
+			startWebRecorder()
+			// #endif
+		}
+		emit('start')
+		syncA11y()
+		clearTimers()
+		nextTick(() => {
+			if (!destroyed && recording.value) {
+				paintWaveBars()
+			}
+		})
+		if (!msConfig.reducedMotion.value) {
+			waveTimer = setInterval(() => {
+				if (destroyed || !recording.value) {
+					clearTimers()
+					return
+				}
+				wavePhase = (wavePhase + 1) % WAVE_PRESET.length
+				paintWaveBars()
+			}, 140)
+		}
+		secTimer = setInterval(() => {
+			if (destroyed || !recording.value) {
+				clearTimers()
+				return
+			}
+			const elapsedSec = Math.floor((Date.now() - startedAt) / 1000)
+			if (elapsedSec != seconds.value) {
+				seconds.value = elapsedSec
+				emit('tick', elapsedSec)
+				if (props.maxDuration > 0 && elapsedSec >= props.maxDuration) {
+					endHold(false)
+				}
+			}
+		}, 200)
+	}
+
+	function moveHold(clientY: number): void {
+		if (!recording.value) {
+			return
+		}
+		const dy = startY - clientY
+		const nextCancel = dy >= props.cancelThreshold
+		if (nextCancel != canceling.value) {
+			canceling.value = nextCancel
+			if (props.haptic) {
+				msConfig.triggerHaptic(nextCancel ? 'medium' : 'light')
+			}
+		}
+	}
+
+	function endHold(forceCancel: boolean): void {
+		if (!recording.value) {
+			return
+		}
+		const wasCancel = forceCancel || canceling.value
+		const durMs = Math.max(0, Date.now() - startedAt)
+		lastDurationMs = durMs
+		const durSec = Math.floor(durMs / 1000)
+		teardownActiveRecording()
+
+		if (props.customRecord != null) {
+			props.customRecord(wasCancel ? 'cancel' : 'stop')
+		}
+
+		// 若内置原生/Web 录音器已启动，由录音器 onStop 统一发射 finish（含真实音频路径）
+		if (props.customRecord == null && props.nativeRecord) {
+			// #ifdef APP || MP-WEIXIN
+			if (nativeActive && recorderMgr != null) {
+				pendingCancel = wasCancel
+				recorderMgr.stop()
+				if (wasCancel) {
+					emit('cancel', { duration: durSec, durationMs: durMs })
+				}
+				return
+			}
+			// #endif
+			// #ifdef WEB
+			if (webRecordingActive && webMediaRecorder != null && webMediaRecorder.state != 'inactive') {
+				pendingCancel = wasCancel
+				webMediaRecorder.stop()
+				if (wasCancel) {
+					emit('cancel', { duration: durSec, durationMs: durMs })
+				}
+				return
+			}
+			// #endif
+		}
+
+		if (wasCancel) {
+			emit('cancel', { duration: durSec, durationMs: durMs })
+			return
+		}
+		const minMs = props.minDuration > 0 ? Math.round(props.minDuration * 1000) : 0
+		if (durMs < minMs) {
+			if (props.haptic) {
+				msConfig.triggerHaptic('medium')
+			}
+			showTooShortTip()
+			emit('too-short', { durationMs: durMs })
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emitFinishPayload(durMs)
+	}
+
+	function findTrackedTouch(touches: UniTouch[] | null): UniTouch | null {
+		if (touches == null || touches.length == 0) {
+			return null
+		}
+		if (activeTouchId < 0) {
+			return touches[0]
+		}
+		for (let i = 0; i < touches.length; i++) {
+			if (touches[i].identifier == activeTouchId) {
+				return touches[i]
+			}
+		}
+		return null
+	}
+
+	function onTouchStart(evt: UniTouchEvent): void {
+		if (props.disabled || recording.value || evt.touches.length == 0) {
+			return
+		}
+		if (typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		const t = evt.touches[0]
+		activeTouchId = t.identifier
+		beginHold(t.clientY)
+	}
+
+	function onTouchMove(evt: UniTouchEvent): void {
+		if (!recording.value) {
+			return
+		}
+		const t = findTrackedTouch(evt.touches)
+		if (t == null) {
+			return
+		}
+		if (typeof evt.preventDefault == 'function') {
+			evt.preventDefault()
+		}
+		moveHold(t.clientY)
+	}
+
+	function onTouchEnd(evt: UniTouchEvent): void {
+		if (!recording.value) {
+			return
+		}
+		// 多指场景下，仅当主手指抬起时结束录音
+		if (activeTouchId >= 0 && findTrackedTouch(evt.touches) != null) {
+			return
+		}
+		endHold(false)
+	}
+
+	function onTouchCancel(): void {
+		endHold(true)
+	}
+
+	// #ifdef WEB
+	function onWebMouseMove(evt: MouseEvent): void {
+		if (!webMouseHolding) {
+			return
+		}
+		moveHold(evt.clientY)
+	}
+
+	function onWebMouseUp(): void {
+		if (!webMouseHolding) {
+			return
+		}
+		webMouseHolding = false
+		endHold(false)
+	}
+
+	function onWebWindowCancel(): void {
+		if (recording.value) {
+			endHold(true)
+		}
+	}
+
+	function onWebVisibilityChange(): void {
+		if (document.hidden && recording.value) {
+			endHold(true)
+		}
+	}
+
+	function onWebMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0 || props.disabled) {
+			return
+		}
+		evt.preventDefault()
+		webMouseHolding = true
+		bindWebHoldListeners()
+		beginHold(evt.clientY)
+	}
+
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (props.disabled) {
+			return
+		}
+		if (evt.key == 'Escape' && recording.value) {
+			evt.preventDefault()
+			webKeyHolding = false
+			endHold(true)
+			return
+		}
+		if (evt.repeat) {
+			return
+		}
+		if (evt.key == ' ' || evt.key == 'Enter') {
+			evt.preventDefault()
+			webKeyHolding = true
+			bindWebHoldListeners()
+			beginHold(0)
+		}
+	}
+
+	function onWebKeyUp(evt: KeyboardEvent): void {
+		if (!webKeyHolding) {
+			return
+		}
+		if (evt.key == ' ' || evt.key == 'Enter') {
+			evt.preventDefault()
+			webKeyHolding = false
+			endHold(false)
+		}
+	}
+	// #endif
+	// #ifndef WEB
+	function onWebMouseDown(_evt: any): void {}
+	function onWebKeyDown(_evt: any): void {}
+	function onWebKeyUp(_evt: any): void {}
+	// #endif
+
+	watch(
+		(): boolean => props.disabled,
+		(next: boolean) => {
+			if (next && recording.value) {
+				endHold(true)
+			}
+			syncA11y()
+		},
+	)
+
+	watch(
+		(): string => btnLabel.value + '|' + msConfig.locale.value,
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearTimers()
+		clearShortTipTimer()
+		// #ifdef APP || MP-WEIXIN
+		if (nativeActive && recorderMgr != null) {
+			pendingCancel = true
+			try {
+				recorderMgr.stop()
+			} catch (_e) {
+				/* ignore */
+			}
+			nativeActive = false
+		}
+		// #endif
+		// #ifdef WEB
+		webMouseHolding = false
+		webKeyHolding = false
+		unbindWebHoldListeners()
+		if (webRecordingActive && webMediaRecorder != null && webMediaRecorder.state != 'inactive') {
+			pendingCancel = true
+			try {
+				webMediaRecorder.stop()
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		cleanupWebAudio()
+		// #endif
+	})
+
+	defineExpose({
+		cancel: (): void => endHold(true),
+		stop: (): void => endHold(false),
+	})
+</script>
+
+<template>
+	<view class="ms-voice-wrap">
+		<view
+			v-if="recording && hudReady"
+			:class="canceling ? 'ms-voice__hud ms-voice__hud--cancel' : 'ms-voice__hud'"
+			:style="hudStyle"
+		>
+			<!-- #ifdef MP-WEIXIN -->
+			<view class="ms-voice__wave">
+				<view
+					v-for="(sy, bi) in mpBarScales"
+					:key="bi"
+					:class="waveBarClass(bi == 4)"
+					:style="{ transform: 'scaleY(' + sy.toFixed(2) + ')' }"
+				/>
+			</view>
+			<!-- #endif -->
+			<!-- #ifndef MP-WEIXIN -->
+			<view class="ms-voice__wave">
+				<view ref="bar0Ref" :class="waveBarClass(false)" />
+				<view ref="bar1Ref" :class="waveBarClass(false)" />
+				<view ref="bar2Ref" :class="waveBarClass(false)" />
+				<view ref="bar3Ref" :class="waveBarClass(false)" />
+				<view ref="bar4Ref" :class="waveBarClass(true)" />
+			</view>
+			<!-- #endif -->
+			<text class="ms-voice__time" flatten>{{ timeLabel }}</text>
+			<text class="ms-voice__hud-tip" flatten>{{ canceling ? _i18nCancelText : _i18nReleaseText }}</text>
+		</view>
+		<!-- #ifdef WEB -->
+		<view
+			ref="btnRef"
+			:class="rootClass"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+			@mousedown="onWebMouseDown"
+			@keydown="onWebKeyDown"
+			@keyup="onWebKeyUp"
+		>
+			<ms-icon
+				:name="canceling ? 'mic-off-fill' : recording ? 'mic-fill' : 'mic-line'"
+				size="sm"
+				:tone="disabled ? 'secondary' : canceling ? 'danger' : recording ? 'on-primary' : 'primary'"
+				:pressable="false"
+			/>
+			<text
+				:class="canceling ? 'ms-voice__label ms-voice__label--cancel' : recording ? 'ms-voice__label ms-voice__label--active' : 'ms-voice__label'"
+				flatten
+			>{{ btnLabel }}</text>
+		</view>
+		<!-- #endif -->
+		<!-- #ifndef WEB -->
+		<view
+			ref="btnRef"
+			:class="rootClass"
+			@touchstart="onTouchStart"
+			@touchmove.stop.prevent="onTouchMove"
+			@touchend="onTouchEnd"
+			@touchcancel="onTouchCancel"
+		>
+			<ms-icon
+				:name="canceling ? 'mic-off-fill' : recording ? 'mic-fill' : 'mic-line'"
+				size="sm"
+				:tone="disabled ? 'secondary' : canceling ? 'danger' : recording ? 'on-primary' : 'primary'"
+				:pressable="false"
+			/>
+			<text
+				:class="canceling ? 'ms-voice__label ms-voice__label--cancel' : recording ? 'ms-voice__label ms-voice__label--active' : 'ms-voice__label'"
+				flatten
+			>{{ btnLabel }}</text>
+		</view>
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-voice-wrap {
+		position: relative;
+		width: 100%;
+		flex-direction: column;
+	}
+
+	/* fixed 悬浮避免被聊天底栏或卡片 overflow: hidden 裁切 */
+	.ms-voice__hud {
+		position: fixed;
+		z-index: $ms-overlay-z-index;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		height: 44px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+		box-shadow: $ms-shadow-md;
+		box-sizing: border-box;
+	}
+
+	.ms-voice__hud--cancel {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-voice__wave {
+		flex-direction: row;
+		align-items: center;
+		height: 20px;
+		flex-shrink: 0;
+	}
+
+	.ms-voice__bar {
+		width: 3px;
+		height: 18px;
+		margin-right: 3px;
+		border-radius: 2px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transition-property: transform;
+		transition-duration: 120ms;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-voice__bar--last {
+		margin-right: 0;
+	}
+
+	.ms-voice__bar--cancel {
+		background-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-voice__bar--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-voice__time {
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-voice__hud-tip {
+		flex: 1;
+		min-width: 0;
+		text-align: right;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-voice {
+		width: 100%;
+		height: 44px;
+		border-radius: $ms-radius-pill;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: background-color, border-color, opacity, transform;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		outline: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-voice--interactive:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-voice--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-voice--recording {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform: scale(0.98);
+	}
+
+	.ms-voice--no-motion {
+		transition-duration: 0ms;
+		transform: none;
+	}
+
+	.ms-voice--canceling {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-voice--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-voice__label {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-voice__label--active {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-voice__label--cancel {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+</style>

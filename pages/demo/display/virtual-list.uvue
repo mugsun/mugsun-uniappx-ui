@@ -1,0 +1,482 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">虚拟列表</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-virtual-list</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">仅渲染可视区与动态缓冲行，支持容器自适应高度、同滚头区与吸顶槽。</text>
+		</view>
+
+		<view id="demo-section-base" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础虚拟列表（200 条）</text>
+			</view>
+			<view class="demo-vl-box">
+				<ms-virtual-list
+					id="probe-virtual-list"
+					:items="baseItems"
+					:item-height="60"
+					:visible-count="4"
+					:show-scrollbar="showScrollbar"
+					@item-click="onItemClick"
+					@range-change="onRangeChange"
+				/>
+			</view>
+			<view class="demo-wrap demo-vl-actions">
+				<view class="demo-wrap-cell">
+					<ms-button
+						size="sm"
+						:variant="showScrollbar ? 'solid' : 'outline'"
+						theme="primary"
+						@click="toggleScrollbar"
+					>{{ showScrollbar ? '滚动条：显示' : '滚动条：隐藏' }}</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<view id="demo-section-big" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">长列表跳转与缓冲（{{ bigItems.length }} 条）</text>
+			</view>
+			<text class="demo-part-desc">滑动列表实时查看窗口重算，支持一键跳转至指定位置。</text>
+			<view class="demo-vl-box">
+				<ms-config-provider :locale="demoLocale">
+					<ms-virtual-list
+						id="probe-big-virtual-list"
+						ref="bigList"
+						:items="bigItems"
+						:item-height="60"
+						:visible-count="4"
+						:buffer="4"
+						@item-click="onItemClick"
+						@range-change="onBigRangeChange"
+						@scroll="onBigScroll"
+					/>
+				</ms-config-provider>
+			</view>
+			<text class="demo-vl-note">已更新视窗 {{ rangeUpdates }} 次 · 滚动方向：{{ scrollDirection == 'up' ? '向上' : '向下' }}</text>
+			<view class="demo-wrap demo-vl-actions">
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-scroll-to" size="sm" theme="primary" @click="onScrollTo">跳到第 500 条</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-reset-scroll" size="sm" variant="outline" @click="onResetBigScroll">回到顶部</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-clear" size="sm" variant="outline" @click="onClear">清空</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button size="sm" variant="outline" @click="onRestoreBig">恢复 5000 条</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button id="probe-vl-locale" size="sm" variant="outline" @click="toggleLocale">
+						{{ demoLocale == 'en-US' ? '切换中文' : 'English' }}
+					</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<view id="demo-section-sticky" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自适应容器高与吸顶头部</text>
+			</view>
+			<view class="demo-vl-fit-box">
+				<ms-virtual-list
+					id="probe-sticky-virtual-list"
+					ref="stickyList"
+					:items="stickyItems"
+					:item-height="56"
+					:fit-container="true"
+					@item-click="onItemClick"
+				>
+					<template #top>
+						<view class="demo-vl-banner">
+							<text class="demo-vl-banner-title">本月工单汇总（共 {{ stickyItems.length }} 条）</text>
+							<text class="demo-vl-banner-sub">向上滑动后下方筛选条自动吸顶</text>
+						</view>
+					</template>
+					<template #sticky="{ pinned }">
+						<view :class="pinned ? 'demo-vl-sticky demo-vl-sticky--pinned' : 'demo-vl-sticky'">
+							<text class="demo-vl-sticky-label">{{ pinned ? '已吸顶 · 筛选条件' : '流内 · 筛选条件' }}</text>
+							<ms-tag size="sm" variant="light" :theme="pinned ? 'primary' : 'default'">
+								{{ pinned ? '固定中' : '跟随滚动' }}
+							</ms-tag>
+						</view>
+					</template>
+				</ms-virtual-list>
+			</view>
+			<view class="demo-wrap demo-vl-actions">
+				<view class="demo-wrap-cell">
+					<ms-button size="sm" variant="outline" theme="primary" @click="onRefreshStickySize">重新测量尺寸</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<view id="demo-section-paging" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">触底分页与空态插槽</text>
+			</view>
+			<view class="demo-vl-box">
+				<ms-virtual-list
+					:items="pageItems"
+					:item-height="56"
+					:visible-count="4"
+					:buffer="3"
+					:show-load-more="true"
+					:loading="pageLoading"
+					:finished="pageFinished"
+					@scrolltolower="onLoadMore"
+					@item-click="onItemClick"
+				>
+					<template #empty>
+						<view class="demo-empty-slot">
+							<text class="demo-empty-note">暂无列表数据</text>
+							<ms-button size="sm" variant="outline" theme="primary" @click="onReloadEmpty">重新加载</ms-button>
+						</view>
+					</template>
+				</ms-virtual-list>
+			</view>
+			<view class="demo-wrap demo-vl-actions">
+				<view class="demo-wrap-cell">
+					<ms-button size="sm" variant="outline" theme="primary" @click="onAppend">追加 20 条</ms-button>
+				</view>
+				<view class="demo-wrap-cell">
+					<ms-button size="sm" variant="outline" @click="onEmptyPage">置空预览插槽</ms-button>
+				</view>
+			</view>
+		</view>
+
+		<view id="demo-section-depth" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">长文案单行省略</text>
+			</view>
+			<view class="demo-vl-box">
+				<ms-virtual-list
+					:items="longTextItems"
+					:item-height="60"
+					:visible-count="4"
+					@item-click="onItemClick"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-range" class="demo-probe-line">{{ rangeText }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('none')
+	const rangeText = ref<string>('range none')
+	const showScrollbar = ref<boolean>(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const rangeUpdates = ref<number>(0)
+	const scrollEvents = ref<number>(0)
+	const scrollDirection = ref<string>('down')
+	const bigList = ref<ComponentPublicInstance | null>(null)
+	const stickyList = ref<ComponentPublicInstance | null>(null)
+
+	function buildItems(count: number, prefix: string, startId: number): Record<string, any>[] {
+		const list: Record<string, any>[] = [] as Record<string, any>[]
+		const descMap: Record<string, string[]> = {
+			'订单': ['已发货 · 预计明日送达', '待揽收 · 华东中心仓', '已签收 · 自动好评倒计时'],
+			'库存': ['标准仓 A 区 · 在库充足', '冷链仓 B 区 · 温控正常', '前置仓 C 区 · 待补货提醒'],
+			'工单': ['待响应 · 客户咨询物流进度', '处理中 · 售后专员已接入', '已完结 · 满意度 5 分'],
+			'账单': ['本月已结算 · 电子发票已归档', '待核销 · 企业月结账户', '已入账 · 资金流水核对无误'],
+		}
+		const pool = descMap[prefix] ?? ['状态正常 · 实时同步']
+		for (let i = 0; i < count; i++) {
+			const no = startId + i
+			const code = (1000 + no).toString()
+			list.push({
+				id: prefix + '-' + no.toString(),
+				title: prefix + ' #' + code,
+				desc: pool[i % pool.length],
+			} as Record<string, any>)
+		}
+		return list
+	}
+
+	const baseItems = ref<Record<string, any>[]>(buildItems(200, '订单', 1))
+	const bigItems = ref<Record<string, any>[]>(buildItems(5000, '库存', 1))
+	const stickyItems = ref<Record<string, any>[]>(buildItems(120, '工单', 1))
+	const pageItems = ref<Record<string, any>[]>(buildItems(24, '账单', 1))
+	const longTextItems = ref<Record<string, any>[]>([
+		{
+			id: 'lt-1',
+			title: '华东仓冷链鲜果季度履约与夜间极速达线路调度方案评审',
+			desc: '负责华东三省次晨达干线班次排期、温控告警阈值复核与异常自动改派',
+		},
+		{
+			id: 'lt-2',
+			title: '跨区域仓储库存周转率优化与临期商品智能预警看板',
+			desc: '按品类统计近 30 天动销趋势，支持一键导出采购补货建议清单',
+		},
+		{
+			id: 'lt-3',
+			title: '多端客服工单自动路由升级与 SLA 超时分级提醒配置',
+			desc: '高优先级投诉 5 分钟内直达专属坐席，保障高峰期响应达标率',
+		},
+		{
+			id: 'lt-4',
+			title: '企业月结对账单自动核销与电子增值税发票批量归档',
+			desc: '支持按成本中心汇总费用明细并同步至财务 ERP 系统',
+		},
+	])
+	const pageLoading = ref<boolean>(false)
+	const pageFinished = ref<boolean>(false)
+	const pageRound = ref<number>(0)
+	let loadMoreTimer = -1
+
+	function clearLoadMoreTimer(): void {
+		if (loadMoreTimer != -1) {
+			clearTimeout(loadMoreTimer)
+			loadMoreTimer = -1
+		}
+	}
+
+	function toggleScrollbar(): void {
+		showScrollbar.value = !showScrollbar.value
+		lastClick.value = showScrollbar.value ? 'virtual-list scrollbar-on' : 'virtual-list scrollbar-off'
+	}
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+		lastClick.value = 'virtual-list locale ' + demoLocale.value
+	}
+
+	function onItemClick(key: string, index: number): void {
+		lastClick.value = 'ms-virtual-list item ' + key + ' #' + index.toString()
+	}
+
+	function onRangeChange(start: number, end: number): void {
+		rangeText.value = 'range ' + start.toString() + '-' + end.toString()
+	}
+
+	function onBigRangeChange(start: number, end: number): void {
+		rangeUpdates.value = rangeUpdates.value + 1
+		rangeText.value = 'range ' + start.toString() + '-' + end.toString()
+	}
+
+	function onBigScroll(payload: Record<string, any>): void {
+		scrollEvents.value = scrollEvents.value + 1
+		const dir = payload['direction']
+		if (dir != null) {
+			scrollDirection.value = '' + dir
+		}
+	}
+
+	function onScrollTo(): void {
+		const inst = bigList.value
+		if (inst != null) {
+			;(inst as any).scrollToIndex(500)
+		}
+		lastClick.value = 'virtual-list scroll-to 500'
+	}
+
+	function onResetBigScroll(): void {
+		const inst = bigList.value
+		if (inst != null) {
+			;(inst as any).resetScroll()
+		}
+		lastClick.value = 'virtual-list reset-scroll'
+	}
+
+	function onClear(): void {
+		bigItems.value = [] as Record<string, any>[]
+		lastClick.value = 'virtual-list cleared'
+	}
+
+	function onRestoreBig(): void {
+		bigItems.value = buildItems(5000, '库存', 1)
+		rangeUpdates.value = 0
+		scrollEvents.value = 0
+		lastClick.value = 'virtual-list restored'
+	}
+
+	function onRefreshStickySize(): void {
+		const inst = stickyList.value
+		if (inst != null) {
+			;(inst as any).refreshSize()
+		}
+		lastClick.value = 'virtual-list refresh-size'
+	}
+
+	function onAppend(): void {
+		const start = pageItems.value.length + 1
+		pageItems.value = pageItems.value.concat(buildItems(20, '账单', start))
+		pageFinished.value = false
+		lastClick.value = 'virtual-list append'
+	}
+
+	function onEmptyPage(): void {
+		pageItems.value = [] as Record<string, any>[]
+		pageFinished.value = false
+		pageRound.value = 0
+		lastClick.value = 'virtual-list empty'
+	}
+
+	function onReloadEmpty(): void {
+		pageItems.value = buildItems(24, '账单', 1)
+		pageFinished.value = false
+		pageRound.value = 0
+		lastClick.value = 'virtual-list reloaded'
+	}
+
+	function onLoadMore(): void {
+		if (pageLoading.value || pageFinished.value) {
+			return
+		}
+		pageLoading.value = true
+		lastClick.value = 'virtual-list load-more'
+		clearLoadMoreTimer()
+		loadMoreTimer = setTimeout(() => {
+			loadMoreTimer = -1
+			pageRound.value = pageRound.value + 1
+			if (pageRound.value >= 3) {
+				pageFinished.value = true
+				pageLoading.value = false
+				lastClick.value = 'virtual-list finished'
+				return
+			}
+			const start = pageItems.value.length + 1
+			pageItems.value = pageItems.value.concat(buildItems(20, '账单', start))
+			pageLoading.value = false
+			lastClick.value = 'virtual-list loaded'
+		}, 500)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			virtualListTap(): void {
+				lastClick.value = 'virtual-list-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		clearLoadMoreTimer()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-vl-bar {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-vl-box {
+		margin-top: $ms-space-2;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.demo-vl-fit-box {
+		margin-top: $ms-space-2;
+		height: 304px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.demo-vl-banner {
+		padding: $ms-space-3 $ms-space-4;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		flex-direction: column;
+	}
+
+	.demo-vl-banner-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-vl-banner-sub {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-vl-sticky {
+		height: 40px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-vl-sticky--pinned {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 0;
+	}
+
+	.demo-vl-sticky-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-vl-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-vl-actions {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-empty-slot {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.demo-empty-note {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+</style>

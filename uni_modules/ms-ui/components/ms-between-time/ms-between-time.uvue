@@ -1,0 +1,1138 @@
+<script setup lang="ts">
+	import { bindMsA11y } from '../../common/a11y'
+	/**
+	 * 时间区间选择器：静态列选项与滚轮选中下标彻底解耦、共用面板子组件消除双份重复模板、
+	 * 跨午夜实时刷新快捷范围、Date.UTC 零夏令时偏差、精确到秒跨度展示、fieldLabel 保留清空与长文案可读展示。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import MsBetweenTimePanel from './between-time-panel.uvue'
+	import type { BetweenStaticColumn, BetweenStaticOption } from './between-time-panel.uvue'
+	import {
+		getDefaultColumnUnits,
+		MsBetweenTimeMode,
+		MsBetweenTimeShortcut,
+		MsDateParts,
+		ResolvedShortcut,
+		clampParts,
+		cloneParts,
+		comparePartsByMode,
+		daysInMonth,
+		formatDateTime,
+		modeDepth,
+		normalizeRange,
+		pad2,
+		parseDateTime,
+		partsToTimestamp,
+		resolveBounds,
+		resolveShortcuts,
+	} from './between-time-util'
+
+	defineOptions({
+		name: 'MsBetweenTime',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type ActiveTab = 'start' | 'end'
+
+	type Props = {
+		/** 受控起止时间二元组 [startStr, endStr]，空数组表示未选 */
+		modelValue?: string[]
+		/** 弹窗显隐受控（仅 usePopup=true 生效） */
+		visible?: boolean
+		/** 选择精度：year / month / date / hour / minute / second */
+		mode?: MsBetweenTimeMode
+		/** 可选下界日期时间串 */
+		start?: string
+		/** 可选上界日期时间串 */
+		end?: string
+		/** 自定义展示与回传格式模板 */
+		format?: string
+		/** 快捷范围列表（内置 preset 或自定义对象） */
+		shortcuts?: MsBetweenTimeShortcut[]
+		/** 是否显示顶部快捷范围胶囊栏 */
+		showShortcuts?: boolean
+		/** 是否显示面板顶栏（内联模式下可设为 false 隐藏） */
+		showHeader?: boolean
+		/** 是否显示清空操作 */
+		clearable?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 弹窗标题 */
+		title?: string
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 确定按钮文案 */
+		confirmText?: string
+		/** 开始时间标签文案 */
+		startLabel?: string
+		/** 结束时间标签文案 */
+		endLabel?: string
+		/** 起止分隔文案 */
+		rangeSeparator?: string
+		/** 清空按钮文案 */
+		clearText?: string
+		/** 起止倒挂提示文案 */
+		invertedNoticeText?: string
+		/** 已自动调整提示文案 */
+		correctedNoticeText?: string
+		/** true 经 ms-popup 底部弹出，false 直接内联渲染面板 */
+		usePopup?: boolean
+		/** 可选列单位后缀 */
+		columnUnits?: string[]
+		/** 一行表单标题（传非空且未写默认槽时以表单行形态渲染） */
+		fieldLabel?: string
+		/** 未选占位文案 */
+		placeholder?: string
+		/** 弹层层级（默认 960，低于顶层 dialogPage） */
+		zIndex?: number
+		/** 滚轮、切换、快捷项与确认时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: (): string[] => [] as string[],
+		visible: false,
+		mode: 'date',
+		start: '',
+		end: '',
+		format: '',
+		shortcuts: (): MsBetweenTimeShortcut[] => ['today', 'week', 'month', 'year'] as MsBetweenTimeShortcut[],
+		showShortcuts: true,
+		showHeader: true,
+		clearable: true,
+		disabled: false,
+		title: '选择时间区间',
+		cancelText: '取消',
+		confirmText: '确定',
+		startLabel: '开始时间',
+		endLabel: '结束时间',
+		rangeSeparator: '至',
+		clearText: '清空',
+		invertedNoticeText: '开始晚于结束，确认时将自动调整起止顺序',
+		correctedNoticeText: '已自动调整起止顺序',
+		usePopup: true,
+		columnUnits: (): string[] => [] as string[],
+		fieldLabel: '',
+		placeholder: '请选择时间区间',
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'update:visible', 'change', 'confirm', 'cancel', 'clear'])
+	const msConfig = useMsConfig()
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '选择时间区间', 'betweenTimeTitle'))
+	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
+	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
+	const _i18nStartLabel = computed((): string => msConfig.tDefault(props.startLabel, '开始时间', 'betweenTimeStart'))
+	const _i18nEndLabel = computed((): string => msConfig.tDefault(props.endLabel, '结束时间', 'betweenTimeEnd'))
+	const _i18nRangeSeparator = computed((): string => msConfig.tDefault(props.rangeSeparator, '至', 'betweenTimeSep'))
+	const _i18nClearText = computed((): string => msConfig.tDefault(props.clearText, '清空', 'clear'))
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '请选择时间区间', 'betweenTimePlaceholder'))
+	const _i18nInvertedNoticeText = computed((): string =>
+		msConfig.tDefault(props.invertedNoticeText, '开始晚于结束，确认时将自动调整起止顺序', 'betweenTimeInverted'),
+	)
+	const _i18nCorrectedNoticeText = computed((): string =>
+		msConfig.tDefault(props.correctedNoticeText, '已自动调整起止顺序', 'betweenTimeCorrected'),
+	)
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+
+	const ITEM_HEIGHT = 44
+	const VISIBLE_COUNT = 5
+
+	const innerVisible = ref<boolean>(props.visible)
+	const pickerMounted = ref<boolean>(!props.usePopup || props.visible)
+	const activeTab = ref<ActiveTab>('start')
+	const orderCorrected = ref<boolean>(false)
+	const rolling = ref<boolean>(false)
+	/** 每次打开或挂载刷新时钟基线，防止跨午夜 00:00 后「今日/本周」停留在昨天 */
+	const nowTick = ref<number>(Date.now())
+
+	let isDestroy = false
+	let bounceTimer = -1
+	let rollingTimer = -1
+
+	function clearBounceTimer(): void {
+		if (bounceTimer != -1) {
+			clearTimeout(bounceTimer)
+			bounceTimer = -1
+		}
+	}
+
+	function clearRollingTimer(): void {
+		if (rollingTimer != -1) {
+			clearTimeout(rollingTimer)
+			rollingTimer = -1
+		}
+	}
+
+	const bounds = computed(() => {
+		return resolveBounds(props.start, props.end, new Date(nowTick.value))
+	})
+
+	const draftStart = ref<MsDateParts>(cloneParts(bounds.value.min))
+	const draftEnd = ref<MsDateParts>(cloneParts(bounds.value.max))
+	const confirmedRange = ref<string[]>([])
+	const wheelValue = ref<number[]>([] as number[])
+
+	function syncConfirmedFromProp(): void {
+		const raw = props.modelValue
+		if (raw != null && raw.length >= 2 && raw[0].trim().length > 0 && raw[1].trim().length > 0) {
+			const b = bounds.value
+			const s = parseDateTime(raw[0], false, b.min)
+			const e = parseDateTime(raw[1], true, b.max)
+			const norm = normalizeRange(s, e, b.min, b.max, props.mode, props.format)
+			confirmedRange.value = [norm.startText, norm.endText]
+		} else {
+			confirmedRange.value = []
+		}
+	}
+
+	function initDraftFromConfirmed(): void {
+		const b = bounds.value
+		orderCorrected.value = false
+		if (confirmedRange.value.length >= 2) {
+			draftStart.value = clampParts(parseDateTime(confirmedRange.value[0], false, b.min), b.min, b.max)
+			draftEnd.value = clampParts(parseDateTime(confirmedRange.value[1], true, b.max), b.min, b.max)
+		} else {
+			draftStart.value = cloneParts(b.max)
+			draftStart.value.hour = 0
+			draftStart.value.minute = 0
+			draftStart.value.second = 0
+			draftStart.value = clampParts(draftStart.value, b.min, b.max)
+			draftEnd.value = cloneParts(b.max)
+		}
+		activeTab.value = 'start'
+	}
+
+	const confirmedStart = computed((): string => (confirmedRange.value.length >= 2 ? confirmedRange.value[0] : ''))
+	const confirmedEnd = computed((): string => (confirmedRange.value.length >= 2 ? confirmedRange.value[1] : ''))
+	const hasValue = computed((): boolean => confirmedStart.value.length > 0 && confirmedEnd.value.length > 0)
+
+	const displayText = computed((): string => {
+		if (!hasValue.value) return ''
+		return confirmedStart.value + ' ' + _i18nRangeSeparator.value + ' ' + confirmedEnd.value
+	})
+
+	const draftStartText = computed((): string => formatDateTime(draftStart.value, props.mode, props.format))
+	const draftEndText = computed((): string => formatDateTime(draftEnd.value, props.mode, props.format))
+	const isDraftInverted = computed((): boolean => comparePartsByMode(draftStart.value, draftEnd.value, props.mode) > 0)
+
+	function truncatePartsByMode(p: MsDateParts): MsDateParts {
+		const c = cloneParts(p)
+		if (props.mode == 'hour') {
+			c.minute = 0
+			c.second = 0
+		} else if (props.mode == 'minute') {
+			c.second = 0
+		}
+		return c
+	}
+
+	const draftSpanText = computed((): string => {
+		const b = bounds.value
+		const norm = normalizeRange(draftStart.value, draftEnd.value, b.min, b.max, props.mode, props.format)
+		if (props.mode == 'year') {
+			const diff = norm.end.year - norm.start.year + 1
+			return msConfig.tf('spanYears', { n: diff }, '共 ' + diff.toString() + ' 年')
+		}
+		if (props.mode == 'month') {
+			const diff = (norm.end.year - norm.start.year) * 12 + (norm.end.month - norm.start.month) + 1
+			return msConfig.tf('spanMonths', { n: diff }, '共 ' + diff.toString() + ' 个月')
+		}
+		if (props.mode == 'date') {
+			const sDay = Date.UTC(norm.start.year, norm.start.month - 1, norm.start.day)
+			const eDay = Date.UTC(norm.end.year, norm.end.month - 1, norm.end.day)
+			const days = Math.round((eDay - sDay) / 86400000) + 1
+			const safeDays = days > 0 ? days : 1
+			return safeDays == 1
+				? msConfig.t('spanDaySingle', '共 1 天')
+				: msConfig.tf('spanDays', { n: safeDays }, '共 ' + safeDays.toString() + ' 天')
+		}
+		const sTrunc = truncatePartsByMode(norm.start)
+		const eTrunc = truncatePartsByMode(norm.end)
+		const diffSec = Math.max(0, Math.round((partsToTimestamp(eTrunc) - partsToTimestamp(sTrunc)) / 1000))
+		if (props.mode == 'second' && diffSec < 60) {
+			return msConfig.t('spanPrefix', '跨度 ') + msConfig.tf('spanSecShort', { n: diffSec }, diffSec.toString() + ' 秒')
+		}
+		const days = Math.floor(diffSec / 86400)
+		const hours = Math.floor((diffSec % 86400) / 3600)
+		const mins = Math.floor((diffSec % 3600) / 60)
+		const secs = diffSec % 60
+		const segs: string[] = []
+		if (days > 0) segs.push(msConfig.tf('spanDayShort', { n: days }, days.toString() + ' 天'))
+		if (hours > 0) segs.push(msConfig.tf('spanHourShort', { n: hours }, hours.toString() + ' 小时'))
+		if (props.mode != 'hour' && mins > 0) segs.push(msConfig.tf('spanMinShort', { n: mins }, mins.toString() + ' 分'))
+		if (props.mode == 'second' && secs > 0) segs.push(msConfig.tf('spanSecShort', { n: secs }, secs.toString() + ' 秒'))
+		if (segs.length == 0) {
+			if (props.mode == 'hour') return msConfig.t('spanZeroHour', '跨度 0 小时')
+			if (props.mode == 'second') return msConfig.t('spanZeroSec', '跨度 0 秒')
+			return msConfig.t('spanZeroMin', '跨度 0 分钟')
+		}
+		return msConfig.t('spanPrefix', '跨度 ') + segs.join(' ')
+	})
+
+	const resolvedShortcuts = computed((): ResolvedShortcut[] => {
+		const _loc = msConfig.locale.value
+		return resolveShortcuts(props.shortcuts, bounds.value.min, bounds.value.max, new Date(nowTick.value), msConfig.t)
+	})
+
+	const activeShortcutKey = computed((): string => {
+		const list = resolvedShortcuts.value
+		const sNow = draftStartText.value
+		const eNow = draftEndText.value
+		for (let i = 0; i < list.length; i++) {
+			if (
+				formatDateTime(list[i].start, props.mode, props.format) == sNow &&
+				formatDateTime(list[i].end, props.mode, props.format) == eNow
+			) {
+				return list[i].key
+			}
+		}
+		return ''
+	})
+
+	function unitAt(index: number): string {
+		if (props.columnUnits.length > index && props.columnUnits[index].length > 0) {
+			return props.columnUnits[index]
+		}
+		const _loc = msConfig.locale.value
+		return getDefaultColumnUnits(msConfig.t)[index]
+	}
+
+	function buildOptions(from: number, to: number, suffix: string, padZero: boolean): BetweenStaticOption[] {
+		const list: BetweenStaticOption[] = []
+		for (let v = from; v <= to; v++) {
+			list.push({
+				label: (padZero ? pad2(v) : v.toString()) + suffix,
+				value: v,
+				index: list.length,
+			})
+		}
+		return list
+	}
+
+	function indexOfVal(items: BetweenStaticOption[], target: number): number {
+		for (let i = 0; i < items.length; i++) {
+			if (items[i].value == target) return i
+		}
+		return 0
+	}
+
+	const activeParts = computed((): MsDateParts => (activeTab.value == 'start' ? draftStart.value : draftEnd.value))
+
+	/** 静态列集合：与 activeParts 彻底解耦，滚动单列零对象重建 */
+	const staticColumns = computed((): BetweenStaticColumn[] => {
+		const list: BetweenStaticColumn[] = []
+		const depth = modeDepth(props.mode)
+		const b = bounds.value
+		const minYear = b.min.year
+		const maxYear = b.max.year >= minYear ? b.max.year : minYear
+
+		list.push({ type: 'year', items: buildOptions(minYear, maxYear, unitAt(0), false) })
+		if (depth >= 2) list.push({ type: 'month', items: buildOptions(1, 12, unitAt(1), true) })
+		if (depth >= 3) list.push({ type: 'day', items: buildOptions(1, 31, unitAt(2), true) })
+		if (depth >= 4) list.push({ type: 'hour', items: buildOptions(0, 23, unitAt(3), true) })
+		if (depth >= 5) list.push({ type: 'minute', items: buildOptions(0, 59, unitAt(4), true) })
+		if (depth >= 6) list.push({ type: 'second', items: buildOptions(0, 59, unitAt(5), true) })
+		return list
+	})
+
+	const pickerIndexes = computed((): number[] => {
+		const cols = staticColumns.value
+		const cur = activeParts.value
+		const out: number[] = []
+		for (let i = 0; i < cols.length; i++) {
+			const c = cols[i]
+			let v = 0
+			if (c.type == 'year') v = cur.year
+			else if (c.type == 'month') v = cur.month
+			else if (c.type == 'day') v = cur.day
+			else if (c.type == 'hour') v = cur.hour
+			else if (c.type == 'minute') v = cur.minute
+			else if (c.type == 'second') v = cur.second
+			out.push(indexOfVal(c.items, v))
+		}
+		return out
+	})
+
+	/** 预计算禁用标志矩阵，避免模板渲染期重复 200 次条件判断 */
+	const disabledFlags = computed((): boolean[][] => {
+		const cols = staticColumns.value
+		const cur = activeParts.value
+		const mn = bounds.value.min
+		const mx = bounds.value.max
+		const curMaxD = daysInMonth(cur.year, cur.month)
+		const atMinY = cur.year == mn.year
+		const atMaxY = cur.year == mx.year
+		const atMinYM = atMinY && cur.month == mn.month
+		const atMaxYM = atMaxY && cur.month == mx.month
+		const atMinYMD = atMinYM && cur.day == mn.day
+		const atMaxYMD = atMaxYM && cur.day == mx.day
+
+		const matrix: boolean[][] = []
+		for (let ci = 0; ci < cols.length; ci++) {
+			const col = cols[ci]
+			const flags: boolean[] = []
+			for (let oi = 0; oi < col.items.length; oi++) {
+				const v = col.items[oi].value
+				let dis = false
+				if (col.type == 'day' && v > curMaxD) {
+					dis = true
+				} else if (col.type == 'month') {
+					dis = (atMinY && v < mn.month) || (atMaxY && v > mx.month)
+				} else if (col.type == 'day') {
+					dis = (atMinYM && v < mn.day) || (atMaxYM && v > mx.day)
+				} else if (col.type == 'hour') {
+					dis = (atMinYMD && v < mn.hour) || (atMaxYMD && v > mx.hour)
+				} else if (col.type == 'minute') {
+					dis = (atMinYMD && cur.hour == mn.hour && v < mn.minute) || (atMaxYMD && cur.hour == mx.hour && v > mx.minute)
+				} else if (col.type == 'second') {
+					dis =
+						(atMinYMD && cur.hour == mn.hour && cur.minute == mn.minute && v < mn.second) ||
+						(atMaxYMD && cur.hour == mx.hour && cur.minute == mx.minute && v > mx.second)
+				}
+				flags.push(dis)
+			}
+			matrix.push(flags)
+		}
+		return matrix
+	})
+
+	function syncWheelImmediate(): void {
+		clearBounceTimer()
+		wheelValue.value = pickerIndexes.value.slice()
+	}
+
+	function syncWheelWithBounce(raw: number[], target: number[]): void {
+		clearBounceTimer()
+		const rawKey = raw.join(',')
+		const targetKey = target.join(',')
+		const curKey = wheelValue.value.join(',')
+		if (rawKey != targetKey && curKey == targetKey) {
+			wheelValue.value = raw.slice()
+			bounceTimer = setTimeout(() => {
+				bounceTimer = -1
+				if (!isDestroy) wheelValue.value = target.slice()
+			}, 16)
+		} else {
+			wheelValue.value = target.slice()
+		}
+	}
+
+	function emitNormalizedChange(): void {
+		const b = bounds.value
+		const norm = normalizeRange(draftStart.value, draftEnd.value, b.min, b.max, props.mode, props.format)
+		emit('change', [norm.startText, norm.endText])
+	}
+
+	function onPickStart(): void {
+		rolling.value = true
+		clearRollingTimer()
+		rollingTimer = setTimeout(() => {
+			rollingTimer = -1
+			if (!isDestroy) rolling.value = false
+		}, 1200)
+	}
+
+	function onPickEnd(): void {
+		clearRollingTimer()
+		rolling.value = false
+	}
+
+	function onPickChange(event: UniPickerViewChangeEvent): void {
+		const raw = event.detail.value.slice()
+		if (effectiveDisabled.value) {
+			syncWheelWithBounce(raw, pickerIndexes.value)
+			return
+		}
+		const prevText = formatDateTime(activeParts.value, props.mode, props.format)
+		const base = cloneParts(activeParts.value)
+		const cols = staticColumns.value
+		for (let i = 0; i < raw.length && i < cols.length; i++) {
+			const col = cols[i]
+			const idx = raw[i] >= 0 && raw[i] < col.items.length ? raw[i] : 0
+			const val = col.items[idx].value
+			if (col.type == 'year') base.year = val
+			else if (col.type == 'month') base.month = val
+			else if (col.type == 'day') base.day = val
+			else if (col.type == 'hour') base.hour = val
+			else if (col.type == 'minute') base.minute = val
+			else if (col.type == 'second') base.second = val
+		}
+		const clamped = clampParts(base, bounds.value.min, bounds.value.max)
+		if (activeTab.value == 'start') {
+			draftStart.value = clamped
+		} else {
+			draftEnd.value = clamped
+		}
+		orderCorrected.value = false
+		syncWheelWithBounce(raw, pickerIndexes.value)
+		if (formatDateTime(clamped, props.mode, props.format) != prevText) {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emitNormalizedChange()
+		}
+	}
+
+	function onTabTap(tab: ActiveTab): void {
+		if (effectiveDisabled.value) return
+		if (activeTab.value != tab && props.haptic) msConfig.triggerHaptic('light')
+		activeTab.value = tab
+		syncWheelImmediate()
+	}
+
+	/** Web 键盘上下键步进当前活动起止项的最小精度列 */
+	function onWheelStep(delta: number): void {
+		if (effectiveDisabled.value || delta == 0) return
+		const prevText = formatDateTime(activeParts.value, props.mode, props.format)
+		const base = cloneParts(activeParts.value)
+		if (props.mode == 'year') {
+			base.year = base.year + delta
+		} else if (props.mode == 'month') {
+			const totalM = base.year * 12 + (base.month - 1) + delta
+			base.year = Math.floor(totalM / 12)
+			base.month = (totalM % 12 + 12) % 12 + 1
+		} else if (props.mode == 'date') {
+			const dt = new Date(Date.UTC(base.year, base.month - 1, base.day + delta))
+			base.year = dt.getUTCFullYear()
+			base.month = dt.getUTCMonth() + 1
+			base.day = dt.getUTCDate()
+		} else if (props.mode == 'hour') {
+			const dt = new Date(Date.UTC(base.year, base.month - 1, base.day, base.hour + delta))
+			base.year = dt.getUTCFullYear()
+			base.month = dt.getUTCMonth() + 1
+			base.day = dt.getUTCDate()
+			base.hour = dt.getUTCHours()
+		} else if (props.mode == 'minute') {
+			const dt = new Date(Date.UTC(base.year, base.month - 1, base.day, base.hour, base.minute + delta))
+			base.year = dt.getUTCFullYear()
+			base.month = dt.getUTCMonth() + 1
+			base.day = dt.getUTCDate()
+			base.hour = dt.getUTCHours()
+			base.minute = dt.getUTCMinutes()
+		} else {
+			const dt = new Date(Date.UTC(base.year, base.month - 1, base.day, base.hour, base.minute, base.second + delta))
+			base.year = dt.getUTCFullYear()
+			base.month = dt.getUTCMonth() + 1
+			base.day = dt.getUTCDate()
+			base.hour = dt.getUTCHours()
+			base.minute = dt.getUTCMinutes()
+			base.second = dt.getUTCSeconds()
+		}
+		const clamped = clampParts(base, bounds.value.min, bounds.value.max)
+		if (activeTab.value == 'start') draftStart.value = clamped
+		else draftEnd.value = clamped
+		orderCorrected.value = false
+		syncWheelImmediate()
+		if (formatDateTime(clamped, props.mode, props.format) != prevText) {
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emitNormalizedChange()
+		}
+	}
+
+	function onTriggerKeydown(e: any): void {
+		if (effectiveDisabled.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			open()
+		}
+	}
+
+	function onClearKeydown(e: any): void {
+		if (effectiveDisabled.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'Enter' || key == ' ') {
+			if (e != null && typeof e.preventDefault == 'function') e.preventDefault()
+			clear()
+		}
+	}
+
+
+	function onShortcutTap(item: ResolvedShortcut): void {
+		if (effectiveDisabled.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		draftStart.value = cloneParts(item.start)
+		draftEnd.value = cloneParts(item.end)
+		orderCorrected.value = false
+		syncWheelImmediate()
+		emitNormalizedChange()
+	}
+
+	function setPopupVisible(open: boolean): void {
+		innerVisible.value = open
+		rolling.value = false
+		emit('update:visible', open)
+		if (open) {
+			nextTick(() => {
+				pickerMounted.value = true
+			})
+		}
+	}
+
+	function onPopupClosed(): void {
+		if (props.usePopup && !innerVisible.value) pickerMounted.value = false
+	}
+
+	function open(): void {
+		if (effectiveDisabled.value || !props.usePopup) return
+		nowTick.value = Date.now()
+		initDraftFromConfirmed()
+		syncWheelImmediate()
+		setPopupVisible(true)
+	}
+
+	function close(): void {
+		if (!props.usePopup) return
+		setPopupVisible(false)
+	}
+
+	function clear(): void {
+		if (effectiveDisabled.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		confirmedRange.value = []
+		initDraftFromConfirmed()
+		syncWheelImmediate()
+		emit('update:modelValue', [] as string[])
+		emit('clear')
+		formField.notifyChange()
+		formField.notifyBlur()
+	}
+
+	function getRange(): string[] {
+		return confirmedRange.value.slice()
+	}
+
+	function onCancel(): void {
+		initDraftFromConfirmed()
+		syncWheelImmediate()
+		emit('cancel')
+		close()
+	}
+
+	function onPopupVisible(openFlag: boolean): void {
+		if (!openFlag && innerVisible.value) onCancel()
+	}
+
+	function onConfirm(): void {
+		if (effectiveDisabled.value || rolling.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const b = bounds.value
+		const norm = normalizeRange(draftStart.value, draftEnd.value, b.min, b.max, props.mode, props.format)
+		draftStart.value = cloneParts(norm.start)
+		draftEnd.value = cloneParts(norm.end)
+		orderCorrected.value = norm.corrected
+		syncWheelImmediate()
+		const range: string[] = [norm.startText, norm.endText]
+		confirmedRange.value = range
+		emit('update:modelValue', range)
+		emit('confirm', range, {
+			start: norm.startText,
+			end: norm.endText,
+			corrected: norm.corrected,
+		})
+		formField.notifyChange()
+		formField.notifyBlur()
+		close()
+	}
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-between-time-root custom-class ' + props.customClass
+			: 'ms-between-time-root custom-class'
+	})
+
+	watch(
+		(): string => props.modelValue.join('|'),
+		() => {
+			syncConfirmedFromProp()
+			if (!props.usePopup || !innerVisible.value) {
+				initDraftFromConfirmed()
+				syncWheelImmediate()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.visible,
+		(next: boolean) => {
+			if (!props.usePopup) return
+			if (next && effectiveDisabled.value) {
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = next
+			if (next) {
+				nowTick.value = Date.now()
+				initDraftFromConfirmed()
+				syncWheelImmediate()
+				nextTick(() => {
+					pickerMounted.value = true
+				})
+			}
+		},
+	)
+
+	watch(
+		(): string => props.mode + '|' + props.start + '|' + props.end + '|' + props.format,
+		() => {
+			syncConfirmedFromProp()
+			initDraftFromConfirmed()
+			syncWheelImmediate()
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		nowTick.value = Date.now()
+		syncConfirmedFromProp()
+		initDraftFromConfirmed()
+		syncWheelImmediate()
+		if (props.usePopup && props.visible && !effectiveDisabled.value) {
+			innerVisible.value = true
+			pickerMounted.value = true
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearBounceTimer()
+		clearRollingTimer()
+	})
+
+	defineExpose({
+		open,
+		close,
+		clear,
+		getRange,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view
+			v-if="usePopup"
+			:class="effectiveDisabled ? (formField.formItemDisabled.value ? 'ms-between-time__trigger ms-between-time__trigger--disabled' : 'ms-between-time__trigger ms-between-time__trigger--disabled ms-between-time__trigger--disabled-fade') : 'ms-between-time__trigger'"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: effectiveDisabled ? -1 : 0, 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': fieldLabel.length > 0 ? fieldLabel : _i18nTitle })"
+			@click="open"
+			@keydown="onTriggerKeydown"
+		>
+			<slot :visible="innerVisible" :start="confirmedStart" :end="confirmedEnd" :text="displayText" :disabled="effectiveDisabled">
+				<view
+					v-if="fieldLabel.length > 0"
+					class="ms-between-time__cell"
+					:hover-class="effectiveDisabled ? 'none' : 'ms-between-time__field--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+				>
+					<text class="ms-between-time__cell-title">{{ fieldLabel }}</text>
+					<text
+						:class="
+							hasValue
+								? 'ms-between-time__cell-value'
+								: 'ms-between-time__cell-value ms-between-time__field-text--placeholder'
+						"
+					>
+						{{ hasValue ? displayText : _i18nPlaceholder }}
+					</text>
+					<view
+						v-if="clearable && hasValue && !effectiveDisabled"
+						class="ms-between-time__field-clear"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nClearText })"
+						hover-class="ms-between-time__field--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="clear"
+						@keydown.stop="onClearKeydown"
+					>
+						<ms-icon name="close-circle-fill" size="sm" tone="secondary" :pressable="false" />
+					</view>
+					<ms-icon name="chevron-forward" size="lg" tone="secondary" :pressable="false" />
+				</view>
+				<view
+					v-else
+					class="ms-between-time__field"
+					:hover-class="effectiveDisabled ? 'none' : 'ms-between-time__field--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+				>
+					<view :class="hasValue ? 'ms-between-time__field-icon ms-between-time__field-icon--active' : 'ms-between-time__field-icon'">
+						<ms-icon name="calendar" size="sm" :tone="hasValue ? 'primary' : 'secondary'" :pressable="false" />
+					</view>
+					<view v-if="hasValue && (confirmedStart.length > 10 || confirmedEnd.length > 10)" class="ms-between-time__field-stack">
+						<view class="ms-between-time__field-stack-row">
+							<text class="ms-between-time__field-stack-tag">{{ _i18nStartLabel }}</text>
+							<text class="ms-between-time__field-date ms-between-time__field-date--stack">{{ confirmedStart }}</text>
+						</view>
+						<view class="ms-between-time__field-stack-row">
+							<text class="ms-between-time__field-stack-tag">{{ _i18nEndLabel }}</text>
+							<text class="ms-between-time__field-date ms-between-time__field-date--stack">{{ confirmedEnd }}</text>
+						</view>
+					</view>
+					<view v-else-if="hasValue" class="ms-between-time__field-range">
+						<text class="ms-between-time__field-date">{{ confirmedStart }}</text>
+						<view class="ms-between-time__field-sep-chip">
+							<text class="ms-between-time__field-sep-text">{{ _i18nRangeSeparator }}</text>
+						</view>
+						<text class="ms-between-time__field-date">{{ confirmedEnd }}</text>
+					</view>
+					<text
+						v-else
+						class="ms-between-time__field-text ms-between-time__field-text--placeholder"
+					>
+						{{ _i18nPlaceholder }}
+					</text>
+					<view
+						v-if="clearable && hasValue && !effectiveDisabled"
+						class="ms-between-time__field-clear"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nClearText })"
+						hover-class="ms-between-time__field--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="clear"
+						@keydown.stop="onClearKeydown"
+					>
+						<ms-icon name="close-circle-fill" size="sm" tone="tertiary" :pressable="false" />
+					</view>
+					<ms-icon name="chevron-forward" size="lg" tone="tertiary" :pressable="false" />
+				</view>
+			</slot>
+		</view>
+
+		<ms-popup
+			v-if="usePopup"
+			:visible="innerVisible"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPopupVisible"
+			@closed="onPopupClosed"
+		>
+			<MsBetweenTimePanel
+				:inline="false"
+				:disabled="effectiveDisabled"
+				:form-item-disabled="false"
+				:show-header="showHeader"
+				:title="_i18nTitle"
+				:cancel-text="_i18nCancelText"
+				:confirm-text="_i18nConfirmText"
+				:start-label="_i18nStartLabel"
+				:end-label="_i18nEndLabel"
+				:range-separator="_i18nRangeSeparator"
+				:clear-text="_i18nClearText"
+				:inverted-notice-text="_i18nInvertedNoticeText"
+				:corrected-notice-text="_i18nCorrectedNoticeText"
+				:show-shortcuts="showShortcuts"
+				:shortcuts="resolvedShortcuts"
+				:active-shortcut-key="activeShortcutKey"
+				:active-tab="activeTab"
+				:draft-start-text="draftStartText"
+				:draft-end-text="draftEndText"
+				:is-draft-inverted="isDraftInverted"
+				:order-corrected="orderCorrected"
+				:picker-mounted="pickerMounted"
+				:columns="staticColumns"
+				:picked-indexes="pickerIndexes"
+				:wheel-value="wheelValue"
+				:disabled-flags="disabledFlags"
+				:item-height="ITEM_HEIGHT"
+				:visible-count="VISIBLE_COUNT"
+				:draft-span-text="draftSpanText"
+				:clearable="clearable"
+				:rolling="rolling"
+				@cancel="onCancel"
+				@confirm="onConfirm"
+				@shortcut="onShortcutTap"
+				@tab="onTabTap"
+				@pick-start="onPickStart"
+				@pick-end="onPickEnd"
+				@pick-change="onPickChange"
+				@clear="clear"
+				@step-wheel="onWheelStep"
+			/>
+		</ms-popup>
+
+		<MsBetweenTimePanel
+			v-else
+			:inline="true"
+			:disabled="effectiveDisabled"
+			:form-item-disabled="formField.formItemDisabled.value"
+			:show-header="showHeader"
+			:title="_i18nTitle"
+			:cancel-text="_i18nCancelText"
+			:confirm-text="_i18nConfirmText"
+			:start-label="_i18nStartLabel"
+			:end-label="_i18nEndLabel"
+			:range-separator="_i18nRangeSeparator"
+			:clear-text="_i18nClearText"
+			:inverted-notice-text="_i18nInvertedNoticeText"
+			:corrected-notice-text="_i18nCorrectedNoticeText"
+			:show-shortcuts="showShortcuts"
+			:shortcuts="resolvedShortcuts"
+			:active-shortcut-key="activeShortcutKey"
+			:active-tab="activeTab"
+			:draft-start-text="draftStartText"
+			:draft-end-text="draftEndText"
+			:is-draft-inverted="isDraftInverted"
+			:order-corrected="orderCorrected"
+			:picker-mounted="true"
+			:columns="staticColumns"
+			:picked-indexes="pickerIndexes"
+			:wheel-value="wheelValue"
+			:disabled-flags="disabledFlags"
+			:item-height="ITEM_HEIGHT"
+			:visible-count="VISIBLE_COUNT"
+			:draft-span-text="draftSpanText"
+			:clearable="clearable"
+			:rolling="rolling"
+			@cancel="onCancel"
+			@confirm="onConfirm"
+			@shortcut="onShortcutTap"
+			@tab="onTabTap"
+			@pick-start="onPickStart"
+			@pick-end="onPickEnd"
+			@pick-change="onPickChange"
+			@clear="clear"
+			@step-wheel="onWheelStep"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-between-time-root {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-between-time__trigger {
+		width: 100%;
+		flex-direction: column;
+		border-radius: $ms-radius-md;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-between-time__trigger:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-between-time__trigger--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-between-time__trigger--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-between-time__cell {
+		width: 100%;
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		overflow: visible;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: 0;
+		padding-bottom: 0;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-sizing: border-box;
+	}
+
+	.ms-between-time__cell-title {
+		flex-shrink: 0;
+		margin-right: $ms-space-3;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-between-time__cell-value {
+		flex: 1;
+		min-width: 0;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		text-align: right;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__field {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+		overflow: visible;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-3;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		border-radius: $ms-radius-lg;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		transition-property: opacity, border-color, background-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		box-sizing: border-box;
+	}
+
+	.ms-between-time__field-icon {
+		width: 30px;
+		height: 30px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-between-time__field-icon--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.ms-between-time__field-range {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		flex-wrap: wrap;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-1;
+	}
+
+	.ms-between-time__field-stack {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-1;
+	}
+
+	.ms-between-time__field-stack-row {
+		flex-direction: row;
+		align-items: center;
+		margin-top: 1px;
+		margin-bottom: 1px;
+	}
+
+	.ms-between-time__field-stack-tag {
+		flex-shrink: 0;
+		margin-right: 6px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 16px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-between-time__field-date {
+		flex-shrink: 0;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__field-date--stack {
+		flex: 1;
+		min-width: 0;
+		flex-shrink: 1;
+		white-space: normal;
+	}
+
+	.ms-between-time__field-sep-chip {
+		flex-shrink: 0;
+		margin-left: 4px;
+		margin-right: 4px;
+		padding-left: 5px;
+		padding-right: 5px;
+		height: 18px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-between-time__field-sep-text {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 14px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-between-time__field--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-between-time__field-text {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-2;
+		margin-right: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-between-time__field-text--placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-between-time__field-clear {
+		width: 36px;
+		height: 36px;
+		margin-top: -6px;
+		margin-bottom: -6px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-between-time__field-clear:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-between-time__field-clear:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+</style>

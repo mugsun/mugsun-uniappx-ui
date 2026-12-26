@@ -1,0 +1,257 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">引导</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-guide</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">分步高亮页面元素，用于新功能提示与新手引导。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">气泡引导</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-guide-targets">
+					<view id="guide-target-1" class="demo-guide-target">
+						<ms-icon name="search-line" size="sm" tone="secondary" :pressable="false" />
+						<text class="demo-guide-target-text">搜索</text>
+					</view>
+					<view id="guide-target-2" class="demo-guide-target">
+						<ms-icon name="filter-line" size="sm" tone="secondary" :pressable="false" />
+						<text class="demo-guide-target-text">筛选</text>
+					</view>
+					<view id="guide-target-3" class="demo-guide-target">
+						<ms-icon name="star-line" size="sm" tone="secondary" :pressable="false" />
+						<text class="demo-guide-target-text">收藏</text>
+					</view>
+				</view>
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-guide" size="sm" variant="outline" theme="primary" @click="startBasic">
+							单步引导
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-guide-multi" size="sm" variant="outline" theme="primary" @click="startMulti">
+							多步引导
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="startNoMask">
+							无遮罩
+						</ms-button>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">弹窗形式与精简控件</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-guide-dialog" size="sm" variant="outline" theme="primary" @click="startDialog">
+							居中弹窗
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="startMinimal">
+							精简模式
+						</ms-button>
+					</view>
+				</view>
+				<text id="probe-guide-state" class="demo-result">{{ stateText }}</text>
+			</ms-sheet>
+		</view>
+
+		<ms-guide
+			:steps="oneStep"
+			v-model:current="defaultCurrent"
+			@finish="onFinish"
+			@skip="onSkip"
+		/>
+
+		<ms-guide
+			:steps="steps"
+			v-model:current="current"
+			:mode="mode"
+			:show-overlay="overlay"
+			:hide-skip="hideSkip"
+			:hide-counter="hideCounter"
+			:hide-back="hideBack"
+			:highlight-padding="highlightPad"
+			@finish="onFinish"
+			@skip="onSkip"
+		/>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	type Mode = 'popover' | 'dialog'
+
+	const lastClick = ref('none')
+	const defaultCurrent = ref(-1)
+	const current = ref(-1)
+	const mode = ref('popover' as Mode)
+	const overlay = ref(true)
+	const hideSkip = ref(false)
+	const hideCounter = ref(false)
+	const hideBack = ref(false)
+	const highlightPad = ref(8)
+	const stateText = ref('未开始')
+
+	const oneStep = [
+		{ targetId: 'guide-target-1', title: '搜索入口', content: '点这里可以快速搜索组件与内容。' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const threeSteps = [
+		{ targetId: 'guide-target-1', title: '第一步 · 搜索', content: '输入关键词快速查找。' } as Record<string, any>,
+		{ targetId: 'guide-target-2', title: '第二步 · 筛选', content: '按条件组合过滤结果。' } as Record<string, any>,
+		{ targetId: 'guide-target-3', title: '第三步 · 收藏', content: '收藏常用条目随时回看。' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const steps = ref(oneStep)
+
+	function resetChrome(): void {
+		hideSkip.value = false
+		hideCounter.value = false
+		hideBack.value = false
+		highlightPad.value = 8
+	}
+
+	function startBasic(): void {
+		defaultCurrent.value = 0
+		stateText.value = '单步引导进行中'
+		lastClick.value = 'ms-guide ready'
+	}
+
+	function startMulti(): void {
+		resetChrome()
+		steps.value = threeSteps
+		mode.value = 'popover'
+		overlay.value = true
+		current.value = 0
+		stateText.value = '三步引导进行中'
+		lastClick.value = 'ms-guide multi'
+	}
+
+	function startNoMask(): void {
+		resetChrome()
+		steps.value = [
+			{ targetId: 'guide-target-2', title: '筛选按钮', content: '无遮罩时背景内容保持可见。' } as Record<string, any>,
+		] as Record<string, any>[]
+		mode.value = 'popover'
+		overlay.value = false
+		current.value = 0
+		stateText.value = '无遮罩引导进行中'
+		lastClick.value = 'ms-guide no-mask'
+	}
+
+	function startDialog(): void {
+		resetChrome()
+		steps.value = [
+			{ targetId: 'guide-target-3', title: '欢迎使用', content: '弹窗形式居中展示，不依赖具体目标定位。' } as Record<string, any>,
+		] as Record<string, any>[]
+		mode.value = 'dialog'
+		overlay.value = true
+		current.value = 0
+		stateText.value = '弹窗引导进行中'
+		lastClick.value = 'ms-guide dialog'
+	}
+
+	function startMinimal(): void {
+		hideSkip.value = true
+		hideCounter.value = true
+		hideBack.value = true
+		highlightPad.value = 14
+		steps.value = threeSteps
+		mode.value = 'popover'
+		overlay.value = true
+		current.value = 0
+		stateText.value = '精简引导进行中'
+		lastClick.value = 'ms-guide minimal'
+	}
+
+	function onFinish(): void {
+		stateText.value = '已完成引导'
+		lastClick.value = 'ms-guide finish'
+	}
+
+	function onSkip(): void {
+		stateText.value = '已跳过引导'
+		lastClick.value = 'ms-guide skip'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			guideTap(): void {
+				startBasic()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-guide-targets {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-bottom: $ms-space-3;
+	}
+
+	.demo-guide-target {
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		padding: $ms-space-2 $ms-space-3;
+		background-color: var(--ms-color-secondary-bg, #{$ms-color-secondary-bg});
+		border-radius: $ms-radius-pill;
+	}
+
+	.demo-guide-target-text {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

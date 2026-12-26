@@ -1,0 +1,289 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">签名板</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-sign-board</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">手写电子签名画板，支持多种笔锋、粗细调节、撤销重做与图片导出。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">笔型、粗细与导出</text>
+			</view>
+			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
+				<ms-segmented v-model:value="penIndex" :options="penLabels" block @change="onPenChange" />
+				<view class="demo-subsection">
+					<ms-sign-board
+						id="probe-sign-board"
+						ref="boardRef"
+						:pen-type="currentPen"
+						:stroke-width="strokeWidth"
+						:stroke-color="strokeColor"
+						placeholder="请在此区域手写签名"
+						@end="onStrokeEnd"
+					/>
+				</view>
+				<view class="demo-wrap demo-sb-bar">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-sb-width" size="sm" variant="outline" @click="toggleStroke">粗细 {{ strokeWidth }}px</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-sb-color" size="sm" variant="outline" @click="toggleInkColor">{{ strokeColor == '#000000' ? '黑墨' : '蓝墨' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-sb-clear" size="sm" variant="outline" @click="onClear">清空</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-sb-export" size="sm" theme="primary" @click="onExport">导出 PNG</ms-button>
+					</view>
+				</view>
+				<text id="probe-sb-note" class="demo-sb-note">笔画 {{ lineCount }} · {{ exportStatus }}</text>
+				<view v-show="preview.length > 0" class="demo-sign-preview-wrap">
+					<image class="demo-sign-preview" :src="preview" mode="aspectFit" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">撤销与重做（保留原笔锋）</text>
+			</view>
+			<ms-sheet id="demo-section-history" radius="lg" padding="md" class="demo-section">
+				<ms-segmented v-model:value="histPenIndex" :options="penLabels" block />
+				<text class="demo-sb-tip">混画不同笔型（含铅笔颗粒）后撤回再重做，每笔原笔型、原笔宽与颗粒保持一致。</text>
+				<view class="demo-subsection">
+					<ms-sign-board
+						ref="histBoardRef"
+						:pen-type="histPen"
+						:stroke-width="histStrokeWidth"
+						placeholder="切换笔型多画几笔，体验撤销与重做"
+						@history-change="onHistoryChange"
+					/>
+				</view>
+				<view class="demo-wrap demo-sb-bar">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" :disabled="!histCanUndo" @click="onHistUndo(1)">
+							撤销
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" :disabled="!histCanRedo" @click="onHistRedo(1)">
+							重做
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" :disabled="histLineCount < 2" @click="onHistUndo(2)">
+							撤 2 步
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="toggleHistStroke">
+							笔宽 {{ histStrokeWidth }}px
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onHistClear">清空</ms-button>
+					</view>
+				</view>
+				<text class="demo-sb-note">
+					有效笔画 {{ histLineCount }} · {{ histCanUndo ? '可撤销' : '无可撤销' }} · {{ histCanRedo ? '可重做' : '无可重做' }}
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-disabled" radius="lg" padding="md" class="demo-section">
+				<ms-sign-board disabled placeholder="当前已禁用书写" :stroke-width="8" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认签名板</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<text class="demo-sb-tip">固定浅白纸面，暗色模式下边界清晰，导出即可直接用于电子单据。</text>
+				<view class="demo-subsection">
+					<ms-sign-board />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-sb-history" class="demo-probe-line">
+				lineCount={{ histLineCount }} canUndo={{ histCanUndo }} canRedo={{ histCanRedo }} isEmpty={{ histIsEmpty }}
+			</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type DemoPen = 'default' | 'pen' | 'pencil'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const penLabels = ['默认笔', '钢笔', '铅笔']
+	const penValues: DemoPen[] = ['default', 'pen', 'pencil'] as DemoPen[]
+	const penIndex = ref(0)
+	const strokeWidth = ref(8)
+	const strokeColor = ref('#000000')
+	const lineCount = ref(0)
+	const exportStatus = ref('尚未导出')
+	const preview = ref('')
+	const lastClick = ref('none')
+	const boardRef = ref<MsSignBoardComponentPublicInstance | null>(null)
+
+	const histPenIndex = ref(2)
+	const histStrokeWidth = ref(10)
+	const histCanUndo = ref(false)
+	const histCanRedo = ref(false)
+	const histLineCount = ref(0)
+	const histIsEmpty = ref(true)
+	const histBoardRef = ref<MsSignBoardComponentPublicInstance | null>(null)
+
+	const currentPen = computed((): DemoPen => penValues[penIndex.value])
+	const histPen = computed((): DemoPen => penValues[histPenIndex.value])
+
+	function onPenChange(index: number): void {
+		lastClick.value = 'ms-sign-board pen ' + penValues[index]
+	}
+
+	function toggleStroke(): void {
+		if (strokeWidth.value == 8) {
+			strokeWidth.value = 14
+		} else if (strokeWidth.value == 14) {
+			strokeWidth.value = 4
+		} else {
+			strokeWidth.value = 8
+		}
+	}
+
+	function toggleInkColor(): void {
+		strokeColor.value = strokeColor.value == '#000000' ? '#0052d9' : '#000000'
+	}
+
+	function toggleHistStroke(): void {
+		histStrokeWidth.value = histStrokeWidth.value == 10 ? 6 : histStrokeWidth.value == 6 ? 14 : 10
+	}
+
+	function onStrokeEnd(): void {
+		lineCount.value = boardRef.value?.getLineCount() ?? 0
+		lastClick.value = 'ms-sign-board stroke ' + lineCount.value.toString()
+	}
+
+	function onClear(): void {
+		boardRef.value?.clear()
+		lineCount.value = 0
+		preview.value = ''
+		exportStatus.value = '已清空画布'
+		lastClick.value = 'ms-sign-board clear'
+	}
+
+	async function onExport(): Promise<void> {
+		if (boardRef.value == null) {
+			return
+		}
+		const src = await boardRef.value.exportFile()
+		preview.value = src
+		exportStatus.value = src.length > 0 ? '已导出 PNG' : '请先落笔后再导出'
+		lastClick.value = src.length > 0 ? 'ms-sign-board export ok' : 'ms-sign-board export empty'
+	}
+
+	function onHistoryChange(e: Record<string, any>): void {
+		histCanUndo.value = e['canUndo'] == true
+		histCanRedo.value = e['canRedo'] == true
+		const cnt = e['lineCount'] as number | null
+		histLineCount.value = cnt == null ? 0 : cnt
+		histIsEmpty.value = histLineCount.value == 0
+	}
+
+	function onHistUndo(steps: number): void {
+		const ok = histBoardRef.value?.undo(steps) ?? false
+		lastClick.value = 'ms-sign-board undo ' + steps.toString() + ' ' + (ok ? 'ok' : 'noop')
+	}
+
+	function onHistRedo(steps: number): void {
+		const ok = histBoardRef.value?.redo(steps) ?? false
+		lastClick.value = 'ms-sign-board redo ' + steps.toString() + ' ' + (ok ? 'ok' : 'noop')
+	}
+
+	function onHistClear(): void {
+		histBoardRef.value?.clear()
+		lastClick.value = 'ms-sign-board hist clear'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			signBoardTap(): void {
+				lastClick.value = 'ms-sign-board ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sb-bar {
+		margin-top: $ms-space-3;
+		align-items: center;
+	}
+
+	.demo-sb-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sb-tip {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sign-preview-wrap {
+		width: 100%;
+		height: 150px;
+		margin-top: $ms-space-3;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.demo-sign-preview {
+		width: 100%;
+		height: 150px;
+	}
+</style>

@@ -1,0 +1,378 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">折叠面板</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-collapse</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">将长内容分组折叠收起，按需点击展开。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与手风琴</text>
+				<view class="demo-collapse-ops">
+					<view class="demo-collapse-op-gap">
+						<ms-button size="xs" variant="outline" theme="primary" @click="onExpandAllBase">展开全部</ms-button>
+					</view>
+					<ms-button size="xs" variant="outline" @click="onCollapseAllBase">收起全部</ms-button>
+				</view>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-collapse
+					id="probe-collapse"
+					ref="baseCollapseRef"
+					v-model:value="baseValue"
+					:items="baseItems"
+					@change="onBaseChange"
+				/>
+			</ms-sheet>
+			<view class="demo-card-gap">
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-collapse
+						id="probe-collapse-accordion"
+						v-model:value="accordionValue"
+						:items="accordionItems"
+						accordion
+					/>
+				</ms-sheet>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标、说明与无箭头</text>
+			</view>
+			<ms-sheet id="demo-section-action" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-collapse id="probe-collapse-action" :items="actionItems" />
+			</ms-sheet>
+			<view class="demo-card-gap">
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-collapse :items="baseItems" :expand-icon="false" />
+				</ms-sheet>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">卡片风格</text>
+			</view>
+			<view class="demo-stage">
+				<ms-collapse
+					id="probe-collapse-card"
+					v-model:value="cardValue"
+					:items="cardItems"
+					theme="card"
+					@change="onCardChange"
+				/>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用、默认全开与空态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-collapse id="probe-collapse-disabled" :items="disabledItems" />
+			</ms-sheet>
+			<view class="demo-card-gap">
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-collapse :items="baseItems" :default-expand-all="true" />
+				</ms-sheet>
+			</view>
+			<view class="demo-card-gap">
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-collapse :items="emptyItems" empty-text="暂无可展开的说明项" />
+				</ms-sheet>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义内容与动态增删</text>
+			</view>
+			<view id="demo-section-slot" class="demo-stage">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="onPrependSlotItem">
+							头部插入一项
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onRemovePrependedItem">
+							移除头部新增项
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-collapse-key-line">当前展开项：{{ slotExpandedText }}</text>
+				<view class="demo-card-gap">
+					<ms-collapse
+						v-model:value="slotValue"
+						:items="slotItems"
+						theme="card"
+						@change="onSlotChange"
+					>
+						<template #title="{ item, panelKey, expanded }">
+							<view class="demo-collapse-slot-head">
+								<text :class="expanded ? 'demo-collapse-slot-title demo-collapse-slot-title--active' : 'demo-collapse-slot-title'">
+									{{ collapseField(item, 'label') }}
+								</text>
+								<ms-tag size="sm" :theme="expanded ? 'primary' : 'default'">{{ panelKey }}</ms-tag>
+							</view>
+						</template>
+						<template #content="{ item, panelKey }">
+							<view class="demo-collapse-slot-body">
+								<text class="demo-collapse-slot-desc">{{ collapseField(item, 'content') }}</text>
+								<view class="demo-collapse-slot-foot">
+									<text class="demo-collapse-slot-meta">标识：{{ panelKey }}</text>
+									<ms-button size="xs" variant="outline" theme="primary" @click="onSlotAction(panelKey)">
+										执行操作
+									</ms-button>
+								</view>
+							</view>
+						</template>
+					</ms-collapse>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const longText = '折叠面板用于分组承载说明文本或配置项，展开后高度自然增长，收起后仅保留标题行。'
+
+	const baseItems = [
+		{ label: '折叠面板一', content: longText } as Record<string, any>,
+		{ label: '折叠面板二', content: longText } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const accordionItems = [
+		{ label: '手风琴一', content: longText } as Record<string, any>,
+		{ label: '手风琴二', content: longText } as Record<string, any>,
+		{ label: '手风琴三', content: longText } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const actionItems = [
+		{ label: '带右侧说明', note: '展开查看', content: longText } as Record<string, any>,
+		{ label: '带左图标', icon: 'information-line', note: '说明', content: longText } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const cardItems = [
+		{ label: '卡片面板一', content: longText } as Record<string, any>,
+		{ label: '卡片面板二', content: longText } as Record<string, any>,
+		{ label: '卡片停用项', content: longText, disabled: true } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const disabledItems = [
+		{ label: '可展开面板', content: longText } as Record<string, any>,
+		{ label: '单项禁用', content: longText, disabled: true } as Record<string, any>,
+	] as Record<string, any>[]
+	const emptyItems: Record<string, any>[] = [] as Record<string, any>[]
+
+	const baseCollapseRef = ref<MsCollapseComponentPublicInstance | null>(null)
+	const baseValue = ref<number[]>([0])
+	const accordionValue = ref<number[]>([0])
+	const cardValue = ref<number[]>([0])
+
+	const slotItems = ref<Record<string, any>[]>([
+		{ name: 'env', label: '运行环境检查', content: '确认 Node、编译工具链与本机环境变量均满足构建要求。' } as Record<string, any>,
+		{ name: 'build', label: '产物打包配置', content: '开启分包优化与资源压缩，确保首屏加载体积受控。' } as Record<string, any>,
+		{ name: 'deploy', label: '发布前灰度核验', content: '按 10% 流量验证核心链路指标稳定后再全量放开。' } as Record<string, any>,
+	])
+	const slotValue = ref<(string | number)[]>(['build'])
+	const insertedSeq = ref(0)
+
+	const slotExpandedText = computed((): string => {
+		const vals = slotValue.value
+		if (vals.length == 0) {
+			return '无'
+		}
+		const parts: string[] = []
+		for (let i = 0; i < vals.length; i++) {
+			parts.push(vals[i].toString())
+		}
+		return parts.join(', ')
+	})
+
+	const lastClick = ref('none')
+	const lastAction = ref('卡片面板一')
+
+	function joinIndexes(values: number[]): string {
+		const parts: string[] = []
+		for (let i = 0; i < values.length; i++) {
+			parts.push(values[i].toString())
+		}
+		return parts.length == 0 ? 'empty' : parts.join(',')
+	}
+
+	function onBaseChange(values: number[]): void {
+		lastClick.value = 'ms-collapse base ' + joinIndexes(values)
+	}
+
+	function onExpandAllBase(): void {
+		baseCollapseRef.value?.expandAll()
+	}
+
+	function onCollapseAllBase(): void {
+		baseCollapseRef.value?.collapseAll()
+	}
+
+	function onCardChange(values: number[]): void {
+		lastAction.value = joinIndexes(values)
+		lastClick.value = 'ms-collapse card ' + joinIndexes(values)
+	}
+
+	function collapseField(item: Record<string, any>, key: string): string {
+		const val = item[key]
+		return val == null ? '' : (val as string)
+	}
+
+	function onSlotChange(keys: (string | number)[]): void {
+		const parts: string[] = []
+		for (let i = 0; i < keys.length; i++) {
+			parts.push(keys[i].toString())
+		}
+		lastClick.value = 'ms-collapse slot ' + (parts.length == 0 ? 'empty' : parts.join(','))
+	}
+
+	function onPrependSlotItem(): void {
+		insertedSeq.value = insertedSeq.value + 1
+		const seq = insertedSeq.value
+		const next: Record<string, any>[] = [
+			{
+				name: 'extra-' + seq.toString(),
+				label: '新增检查项 #' + seq.toString(),
+				content: '头部动态插入的新面板，已展开的「产物打包配置」保持展开不动。',
+			} as Record<string, any>,
+		]
+		for (let i = 0; i < slotItems.value.length; i++) {
+			next.push(slotItems.value[i])
+		}
+		slotItems.value = next
+		lastClick.value = 'ms-collapse prepend extra-' + seq.toString()
+	}
+
+	function onRemovePrependedItem(): void {
+		if (slotItems.value.length <= 3) {
+			return
+		}
+		const next: Record<string, any>[] = []
+		for (let i = 1; i < slotItems.value.length; i++) {
+			next.push(slotItems.value[i])
+		}
+		slotItems.value = next
+		lastClick.value = 'ms-collapse remove-head'
+	}
+
+	function onSlotAction(name: string | number): void {
+		lastClick.value = 'ms-collapse slot-action ' + name.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			collapseToggle(): void {
+				baseValue.value = [0, 1] as number[]
+				onBaseChange([0, 1] as number[])
+			},
+			getLastAction(): string {
+				return lastAction.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-card-gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-collapse-ops {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-collapse-op-gap {
+		margin-right: $ms-space-2;
+	}
+
+	.demo-collapse-key-line {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-collapse-slot-head {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-collapse-slot-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-collapse-slot-title--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.demo-collapse-slot-body {
+		flex-direction: column;
+	}
+
+	.demo-collapse-slot-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 23px;
+		/* #ifdef WEB */
+		line-height: 1.55;
+		/* #endif */
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: normal;
+	}
+
+	.demo-collapse-slot-foot {
+		margin-top: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-collapse-slot-meta {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

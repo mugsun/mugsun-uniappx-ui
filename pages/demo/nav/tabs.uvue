@@ -1,0 +1,179 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">选项卡</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-tabs</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">在同一页面内切换不同分组内容。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与滚动</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabs id="probe-tabs" v-model:value="baseIndex" :items="baseItems" @change="onBaseChange" />
+				<ms-tabs
+					id="probe-tabs-scroll"
+					v-model:value="scrollIndex"
+					:items="scrollItems"
+					:space-evenly="false"
+					:bordered="false"
+				/>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标、徽标与内容</text>
+			</view>
+			<ms-sheet id="demo-section-rich" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabs v-model:value="iconIndex" :items="iconItems" />
+				<ms-tabs id="probe-tabs-badge" v-model:value="badgeIndex" :items="badgeItems" />
+				<ms-tabs id="probe-tabs-content" v-model:value="contentIndex" :items="contentItems" show-content swipeable />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">主题与尺寸</text>
+			</view>
+			<ms-space id="demo-section-style" direction="vertical" size="sm" fill>
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-tabs id="probe-tabs-tag" v-model:value="tagIndex" :items="themeItems" theme="tag" />
+				</ms-sheet>
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-tabs id="probe-tabs-card" v-model:value="cardIndex" :items="themeItems" theme="card" />
+				</ms-sheet>
+				<ms-sheet radius="lg" padding="none" class="demo-section demo-section--flush">
+					<ms-tabs id="probe-tabs-large" v-model:value="lgIndex" :items="themeItems" size="lg" />
+					<ms-tabs id="probe-tabs-line-full" v-model:value="fullLineIndex" :items="baseItems" line-full />
+					<ms-tabs v-model:value="nolineIndex" :items="baseItems" :show-line="false" :bordered="false" />
+				</ms-sheet>
+			</ms-space>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用项</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-tabs id="probe-tabs-disabled" v-model:value="statusIndex" :items="statusItems" :bordered="false" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const baseItems = [
+		{ label: '全部订单' } as Record<string, any>,
+		{ label: '待付款' } as Record<string, any>,
+		{ label: '待收货' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const scrollItems = [
+		{ label: '推荐' } as Record<string, any>,
+		{ label: '热门' } as Record<string, any>,
+		{ label: '新品' } as Record<string, any>,
+		{ label: '服饰' } as Record<string, any>,
+		{ label: '数码' } as Record<string, any>,
+		{ label: '家电' } as Record<string, any>,
+		{ label: '美妆' } as Record<string, any>,
+		{ label: '更多' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const iconItems = [
+		{ label: '首页', icon: 'home', activeIcon: 'home-fill' } as Record<string, any>,
+		{ label: '发现', icon: 'compass', activeIcon: 'compass-fill' } as Record<string, any>,
+		{ label: '我的', icon: 'person', activeIcon: 'person-fill' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const badgeItems = [
+		{ label: '消息', dot: true } as Record<string, any>,
+		{ label: '通知', count: 8 } as Record<string, any>,
+		{ label: '其他' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const contentItems = [
+		{ label: '概况', content: '这里展示当前分组的概况信息。' } as Record<string, any>,
+		{ label: '详情', content: '这里展示当前分组的详细说明，支持快速切换浏览。' } as Record<string, any>,
+		{ label: '记录', content: '切换标签时内容区同步更新。' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const themeItems = [
+		{ label: '日榜' } as Record<string, any>,
+		{ label: '周榜' } as Record<string, any>,
+		{ label: '月榜' } as Record<string, any>,
+		{ label: '总榜' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const statusItems = [
+		{ label: '标准版' } as Record<string, any>,
+		{ label: '专业版' } as Record<string, any>,
+		{ label: '企业版', disabled: true } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const baseIndex = ref(0)
+	const scrollIndex = ref(0)
+	const iconIndex = ref(0)
+	const badgeIndex = ref(0)
+	const contentIndex = ref(0)
+	const tagIndex = ref(0)
+	const cardIndex = ref(0)
+	const lgIndex = ref(0)
+	const fullLineIndex = ref(0)
+	const nolineIndex = ref(0)
+	const statusIndex = ref(0)
+	const lastClick = ref('none')
+
+	function onBaseChange(index: number): void {
+		baseIndex.value = index
+		lastClick.value = 'ms-tabs base ' + index.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			tabsTap(): void {
+				onBaseChange(1)
+			},
+			getTabsIndex(): number {
+				return baseIndex.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

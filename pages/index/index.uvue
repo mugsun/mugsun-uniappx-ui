@@ -1,0 +1,1309 @@
+<template>
+	<view :class="rootClass">
+		<!-- 独立安全区吸顶顶栏：卡片下滑时从底缘滑过，绝不撞进系统状态栏 -->
+		<view :class="pinnedClass" :style="pinnedStyle">
+			<view class="home-brand" :style="brandStyle">
+				<view class="home-logo-box">
+					<image class="home-logo" src="/static/logo.png" mode="aspectFit" />
+				</view>
+				<view class="home-brand-text">
+					<view class="home-name-row">
+						<text class="home-name">ms-ui</text>
+						<view class="home-badge">
+							<text class="home-badge-text">Vapor</text>
+						</view>
+					</view>
+					<text class="home-tagline">{{ isEn ? 'uni-app x Vapor UI Library' : 'uni-app x 蒸汽模式组件库' }}</text>
+				</view>
+				<view
+					id="home-appearance"
+					class="home-appear-btn"
+					hover-class="home-press"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="openAppearance"
+				>
+					<view class="home-appear-dot" />
+					<ms-icon :name="themeIcon" size="sm" tone="primary" :pressable="false" />
+					<text class="home-appear-text">{{ isEn ? 'Theme' : '外观' }}</text>
+				</view>
+			</view>
+
+			<view class="home-search-row">
+				<view id="home-search" class="home-search-box">
+					<ms-search id="home-keyword" v-model="keyword" :placeholder="isEn ? 'Search components, e.g. modal / calendar / AI' : '搜索组件，如 弹窗 / 日历 / AI'" shape="round" />
+				</view>
+			</view>
+
+			<scroll-view
+				v-if="!searching"
+				id="home-chips"
+				class="home-chips"
+				direction="horizontal"
+				:scroll-left="chipScrollLeft"
+				:scroll-into-view="chipScrollIntoView"
+				:scroll-with-animation="true"
+				:show-scrollbar="false" :bounces="false">
+				<view class="home-chips-inner">
+					<view
+						v-for="chip in chips"
+						:id="'home-chip-' + chip.key"
+						:key="chip.key"
+						:class="chipClass(chip.key)"
+						hover-class="home-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onPickChip(chip.key)"
+					>
+						<text :class="chipTextClass(chip.key)">{{ chip.title }}</text>
+					</view>
+				</view>
+			</scroll-view>
+		</view>
+
+		<scroll-view
+			class="home-scroll"
+			direction="vertical"
+			:scroll-top="scrollTopTarget"
+			:scroll-with-animation="true"
+			:show-scrollbar="false"
+			@scroll="onHomeScroll" :bounces="false">
+			<view v-if="searching" class="home-section home-section--result">
+				<view class="home-section-head">
+					<text class="home-section-title">搜索结果</text>
+					<view class="home-count">
+						<text class="home-count-text">{{ results.length }}</text>
+					</view>
+				</view>
+				<view v-if="results.length > 0" class="home-card">
+					<view
+						v-for="(entry, entryIndex) in results"
+						:key="entry.url"
+						:class="resultRowClass(entryIndex)"
+						hover-class="home-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="go(entry.url)"
+					>
+						<view class="home-result-main">
+							<text class="home-result-zh">{{ entry.zh }}</text>
+							<text class="home-result-desc">{{ entry.desc }}</text>
+						</view>
+						<text class="home-result-tag">ms-{{ entry.name }}</text>
+						<ms-icon name="arrow-right-s-line" size="md" tone="secondary" :pressable="false" />
+					</view>
+				</view>
+				<view v-else class="home-card home-result-empty">
+					<ms-empty preset="search" title="没有找到相关组件" description="换个关键字试试，如 弹窗 / 日历 / button / AI" />
+				</view>
+			</view>
+
+			<view v-if="!searching" class="home-content">
+				<ms-animation name="up-in" :auto-play="true" :duration="360">
+					<view class="home-stats-wrap">
+						<view id="home-stats" class="home-stats">
+							<view class="home-stat">
+								<ms-rolling-number :value="entryTotal" :duration="900" />
+								<text class="home-stat-label">{{ isEn ? 'Demos' : '组件演示' }}</text>
+							</view>
+							<view class="home-stat-split"></view>
+							<view class="home-stat">
+								<ms-rolling-number :value="sceneTotal" :duration="900" />
+								<text class="home-stat-label">{{ isEn ? 'Scenes' : '场景模板' }}</text>
+							</view>
+							<view class="home-stat-split"></view>
+							<view class="home-stat">
+								<ms-rolling-number :value="platformTotal" :duration="900" />
+								<text class="home-stat-label">{{ isEn ? 'Platforms' : '端可用' }}</text>
+							</view>
+						</view>
+					</view>
+				</ms-animation>
+
+				<ms-animation v-if="showScenes" name="up-in" :auto-play="true" :duration="360" :delay="scenesDelay">
+					<view id="home-scenes" class="home-section">
+						<view class="home-section-head">
+							<view class="home-tile home-tile--sm home-tint--blue">
+								<ms-icon name="file-copy-line" size="md" tone="inverse" :pressable="false" />
+							</view>
+							<text class="home-section-title">场景模板</text>
+							<view class="home-count">
+								<text class="home-count-text">{{ scenes.length }}</text>
+							</view>
+							<text class="home-section-note">整页可复制</text>
+						</view>
+						<view class="home-grid">
+							<view v-for="scene in scenes" :key="scene.key" class="home-grid-cell" :style="gridCellStyle">
+								<view
+									class="home-card"
+									hover-class="home-card--press"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="go(scene.url)"
+								>
+									<view class="home-scene-top">
+										<view :class="sceneTileClass(scene.tone)">
+											<ms-icon :name="scene.icon" size="20" tone="inverse" :pressable="false" />
+										</view>
+										<view class="home-scene-go">
+											<ms-icon name="arrow-right-s-line" size="md" tone="secondary" :pressable="false" />
+										</view>
+									</view>
+									<text class="home-scene-title" :max-lines="1">{{ scene.title }}</text>
+									<text class="home-scene-desc" :max-lines="2">{{ scene.desc }}</text>
+								</view>
+							</view>
+						</view>
+					</view>
+				</ms-animation>
+
+				<view v-for="group in visibleGroups" :key="group.key" class="home-section">
+					<view class="home-section-head">
+						<view :class="groupTileClass(group.tone)">
+							<ms-icon :name="group.icon" size="md" tone="inverse" :pressable="false" />
+						</view>
+						<text class="home-section-title">{{ group.title }}</text>
+						<view class="home-count">
+							<text class="home-count-text">{{ group.items.length }}</text>
+						</view>
+					</view>
+					<view class="home-grid">
+						<view v-for="entry in group.items" :key="entry.url" class="home-grid-cell" :style="gridCellStyle">
+							<view
+								class="home-card home-comp"
+								hover-class="home-card--press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="go(entry.url)"
+							>
+								<text class="home-comp-zh">{{ entry.zh }}</text>
+								<text class="home-comp-en">{{ entry.en }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<view class="home-footer">
+				<text class="home-footer-text">Web · 微信小程序 · iOS · Android · 鸿蒙</text>
+				<text class="home-footer-text home-footer-text--sub">MUGSUN · ms-ui</text>
+			</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-backtop
+			id="home-backtop"
+			:scroll-top="homeScrollTop"
+			:visibility-height="320"
+			:auto-scroll="false"
+			@to-top="onBackToTop"
+		/>
+
+		<!-- 可视化外观与偏好设置弹层 -->
+		<ms-popup
+			id="home-appearance-sheet"
+			v-model:visible="showAppearance"
+			placement="bottom"
+			:title="isEn ? 'Appearance & Preferences' : '外观与偏好'"
+			:close-btn="true"
+		>
+			<view class="home-sheet">
+				<view class="home-sheet-block">
+					<text class="home-sheet-label">{{ isEn ? 'Theme Mode' : '主题模式' }}</text>
+					<ms-segmented
+						id="home-theme-seg"
+						:options="themeOptions"
+						:model-value="themeSegIndex"
+						block
+						@change="onPickThemeSeg"
+					/>
+				</view>
+
+				<view class="home-sheet-block">
+					<text class="home-sheet-label">{{ isEn ? 'Brand Preset' : '品牌气质' }}</text>
+					<view class="home-swatches">
+						<view
+							v-for="item in presetItems"
+							:id="'home-swatch-' + item.key"
+							:key="item.key"
+							:class="swatchCardClass(item.key)"
+							hover-class="home-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onPickPreset(item.key)"
+						>
+							<view :class="'home-swatch-dot home-swatch-dot--' + item.key">
+								<ms-icon
+									v-if="currentPreset == item.key"
+									name="checkmark"
+									size="xs"
+									tone="inverse"
+									:pressable="false"
+								/>
+							</view>
+							<text :class="swatchNameClass(item.key)">{{ isEn ? item.enLabel : item.label }}</text>
+						</view>
+					</view>
+				</view>
+
+				<view class="home-sheet-row">
+					<view class="home-sheet-row-text">
+						<text class="home-sheet-row-title">{{ isEn ? 'Large Text Mode' : '适老化大字模式' }}</text>
+						<text class="home-sheet-row-desc">{{ isEn ? 'Scale component typography globally for readability' : '全局放大组件字号，提升长辈阅读体验' }}</text>
+					</view>
+					<ms-switch id="home-scale-switch" :model-value="isScaleLg" @change="onScaleChange" />
+				</view>
+
+				<view class="home-sheet-block home-sheet-block--last">
+					<text class="home-sheet-label">{{ isEn ? 'Component Language' : '组件语言' }}</text>
+					<ms-segmented
+						id="home-locale-seg"
+						:options="localeOptions"
+						:model-value="localeSegIndex"
+						block
+						@change="onPickLocaleSeg"
+					/>
+				</view>
+			</view>
+		</ms-popup>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { getMsSafeArea } from '@/uni_modules/ms-ui/common/safe-area'
+	import { useWindowSize } from '@/uni_modules/ms-ui/common/window'
+	import { DEMO_GROUPS, DEMO_SCENES, demoEntryCount, searchDemoEntries } from '@/common/demo-catalog'
+	import type { DemoEntry, DemoGroup, DemoScene } from '@/common/demo-catalog'
+	import {
+		msBrandPreset,
+		msBrandPresetLabel,
+		msFontScale,
+		msThemeClass,
+		msThemeMode,
+		setMsBrandPreset,
+		setMsFontScale,
+		setMsTheme,
+		syncMsNavBar,
+	} from '@/uni_modules/ms-ui/common/theme'
+	import type { MsBrandPreset, MsFontScale, MsThemeMode } from '@/uni_modules/ms-ui/common/theme'
+	import { msLocale, setMsLocale } from '@/uni_modules/ms-ui/common/i18n'
+	import type { MsLocale } from '@/uni_modules/ms-ui/common/i18n'
+
+	type HomeChip = {
+		key: string
+		title: string
+	}
+
+	type PresetOption = {
+		key: MsBrandPreset
+		label: string
+		enLabel: string
+	}
+
+	const ALL_KEY = 'all'
+	const SCENE_KEY = 'scene'
+	const BRAND_ROW_H = 38
+	const INTRO_SPAN = 750
+
+	const scenes: DemoScene[] = DEMO_SCENES
+	const groups: DemoGroup[] = DEMO_GROUPS
+	const entryTotal: number = demoEntryCount()
+	const sceneTotal: number = DEMO_SCENES.length
+	const platformTotal: number = 5
+
+	const isEn = computed((): boolean => msLocale.value == 'en-US')
+	const themeOptions = computed((): string[] => (isEn.value ? ['System', 'Light', 'Dark'] : ['跟随系统', '浅色', '深色']))
+	const themeModes: MsThemeMode[] = ['auto', 'light', 'dark']
+	const localeOptions: string[] = ['简体中文', 'English']
+	const localeValues: MsLocale[] = ['zh-CN', 'en-US']
+	const presetItems: PresetOption[] = [
+		{ key: 'default', label: '默认蓝', enLabel: 'Blue' } as PresetOption,
+		{ key: 'obsidian', label: '黑曜石', enLabel: 'Obsidian' } as PresetOption,
+		{ key: 'wechat', label: '微信绿', enLabel: 'Green' } as PresetOption,
+		{ key: 'indigo', label: '科技靛蓝', enLabel: 'Indigo' } as PresetOption,
+	]
+
+	const keyword = ref('')
+	const activeKey = ref(ALL_KEY)
+	const chipScrollLeft = ref(0)
+	const chipScrollIntoView = computed((): string => {
+		return activeKey.value == ALL_KEY ? '' : 'home-chip-' + activeKey.value
+	})
+	const topInset = ref(measureTopInset())
+	const rightReserve = ref(measureRightReserve())
+	const homeScrollTop = ref(0)
+	const scrollTopTarget = ref(0)
+	const scrolled = ref(false)
+	const showAppearance = ref(false)
+	const introDone = ref(false)
+	let introTimer = 0
+
+	const chips: HomeChip[] = buildChips()
+
+	const { width: winWidth } = useWindowSize()
+	const gridCellStyle = computed((): Record<string, string> => {
+		const w = winWidth.value
+		if (w >= 900) return { width: '25%' }
+		if (w >= 600) return { width: '33.333%' }
+		return { width: '50%' }
+	})
+
+	const rootClass = computed((): string => {
+		return msThemeClass('home-root')
+	})
+
+	const pinnedClass = computed((): string => {
+		return scrolled.value ? 'home-pinned home-pinned--scrolled' : 'home-pinned'
+	})
+
+	const currentPreset = computed((): MsBrandPreset => msBrandPreset.value)
+	const isScaleLg = computed((): boolean => msFontScale.value == 'lg')
+
+	const themeSegIndex = computed((): number => {
+		const idx = themeModes.indexOf(msThemeMode.value)
+		return idx >= 0 ? idx : 0
+	})
+
+	const localeSegIndex = computed((): number => {
+		return msLocale.value == 'en-US' ? 1 : 0
+	})
+
+	/** 图标画的是现在的模式：半圆是跟随系统，太阳是亮色，月亮是暗色 */
+	const themeIcon = computed((): string => {
+		const mode = msThemeMode.value
+		if (mode == 'auto') {
+			return 'contrast-outline'
+		}
+		return mode == 'dark' ? 'moon-outline' : 'sunny-outline'
+	})
+
+	const pinnedStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		style['padding-top'] = topInset.value.toString() + 'px'
+		return style
+	})
+
+	const brandStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		if (rightReserve.value > 0) {
+			style['padding-right'] = rightReserve.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const scenesDelay = computed((): number => {
+		return introDone.value ? 0 : 120
+	})
+
+	const searching = computed((): boolean => {
+		return keyword.value.trim().length > 0
+	})
+
+	const results = computed((): DemoEntry[] => {
+		return searchDemoEntries(keyword.value)
+	})
+
+	const showScenes = computed((): boolean => {
+		return activeKey.value == ALL_KEY || activeKey.value == SCENE_KEY
+	})
+
+	const visibleGroups = computed((): DemoGroup[] => {
+		if (activeKey.value == ALL_KEY) {
+			return groups
+		}
+		const picked: DemoGroup[] = []
+		for (let index = 0; index < groups.length; index++) {
+			if (groups[index].key == activeKey.value) {
+				picked.push(groups[index])
+			}
+		}
+		return picked
+	})
+
+	function buildChips(): HomeChip[] {
+		const list: HomeChip[] = [
+			{ key: ALL_KEY, title: '全部' } as HomeChip,
+			{ key: SCENE_KEY, title: '场景' } as HomeChip,
+		]
+		for (let index = 0; index < DEMO_GROUPS.length; index++) {
+			list.push({ key: DEMO_GROUPS[index].key, title: DEMO_GROUPS[index].title } as HomeChip)
+		}
+		return list
+	}
+
+	function measureTopInset(): number {
+		const safe = getMsSafeArea()
+		let inset = safe.statusBarHeight + 8
+		// #ifdef MP-WEIXIN
+		const capsule = uni.getMenuButtonBoundingClientRect()
+		const aligned = Math.round(capsule.top + capsule.height / 2 - BRAND_ROW_H / 2)
+		const floor = safe.statusBarHeight + 4
+		inset = aligned > floor ? aligned : floor
+		// #endif
+		return inset < 12 ? 12 : inset
+	}
+
+	function measureRightReserve(): number {
+		// #ifdef MP-WEIXIN
+		const safe = getMsSafeArea()
+		if (safe.capsuleRightWidth > 0) {
+			return safe.capsuleRightWidth + 8
+		}
+		// #endif
+		return 0
+	}
+
+	function chipClass(key: string): string {
+		return key == activeKey.value ? 'home-chip home-chip--on' : 'home-chip'
+	}
+
+	function chipTextClass(key: string): string {
+		return key == activeKey.value ? 'home-chip-text home-chip-text--on' : 'home-chip-text'
+	}
+
+	function swatchCardClass(key: MsBrandPreset): string {
+		return key == msBrandPreset.value ? 'home-swatch home-swatch--on' : 'home-swatch'
+	}
+
+	function swatchNameClass(key: MsBrandPreset): string {
+		return key == msBrandPreset.value ? 'home-swatch-name home-swatch-name--on' : 'home-swatch-name'
+	}
+
+	/** 场景卡片里的图标块：渐变底加同色投影 */
+	function sceneTileClass(tone: string): string {
+		return 'home-tile home-tint--' + tone + ' home-glow--' + tone
+	}
+
+	/** 分组标题前的小图标块：只要渐变底，标题行高度不够放投影 */
+	function groupTileClass(tone: string): string {
+		return 'home-tile home-tile--sm home-tint--' + tone
+	}
+
+	function resultRowClass(index: number): string {
+		return index == results.value.length - 1 ? 'home-result-row home-result-row--last' : 'home-result-row'
+	}
+
+	function onHomeScroll(e: UniScrollEvent): void {
+		const top = e.detail.scrollTop
+		homeScrollTop.value = top
+		const nextScrolled = top > 6
+		if (nextScrolled != scrolled.value) {
+			scrolled.value = nextScrolled
+		}
+	}
+
+	function onBackToTop(): void {
+		scrollTopTarget.value = homeScrollTop.value > 0 ? homeScrollTop.value : 1
+		nextTick(() => {
+			scrollTopTarget.value = 0
+		})
+	}
+
+	function onPickChip(key: string): void {
+		activeKey.value = key
+		if (key == ALL_KEY) {
+			chipScrollLeft.value = 1
+			nextTick(() => {
+				chipScrollLeft.value = 0
+			})
+		}
+		if (homeScrollTop.value > 0) {
+			onBackToTop()
+		}
+	}
+
+	function openAppearance(): void {
+		showAppearance.value = true
+	}
+
+	function onPickThemeSeg(index: number): void {
+		if (index >= 0 && index < themeModes.length) {
+			const mode = themeModes[index]
+			setMsTheme(mode)
+			showMsToast((isEn.value ? 'Theme: ' : '外观：') + themeOptions.value[index])
+		}
+	}
+
+	function onPickPreset(preset: MsBrandPreset): void {
+		setMsBrandPreset(preset)
+		showMsToast((isEn.value ? 'Preset: ' : '气质：') + msBrandPresetLabel(preset))
+	}
+
+	function onScaleChange(next: boolean): void {
+		setMsFontScale(next ? 'lg' : 'normal')
+		showMsToast(next ? (isEn.value ? 'Large text enabled' : '已开启适老化大字模式') : (isEn.value ? 'Standard text restored' : '已恢复标准字号'))
+	}
+
+	function onPickLocaleSeg(index: number): void {
+		if (index >= 0 && index < localeValues.length) {
+			setMsLocale(localeValues[index])
+			showMsToast((localeValues[index] == 'en-US' ? 'Language: ' : '语言：') + localeOptions[index])
+		}
+	}
+
+	function go(url: string): void {
+		uni.navigateTo({ url })
+	}
+
+	// 链接带 ?theme=dark|light|auto、?preset=default|obsidian|wechat|indigo、?scale=normal|lg 时直接生效
+	onLoad((options: OnLoadOptions) => {
+		const raw = options['theme']
+		const theme = raw == null ? '' : '' + raw!
+		if (theme == 'dark' || theme == 'light' || theme == 'auto') {
+			setMsTheme(theme as MsThemeMode)
+		}
+		const rawPreset = options['preset']
+		const preset = rawPreset == null ? '' : '' + rawPreset!
+		if (preset == 'default' || preset == 'obsidian' || preset == 'wechat' || preset == 'indigo') {
+			setMsBrandPreset(preset as MsBrandPreset)
+		}
+		const rawScale = options['scale']
+		const scale = rawScale == null ? '' : '' + rawScale!
+		if (scale == 'normal' || scale == 'lg') {
+			setMsFontScale(scale as MsFontScale)
+		}
+		const rawLocale = options['locale']
+		const loc = rawLocale == null ? '' : '' + rawLocale!
+		if (loc == 'zh-CN' || loc == 'en-US') {
+			setMsLocale(loc as MsLocale)
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		introTimer = setTimeout(() => {
+			introTimer = 0
+			introDone.value = true
+		}, INTRO_SPAN)
+	})
+
+	onUnload(() => {
+		if (introTimer != 0) {
+			clearTimeout(introTimer)
+			introTimer = 0
+		}
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	/* 投影写成固定值：暗色底上本来就看不出投影，不用跟着主题换 */
+	$home-logo-shadow: 0 6px 14px rgba(15, 23, 42, 0.18);
+	$home-stats-shadow: 0 8px 20px rgba(37, 99, 235, 0.1);
+	$home-card-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+	$home-chip-shadow: 0 4px 10px rgba(37, 99, 235, 0.28);
+
+	/* 图标块的渐变色和同色投影也是固定值，不跟主题变：彩色块配白色图标，在亮、暗两种底上都成立 */
+	$home-blue-a: #60a5fa;
+	$home-blue-b: #2563eb;
+	$home-blue-glow: 0 4px 8px rgba(37, 99, 235, 0.3);
+	$home-indigo-a: #818cf8;
+	$home-indigo-b: #4f46e5;
+	$home-indigo-glow: 0 4px 8px rgba(79, 70, 229, 0.3);
+	$home-violet-a: #a78bfa;
+	$home-violet-b: #7c3aed;
+	$home-violet-glow: 0 4px 8px rgba(124, 58, 237, 0.3);
+	$home-pink-a: #f472b6;
+	$home-pink-b: #db2777;
+	$home-pink-glow: 0 4px 8px rgba(219, 39, 119, 0.28);
+	$home-orange-a: #f97316;
+	$home-orange-b: #c2410c;
+	$home-orange-glow: 0 4px 8px rgba(194, 65, 12, 0.28);
+	$home-amber-a: #f59e0b;
+	$home-amber-b: #b45309;
+	$home-amber-glow: 0 4px 8px rgba(180, 83, 9, 0.28);
+	$home-green-a: #10b981;
+	$home-green-b: #047857;
+	$home-green-glow: 0 4px 8px rgba(4, 120, 87, 0.28);
+	$home-teal-a: #14b8a6;
+	$home-teal-b: #0f766e;
+	$home-teal-glow: 0 4px 8px rgba(15, 118, 110, 0.28);
+
+	/* 品牌气质色块演示色：仅作外观面板的色卡预览 */
+	$home-preset-default: #007aff;
+	$home-preset-obsidian: #27272a;
+	$home-preset-wechat: #05964a;
+	$home-preset-indigo: #5b5bd6;
+
+	$home-gutter: $ms-space-4;
+
+	.home-root {
+		flex: 1;
+		flex-direction: column;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.home-scroll {
+		flex: 1;
+	}
+
+	.home-content {
+		padding-top: $ms-space-3;
+	}
+
+	.home-press {
+		opacity: 0.6;
+	}
+
+	/* —— 独立安全区吸顶顶栏 —— */
+	.home-pinned {
+		flex-shrink: 0;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: transparent;
+		transition-property: border-bottom-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		z-index: 10;
+	}
+
+	.home-pinned--scrolled {
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.home-brand {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $home-gutter;
+		padding-right: $home-gutter;
+		padding-bottom: $ms-space-2;
+	}
+
+	.home-logo-box {
+		width: 36px;
+		height: 36px;
+		border-radius: 10px;
+		box-shadow: $home-logo-shadow;
+	}
+
+	.home-logo {
+		width: 36px;
+		height: 36px;
+		border-radius: 10px;
+	}
+
+	.home-brand-text {
+		flex: 1;
+		min-width: 0;
+		min-height: 38px;
+		margin-left: 10px;
+		margin-right: 8px;
+		justify-content: center;
+	}
+
+	.home-appear-btn {
+		flex-direction: row;
+		align-items: center;
+		height: 32px;
+		padding-left: 10px;
+		padding-right: 12px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-appear-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: 6px;
+	}
+
+	.home-appear-text {
+		margin-left: 4px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.home-name-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.home-name {
+		font-size: 20px;
+		line-height: 24px;
+		font-weight: 700;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.home-badge {
+		margin-left: $ms-space-2;
+		padding-left: 7px;
+		padding-right: 7px;
+		height: 18px;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.home-badge-text {
+		font-size: 11px;
+		line-height: 14px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.home-tagline {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	/* 统计卡：放进滚动区首节，下滑后自然收起把屏幕让给组件列表 */
+	.home-stats-wrap {
+		padding-left: $home-gutter;
+		padding-right: $home-gutter;
+		padding-bottom: $ms-space-3;
+	}
+
+	.home-stats {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 12px;
+		padding-bottom: 12px;
+		border-radius: 16px;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $home-stats-shadow;
+	}
+
+	.home-stat {
+		flex: 1;
+		align-items: center;
+	}
+
+	.home-stat-label {
+		margin-top: 2px;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-stat-split {
+		width: 1px;
+		height: 28px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.home-search-row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $home-gutter;
+		padding-right: $home-gutter;
+		padding-bottom: 6px;
+	}
+
+	.home-search-box {
+		flex: 1;
+	}
+
+	/* —— 分类标签：紧贴搜索框吸顶 —— */
+	.home-chips {
+		flex-direction: row;
+		height: 48px;
+	}
+
+	.home-chips-inner {
+		flex-direction: row;
+		align-items: center;
+		height: 48px;
+		padding-left: $home-gutter;
+		padding-right: $ms-space-2;
+	}
+
+	.home-chip {
+		flex-shrink: 0;
+		height: 30px;
+		padding-left: 14px;
+		padding-right: 14px;
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		transition-property: background-color;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-chip--on {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		box-shadow: $home-chip-shadow;
+	}
+
+	.home-chip-text {
+		font-size: $ms-font-md;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-chip-text--on {
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	/* —— 分组 —— */
+	.home-section {
+		padding-left: $home-gutter;
+		padding-right: $home-gutter;
+		margin-bottom: $ms-space-3;
+	}
+
+	.home-section--result {
+		margin-top: $ms-space-3;
+	}
+
+	.home-section-head {
+		flex-direction: row;
+		align-items: center;
+		height: 44px;
+	}
+
+	.home-section-title {
+		font-size: $ms-font-xl;
+		line-height: 24px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.home-count {
+		margin-left: $ms-space-2;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		height: 20px;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.home-count-text {
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.home-section-note {
+		flex: 1;
+		text-align: right;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* —— 图标块：渐变底配白色图标 —— */
+	.home-tile {
+		width: 40px;
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 12px;
+	}
+
+	.home-tile--sm {
+		width: 28px;
+		height: 28px;
+		margin-right: 10px;
+		border-radius: $ms-radius-md;
+	}
+
+	.home-tint--blue {
+		background-image: linear-gradient(to bottom right, $home-blue-a, $home-blue-b);
+	}
+
+	.home-tint--indigo {
+		background-image: linear-gradient(to bottom right, $home-indigo-a, $home-indigo-b);
+	}
+
+	.home-tint--violet {
+		background-image: linear-gradient(to bottom right, $home-violet-a, $home-violet-b);
+	}
+
+	.home-tint--pink {
+		background-image: linear-gradient(to bottom right, $home-pink-a, $home-pink-b);
+	}
+
+	.home-tint--orange {
+		background-image: linear-gradient(to bottom right, $home-orange-a, $home-orange-b);
+	}
+
+	.home-tint--amber {
+		background-image: linear-gradient(to bottom right, $home-amber-a, $home-amber-b);
+	}
+
+	.home-tint--green {
+		background-image: linear-gradient(to bottom right, $home-green-a, $home-green-b);
+	}
+
+	.home-tint--teal {
+		background-image: linear-gradient(to bottom right, $home-teal-a, $home-teal-b);
+	}
+
+	.home-glow--blue {
+		box-shadow: $home-blue-glow;
+	}
+
+	.home-glow--indigo {
+		box-shadow: $home-indigo-glow;
+	}
+
+	.home-glow--violet {
+		box-shadow: $home-violet-glow;
+	}
+
+	.home-glow--pink {
+		box-shadow: $home-pink-glow;
+	}
+
+	.home-glow--orange {
+		box-shadow: $home-orange-glow;
+	}
+
+	.home-glow--amber {
+		box-shadow: $home-amber-glow;
+	}
+
+	.home-glow--green {
+		box-shadow: $home-green-glow;
+	}
+
+	.home-glow--teal {
+		box-shadow: $home-teal-glow;
+	}
+
+	/* —— 卡片：两列，格子各占一半，左右各留 5px；外层向外扩 5px，卡片的边缘和标题对齐 —— */
+	.home-grid {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-left: -5px;
+		margin-right: -5px;
+	}
+
+	.home-grid-cell {
+		width: 50%;
+		padding-left: 5px;
+		padding-right: 5px;
+		padding-bottom: 10px;
+	}
+
+	.home-card {
+		border-radius: 16px;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $home-card-shadow;
+		transition-property: transform, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-card--press {
+		transform: scale(0.97);
+		opacity: 0.86;
+	}
+
+	/* 图标块带投影，这一行四周的留白就是给投影留的 */
+	.home-scene-top {
+		flex-direction: row;
+		align-items: flex-start;
+		justify-content: space-between;
+		padding-top: 14px;
+		padding-left: 14px;
+		padding-right: $ms-space-3;
+		padding-bottom: $ms-space-3;
+	}
+
+	.home-scene-go {
+		width: 24px;
+		height: 24px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.home-scene-title {
+		margin-left: 14px;
+		margin-right: 14px;
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* 两行的高度固定下来，同一排的两张卡片一样高 */
+	.home-scene-desc {
+		margin-top: 4px;
+		margin-left: 14px;
+		margin-right: 14px;
+		margin-bottom: 14px;
+		height: 36px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		/* #endif */
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-comp {
+		padding: 12px 14px;
+	}
+
+	.home-comp-zh {
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.home-comp-en {
+		margin-top: 2px;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* —— 搜索结果 —— */
+	.home-result-row {
+		flex-direction: row;
+		align-items: center;
+		margin-left: 14px;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-right: 10px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-result-row--last {
+		border-bottom-width: 0;
+	}
+
+	.home-result-main {
+		flex: 1;
+		padding-right: $ms-space-2;
+	}
+
+	.home-result-zh {
+		font-size: 15px;
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.home-result-desc {
+		margin-top: 2px;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.home-result-tag {
+		margin-right: 2px;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-result-empty {
+		padding-top: $ms-space-5;
+		padding-bottom: $ms-space-5;
+	}
+
+	/* —— 页脚 —— */
+	.home-footer {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-4;
+		align-items: center;
+	}
+
+	.home-footer-text {
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-footer-text--sub {
+		margin-top: 2px;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	/* —— 外观与偏好设置弹层 —— */
+	.home-sheet {
+		flex-direction: column;
+	}
+
+	.home-sheet-block {
+		flex-direction: column;
+		margin-bottom: $ms-space-4;
+	}
+
+	.home-sheet-block--last {
+		margin-bottom: 0;
+	}
+
+	.home-sheet-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-2;
+	}
+
+	.home-swatches {
+		flex-direction: row;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.home-swatch {
+		flex: 1;
+		margin-left: 4px;
+		margin-right: 4px;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: transparent;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-swatch--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.home-swatch-dot {
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		margin-bottom: 6px;
+	}
+
+	.home-swatch-dot--default {
+		background-color: $home-preset-default;
+	}
+
+	.home-swatch-dot--obsidian {
+		background-color: $home-preset-obsidian;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.home-swatch-dot--wechat {
+		background-color: $home-preset-wechat;
+	}
+
+	.home-swatch-dot--indigo {
+		background-color: $home-preset-indigo;
+	}
+
+	.home-swatch-name {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.home-swatch-name--on {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.home-sheet-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+		margin-bottom: $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.home-sheet-row-text {
+		flex: 1;
+		min-width: 0;
+		padding-right: $ms-space-3;
+		flex-direction: column;
+	}
+
+	.home-sheet-row-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.home-sheet-row-desc {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

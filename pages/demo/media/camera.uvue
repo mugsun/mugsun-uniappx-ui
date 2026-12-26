@@ -1,0 +1,272 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">相机</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-camera</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">页面内单实例相机取景、拍照、闪光灯切换与扫码模式。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">实时取景舞台</text>
+			</view>
+			<view id="demo-section-type" class="demo-stage">
+				<!-- Android/iOS 原生单页仅允许挂载一个活跃 <camera> 实例，避免抢占硬件会话 -->
+				<ms-camera
+					v-if="useDefaultCamera"
+					@photo="onPhoto"
+					@error="onError"
+				/>
+				<ms-camera
+					v-else
+					:key="cameraMode"
+					ref="cmdCamera"
+					:mode="cameraMode"
+					:device-position="position"
+					:flash="flash"
+					:height="200"
+					:show-toolbar="showToolbar"
+					:tip="cameraTip"
+					@photo="onPhoto"
+					@error="onError"
+					@position-change="onPositionChange"
+					@flash-change="onFlashChange"
+					@scancode="onScanCode"
+				>
+					<template v-if="cameraMode == 'scanCode'" #overlay>
+						<view class="demo-scan-frame">
+							<view class="demo-scan-box" />
+						</view>
+					</template>
+				</ms-camera>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">受控操作与模式切换</text>
+			</view>
+			<ms-sheet id="demo-section-controls" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera-default" size="sm" :variant="useDefaultCamera ? 'solid' : 'outline'" theme="primary" @click="toggleDefaultCamera">
+							{{ useDefaultCamera ? '受控模式' : '零配置默认' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera" size="sm" variant="outline" theme="primary" :disabled="useDefaultCamera" @click="flip">
+							{{ position == 'front' ? '前置' : '后置' }} · 翻转
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera-flash" size="sm" variant="outline" :disabled="useDefaultCamera" @click="cycleFlash">
+							闪光：{{ flashLabel }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera-photo" size="sm" variant="outline" theme="primary" :disabled="useDefaultCamera" @click="onCmdTakePhoto">
+							命令拍照
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera-toolbar" size="sm" variant="outline" :disabled="useDefaultCamera" @click="toggleToolbar">
+							{{ showToolbar ? '隐藏工具条' : '显示工具条' }}
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-camera-mode" size="sm" variant="outline" :disabled="useDefaultCamera" @click="toggleMode">
+							{{ cameraMode == 'scanCode' ? '切回拍照' : '扫码模式' }}
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">
+					当前模式：{{ useDefaultCamera ? '零配置默认取景' : (cameraMode == 'scanCode' ? '实时扫码' : '拍照取景') + ' · ' + (position == 'front' ? '前置' : '后置') + ' · 闪光' + flashLabel }}
+				</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">端能力与降级说明</text>
+			</view>
+			<ms-sheet id="demo-section-info" radius="lg" padding="md" class="demo-section">
+				<ms-descriptions :items="platformSpecs" :column="1" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const useDefaultCamera = ref(false)
+	const position = ref('back')
+	const flash = ref('auto')
+	const showToolbar = ref(true)
+	const cameraMode = ref('normal')
+	const cmdCamera = ref(null)
+
+	const platformSpecs = [
+		{ label: 'Android / iOS / 微信', value: '原生相机取景、拍照、录像、变焦与扫码节流' },
+		{ label: 'Web / 鸿蒙', value: '优雅占位并提供一键从相册选择图片兜底' },
+		{ label: '实时参数', value: '支持前置/后置翻转、四档闪光灯与自定义取景覆层' },
+	]
+
+	const cameraTip = computed((): string => {
+		if (cameraMode.value == 'scanCode') {
+			return '扫码模式：对准二维码或条形码自动识别'
+		}
+		return '真机实时取景；Web / 鸿蒙自动降级占位'
+	})
+
+	const flashLabel = computed((): string => {
+		if (flash.value == 'on') return '常开'
+		if (flash.value == 'off') return '关闭'
+		if (flash.value == 'torch') return '补光'
+		return '自动'
+	})
+
+	function cycleFlash(): void {
+		if (useDefaultCamera.value) {
+			return
+		}
+		const order = ['auto', 'on', 'off', 'torch']
+		const idx = order.indexOf(flash.value)
+		flash.value = order[(idx + 1) % order.length]
+		lastClick.value = 'ms-camera flash:' + flash.value
+	}
+
+	function toggleDefaultCamera(): void {
+		useDefaultCamera.value = !useDefaultCamera.value
+		lastClick.value = 'ms-camera default:' + (useDefaultCamera.value ? 'on' : 'off')
+	}
+
+	function onCmdTakePhoto(): void {
+		if (useDefaultCamera.value) {
+			return
+		}
+		const el = cmdCamera.value as MsCameraComponentPublicInstance | null
+		el?.takePhoto()
+		lastClick.value = 'ms-camera takePhoto'
+	}
+
+	function flip(): void {
+		if (useDefaultCamera.value) {
+			return
+		}
+		position.value = position.value == 'back' ? 'front' : 'back'
+		lastClick.value = 'ms-camera flip'
+	}
+
+	function toggleToolbar(): void {
+		if (useDefaultCamera.value) {
+			return
+		}
+		showToolbar.value = !showToolbar.value
+		lastClick.value = 'ms-camera toolbar:' + (showToolbar.value ? 'on' : 'off')
+	}
+
+	function toggleMode(): void {
+		if (useDefaultCamera.value) {
+			return
+		}
+		cameraMode.value = cameraMode.value == 'normal' ? 'scanCode' : 'normal'
+		lastClick.value = 'ms-camera mode:' + cameraMode.value
+	}
+
+	function onPositionChange(payload: Record<string, any>): void {
+		const p = payload['devicePosition']
+		position.value = p == null ? 'back' : '' + p!
+		lastClick.value = 'ms-camera flip'
+	}
+
+	function onFlashChange(payload: Record<string, any>): void {
+		const f = payload['flash']
+		flash.value = f == null ? 'auto' : '' + f!
+		lastClick.value = 'ms-camera flash:' + flash.value
+	}
+
+	function onScanCode(payload: Record<string, any>): void {
+		const r = payload['result']
+		lastClick.value = 'ms-camera scan:' + (r == null ? '' : '' + r!)
+	}
+
+	// 拍照结果与错误不进渲染文案：设备与权限差异会让视觉基线抖动，只留给探针读取。
+	const photoText = ref('')
+
+	function onPhoto(payload: Record<string, any>): void {
+		const p = payload['tempFilePath']
+		photoText.value = p == null ? '' : '' + p!
+	}
+
+	function onError(payload: Record<string, any>): void {
+		const m = payload['errMsg']
+		photoText.value = 'error ' + (m == null ? '' : '' + m!)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getPhotoText(): string {
+				return photoText.value
+			},
+			cameraTap(): void {
+				flip()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-scan-frame {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		align-items: center;
+		justify-content: center;
+		pointer-events: none;
+	}
+
+	.demo-scan-box {
+		width: 116px;
+		height: 116px;
+		border-width: 2px;
+		border-style: dashed;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-radius: $ms-radius-md;
+	}
+</style>

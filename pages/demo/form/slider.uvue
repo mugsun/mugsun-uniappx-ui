@@ -1,0 +1,171 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">滑块</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-slider</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">拖动滑块在范围内选值，支持胶囊外观、刻度与双游标区间。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础与胶囊</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-sl-stack">
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">默认滑块（拖动显示浮标）</text>
+						<ms-slider id="probe-basic-slider" v-model="vBase" label show-tooltip :format-tooltip="formatPct" />
+					</view>
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">胶囊滑块</text>
+						<ms-slider v-model="vCapsule" theme="capsule" label show-extreme-value />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">刻度与步长</text>
+			</view>
+			<ms-sheet id="demo-section-step" radius="lg" padding="md" class="demo-section">
+				<view class="demo-sl-stack">
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">刻度步长 20</text>
+						<ms-slider v-model="vStep" :step="20" :marks="marks" label />
+					</view>
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">小数步长 0.1</text>
+						<ms-slider v-model="vDecimal" :min="0" :max="1" :step="0.1" label />
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">双游标区间</text>
+			</view>
+			<ms-sheet id="demo-section-range" radius="lg" padding="md" class="demo-section">
+				<view class="demo-sl-stack">
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">带单位区间</text>
+						<ms-slider id="probe-range-slider" range v-model:range-value="vUnit" :min="5" :max="50" label show-tooltip unit="K" />
+					</view>
+					<view class="demo-sl-block">
+						<text class="demo-sl-caption">胶囊区间</text>
+						<ms-slider
+							range
+							theme="capsule"
+							v-model:range-value="vCapRange"
+							label
+							show-extreme-value
+						/>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用状态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<view class="demo-sl-tail">
+					<ms-slider :model-value="35" label disabled />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-slider" class="demo-sl-block">
+				<ms-slider v-model="probeValue" @change="onProbeChange" />
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const vBase = ref(25)
+	const vCapsule = ref(55)
+	const vStep = ref(60)
+	const vDecimal = ref(0.3)
+	const vUnit = ref([10, 25] as number[])
+	const vCapRange = ref([25, 75] as number[])
+	const probeValue = ref(0)
+	const lastClick = ref('')
+	const marks = ref<number[]>([0, 20, 40, 60, 80, 100] as number[])
+
+	function formatPct(val: number): string {
+		return val.toString() + '%'
+	}
+
+	function onProbeChange(value: number): void {
+		lastClick.value = 'ms-slider ' + value.toString()
+	}
+
+	function sliderDrag(): void {
+		probeValue.value = 70
+		lastClick.value = 'ms-slider 70'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			sliderDrag: (): void => sliderDrag(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sl-stack {
+		flex-direction: column;
+		width: 100%;
+		margin-bottom: -($ms-space-4 + $ms-space-2);
+	}
+
+	.demo-sl-tail {
+		margin-bottom: -$ms-space-2;
+	}
+
+	.demo-sl-block {
+		flex-direction: column;
+		width: 100%;
+		margin-bottom: $ms-space-4;
+	}
+
+	.demo-sl-caption {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-bottom: $ms-space-4;
+	}
+</style>

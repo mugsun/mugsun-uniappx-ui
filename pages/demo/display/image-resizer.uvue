@@ -1,0 +1,283 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">图片裁剪</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-image-resizer</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">平移、双指捏合、90° 旋转、四角调框后导出裁剪图。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">裁剪与导出</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-image-resizer
+					id="probe-image-resizer"
+					ref="squareRef"
+					:src="src"
+					@confirm="onConfirm"
+					@cancel="onCancel"
+					@error="onError"
+					@change="onChangeMain"
+				/>
+				<view v-if="resultSrc.length > 0" class="demo-subsection">
+					<text id="demo-resizer-export-text" class="demo-hint">{{ resultText }}</text>
+					<image class="demo-resizer-preview" :src="resultSrc" mode="aspectFit" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">头像圆框与锁比模式</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">圆形头像参考环与圆形裁切导出</text>
+				<ms-image-resizer
+					id="probe-circle-resizer"
+					:src="src"
+					:crop-width="180"
+					:crop-height="180"
+					:height="240"
+					circle-guide
+					clip-circle
+					@confirm="onConfirm"
+					@cancel="onCancel"
+					@error="onError"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">锁定 16:9 比例 · 精简工具栏</text>
+					<ms-image-resizer
+						:src="src"
+						:crop-width="240"
+						:crop-height="135"
+						:height="220"
+						:aspect-ratio="16 / 9"
+						hide-flip
+						hide-rotate
+						@confirm="onConfirm"
+						@cancel="onCancel"
+						@error="onError"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">固定居中窗</text>
+					<ms-image-resizer
+						:src="src"
+						:crop-width="180"
+						:crop-height="140"
+						:height="210"
+						:resizable="false"
+						hide-flip
+						@confirm="onConfirm"
+						@cancel="onCancel"
+						@error="onError"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手势缩放与命令控制</text>
+			</view>
+			<ms-sheet id="demo-section-gesture" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="ratioKey == 'square' ? 'solid' : 'outline'" @click="setRatio('square')">
+							1:1 方框
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="ratioKey == 'wide' ? 'solid' : 'outline'" @click="setRatio('wide')">
+							2:1 封面
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="callRotate">旋转 90°</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="callReset">复位</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" theme="primary" @click="callConfirm">确认裁剪</ms-button>
+					</view>
+				</view>
+				<text class="demo-resizer-status">{{ changeSummary }}</text>
+				<view class="demo-gap-t">
+					<ms-image-resizer
+						ref="gestureRef"
+						:src="src"
+						:crop-width="cropW"
+						:crop-height="cropH"
+						:height="260"
+						:min-crop-size="64"
+						:max-scale="4"
+						@confirm="onConfirm"
+						@cancel="onCancel"
+						@error="onError"
+						@change="onChangeGesture"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-resizer-state" class="demo-probe-line">{{ changeSummary }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const squareRef = ref<MsImageResizerComponentPublicInstance | null>(null)
+	const gestureRef = ref<MsImageResizerComponentPublicInstance | null>(null)
+	const src = ref('/static/demo-cover-arch.jpg')
+	const ratioKey = ref('square')
+	const cropW = ref(200)
+	const cropH = ref(200)
+	const resultText = ref('未导出')
+	const resultSrc = ref('')
+	const changeSummary = ref('缩放 100% · 旋转 0° · 裁剪框 200×200')
+
+	function setRatio(key: string): void {
+		ratioKey.value = key
+		if (key == 'wide') {
+			cropW.value = 260
+			cropH.value = 130
+		} else {
+			cropW.value = 200
+			cropH.value = 200
+		}
+	}
+
+	function formatChange(payload: Record<string, any>): string {
+		const sc = payload['scale'] as number | null
+		const rot = payload['rotation'] as number | null
+		const cw = payload['cropWidth'] as number | null
+		const ch = payload['cropHeight'] as number | null
+		const scText = sc == null ? '100%' : Math.round(sc * 100).toString() + '%'
+		const rotText = rot == null ? '0' : rot.toString()
+		const cwText = cw == null ? '0' : cw.toString()
+		const chText = ch == null ? '0' : ch.toString()
+		return '缩放 ' + scText + ' · 旋转 ' + rotText + '° · 裁剪框 ' + cwText + '×' + chText
+	}
+
+	function onChangeMain(payload: Record<string, any>): void {
+		changeSummary.value = formatChange(payload)
+	}
+
+	function onChangeGesture(payload: Record<string, any>): void {
+		changeSummary.value = formatChange(payload)
+		lastClick.value = 'ms-image-resizer change'
+	}
+
+	function callRotate(): void {
+		const inst = gestureRef.value
+		if (inst == null) {
+			return
+		}
+		inst.rotate(90)
+		lastClick.value = 'ms-image-resizer rotate'
+	}
+
+	function callReset(): void {
+		const inst = gestureRef.value
+		if (inst == null) {
+			return
+		}
+		inst.reset()
+		lastClick.value = 'ms-image-resizer reset'
+	}
+
+	function callConfirm(): void {
+		const inst = gestureRef.value
+		if (inst == null) {
+			return
+		}
+		inst.confirm()
+	}
+
+	function onConfirm(payload: Record<string, any>): void {
+		const w = payload['width']
+		const h = payload['height']
+		resultText.value =
+			'已导出 ' +
+			(w == null ? '0' : (w as number).toString()) +
+			'×' +
+			(h == null ? '0' : (h as number).toString())
+		const s = payload['src']
+		resultSrc.value = s == null ? '' : (s as string)
+		lastClick.value = 'ms-image-resizer confirm'
+	}
+
+	function onCancel(): void {
+		resultText.value = '已取消'
+		lastClick.value = 'ms-image-resizer cancel'
+	}
+
+	function onError(msg: string): void {
+		resultText.value = '导出失败：' + msg
+		lastClick.value = 'ms-image-resizer error'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			imageResizerTap(): void {
+				const inst = squareRef.value
+				if (inst == null) {
+					lastClick.value = 'ms-image-resizer error'
+					return
+				}
+				inst.confirm()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-resizer-preview {
+		width: 120px;
+		height: 120px;
+		margin-top: $ms-space-2;
+		border-radius: $ms-radius-sm;
+	}
+
+	.demo-resizer-status {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

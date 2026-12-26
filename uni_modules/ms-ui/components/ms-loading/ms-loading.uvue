@@ -1,0 +1,316 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+
+	import { syncMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsLoading',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Layout = 'horizontal' | 'vertical'
+	type Size = 'sm' | 'md' | 'lg'
+	type Tone = 'default' | 'primary' | 'inverse'
+
+	type Props = {
+		/** 展示文案 */
+		text?: string
+		/** 布局 */
+		layout?: Layout
+		/** 尺寸 */
+		size?: Size
+		/** 色调：default / primary / inverse */
+		tone?: Tone
+		/** 是否显示指示器 */
+		indicator?: boolean
+		/** 是否暂停旋转动画 */
+		paused?: boolean
+		/** 原生指示器是否加粗（默认 true） */
+		bold?: boolean
+		/** 延迟显示时长（ms，默认 0；>0 可防止快速请求闪屏） */
+		delay?: number
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		text: '加载中…',
+		layout: 'vertical',
+		tone: 'default',
+		indicator: true,
+		paused: false,
+		bold: true,
+		delay: 0,
+		customClass: '',
+	})
+	const msConfig = useMsConfig()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+	const effectivePaused = computed((): boolean => props.paused || msConfig.reducedMotion.value)
+
+	const _i18nText = computed((): string => msConfig.tDefault(props.text, '加载中…', 'loading'))
+
+	const slots = useSlots()
+	const rootRef = ref<UniElement | null>(null)
+	const visible = ref(props.delay <= 0)
+	let delayTimer = -1
+
+	function clearDelayTimer(): void {
+		if (delayTimer != -1) {
+			clearTimeout(delayTimer)
+			delayTimer = -1
+		}
+	}
+
+	function scheduleDelay(ms: number): void {
+		clearDelayTimer()
+		if (ms > 0) {
+			visible.value = false
+			delayTimer = setTimeout(() => {
+				delayTimer = -1
+				visible.value = true
+			}, ms) as number
+		} else {
+			visible.value = true
+		}
+	}
+
+	function updateA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'status',
+			'aria-label': _i18nText.value.length > 0 ? _i18nText.value : msConfig.t('a11yLoading', '加载中'),
+		})
+	}
+
+	onMounted(() => {
+		if (props.delay > 0) {
+			scheduleDelay(props.delay)
+		}
+		updateA11y()
+	})
+
+	watch(
+		(): number => props.delay,
+		(nextDelay: number) => {
+			scheduleDelay(nextDelay)
+		},
+	)
+
+	watch([rootRef, (): string => _i18nText.value, (): string => msConfig.locale.value], () => {
+		updateA11y()
+	})
+
+	onBeforeUnmount(() => {
+		clearDelayTimer()
+	})
+
+	const showIndicator = computed((): boolean => {
+		return props.indicator
+	})
+
+	const hasDefaultSlot = computed((): boolean => {
+		return slots['default'] != null
+	})
+
+	const showText = computed((): boolean => {
+		return _i18nText.value.length > 0 || hasDefaultSlot.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-loading',
+			'ms-loading--' + props.layout,
+			'ms-loading--' + effectiveSize.value,
+			'ms-loading--tone-' + props.tone,
+		]
+		if (showIndicator.value && !showText.value) {
+			parts.push('ms-loading--icon-only')
+		}
+		if (!showIndicator.value && showText.value) {
+			parts.push('ms-loading--text-only')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const spinnerClass = computed((): string => {
+		return [
+			'ms-loading__spinner',
+			'ms-loading__spinner--' + effectiveSize.value,
+			'ms-loading__spinner--tone-' + props.tone,
+		].join(' ')
+	})
+
+	const textClass = computed((): string => {
+		const parts: string[] = [
+			'ms-loading__text',
+			'ms-loading__text--' + effectiveSize.value,
+			'ms-loading__text--tone-' + props.tone,
+		]
+		if (showIndicator.value) {
+			const axis = props.layout == 'horizontal' ? 'h' : 'v'
+			parts.push('ms-loading__text--gap-' + axis + '-' + effectiveSize.value)
+		}
+		return parts.join(' ')
+	})
+	const slotWrapClass = computed((): string => {
+		const parts: string[] = ['ms-loading__slot']
+		if (showIndicator.value) {
+			const axis = props.layout == 'horizontal' ? 'h' : 'v'
+			parts.push('ms-loading__text--gap-' + axis + '-' + effectiveSize.value)
+		}
+		return parts.join(' ')
+	})
+</script>
+
+<template>
+	<view v-if="visible" ref="rootRef" :class="rootClass">
+		<!-- #ifndef MP -->
+		<loading v-if="showIndicator" :class="spinnerClass" :paused="effectivePaused" :bold="bold" />
+		<!-- #endif -->
+		<!-- #ifdef MP -->
+		<view v-if="showIndicator" :class="spinnerClass + (effectivePaused ? ' ms-loading__mp-ring ms-loading__mp-ring--paused' : ' ms-loading__mp-ring')" />
+		<!-- #endif -->
+		<view v-if="hasDefaultSlot" :class="slotWrapClass">
+			<slot />
+		</view>
+		<text v-else-if="text.length > 0" :class="textClass">{{ _i18nText }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-loading {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-loading--horizontal {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-loading--vertical {
+		flex-direction: column;
+	}
+
+	.ms-loading__spinner {
+		flex-shrink: 0;
+	}
+
+	.ms-loading__spinner--sm {
+		width: $ms-loading-spinner-sm;
+		height: $ms-loading-spinner-sm;
+	}
+
+	.ms-loading__spinner--md {
+		width: $ms-loading-spinner-md;
+		height: $ms-loading-spinner-md;
+	}
+
+	.ms-loading__spinner--lg {
+		width: $ms-loading-spinner-lg;
+		height: $ms-loading-spinner-lg;
+	}
+
+	/* 圈和文案取同一个主题变量；回退用组件自己的令牌，值等于对应变量的亮色值 */
+	.ms-loading__spinner--tone-default {
+		border-color: var(--ms-color-text-secondary, #{$ms-loading-spinner-color});
+	}
+
+	.ms-loading__spinner--tone-primary {
+		border-color: var(--ms-color-primary, #{$ms-loading-spinner-color-primary});
+	}
+
+	.ms-loading__spinner--tone-inverse {
+		border-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	/* #ifdef MP */
+	.ms-loading__mp-ring {
+		border-width: 2px;
+		border-style: solid;
+		border-top-color: transparent;
+		border-radius: 999px;
+		box-sizing: border-box;
+		animation: ms-loading-mp-spin 0.8s linear infinite;
+	}
+
+	.ms-loading__mp-ring--paused {
+		animation-play-state: paused;
+	}
+
+	@keyframes ms-loading-mp-spin {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	/* #endif */
+
+	.ms-loading__slot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-loading__text {
+		text-align: center;
+		line-height: 1.35;
+		white-space: nowrap;
+		flex-shrink: 0;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-loading__text--sm {
+		font-size: var(--ms-font-sm, #{$ms-loading-text-sm});
+	}
+
+	.ms-loading__text--md {
+		font-size: var(--ms-font-md, #{$ms-loading-text-md});
+	}
+
+	.ms-loading__text--lg {
+		font-size: var(--ms-font-lg, #{$ms-loading-text-lg});
+	}
+
+	.ms-loading__text--tone-primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-loading__text--tone-inverse {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-loading__text--gap-h-sm {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-loading__text--gap-h-md {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-loading__text--gap-h-lg {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-loading__text--gap-v-sm {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-loading__text--gap-v-md {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-loading__text--gap-v-lg {
+		margin-top: $ms-space-3;
+	}
+</style>

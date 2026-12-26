@@ -1,0 +1,1355 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+	import { useMsBackStack } from '../../common/back-stack'
+
+	defineOptions({
+		name: 'MsMention',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type OptionRow = {
+		optionKey: string
+		name: string
+		value: string
+		avatar: string
+		desc: string
+		disabled: boolean
+		rawItem: any
+	}
+
+	type MentionContext = {
+		start: number
+		end: number
+		keyword: string
+	}
+
+	type Props = {
+		/** 绑定值（v-model） */
+		modelValue?: string
+		/** 选项列表（支持 string[] 或 { name/label, value/id, avatar, desc/subtitle, disabled }[]） */
+		options?: (string | Record<string, any>)[]
+		/** 触发字符（默认 @） */
+		trigger?: string
+		/** 是否可按关键词筛选 */
+		filterable?: boolean
+		/** 占位文案 */
+		placeholder?: string
+		/** 空态文案 */
+		emptyText?: string
+		/** 异步检索加载态 */
+		loading?: boolean
+		/** 加载态文案 */
+		loadingText?: string
+		/** 是否多行模式（评论/动态场景） */
+		multiline?: boolean
+		/** 多行模式最小高度（px） */
+		minHeight?: number
+		/** 候选面板弹出方向：auto（自动避让键盘）| bottom | top */
+		placement?: 'auto' | 'bottom' | 'top'
+		/** 最大渲染候选条数 */
+		maxVisibleOptions?: number
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 是否显示清空按钮 */
+		clearable?: boolean
+		/** 清空按钮显示时机：focus 聚焦时显示 / always 有值即显示 */
+		clearTrigger?: 'focus' | 'always'
+		/** 是否自动聚焦 */
+		autoFocus?: boolean
+		/** 整词回删前拦截钩子，返回 false 阻止删除该提及 */
+		beforeRemove?: ((name: string) => boolean) | null
+		/** 键盘确认键类型 */
+		confirmType?: string
+		/** 点击确认键时是否保持键盘不收起（默认 false，发送后正常收起） */
+		confirmHold?: boolean
+		/** 键盘弹起时是否自动上推页面（Web 端无效） */
+		adjustPosition?: boolean
+		/** 指定光标与键盘的距离（px，负数钳位至 0） */
+		cursorSpacing?: number
+		/** 聚焦时点击页面或滚动是否不收起键盘 */
+		holdKeyboard?: boolean
+		/** 是否启用轻触觉反馈 */
+		haptic?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: '',
+		options: (): (string | Record<string, any>)[] => [] as (string | Record<string, any>)[],
+		trigger: '@',
+		filterable: true,
+		placeholder: '输入 @ 提及成员',
+		emptyText: '无匹配成员',
+		loading: false,
+		loadingText: '搜索中…',
+		multiline: false,
+		minHeight: 88,
+		placement: 'auto',
+		maxVisibleOptions: 50,
+		disabled: false,
+		clearable: false,
+		clearTrigger: 'focus',
+		autoFocus: false,
+		beforeRemove: null,
+		confirmType: 'send',
+		confirmHold: false,
+		adjustPosition: true,
+		cursorSpacing: 16,
+		holdKeyboard: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:modelValue',
+		'change',
+		'input',
+		'focus',
+		'blur',
+		'mention',
+		'select',
+		'removemention',
+		'clear',
+		'confirm',
+		'keyboardheightchange',
+	])
+	const msConfig = useMsConfig()
+
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '输入 @ 提及成员', 'mentionPlaceholder'))
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '无匹配成员', 'emptyMember'))
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '搜索中…', 'searching'))
+
+	const formField = useMsFormField()
+	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
+
+	const instance = getCurrentInstance()
+	const winSize = useWindowSize()
+
+	const fieldRef = ref<UniElement | null>(null)
+	const panelRef = ref<UniElement | null>(null)
+	const text = ref(props.modelValue)
+	const panelOpen = ref(false)
+	const filterWord = ref('')
+	const mentioned = ref<string[]>([] as string[])
+	const focused = ref(false)
+	const cursorPos = ref(props.modelValue.length)
+	const targetCursor = ref(-1)
+	const activeTriggerStart = ref(-1)
+	const activeOptionIndex = ref(0)
+	const kbHeight = ref(0)
+	const panelLeft = ref(16)
+	const panelWidth = ref(320)
+	const panelTop = ref(0)
+	const panelBottom = ref(0)
+	const panelPlaceTop = ref(false)
+	const panelMeasured = ref(false)
+	// #ifdef APP-HARMONY
+	const hmPanelReady = ref(false)
+	let hmPanelTimer = -1
+	function clearHmPanelTimer(): void {
+		if (hmPanelTimer != -1) {
+			clearTimeout(hmPanelTimer)
+			hmPanelTimer = -1
+		}
+	}
+	function kickHmPanel(): void {
+		clearHmPanelTimer()
+		hmPanelReady.value = false
+		hmPanelTimer = setTimeout(() => {
+			hmPanelTimer = -1
+			if (!isDestroyed && showPanel.value) {
+				hmPanelReady.value = true
+			}
+		}, 32)
+	}
+	// #endif
+	let isDestroyed = false
+	let cursorResetTimer = -1
+	let blurTimer = -1
+
+	const triggerChar = computed((): string => {
+		return props.trigger.length > 0 ? props.trigger.substring(0, 1) : '@'
+	})
+
+	function readStr(obj: Record<string, any>, key: string): string {
+		const v = obj[key]
+		return typeof v == 'string' ? (v as string) : v != null ? String(v) : ''
+	}
+
+	const normalizedOptions = computed((): OptionRow[] => {
+		const out: OptionRow[] = []
+		for (let i = 0; i < props.options.length; i++) {
+			const raw = props.options[i]
+			if (raw == null) {
+				continue
+			}
+			if (typeof raw == 'string') {
+				const name = raw as string
+				out.push({
+					optionKey: i.toString() + '-' + name,
+					name: name,
+					value: name,
+					avatar: '',
+					desc: '',
+					disabled: false,
+					rawItem: name,
+				} as OptionRow)
+			} else {
+				const row = raw as Record<string, any>
+				const name = readStr(row, 'name').length > 0 ? readStr(row, 'name') : readStr(row, 'label')
+				if (name.length == 0) {
+					continue
+				}
+				const value = readStr(row, 'value').length > 0 ? readStr(row, 'value') : readStr(row, 'id').length > 0 ? readStr(row, 'id') : name
+				const avatar = readStr(row, 'avatar')
+				const desc = readStr(row, 'desc').length > 0 ? readStr(row, 'desc') : readStr(row, 'subtitle')
+				const dis = row['disabled'] == true
+				out.push({
+					optionKey: i.toString() + '-' + value + '-' + name,
+					name: name,
+					value: value,
+					avatar: avatar,
+					desc: desc,
+					disabled: dis,
+					rawItem: row,
+				} as OptionRow)
+			}
+		}
+		return out
+	})
+
+	/** 缓存去重且按长度降序的已知提及池，避免每次按键重新建表排序 */
+	const deletionPool = computed((): string[] => {
+		const merged: string[] = []
+		const seen = new Set<string>()
+		for (let i = 0; i < mentioned.value.length; i++) {
+			const n = mentioned.value[i]
+			if (n.length > 0 && !seen.has(n)) {
+				seen.add(n)
+				merged.push(n)
+			}
+		}
+		const opts = normalizedOptions.value
+		for (let i = 0; i < opts.length; i++) {
+			const n = opts[i].name
+			if (n.length > 0 && !seen.has(n)) {
+				seen.add(n)
+				merged.push(n)
+			}
+		}
+		merged.sort((a: string, b: string): number => b.length - a.length)
+		return merged
+	})
+
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-mention']
+		if (effectiveDisabled.value) {
+			parts.push('ms-mention--disabled')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	const fieldPlain = inject('msFormItemPlain', computed((): boolean => false))
+
+	const fieldClass = computed((): string => {
+		const parts: string[] = ['ms-mention__field']
+		if (props.multiline) {
+			parts.push('ms-mention__field--multiline')
+		}
+		if (effectiveDisabled.value) {
+			parts.push('ms-mention__field--disabled')
+			if (!formField.formItemDisabled.value) {
+				parts.push('ms-mention__field--disabled-fade')
+			}
+		}
+		if (focused.value) {
+			parts.push('ms-mention__field--focused')
+		}
+		if (!fieldPlain.value && formField.formStatus.value == 'error') {
+			parts.push('ms-mention__field--error')
+		}
+		if (fieldPlain.value) {
+			parts.push('ms-mention__field--plain')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-mention__field--static')
+		}
+		return parts.join(' ')
+	})
+
+	const panelClass = computed((): string => {
+		return msConfig.reducedMotion.value ? 'ms-mention__panel ms-mention__panel--static' : 'ms-mention__panel'
+	})
+
+	const textareaStyle = computed((): Record<string, string | number> => {
+		const h = props.minHeight > 44 ? props.minHeight : 88
+		return { height: h.toString() + 'px', 'min-height': h.toString() + 'px' } as Record<string, any>
+	})
+
+	const filtered = computed((): OptionRow[] => {
+		const rows: OptionRow[] = []
+		const needle = filterWord.value.toLowerCase()
+		const all = normalizedOptions.value
+		const limit = props.maxVisibleOptions > 0 ? props.maxVisibleOptions : 50
+		for (let i = 0; i < all.length; i++) {
+			const row = all[i]
+			if (props.filterable && needle.length > 0) {
+				const hitName = row.name.toLowerCase().indexOf(needle) >= 0
+				const hitDesc = row.desc.length > 0 && row.desc.toLowerCase().indexOf(needle) >= 0
+				if (!hitName && !hitDesc) {
+					continue
+				}
+			}
+			rows.push(row)
+			if (rows.length >= limit) {
+				break
+			}
+		}
+		return rows
+	})
+
+	/** 远程检索返回空数组（含裸 @ 搜索）或正在 loading 时均保持面板可见，确保 emptyText / loadingText 可见 */
+	const showPanel = computed((): boolean => {
+		return panelOpen.value && !effectiveDisabled.value
+	})
+
+	useMsBackStack(showPanel, () => {
+		closePanel()
+	})
+
+	const panelHeightPx = computed((): number => {
+		const rowH = 48
+		if (props.loading || filtered.value.length == 0) {
+			return rowH
+		}
+		const visibleRows = filtered.value.length > 4 ? 4 : filtered.value.length
+		let extra = 0
+		// #ifdef APP
+		// 原生端 border-bottom 会外加在固定行高之外，补足行间分割线像素防止末行裁切
+		extra = visibleRows > 1 ? visibleRows - 1 : 0
+		// #endif
+		return visibleRows * rowH + extra
+	})
+
+	const scrollStyle = computed((): Record<string, string | number> => {
+		return { height: panelHeightPx.value.toString() + 'px' } as Record<string, any>
+	})
+
+	const panelStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// 默认下方展示时保持流内紧贴输入框，页面滚动时随输入框同步移动、绝不脱锚悬空覆盖其他区块；
+		// 仅在键盘顶起需向上翻折（panelPlaceTop）时使用 fixed 定位避让键盘
+		if (panelMeasured.value && panelPlaceTop.value) {
+			style['position'] = 'fixed'
+			style['margin-top'] = '0px'
+			style['left'] = panelLeft.value.toString() + 'px'
+			style['width'] = panelWidth.value.toString() + 'px'
+			style['z-index'] = '920'
+			let nudge = 0
+			// #ifdef APP-HARMONY
+			nudge = hmPanelReady.value ? 0 : 1
+			// #endif
+			style['bottom'] = (panelBottom.value + nudge).toString() + 'px'
+		}
+		return style
+	})
+
+	const showClear = computed((): boolean => {
+		if (!props.clearable || effectiveDisabled.value || text.value.length == 0) {
+			return false
+		}
+		return props.clearTrigger == 'always' || focused.value
+	})
+
+	const safeCursorSpacing = computed((): number => {
+		return props.cursorSpacing > 0 ? props.cursorSpacing : 0
+	})
+
+	function isBoundaryBefore(source: string, idx: number): boolean {
+		if (idx <= 0) {
+			return true
+		}
+		const ch = source.charAt(idx - 1)
+		return ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t'
+	}
+
+	function isBoundaryAfter(source: string, idx: number): boolean {
+		if (idx >= source.length) {
+			return true
+		}
+		const ch = source.charAt(idx)
+		return (
+			ch == ' ' ||
+			ch == '\n' ||
+			ch == '\r' ||
+			ch == '\t' ||
+			ch == ',' ||
+			ch == '.' ||
+			ch == '，' ||
+			ch == '。' ||
+			ch == '!' ||
+			ch == '！' ||
+			ch == '?' ||
+			ch == '？' ||
+			ch == ';' ||
+			ch == '；' ||
+			ch == ':' ||
+			ch == '：' ||
+			ch == '、'
+		)
+	}
+
+	/** 解析光标前最近的合法触发上下文：触发符必须位于行首或空白符之后（避免邮箱 a@b.com 误触发） */
+	function parseMentionAtCursor(source: string, cursor: number): MentionContext | null {
+		const pos = cursor < 0 ? source.length : cursor > source.length ? source.length : cursor
+		const trig = triggerChar.value
+		let i = pos - 1
+		while (i >= 0) {
+			const ch = source.charAt(i)
+			if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+				return null
+			}
+			if (ch == trig) {
+				if (!isBoundaryBefore(source, i)) {
+					return null
+				}
+				return {
+					start: i,
+					end: pos,
+					keyword: source.substring(i + 1, pos),
+				} as MentionContext
+			}
+			i = i - 1
+		}
+		return null
+	}
+
+	function publish(next: string): void {
+		text.value = next
+		emit('update:modelValue', next)
+		emit('change', next)
+		formField.notifyChange()
+	}
+
+	function scheduleCursor(pos: number): void {
+		cursorPos.value = pos
+		targetCursor.value = pos
+		if (cursorResetTimer != -1) {
+			clearTimeout(cursorResetTimer)
+		}
+		cursorResetTimer = setTimeout(() => {
+			cursorResetTimer = -1
+			if (!isDestroyed) {
+				targetCursor.value = -1
+			}
+		}, 60)
+	}
+
+	/** 精确识别已提及成员（含起止边界检查，避免 @张 误匹配 @张三） */
+	function collectMentions(source: string): string[] {
+		const alive: string[] = []
+		const pool = deletionPool.value
+		const trig = triggerChar.value
+		for (let i = 0; i < pool.length; i++) {
+			const name = pool[i]
+			const token = trig + name
+			let from = 0
+			let matched = false
+			while (from < source.length) {
+				const idx = source.indexOf(token, from)
+				if (idx < 0) {
+					break
+				}
+				if (isBoundaryBefore(source, idx) && isBoundaryAfter(source, idx + token.length)) {
+					matched = true
+					break
+				}
+				from = idx + 1
+			}
+			if (matched && alive.indexOf(name) < 0) {
+				alive.push(name)
+			}
+		}
+		return alive
+	}
+
+	function applyPanelCoords(left: number, width: number, top: number, bottom: number): void {
+		const winH = winSize.height.value > 0 ? winSize.height.value : 667
+		let viewportH = winH
+		// #ifdef WEB
+		if (typeof window != 'undefined' && window.innerHeight > 0) {
+			viewportH = window.innerHeight
+		}
+		// #endif
+		const navTop = viewportH > winH ? viewportH - winH : 0
+		const usableH = viewportH - kbHeight.value
+		const estPanelH = panelHeightPx.value + 12
+		const spaceBelow = usableH - bottom
+		const spaceAbove = top - navTop > 0 ? top - navTop : 0
+		let placeTop = false
+		if (props.placement == 'top') {
+			placeTop = true
+		} else if (props.placement == 'bottom') {
+			placeTop = false
+		} else {
+			placeTop = spaceBelow < estPanelH && spaceAbove > spaceBelow
+		}
+		panelLeft.value = Math.round(left)
+		panelWidth.value = Math.round(width)
+		panelPlaceTop.value = placeTop
+		panelTop.value = Math.round(bottom + 6)
+		panelBottom.value = Math.round(Math.max(8, viewportH - top + 6))
+		panelMeasured.value = true
+		// #ifdef APP-HARMONY
+		kickHmPanel()
+		// #endif
+	}
+
+	function measurePanelAnchor(): void {
+		// #ifdef MP-WEIXIN
+		if (instance != null && instance.proxy != null) {
+			const q = uni.createSelectorQuery().in(instance.proxy)
+			q.select('.ms-mention__field').boundingClientRect()
+			q.exec((res: any) => {
+				if (isDestroyed) {
+					return
+				}
+				const r = Array.isArray(res) && res.length > 0 ? (res[0] as any) : null
+				if (r != null && typeof r.width == 'number' && (r.width as number) > 0) {
+					applyPanelCoords(r.left as number, r.width as number, r.top as number, r.bottom as number)
+				}
+			})
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		const el = fieldRef.value
+		if (el == null) {
+			return
+		}
+		el.getBoundingClientRectAsync()
+			.then((r) => {
+				if (!isDestroyed && r != null && r.width > 0) {
+					applyPanelCoords(r.left, r.width, r.top, r.bottom)
+				}
+			})
+			.catch(() => {})
+		// #endif
+	}
+
+	function openPanelWith(ctx: MentionContext): void {
+		activeTriggerStart.value = ctx.start
+		filterWord.value = ctx.keyword
+		activeOptionIndex.value = 0
+		panelOpen.value = true
+		measurePanelAnchor()
+		emit('mention', ctx.keyword)
+	}
+
+	function tryWholeWordDelete(prev: string, next: string, delPos: number): boolean {
+		const endIdx = delPos + 1
+		if (endIdx <= 0 || endIdx > prev.length) {
+			return false
+		}
+		// 只在单字符退格删除时检查整词回删
+		if (prev.length - next.length != 1) {
+			return false
+		}
+		if (prev.substring(0, delPos) != next.substring(0, delPos) || prev.substring(endIdx) != next.substring(delPos)) {
+			return false
+		}
+		const trig = triggerChar.value
+		const pool = deletionPool.value
+		// 1) 优先匹配已知提及池（支持正文中间或末尾，且必须满足边界避免误杀邮箱）
+		for (let i = 0; i < pool.length; i++) {
+			const name = pool[i]
+			const token = trig + name
+			const startIdx = endIdx - token.length
+			if (startIdx >= 0 && prev.substring(startIdx, endIdx) == token && isBoundaryBefore(prev, startIdx)) {
+				if (props.beforeRemove != null && !props.beforeRemove(name)) {
+					publish(prev)
+					scheduleCursor(endIdx)
+					return true
+				}
+				const stripped = prev.substring(0, startIdx) + prev.substring(endIdx)
+				panelOpen.value = false
+				filterWord.value = ''
+				activeTriggerStart.value = -1
+				publish(stripped)
+				emit('input', stripped)
+				mentioned.value = collectMentions(stripped)
+				scheduleCursor(startIdx)
+				if (props.haptic) {
+					msConfig.triggerHaptic('light')
+				}
+				emit('removemention', name)
+				return true
+			}
+		}
+		// 2) 未在 options 中的外部回填提及兜底：严格要求触发符前面是起首或空白，绝不误删邮箱 a@b.com
+		if (!panelOpen.value) {
+			let scan = endIdx - 1
+			while (scan >= 0) {
+				const ch = prev.charAt(scan)
+				if (ch == ' ' || ch == '\n' || ch == '\r' || ch == '\t') {
+					break
+				}
+				if (ch == trig) {
+					if (isBoundaryBefore(prev, scan) && endIdx - scan > 1) {
+						const removedName = prev.substring(scan + 1, endIdx)
+						if (props.beforeRemove != null && !props.beforeRemove(removedName)) {
+							publish(prev)
+							scheduleCursor(endIdx)
+							return true
+						}
+						const stripped = prev.substring(0, scan) + prev.substring(endIdx)
+						panelOpen.value = false
+						filterWord.value = ''
+						activeTriggerStart.value = -1
+						publish(stripped)
+						emit('input', stripped)
+						mentioned.value = collectMentions(stripped)
+						scheduleCursor(scan)
+						if (props.haptic) {
+							msConfig.triggerHaptic('light')
+						}
+						emit('removemention', removedName)
+						return true
+					}
+					break
+				}
+				scan = scan - 1
+			}
+		}
+		return false
+	}
+
+	function inferCursor(prev: string, next: string, rawCursor: any): number {
+		if (typeof rawCursor == 'number' && rawCursor >= 0 && rawCursor <= next.length) {
+			return rawCursor as number
+		}
+		// 若宿主端未上报 detail.cursor，通过首尾差异推断精确变更点
+		let prefix = 0
+		const minLen = prev.length < next.length ? prev.length : next.length
+		while (prefix < minLen && prev.charAt(prefix) == next.charAt(prefix)) {
+			prefix = prefix + 1
+		}
+		return next.length >= prev.length ? prefix + (next.length - prev.length) : prefix
+	}
+
+	function onInput(e: any): void {
+		const detail = e != null ? e.detail : null
+		const next = detail != null && typeof detail.value == 'string' ? (detail.value as string) : ''
+		const prev = text.value
+		const pos = inferCursor(prev, next, detail != null ? detail.cursor : null)
+		cursorPos.value = pos
+
+		if (next.length < prev.length) {
+			if (tryWholeWordDelete(prev, next, pos)) {
+				return
+			}
+			const ctx = parseMentionAtCursor(next, pos)
+			if (ctx != null) {
+				openPanelWith(ctx)
+			} else {
+				panelOpen.value = false
+				filterWord.value = ''
+				activeTriggerStart.value = -1
+			}
+			publish(next)
+			emit('input', next)
+			mentioned.value = collectMentions(next)
+			return
+		}
+
+		const ctx = parseMentionAtCursor(next, pos)
+		if (ctx != null) {
+			openPanelWith(ctx)
+		} else {
+			panelOpen.value = false
+			filterWord.value = ''
+			activeTriggerStart.value = -1
+		}
+		publish(next)
+		emit('input', next)
+	}
+
+	function onOptionTap(row: OptionRow): void {
+		if (effectiveDisabled.value || row.disabled) {
+			return
+		}
+		clearBlurTimer()
+		const src = text.value
+		const pos = cursorPos.value >= 0 && cursorPos.value <= src.length ? cursorPos.value : src.length
+		let start = activeTriggerStart.value
+		if (start < 0 || start >= pos || src.charAt(start) != triggerChar.value) {
+			const ctx = parseMentionAtCursor(src, pos)
+			start = ctx != null ? ctx.start : -1
+		}
+		let next = ''
+		let nextCursor = 0
+		if (start >= 0) {
+			const before = src.substring(0, start)
+			const after = src.substring(pos)
+			const needSpace = after.length == 0 || after.charAt(0) != ' '
+			const inserted = triggerChar.value + row.name + (needSpace ? ' ' : '')
+			next = before + inserted + after
+			nextCursor = before.length + inserted.length + (needSpace ? 0 : 1)
+		} else {
+			const after = src.substring(pos)
+			const needSpace = after.length == 0 || after.charAt(0) != ' '
+			const inserted = triggerChar.value + row.name + (needSpace ? ' ' : '')
+			next = src.substring(0, pos) + inserted + after
+			nextCursor = pos + inserted.length + (needSpace ? 0 : 1)
+		}
+		panelOpen.value = false
+		filterWord.value = ''
+		activeTriggerStart.value = -1
+		publish(next)
+		const alive = collectMentions(next)
+		if (alive.indexOf(row.name) < 0) {
+			alive.push(row.name)
+		}
+		mentioned.value = alive
+		scheduleCursor(nextCursor)
+		focused.value = true
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('select', row.name, row.rawItem)
+	}
+
+	function onClearTap(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		clearBlurTimer()
+		panelOpen.value = false
+		filterWord.value = ''
+		activeTriggerStart.value = -1
+		mentioned.value = [] as string[]
+		publish('')
+		scheduleCursor(0)
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('clear')
+	}
+
+	function clearBlurTimer(): void {
+		if (blurTimer != -1) {
+			clearTimeout(blurTimer)
+			blurTimer = -1
+		}
+	}
+
+	let panelTouching = false
+	let panelTouchGraceUntil = 0
+
+	function onPanelTouchStart(): void {
+		// 移动端触摸/滚动候选面板时 touchstart 早于 input blur，标记触摸态防止随后触发的 blur 关掉面板
+		panelTouching = true
+		clearBlurTimer()
+	}
+
+	function onPanelTouchEnd(): void {
+		panelTouching = false
+		panelTouchGraceUntil = Date.now() + 350
+	}
+
+	function onFocus(e: any): void {
+		clearBlurTimer()
+		focused.value = true
+		syncMsA11y(fieldRef.value, { role: 'combobox', 'aria-expanded': showPanel.value ? 'true' : 'false' })
+		emit('focus', e)
+	}
+
+	function scheduleBlurClose(): void {
+		clearBlurTimer()
+		blurTimer = setTimeout(() => {
+			blurTimer = -1
+			if (isDestroyed || focused.value) {
+				return
+			}
+			if (panelTouching || Date.now() < panelTouchGraceUntil) {
+				scheduleBlurClose()
+				return
+			}
+			panelOpen.value = false
+		}, 240)
+	}
+
+	function onBlur(e: any): void {
+		focused.value = false
+		scheduleBlurClose()
+		emit('blur', e)
+		formField.notifyBlur()
+	}
+
+	function onConfirm(e: any): void {
+		panelOpen.value = false
+		const val = e != null && e.detail != null && typeof e.detail.value == 'string' ? (e.detail.value as string) : text.value
+		emit('confirm', val)
+	}
+
+	function onKeyboardHeightChange(e: any): void {
+		if (e != null && e.detail != null && typeof e.detail.height == 'number') {
+			kbHeight.value = e.detail.height as number
+			if (panelOpen.value) {
+				measurePanelAnchor()
+			}
+		}
+		emit('keyboardheightchange', e)
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(e: KeyboardEvent): void {
+		if (!showPanel.value || !focused.value) {
+			return
+		}
+		const list = filtered.value
+		if (e.key == 'Escape') {
+			e.preventDefault()
+			closePanel()
+			return
+		}
+		if (list.length == 0) {
+			return
+		}
+		if (e.key == 'ArrowDown') {
+			e.preventDefault()
+			for (let step = 1; step <= list.length; step++) {
+				const cand = (activeOptionIndex.value + step) % list.length
+				if (!list[cand].disabled) {
+					activeOptionIndex.value = cand
+					break
+				}
+			}
+		} else if (e.key == 'ArrowUp') {
+			e.preventDefault()
+			for (let step = 1; step <= list.length; step++) {
+				const cand = (activeOptionIndex.value - step + list.length) % list.length
+				if (!list[cand].disabled) {
+					activeOptionIndex.value = cand
+					break
+				}
+			}
+		} else if (e.key == 'Enter') {
+			const picked = list[activeOptionIndex.value]
+			if (picked != null && !picked.disabled) {
+				e.preventDefault()
+				onOptionTap(picked)
+			}
+		}
+	}
+	// #endif
+
+	function getMentions(): string[] {
+		return collectMentions(text.value)
+	}
+
+	function closePanel(): void {
+		panelOpen.value = false
+		filterWord.value = ''
+		activeTriggerStart.value = -1
+	}
+
+	function focus(): void {
+		if (effectiveDisabled.value) {
+			return
+		}
+		clearBlurTimer()
+		focused.value = true
+	}
+
+	function blur(): void {
+		const wasFocused = focused.value
+		clearBlurTimer()
+		focused.value = false
+		closePanel()
+		if (wasFocused) {
+			// #ifndef WEB
+			uni.hideKeyboard()
+			// #endif
+		}
+	}
+
+	watch(
+		(): string => props.modelValue,
+		(next: string) => {
+			if (next != text.value) {
+				text.value = next
+				cursorPos.value = next.length
+				panelOpen.value = false
+				filterWord.value = ''
+				activeTriggerStart.value = -1
+				mentioned.value = collectMentions(next)
+			}
+		},
+	)
+
+	watch(
+		(): boolean => effectiveDisabled.value,
+		(isDisabled: boolean) => {
+			if (isDisabled) {
+				blur()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => showPanel.value,
+		(open: boolean) => {
+			syncMsA11y(fieldRef.value, { role: 'combobox', 'aria-expanded': open ? 'true' : 'false' })
+			if (open) {
+				measurePanelAnchor()
+				// #ifdef APP-HARMONY
+				kickHmPanel()
+				// #endif
+			} else {
+				// #ifdef APP-HARMONY
+				clearHmPanelTimer()
+				hmPanelReady.value = false
+				// #endif
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			if (showPanel.value) {
+				measurePanelAnchor()
+			}
+		},
+	)
+
+	watch(
+		(): string => _i18nPlaceholder.value + '|' + msConfig.locale.value,
+		() => {
+			syncMsA11y(fieldRef.value, {
+				role: 'combobox',
+				'aria-expanded': showPanel.value ? 'true' : 'false',
+				'aria-label': _i18nPlaceholder.value,
+			})
+		},
+	)
+
+	onMounted(() => {
+		mentioned.value = collectMentions(text.value)
+		syncMsA11y(fieldRef.value, { role: 'combobox', 'aria-expanded': 'false', 'aria-label': _i18nPlaceholder.value })
+		if (props.autoFocus && !effectiveDisabled.value) {
+			focused.value = true
+		}
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearBlurTimer()
+		// #ifdef APP-HARMONY
+		clearHmPanelTimer()
+		// #endif
+		if (cursorResetTimer != -1) {
+			clearTimeout(cursorResetTimer)
+			cursorResetTimer = -1
+		}
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	defineExpose({
+		getMentions,
+		closePanel,
+		focus,
+		blur,
+		clear: onClearTap,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view ref="fieldRef" :class="fieldClass">
+			<textarea
+				v-if="multiline"
+				class="ms-mention__textarea"
+				:style="textareaStyle"
+				:value="text"
+				:cursor="targetCursor"
+				:placeholder="_i18nPlaceholder"
+				placeholder-class="ms-mention__placeholder"
+				:disabled="effectiveDisabled"
+				:confirm-type="confirmType"
+				:confirm-hold="confirmHold"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="safeCursorSpacing"
+				:hold-keyboard="holdKeyboard"
+				:focus="focused"
+				@focus="onFocus"
+				@blur="onBlur"
+				@input="onInput"
+				@confirm="onConfirm"
+				@keyboardheightchange="onKeyboardHeightChange"
+			/>
+			<input
+				v-else
+				class="ms-mention__control"
+				:value="text"
+				:cursor="targetCursor"
+				type="text"
+				:placeholder="_i18nPlaceholder"
+				placeholder-class="ms-mention__placeholder"
+				:disabled="effectiveDisabled"
+				:confirm-type="confirmType"
+				:confirm-hold="confirmHold"
+				:adjust-position="adjustPosition"
+				:cursor-spacing="safeCursorSpacing"
+				:hold-keyboard="holdKeyboard"
+				:focus="focused"
+				@focus="onFocus"
+				@blur="onBlur"
+				@input="onInput"
+				@confirm="onConfirm"
+				@keyboardheightchange="onKeyboardHeightChange"
+			/>
+			<view
+				v-if="showClear"
+				class="ms-mention__clear"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('clear', '清空') })"
+				hover-class="ms-mention__clear--press"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onClearTap"
+				@keydown.enter.prevent="onClearTap"
+				@keydown.space.prevent="onClearTap"
+			>
+				<ms-icon name="close-circle-line" size="sm" tone="tertiary" :pressable="false" />
+			</view>
+		</view>
+		<view
+			v-if="showPanel"
+			:ref="(el: any) => { panelRef = el; bindMsA11y(el, { role: 'listbox' }) }"
+			:class="panelClass"
+			:style="panelStyle"
+			@touchstart.stop="onPanelTouchStart"
+			@touchend="onPanelTouchEnd"
+			@touchcancel="onPanelTouchEnd"
+			@mousedown.prevent=""
+		>
+			<view v-if="loading" class="ms-mention__empty">
+				<text class="ms-mention__empty-text">{{ _i18nLoadingText }}</text>
+			</view>
+			<scroll-view v-else class="ms-mention__scroll" :style="scrollStyle" direction="vertical" :show-scrollbar="false">
+				<view
+					v-for="(row, idx) in filtered"
+					:key="row.optionKey"
+					:ref="(el: any) => bindMsA11y(el, { role: 'option', 'aria-selected': idx == activeOptionIndex ? 'true' : 'false', 'aria-disabled': row.disabled ? 'true' : 'false' })"
+					:class="[
+						'ms-mention__option',
+						idx == filtered.length - 1 ? 'ms-mention__option--last' : '',
+						idx == activeOptionIndex ? 'ms-mention__option--active' : '',
+						row.disabled ? 'ms-mention__option--disabled' : '',
+					]"
+					:hover-class="row.disabled ? 'none' : 'ms-mention__option--press'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onOptionTap(row)"
+				>
+					<slot name="option" :item="row.rawItem" :option="row" :index="idx" :keyword="filterWord">
+						<image v-if="row.avatar.length > 0" class="ms-mention__option-avatar" :src="row.avatar" mode="aspectFill" />
+						<text class="ms-mention__option-trigger">{{ triggerChar }}</text>
+						<text class="ms-mention__option-text">{{ row.name }}</text>
+						<text v-if="row.desc.length > 0" class="ms-mention__option-desc">{{ row.desc }}</text>
+					</slot>
+				</view>
+				<view v-if="filtered.length == 0" class="ms-mention__empty">
+					<text class="ms-mention__empty-text">{{ _i18nEmptyText }}</text>
+				</view>
+			</scroll-view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-mention {
+		width: 100%;
+		flex-direction: column;
+		position: relative;
+	}
+
+	.ms-mention__field {
+		flex-direction: row;
+		align-items: center;
+		height: $ms-input-height;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		transition-property: border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		box-sizing: border-box;
+	}
+
+	.ms-mention__field--multiline {
+		height: auto;
+		align-items: flex-start;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-mention__field--focused {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifdef WEB */
+		box-shadow: 0 0 0 2px var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		/* #endif */
+	}
+
+	.ms-mention__field--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-mention__field--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-mention__field--plain {
+		padding-left: 0;
+		padding-right: 0;
+		border-width: 0;
+		background-color: transparent;
+	}
+
+	.ms-mention__field--disabled {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-mention__field--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-mention__control {
+		flex: 1;
+		height: $ms-mention-control-h;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-mention__textarea {
+		flex: 1;
+		width: 100%;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.5;
+		color: var(--ms-color-text, #{$ms-color-text});
+		caret-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: transparent;
+	}
+
+	.ms-mention__placeholder {
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+	}
+
+	.ms-mention__clear {
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		margin-left: $ms-space-1;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-mention__clear:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-mention__clear:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-mention__clear--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	@keyframes ms-mention-panel-in {
+		0% {
+			opacity: 0;
+			transform: translateY(-4px);
+		}
+		100% {
+			opacity: 1;
+			transform: translateY(0px);
+		}
+	}
+
+	.ms-mention__panel {
+		margin-top: $ms-space-2;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		box-shadow: $ms-shadow-md;
+		overflow: hidden;
+		box-sizing: border-box;
+		/* #ifndef APP-HARMONY */
+		animation-name: ms-mention-panel-in;
+		animation-duration: $ms-motion-duration-fast;
+		animation-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-mention__panel--static {
+		animation-name: none;
+		animation-duration: 0ms;
+	}
+
+	.ms-mention__scroll {
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-mention__option {
+		height: 48px;
+		flex-shrink: 0;
+		flex-direction: row;
+		align-items: center;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: $ms-input-padding-h;
+		padding-right: $ms-input-padding-h;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-mention__option:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-mention__option--active:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-mention__option--disabled:hover {
+		background-color: transparent;
+	}
+	/* #endif */
+
+	.ms-mention__option--last {
+		border-bottom-width: 0;
+	}
+
+	.ms-mention__option--active {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-mention__option--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-mention__option--press {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-mention__option-avatar {
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		margin-right: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-mention__option-trigger {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: 2px;
+		flex-shrink: 0;
+	}
+
+	.ms-mention__option-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		color: var(--ms-color-text, #{$ms-color-text});
+		flex-shrink: 0;
+		/* #ifndef APP */
+		max-width: 60%;
+		/* #endif */
+		/* #ifdef APP */
+		max-width: 180px;
+		/* #endif */
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-mention__option-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		margin-left: $ms-space-2;
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-mention__empty {
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+	}
+
+	.ms-mention__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

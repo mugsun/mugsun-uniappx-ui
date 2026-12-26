@@ -1,0 +1,398 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">动画</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-animation</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按预设动效名称触发单次进场或出场动画。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">选效播放</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-anim-grid-4">
+					<view v-for="item in animPresets" :key="item.name" class="demo-anim-cell-4">
+						<ms-button
+							:id="'probe-anim-' + item.name"
+							size="sm"
+							block
+							:variant="animName == item.name ? 'solid' : 'outline'"
+							@click="setName(item.name)"
+						>
+							{{ item.label }}
+						</ms-button>
+					</view>
+				</view>
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-animation" size="sm" theme="primary" @click="playOnce">重放当前动画</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-animation-reset" size="sm" variant="outline" @click="resetMain">复位</ms-button>
+					</view>
+				</view>
+				<view class="demo-ctrl-row">
+					<ms-animation ref="mainAnimRef" :name="animName" v-model:playing="playing" :duration="400">
+						<view class="demo-anim-block">
+							<text class="demo-anim-text">当前效果：{{ animLabel }}</text>
+							<text class="demo-anim-sub">{{ playing ? '正在播放' : '点击上方预设即时预览' }}</text>
+						</view>
+					</ms-animation>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态、延迟与缓动</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-animation>
+					<view class="demo-anim-block demo-anim-block--first">
+						<text class="demo-anim-text">默认淡入容器</text>
+					</view>
+				</ms-animation>
+				<ms-animation name="left-in" auto-play :duration="450" :delay="180">
+					<view class="demo-anim-block">
+						<text class="demo-anim-text">延迟 180ms 左滑进场</text>
+					</view>
+				</ms-animation>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">缓动曲线对比</text>
+					<view class="demo-anim-grid-3">
+						<view v-for="item in easePresets" :key="item.ease" class="demo-anim-cell-3">
+							<ms-button
+								:id="'probe-ease-' + item.ease"
+								size="sm"
+								block
+								:variant="animEase == item.ease ? 'solid' : 'outline'"
+								@click="setEase(item.ease)"
+							>
+								{{ item.label }}
+							</ms-button>
+						</view>
+					</view>
+					<ms-animation ref="easeAnimRef" name="left-in" v-model:playing="easePlaying" :duration="520" :ease="animEase">
+						<view class="demo-anim-block">
+							<text class="demo-anim-text">当前缓动：{{ easeLabel }}</text>
+						</view>
+					</ms-animation>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-animation-toggle" size="sm" variant="outline" theme="primary" @click="toggleShowCard">
+								{{ showCard ? '收起预览卡' : '展开预览卡' }}
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								id="probe-animation-reduced"
+								size="sm"
+								:variant="reducedMotionDemo ? 'solid' : 'outline'"
+								@click="toggleReducedMotion"
+							>
+								{{ reducedMotionDemo ? '减弱动效：开' : '减弱动效：关' }}
+							</ms-button>
+						</view>
+					</view>
+					<ms-config-provider :reduced-motion="reducedMotionDemo">
+						<ms-animation name="zoom-in" :show="showCard" :duration="320">
+							<view class="demo-anim-block">
+								<text class="demo-anim-text">{{ reducedMotionDemo ? '减弱动效：即时完成切换' : '显隐切换进出场卡片' }}</text>
+							</view>
+						</ms-animation>
+					</ms-config-provider>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">防连点播放与状态反馈</text>
+			</view>
+			<ms-sheet id="demo-section-control" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-animation-play" size="sm" theme="primary" @click="triggerRefPlay">触发播放</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-animation-burst" size="sm" variant="outline" @click="triggerBurstPlay">连续点击 3 次</ms-button>
+					</view>
+				</view>
+				<ms-animation
+					ref="ctrlAnimRef"
+					name="zoom-in"
+					v-model:playing="ctrlPlaying"
+					:duration="450"
+					ease="spring"
+					@complete="onCtrlComplete"
+				>
+					<view class="demo-anim-block">
+						<text class="demo-anim-text">弹性缩放卡片</text>
+					</view>
+				</ms-animation>
+				<text class="demo-result">状态：{{ ctrlPlaying ? '播放中' : '空闲' }} · 接收 {{ acceptCount }} · 忽略 {{ rejectCount }} · 完成 {{ completeCount }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type AnimName =
+		| 'fade-in'
+		| 'fade-out'
+		| 'zoom-in'
+		| 'zoom-out'
+		| 'left-in'
+		| 'left-out'
+		| 'right-in'
+		| 'right-out'
+		| 'up-in'
+		| 'up-out'
+		| 'down-in'
+		| 'down-out'
+
+	type AnimEase = 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'spring'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('none')
+	const animName = ref<AnimName>('fade-in')
+	const playing = ref<boolean>(false)
+	const animEase = ref<AnimEase>('ease-out')
+	const easePlaying = ref<boolean>(false)
+	const mainAnimRef = ref<any>(null)
+	const easeAnimRef = ref<any>(null)
+	const ctrlAnimRef = ref<any>(null)
+	const ctrlPlaying = ref<boolean>(false)
+	const showCard = ref<boolean>(true)
+	const reducedMotionDemo = ref<boolean>(false)
+	const acceptCount = ref<number>(0)
+	const rejectCount = ref<number>(0)
+	const completeCount = ref<number>(0)
+
+	const animPresets: { name: AnimName; label: string }[] = [
+		{ name: 'fade-in', label: '淡入' },
+		{ name: 'fade-out', label: '淡出' },
+		{ name: 'zoom-in', label: '缩入' },
+		{ name: 'zoom-out', label: '缩出' },
+		{ name: 'left-in', label: '左入' },
+		{ name: 'left-out', label: '左出' },
+		{ name: 'right-in', label: '右入' },
+		{ name: 'right-out', label: '右出' },
+		{ name: 'up-in', label: '上入' },
+		{ name: 'up-out', label: '上出' },
+		{ name: 'down-in', label: '下入' },
+		{ name: 'down-out', label: '下出' },
+	]
+	const easePresets: { ease: AnimEase; label: string }[] = [
+		{ ease: 'linear', label: '匀速' },
+		{ ease: 'ease', label: '标准' },
+		{ ease: 'ease-in', label: '缓入' },
+		{ ease: 'ease-out', label: '缓出' },
+		{ ease: 'ease-in-out', label: '缓入缓出' },
+		{ ease: 'spring', label: '弹性' },
+	]
+
+	const animLabelMap: Record<string, string> = {
+		'fade-in': '淡入',
+		'fade-out': '淡出',
+		'zoom-in': '缩入',
+		'zoom-out': '缩出',
+		'left-in': '左入',
+		'left-out': '左出',
+		'right-in': '右入',
+		'right-out': '右出',
+		'up-in': '上入',
+		'up-out': '上出',
+		'down-in': '下入',
+		'down-out': '下出',
+	}
+	const easeLabelMap: Record<string, string> = {
+		linear: '匀速',
+		ease: '标准',
+		'ease-in': '缓入',
+		'ease-out': '缓出',
+		'ease-in-out': '缓入缓出',
+		spring: '弹性',
+	}
+	const animLabel = computed((): string => animLabelMap[animName.value] ?? '淡入')
+	const easeLabel = computed((): string => easeLabelMap[animEase.value] ?? '缓出')
+
+	function toggleShowCard(): void {
+		showCard.value = !showCard.value
+		lastClick.value = showCard.value ? 'ms-animation show' : 'ms-animation hide'
+	}
+
+	function toggleReducedMotion(): void {
+		reducedMotionDemo.value = !reducedMotionDemo.value
+		lastClick.value = reducedMotionDemo.value ? 'ms-animation reduced-on' : 'ms-animation reduced-off'
+	}
+
+	function setName(n: AnimName): void {
+		animName.value = n
+		playing.value = true
+		lastClick.value = 'ms-animation name ' + n
+	}
+
+	function playOnce(): void {
+		const inst = mainAnimRef.value
+		if (inst != null && typeof inst.replay == 'function') {
+			inst.replay()
+		} else {
+			playing.value = true
+		}
+		lastClick.value = 'ms-animation ready'
+	}
+
+	function resetMain(): void {
+		const inst = mainAnimRef.value
+		if (inst != null && typeof inst.reset == 'function') {
+			inst.reset()
+		}
+		lastClick.value = 'ms-animation reset'
+	}
+
+	function setEase(e: AnimEase): void {
+		animEase.value = e
+		easePlaying.value = true
+		lastClick.value = 'ms-animation ease ' + e
+	}
+
+	function callCtrlPlay(): boolean {
+		const inst = ctrlAnimRef.value
+		if (inst == null) {
+			return false
+		}
+		const ok = inst.play() as boolean
+		if (ok) {
+			acceptCount.value = acceptCount.value + 1
+		} else {
+			rejectCount.value = rejectCount.value + 1
+		}
+		return ok
+	}
+
+	function triggerRefPlay(): void {
+		const ok = callCtrlPlay()
+		lastClick.value = 'ms-animation play ' + (ok ? 'accepted' : 'rejected')
+	}
+
+	function triggerBurstPlay(): void {
+		const r1 = callCtrlPlay()
+		const r2 = callCtrlPlay()
+		const r3 = callCtrlPlay()
+		lastClick.value = 'ms-animation burst ' + (r1 ? '1' : '0') + (r2 ? '1' : '0') + (r3 ? '1' : '0')
+	}
+
+	function onCtrlComplete(): void {
+		completeCount.value = completeCount.value + 1
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			animationTap(): void {
+				playing.value = true
+				lastClick.value = 'ms-animation ready'
+			},
+			triggerRefPlay,
+			triggerBurstPlay,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-anim-grid-4 {
+		width: 100%;
+		flex-direction: row;
+		flex-wrap: wrap;
+		justify-content: space-between;
+	}
+
+	.demo-anim-cell-4 {
+		width: 23.5%;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-anim-grid-3 {
+		width: 100%;
+		flex-direction: row;
+		flex-wrap: wrap;
+		justify-content: space-between;
+	}
+
+	.demo-anim-cell-3 {
+		width: 31.8%;
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-anim-block {
+		width: 100%;
+		min-height: 64px;
+		margin-top: $ms-space-2;
+		padding: $ms-space-3;
+		box-sizing: border-box;
+		flex-direction: column;
+		justify-content: center;
+		align-items: center;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary-light, #{$ms-color-primary-light});
+		border-radius: $ms-radius-md;
+	}
+
+	.demo-anim-block--first {
+		margin-top: 0;
+	}
+
+	.demo-anim-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		text-align: center;
+	}
+
+	.demo-anim-sub {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+</style>

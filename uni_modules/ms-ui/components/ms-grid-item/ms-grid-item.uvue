@@ -1,0 +1,635 @@
+<script setup lang="ts">
+	/**
+	 * 宫格子项：默认 24px 图标并开放 iconSize/iconTone/image/url/openType，
+	 * 修复 icon="" 空壳占位与禁用 hover-class="none"，补齐左右内边距、字阶层级与单行省略，
+	 * 按格位置精确闭合边框，静态文本 flatten，Web 键盘回车触发与 ARIA 无障碍。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	// #ifdef WEB
+	import { Comment } from 'vue'
+	// #endif
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsGridItem',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+		virtualHost: true,
+	})
+
+	type NavigateMode = 'navigateTo' | 'redirectTo' | 'switchTab' | 'reLaunch'
+	type Direction = 'vertical' | 'horizontal' | ''
+	type MpOpenType = '' | 'contact' | 'share' | 'openSetting' | 'feedback'
+
+	type Props = {
+		/** 图标名（icons.ts；传空串 '' 可隐藏图标占位做纯文字宫格） */
+		icon?: string
+		/** 图标尺寸（默认 24px） */
+		iconSize?: string
+		/** 图标色阶 */
+		iconTone?: string
+		/** 自定义图片地址（传入后优先于 icon 展示） */
+		image?: string
+		/** 展示文案 */
+		text?: string
+		/** 副文案（图标下方第二行） */
+		description?: string
+		/** description 别名：副文案 */
+		desc?: string
+		/** 数字角标（>0 显示） */
+		count?: number
+		/** 数字角标封顶值 */
+		badgeMax?: number
+		/** 文本角标 */
+		badge?: string
+		/** 红点角标 */
+		dot?: boolean
+		/** 点击后自动跳转的路由路径 */
+		url?: string
+		/** 路由跳转方式 */
+		navigateMode?: NavigateMode
+		/** 微信小程序原生开放能力（contact / share / openSetting / feedback） */
+		openType?: MpOpenType
+		/** 排列方向覆盖（不传继承 ms-grid） */
+		direction?: Direction
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 点击时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		icon: 'apps-line',
+		iconSize: '24',
+		iconTone: 'primary',
+		image: '',
+		text: '',
+		description: '',
+		desc: '',
+		count: 0,
+		badgeMax: 99,
+		badge: '',
+		dot: false,
+		url: '',
+		navigateMode: 'navigateTo',
+		openType: '',
+		direction: '',
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click', 'contact', 'opensetting'])
+	const msConfig = useMsConfig()
+	const resolvedDesc = computed((): string => (props.description.length > 0 ? props.description : props.desc))
+
+	const rootRef = ref<UniElement | null>(null)
+	const slots = useSlots()
+
+	const hasDefaultSlot = computed((): boolean => {
+		const fn = slots['default']
+		if (fn == null) return false
+		// #ifdef WEB
+		try {
+			const nodes = fn({ disabled: props.disabled })
+			if (!Array.isArray(nodes) || nodes.length == 0) return false
+			return nodes.some((n: any) => n != null && n.type != Comment)
+		} catch (_e) {
+			return true
+		}
+		// #endif
+		// #ifndef WEB
+		return true
+		// #endif
+	})
+
+	const hasBadge = computed((): boolean => {
+		return props.dot || props.count > 0 || props.badge.length > 0
+	})
+
+	const hasPillBadge = computed((): boolean => {
+		return props.count > 0 || props.badge.length > 0
+	})
+
+	const hasVisual = computed((): boolean => {
+		return props.image.length > 0 || props.icon.length > 0 || hasBadge.value
+	})
+
+	const columnRef = inject('msGridColumn', computed((): number => 4))
+	const borderRef = inject('msGridBorder', computed((): boolean => false))
+	const themeRef = inject('msGridTheme', computed((): string => 'default'))
+	const gutterRef = inject('msGridGutter', computed((): number => 0))
+	const squareRef = inject('msGridSquare', computed((): boolean => false))
+	const directionRef = inject('msGridDirection', computed((): string => 'vertical'))
+	const registerGridItem = inject<(() => { id: number; unregister: () => void }) | null>('msGridRegister', null)
+	const getItemIndex = inject<((id: number) => number) | null>('msGridItemIndex', null)
+	const itemCountRef = inject('msGridItemCount', computed((): number => 0))
+
+	let itemId = -1
+	let unregisterFn: (() => void) | null = null
+	if (registerGridItem != null) {
+		const reg = registerGridItem()
+		itemId = reg.id
+		unregisterFn = reg.unregister
+	}
+
+	const itemIndex = computed((): number => {
+		if (itemId < 0 || getItemIndex == null) return -1
+		return getItemIndex(itemId)
+	})
+
+	const resolvedDirection = computed((): string => {
+		return props.direction.length > 0 ? props.direction : directionRef.value
+	})
+
+	const rootClass = computed((): string => {
+		const col = columnRef.value
+		const parts: string[] = ['ms-grid-item', 'custom-class']
+		if (col >= 1 && col <= 6) {
+			parts.push('ms-grid-item--col-' + col.toString())
+		}
+		if (gutterRef.value > 0) {
+			parts.push('ms-grid-item--guttered')
+		}
+		if (squareRef.value) {
+			parts.push('ms-grid-item--square')
+		}
+		if (props.disabled) {
+			parts.push('ms-grid-item--disabled')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const cellClass = computed((): string => {
+		const parts: string[] = ['ms-grid-item__cell']
+		if (resolvedDirection.value == 'horizontal') {
+			parts.push('ms-grid-item__cell--horizontal')
+		} else if (columnRef.value >= 4) {
+			parts.push('ms-grid-item__cell--compact')
+		}
+		if (gutterRef.value > 0) {
+			parts.push('ms-grid-item__cell--card')
+		}
+		if (borderRef.value) {
+			const col = columnRef.value > 0 ? columnRef.value : 4
+			const idx = itemIndex.value
+			const total = itemCountRef.value
+			const isCard = themeRef.value == 'card' && gutterRef.value == 0
+			if (gutterRef.value > 0) {
+				parts.push('ms-grid-item__cell--border-all')
+			} else if (isCard) {
+				// 卡片已带外框，仅画内部右/下分隔线（末列不画右，末行不画底）
+				const colIdx = idx >= 0 ? idx % col : 0
+				const rowIdx = idx >= 0 ? Math.floor(idx / col) : 0
+				const lastRowIdx = total > 0 ? Math.floor((total - 1) / col) : 0
+				if (colIdx < col - 1) parts.push('ms-grid-item__cell--br')
+				if (rowIdx < lastRowIdx) parts.push('ms-grid-item__cell--bb')
+			} else {
+				// 非卡片格线按项闭合：首列补左、首行补上、全项画右/下，非整行末尾空位零残缺断线
+				const colIdx = idx >= 0 ? idx % col : 0
+				const rowIdx = idx >= 0 ? Math.floor(idx / col) : 0
+				if (colIdx == 0) parts.push('ms-grid-item__cell--bl')
+				if (rowIdx == 0) parts.push('ms-grid-item__cell--bt')
+				parts.push('ms-grid-item__cell--br')
+				parts.push('ms-grid-item__cell--bb')
+			}
+		}
+		if (props.disabled) {
+			parts.push('ms-grid-item__cell--disabled')
+		} else {
+			parts.push('ms-grid-item__cell--interactive')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-grid-item__cell--static')
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const col = columnRef.value
+		if (col > 6) {
+			style['width'] = (100 / col).toFixed(4) + '%'
+		}
+		const g = gutterRef.value
+		if (g > 0) {
+			const half = (g / 2).toString() + 'px'
+			style['padding-left'] = half
+			style['padding-right'] = half
+			style['padding-bottom'] = g.toString() + 'px'
+		}
+		return style
+	})
+
+	const hoverClass = computed((): string => {
+		if (props.disabled) return 'none'
+		return msConfig.reducedMotion.value ? 'ms-grid-item--pressed-static' : 'ms-grid-item--pressed'
+	})
+
+	const showMpOpenBtn = computed((): boolean => {
+		// #ifdef MP-WEIXIN
+		return !props.disabled && props.openType.length > 0
+		// #endif
+		// #ifndef MP-WEIXIN
+		return false
+		// #endif
+	})
+
+	function navigateByUrl(): void {
+		const target = props.url.trim()
+		if (target.length == 0) return
+		try {
+			if (props.navigateMode == 'switchTab') uni.switchTab({ url: target })
+			else if (props.navigateMode == 'redirectTo') uni.redirectTo({ url: target })
+			else if (props.navigateMode == 'reLaunch') uni.reLaunch({ url: target })
+			else uni.navigateTo({ url: target })
+		} catch (_e) {}
+	}
+
+	function onTap(evt?: any): void {
+		if (props.disabled) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('click', evt)
+		navigateByUrl()
+	}
+
+	function onMpContact(evt: any): void {
+		emit('contact', evt)
+	}
+
+	function onMpOpenSetting(evt: any): void {
+		emit('opensetting', evt)
+	}
+
+	// #ifdef WEB
+	let attachedRootDom: HTMLElement | null = null
+	function onWebKeyDown(evt: KeyboardEvent): void {
+		if (props.disabled) return
+		if (evt.key == 'Enter' || evt.key == ' ' || evt.key == 'Spacebar') {
+			evt.preventDefault()
+			onTap(evt)
+		}
+	}
+	// #endif
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'button',
+			'aria-label': props.text.length > 0 ? props.text : resolvedDesc.value,
+			'aria-disabled': props.disabled ? 'true' : 'false',
+			tabindex: props.disabled ? '-1' : '0',
+		})
+	}
+
+	watch(
+		(): [string, string, boolean] => [props.text, resolvedDesc.value, props.disabled],
+		() => syncA11y(),
+	)
+
+	onMounted(() => {
+		syncA11y()
+		// #ifdef WEB
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedRootDom = domEl
+			attachedRootDom.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		if (unregisterFn != null) {
+			unregisterFn()
+			unregisterFn = null
+		}
+		// #ifdef WEB
+		if (attachedRootDom != null) {
+			attachedRootDom.removeEventListener('keydown', onWebKeyDown)
+			attachedRootDom = null
+		}
+		// #endif
+	})
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': text.length > 0 ? text : resolvedDesc, 'aria-disabled': disabled ? 'true' : 'false' }) }"
+		:class="rootClass"
+		:style="rootStyle"
+	>
+		<view
+			:class="cellClass"
+			:hover-class="hoverClass"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onTap"
+		>
+			<view v-if="hasDefaultSlot" class="ms-grid-item__body">
+				<slot :disabled="disabled" />
+			</view>
+			<view
+				v-else
+				:class="
+					resolvedDirection == 'horizontal'
+						? 'ms-grid-item__body ms-grid-item__body--horizontal'
+						: 'ms-grid-item__body'
+				"
+			>
+				<view v-if="hasVisual" class="ms-grid-item__icon-wrap">
+					<ms-badge v-if="hasBadge" :count="count" :max="badgeMax" :label="badge" :dot="dot" size="sm">
+						<image v-if="image.length > 0" class="ms-grid-item__image" :src="image" mode="aspectFill" />
+						<ms-icon v-else-if="icon.length > 0" :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+					</ms-badge>
+					<image v-else-if="image.length > 0" class="ms-grid-item__image" :src="image" mode="aspectFill" />
+					<ms-icon v-else-if="icon.length > 0" :name="icon" :size="iconSize" :tone="iconTone" :pressable="false" />
+				</view>
+				<view
+					:class="
+						resolvedDirection == 'horizontal'
+							? (hasPillBadge
+								? 'ms-grid-item__meta ms-grid-item__meta--horizontal ms-grid-item__meta--horizontal-badged'
+								: 'ms-grid-item__meta ms-grid-item__meta--horizontal')
+							: 'ms-grid-item__meta'
+					"
+				>
+					<text
+						v-if="text.length > 0"
+						:class="
+							'ms-grid-item__text' +
+							(hasVisual && resolvedDirection != 'horizontal' ? ' ms-grid-item__text--spaced' : '') +
+							(resolvedDirection == 'horizontal' ? ' ms-grid-item__text--left' : '')
+						"
+					>{{ text }}</text>
+					<text
+						v-if="resolvedDesc.length > 0"
+						:class="
+							resolvedDirection == 'horizontal'
+								? 'ms-grid-item__desc ms-grid-item__desc--left'
+								: 'ms-grid-item__desc'
+						"
+					>{{ resolvedDesc }}</text>
+				</view>
+			</view>
+			<!-- #ifdef MP-WEIXIN -->
+			<button
+				v-if="showMpOpenBtn"
+				class="ms-grid-item__mp-btn"
+				:open-type="openType"
+				@contact="onMpContact"
+				@opensetting="onMpOpenSetting"
+			/>
+			<!-- #endif -->
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-grid-item {
+		flex-direction: column;
+		box-sizing: border-box;
+		overflow: visible;
+	}
+
+	/* #ifdef WEB */
+	.ms-grid-item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-grid-item--col-1 {
+		width: 100%;
+	}
+
+	.ms-grid-item--col-2 {
+		width: 50%;
+	}
+
+	.ms-grid-item--col-3 {
+		width: 33.333333%;
+	}
+
+	.ms-grid-item--col-4 {
+		width: 25%;
+	}
+
+	.ms-grid-item--col-5 {
+		width: 20%;
+	}
+
+	.ms-grid-item--col-6 {
+		width: 16.666666%;
+	}
+
+	.ms-grid-item--square {
+		/* #ifdef WEB || MP-WEIXIN */
+		aspect-ratio: 1 / 1;
+		/* #endif */
+	}
+
+	.ms-grid-item__cell {
+		position: relative;
+		flex: 1;
+		width: 100%;
+		min-height: 44px;
+		align-items: center;
+		justify-content: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		box-sizing: border-box;
+		overflow: visible;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-grid-item__cell--static {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-grid-item__cell--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+	/* #endif */
+
+	.ms-grid-item__cell--compact {
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+	}
+
+	.ms-grid-item__cell--horizontal {
+		padding-left: 10px;
+		padding-right: 10px;
+	}
+
+	.ms-grid-item__cell--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-grid-item__cell--card {
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-grid-item__cell--border-all {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-grid-item__cell--bt {
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-grid-item__cell--bl {
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-grid-item__cell--br {
+		border-right-width: 1px;
+		border-right-style: solid;
+		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-grid-item__cell--bb {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-grid-item__body {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		width: 100%;
+		overflow: visible;
+	}
+
+	.ms-grid-item__body--horizontal {
+		flex-direction: row;
+		align-items: center;
+		justify-content: flex-start;
+	}
+
+	.ms-grid-item__icon-wrap {
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		overflow: visible;
+	}
+
+	.ms-grid-item__image {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-grid-item__meta {
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
+		min-width: 0;
+	}
+
+	.ms-grid-item__meta--horizontal {
+		flex: 1;
+		width: auto;
+		align-items: flex-start;
+		margin-left: $ms-space-2;
+	}
+
+	.ms-grid-item__meta--horizontal-badged {
+		margin-left: $ms-space-3;
+	}
+
+	.ms-grid-item__text {
+		width: 100%;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-grid-item__text--spaced {
+		margin-top: $ms-space-2;
+	}
+
+	.ms-grid-item__text--left {
+		text-align: left;
+	}
+
+	.ms-grid-item__desc {
+		width: 100%;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		margin-top: $ms-space-1;
+		text-align: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-grid-item__desc--left {
+		text-align: left;
+	}
+
+	.ms-grid-item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-grid-item--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.97);
+	}
+
+	.ms-grid-item--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-grid-item__mp-btn {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		padding: 0;
+		opacity: 0;
+		background-color: transparent;
+		border-width: 0;
+	}
+	/* #endif */
+</style>

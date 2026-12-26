@@ -1,0 +1,190 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">骨架屏</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-skeleton</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">数据加载前用柔和呼吸占位块勾勒页面结构。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">加载态无缝切换</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view id="probe-toggle-skeleton">
+					<ms-skeleton :loading="skLoading" theme="card" :row="2" animation="flashed">
+						<view class="demo-sk-loaded-card">
+							<ms-avatar text="M" tone="primary" />
+							<view class="demo-sk-cell-body">
+								<text class="demo-sk-loaded-title">真实内容已就绪</text>
+								<text class="demo-sk-loaded-desc">内容加载完成后，平滑淡入真实卡片。</text>
+							</view>
+						</view>
+					</ms-skeleton>
+				</view>
+				<view class="demo-subsection">
+					<ms-space size="sm" wrap align="center" justify="between" fill>
+						<ms-button id="demo-sk-toggle-btn" size="sm" variant="outline" theme="primary" @click="onToggle">
+							{{ skLoading ? '模拟加载完成' : '切回骨架态' }}
+						</ms-button>
+						<text id="probe-sk-status" class="demo-sk-status">{{ skLoading ? '当前：骨架占位中' : '当前：已淡入真实卡片' }}</text>
+					</ms-space>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础形态</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<view class="demo-sk-cell">
+					<ms-skeleton theme="avatar" />
+					<view class="demo-sk-cell-body">
+						<ms-skeleton />
+					</view>
+				</view>
+				<view class="demo-subsection">
+					<ms-skeleton theme="image" />
+				</view>
+				<view class="demo-subsection">
+					<ms-skeleton theme="paragraph" :row="4" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">卡片、列表与微光扫光波</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-skeleton theme="card" :row="3" animation="gradient" />
+				<view class="demo-subsection">
+					<ms-skeleton theme="list" :row="2" avatar-shape="round" animation="flashed" />
+				</view>
+				<view class="demo-sk-grid demo-subsection">
+					<view class="demo-sk-grid-item"><ms-skeleton theme="image" animation="flashed" /></view>
+					<view class="demo-sk-grid-item"><ms-skeleton theme="image" animation="flashed" /></view>
+					<view class="demo-sk-grid-item demo-sk-grid-item--last"><ms-skeleton theme="image" animation="flashed" /></view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义行列骨架</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-skeleton :row-col="customRowCol" animation="gradient" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const skLoading = ref(true)
+	const lastClick = ref('')
+	const customRowCol = [
+		[{ width: '36%', height: '18px' }, { width: '24%', height: '18px' }],
+		[{ width: '100%', height: '14px' }],
+		[{ width: '68%', height: '14px' }],
+	] as any[]
+
+	function onToggle(): void {
+		skLoading.value = !skLoading.value
+		lastClick.value = 'ms-skeleton toggle'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			skeletonToggle: (): void => onToggle(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-sk-cell {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.demo-sk-cell-body {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-3;
+	}
+
+	.demo-sk-grid {
+		flex-direction: row;
+		width: 100%;
+	}
+
+	.demo-sk-grid-item {
+		flex: 1;
+		margin-right: $ms-space-2;
+	}
+
+	.demo-sk-grid-item--last {
+		margin-right: 0;
+	}
+
+	.demo-sk-loaded-card {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.demo-sk-loaded-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-1;
+	}
+
+	.demo-sk-loaded-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-sk-status {
+		flex: 1;
+		text-align: right;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

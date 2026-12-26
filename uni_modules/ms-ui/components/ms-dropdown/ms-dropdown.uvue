@@ -1,0 +1,1466 @@
+<script setup lang="ts">
+	/**
+	 * 下拉筛选菜单：
+	 * - 展开时动态测量菜单栏底部视口坐标，采用 position: fixed 悬浮铺满下方视口（绝不推挤下方文档流，绝不裁切多选底栏）；
+	 * - 支持 v-model 双向受控、稀疏 menu 下标安全映射、自定义面板插槽 #panel、空态、Web Esc 关闭、折叠屏自适应与静态节点 flatten。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig, useMsZIndex } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsBackStack } from '../../common/back-stack'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsDropdown',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type DropdownMenu = {
+		label: string
+		multiple: boolean
+		columns: number
+		disabled: boolean
+		index: number
+	}
+
+	type DropdownOption = {
+		menu: number
+		label: string
+		value: string
+		disabled: boolean
+		index: number
+	}
+
+	type Props = {
+		/** 菜单栏：支持字符串简写，或对象 { label, multiple?, columns?(1-3), disabled? } */
+		menus?: any[]
+		/** 扁平选项：支持字符串简写，或对象 { menu(下标), label, value, disabled?, checked? } */
+		options?: any[]
+		/** 受控已选值映射（支持 v-model：按菜单顺序或 menu 下标数组 string[][]） */
+		modelValue?: string[][] | null
+		/** 面板内容区最大高度上限（px；悬浮浮层自动按剩余视口高度钳制，不会裁切底栏） */
+		height?: number
+		/** 悬浮层层级 z-index */
+		zIndex?: number
+		/** 是否显示遮罩 */
+		showOverlay?: boolean
+		/** 点遮罩是否关闭 */
+		closeOnClickOverlay?: boolean
+		/** closeOnClickOverlay 别名：点遮罩是否关闭 */
+		closeOnOverlayClick?: boolean | null
+		/** 选项为空时的提示文案 */
+		emptyText?: string
+		/** 展开、选中与确认操作是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		menus: (): any[] => [] as any[],
+		options: (): any[] => [] as any[],
+		modelValue: null,
+		height: 320,
+		zIndex: 0,
+		showOverlay: true,
+		closeOnClickOverlay: true,
+		closeOnOverlayClick: null,
+		emptyText: '暂无可选项',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'change', 'open', 'close', 'confirm', 'reset'])
+	const msConfig = useMsConfig()
+
+	const _i18nEmptyText = computed((): string => {
+		return props.emptyText == '暂无可选项' ? msConfig.t('emptyOptions', '暂无可选项') : props.emptyText
+	})
+	const resetLabel = computed((): string => msConfig.t('reset', '重置'))
+	const confirmLabel = computed((): string => msConfig.t('confirm', '确定'))
+	const instance = getCurrentInstance()
+	const slots = useSlots()
+	const winSize = useWindowSize()
+
+	const barRef = ref<UniElement | null>(null)
+	const maskRef = ref<UniElement | null>(null)
+	const panelRef = ref<UniElement | null>(null)
+	const hasCustomPanelSlot = computed((): boolean => slots['panel'] != null)
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : (value as string)
+	}
+
+	function readBoolean(row: Record<string, any>, key: string): boolean {
+		const value = row[key]
+		return value == null ? false : (value as boolean)
+	}
+
+	function readNumber(row: Record<string, any>, key: string, fallback: number): number {
+		const value = row[key]
+		return value == null ? fallback : (value as number)
+	}
+
+	const normalizedMenus = computed((): DropdownMenu[] => {
+		const list: DropdownMenu[] = []
+		if (props.menus.length > 0) {
+			for (let i = 0; i < props.menus.length; i++) {
+				const rawMenu = props.menus[i]
+				if (typeof rawMenu == 'string') {
+					list.push({
+						label: rawMenu as string,
+						multiple: false,
+						columns: 1,
+						disabled: false,
+						index: i,
+					} as DropdownMenu)
+					continue
+				}
+				const row = rawMenu as Record<string, any>
+				let columns = readNumber(row, 'columns', 1)
+				if (columns < 1) {
+					columns = 1
+				}
+				if (columns > 3) {
+					columns = 3
+				}
+				list.push({
+					label: readString(row, 'label'),
+					multiple: readBoolean(row, 'multiple'),
+					columns: columns,
+					disabled: readBoolean(row, 'disabled'),
+					index: i,
+				} as DropdownMenu)
+			}
+			return list
+		}
+		const seenIndices: number[] = []
+		for (let i = 0; i < props.options.length; i++) {
+			const rawOpt = props.options[i]
+			const idx = typeof rawOpt == 'string' ? 0 : readNumber(rawOpt as Record<string, any>, 'menu', 0)
+			if (idx >= 0 && seenIndices.indexOf(idx) < 0) {
+				seenIndices.push(idx)
+			}
+		}
+		seenIndices.sort((a: number, b: number): number => a - b)
+		for (let k = 0; k < seenIndices.length; k++) {
+			const m = seenIndices[k]
+			let label = ''
+			for (let i = 0; i < props.options.length; i++) {
+				const rawOpt = props.options[i]
+				if (typeof rawOpt == 'string') {
+					if (m == 0 && label.length == 0) {
+						label = rawOpt as string
+					}
+					continue
+				}
+				const row = rawOpt as Record<string, any>
+				if (readNumber(row, 'menu', 0) != m) {
+					continue
+				}
+				if (label.length == 0 || readBoolean(row, 'checked')) {
+					label = readString(row, 'label')
+					if (readBoolean(row, 'checked')) {
+						break
+					}
+				}
+			}
+			list.push({
+				label: label.length > 0 ? label : msConfig.t('filterLabel', '筛选'),
+				multiple: false,
+				columns: 1,
+				disabled: false,
+				index: m,
+			} as DropdownMenu)
+		}
+		return list
+	})
+
+	const normalizedOptions = computed((): DropdownOption[] => {
+		const list: DropdownOption[] = []
+		for (let i = 0; i < props.options.length; i++) {
+			const rawOpt = props.options[i]
+			if (typeof rawOpt == 'string') {
+				const s = rawOpt as string
+				list.push({
+					menu: 0,
+					label: s,
+					value: s,
+					disabled: false,
+					index: i,
+				} as DropdownOption)
+				continue
+			}
+			const row = rawOpt as Record<string, any>
+			list.push({
+				menu: readNumber(row, 'menu', 0),
+				label: readString(row, 'label'),
+				value: readString(row, 'value'),
+				disabled: readBoolean(row, 'disabled'),
+				index: i,
+			} as DropdownOption)
+		}
+		return list
+	})
+
+	/** 预索引选项标签，避免模板渲染 O(M×N) 线性扫描 */
+	const optionLabelMap = computed((): Map<string, string> => {
+		const m = new Map<string, string>()
+		const all = normalizedOptions.value
+		for (let i = 0; i < all.length; i++) {
+			m.set(all[i].menu.toString() + '\n' + all[i].value, all[i].label)
+		}
+		return m
+	})
+
+	const activeIndex = ref(-1)
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => activeIndex.value >= 0,
+	)
+	const overlayMounted = ref(false)
+	const panelSlidIn = ref(false)
+	const overlayTopPx = ref(48)
+	const selectedMap = ref<Map<number, string[]>>(new Map<number, string[]>())
+	const draft = ref<string[]>([] as string[])
+	const idPrefix = 'msdd-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
+	let hideTimer = -1
+	let animSeq = 0
+	let isDestroyed = false
+	const settleTimers = new Map<string, number>()
+	const FADE_MS = 200
+	// #ifdef MP-WEIXIN
+	const maskFadeJob = mpFadeJob()
+	const panelFadeJob = mpFadeJob()
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-dropdown', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function maskElId(): string {
+		return idPrefix + '-mask'
+	}
+
+	function panelElId(): string {
+		return idPrefix + '-panel'
+	}
+
+	function clearHideTimer(): void {
+		if (hideTimer != -1) {
+			clearTimeout(hideTimer)
+			hideTimer = -1
+		}
+	}
+
+	const activeAnims = new Map<string, UniAnimation>()
+
+	function cancelAnim(elId: string): void {
+		const anim = activeAnims.get(elId)
+		if (anim != null) {
+			try {
+				anim.cancel()
+			} catch (_e) {
+				/* ignore */
+			}
+			activeAnims.delete(elId)
+		}
+	}
+
+	function clearSettleTimer(elId: string): void {
+		cancelAnim(elId)
+		const timer = settleTimers.get(elId)
+		if (timer != null) {
+			clearTimeout(timer)
+			settleTimers.delete(elId)
+		}
+		const doneKey = elId + '-done'
+		const doneTimer = settleTimers.get(doneKey)
+		if (doneTimer != null) {
+			clearTimeout(doneTimer)
+			settleTimers.delete(doneKey)
+		}
+	}
+
+	function clearSettleTimers(): void {
+		activeAnims.forEach((anim: UniAnimation, _elId: string) => {
+			try {
+				anim.cancel()
+			} catch (_e) {
+				/* ignore */
+			}
+		})
+		activeAnims.clear()
+		settleTimers.forEach((timer: number, _elId: string) => {
+			clearTimeout(timer)
+		})
+		settleTimers.clear()
+	}
+
+	const effectiveCloseOnOverlay = computed((): boolean => {
+		return props.closeOnOverlayClick != null ? props.closeOnOverlayClick! : props.closeOnClickOverlay
+	})
+
+	const showClickMask = computed((): boolean => {
+		return props.showOverlay || effectiveCloseOnOverlay.value
+	})
+
+	const overlayClass = computed((): string => {
+		return showClickMask.value ? 'ms-dropdown__overlay' : 'ms-dropdown__overlay ms-dropdown__overlay--compact'
+	})
+
+	const maskClass = computed((): string => {
+		return props.showOverlay ? 'ms-dropdown__mask' : 'ms-dropdown__mask ms-dropdown__mask--clear'
+	})
+
+	function resolvedFadeMs(): number {
+		return msConfig.motionDuration(FADE_MS)
+	}
+
+	function animateOpacity(elId: string, from: number, to: number, onDone: (() => void) | null = null): boolean {
+		const isMask = elId == maskElId()
+		const dur = resolvedFadeMs()
+		// #ifdef MP-WEIXIN
+		const el = (isMask ? maskRef.value : panelRef.value) ?? uni.getElementById(elId)
+		if (el == null) {
+			if (onDone != null) {
+				onDone()
+			}
+			return false
+		}
+		if (isMask) {
+			mpFadePlay(maskFadeJob, el, [from.toString(), to.toString()], dur, 'ease-out', true, onDone)
+		} else {
+			panelSlidIn.value = to == 1
+			mpFadePlay(panelFadeJob, el, [from.toString(), to.toString()], dur, 'ease-out', true, onDone)
+		}
+		return true
+		// #endif
+		// #ifndef MP-WEIXIN
+		clearSettleTimer(elId)
+		const el = (isMask ? maskRef.value : panelRef.value) ?? uni.getElementById(elId)
+		if (el == null) {
+			if (onDone != null) {
+				onDone()
+			}
+			return false
+		}
+		const style = el.style
+		const startTy = isMask ? '' : (from == 0 ? 'translateY(-16px)' : 'translateY(0px)')
+		const endTy = isMask ? '' : (to == 1 ? 'translateY(0px)' : 'translateY(-12px)')
+		if (style != null) {
+			style.setProperty('opacity', from.toString())
+			if (!isMask) {
+				style.setProperty('transform', startTy)
+			}
+		}
+		if (dur <= 0) {
+			if (style != null) {
+				style.setProperty('opacity', to.toString())
+				if (!isMask) {
+					style.setProperty('transform', endTy)
+				}
+			}
+			if (onDone != null) {
+				onDone()
+			}
+			return true
+		}
+		// #ifdef APP-HARMONY
+		if (!isMask) {
+			panelSlidIn.value = from == 1
+		}
+		const hmRunDur = to == 1 ? dur : Math.max(120, Math.round(dur * 0.78))
+		settleTimers.set(
+			elId,
+			setTimeout(() => {
+				settleTimers.delete(elId)
+				if (isDestroyed) {
+					return
+				}
+				const curEl = (isMask ? maskRef.value : panelRef.value) ?? uni.getElementById(elId)
+				const curStyle = curEl != null ? curEl.style : style
+				if (!isMask) {
+					panelSlidIn.value = to == 1
+				}
+				if (curStyle != null) {
+					curStyle.setProperty('opacity', to.toString())
+					if (!isMask) {
+						curStyle.setProperty('transform', endTy)
+					}
+				}
+				if (onDone != null) {
+					settleTimers.set(
+						elId + '-done',
+						setTimeout(() => {
+							settleTimers.delete(elId + '-done')
+							if (!isDestroyed) {
+								onDone()
+							}
+						}, hmRunDur + 24),
+					)
+				}
+			}, 16),
+		)
+		return true
+		// #endif
+		const frames: UniAnimationKeyframe[] = isMask
+			? ([
+					{ opacity: from.toString() } as UniAnimationKeyframe,
+					{ opacity: to.toString() } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[])
+			: ([
+					{ opacity: from.toString(), transform: startTy } as UniAnimationKeyframe,
+					{ opacity: to.toString(), transform: endTy } as UniAnimationKeyframe,
+				] as UniAnimationKeyframe[])
+		const runDur = to == 1 ? dur : Math.max(120, Math.round(dur * 0.78))
+		try {
+			const anim = el.animate(
+				frames,
+				{
+					duration: runDur,
+					easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					// #ifdef APP
+					fill: 'forwards',
+					// #endif
+				} as UniAnimationOption,
+			)
+			if (anim != null) {
+				activeAnims.set(elId, anim)
+			}
+		} catch (_e) {
+			/* ignore */
+		}
+		// #ifdef WEB
+		if (style != null) {
+			style.setProperty('opacity', to.toString())
+			if (!isMask) {
+				style.setProperty('transform', endTy)
+			}
+		}
+		// #endif
+		settleTimers.set(
+			elId,
+			setTimeout(() => {
+				settleTimers.delete(elId)
+				if (isDestroyed) {
+					return
+				}
+				const again = (isMask ? maskRef.value : panelRef.value) ?? uni.getElementById(elId)
+				const againStyle = again != null ? again.style : null
+				if (againStyle != null) {
+					againStyle.setProperty('opacity', to.toString())
+					if (!isMask) {
+						againStyle.setProperty('transform', endTy)
+					}
+				}
+				if (onDone != null) {
+					onDone()
+				}
+			}, runDur + 24),
+		)
+		return true
+		// #endif
+	}
+
+	function cloneMap(src: Map<number, string[]>): Map<number, string[]> {
+		const next = new Map<number, string[]>()
+		src.forEach((vals: string[], k: number) => {
+			next.set(k, vals.slice())
+		})
+		return next
+	}
+
+	function toModelMatrix(map: Map<number, string[]>): string[][] {
+		const menus = normalizedMenus.value
+		const out: string[][] = []
+		for (let i = 0; i < menus.length; i++) {
+			const vals = map.get(menus[i].index)
+			out.push(vals != null ? vals.slice() : ([] as string[]))
+		}
+		return out
+	}
+
+	function initSelection(preserveExisting: boolean): void {
+		const next = preserveExisting ? cloneMap(selectedMap.value) : new Map<number, string[]>()
+		const menus = normalizedMenus.value
+		if (props.modelValue != null) {
+			for (let i = 0; i < menus.length; i++) {
+				const mIdx = menus[i].index
+				const ext = i < props.modelValue!.length ? props.modelValue![i] : ([] as string[])
+				next.set(mIdx, ext != null ? ext.slice() : ([] as string[]))
+			}
+			selectedMap.value = next
+			return
+		}
+		for (let i = 0; i < menus.length; i++) {
+			const mIdx = menus[i].index
+			const existing = next.get(mIdx)
+			if (existing == null) {
+				next.set(mIdx, [] as string[])
+			} else if (preserveExisting && existing.length > 0) {
+				const validVals: string[] = []
+				const allOpts = normalizedOptions.value
+				for (let v = 0; v < existing.length; v++) {
+					const targetVal = existing[v]
+					let found = false
+					for (let k = 0; k < allOpts.length; k++) {
+						if (allOpts[k].menu == mIdx && allOpts[k].value == targetVal) {
+							found = true
+							break
+						}
+					}
+					if (found) {
+						validVals.push(targetVal)
+					}
+				}
+				next.set(mIdx, validVals)
+			}
+		}
+		const hadSelection = new Map<number, boolean>()
+		next.forEach((vals: string[], key: number) => {
+			hadSelection.set(key, preserveExisting && vals.length > 0)
+		})
+		for (let i = 0; i < props.options.length; i++) {
+			const rawOpt = props.options[i]
+			if (rawOpt == null || typeof rawOpt == 'string') {
+				continue
+			}
+			const row = rawOpt as Record<string, any>
+			if (!readBoolean(row, 'checked')) {
+				continue
+			}
+			const mIdx = readNumber(row, 'menu', 0)
+			if (hadSelection.get(mIdx) == true) {
+				continue
+			}
+			let bucket = next.get(mIdx)
+			if (bucket == null) {
+				bucket = [] as string[]
+				next.set(mIdx, bucket)
+			}
+			const val = readString(row, 'value')
+			if (bucket.indexOf(val) < 0) {
+				bucket.push(val)
+			}
+		}
+		selectedMap.value = next
+	}
+
+	function menuValues(index: number): string[] {
+		const vals = selectedMap.value.get(index)
+		return vals != null ? vals : ([] as string[])
+	}
+
+	const activeMenu = computed((): DropdownMenu | null => {
+		const list = normalizedMenus.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].index == activeIndex.value) {
+				return list[i]
+			}
+		}
+		return null
+	})
+
+	const activeMultiple = computed((): boolean => {
+		const menu = activeMenu.value
+		return menu != null && menu!.multiple
+	})
+
+	const activeColumns = computed((): number => {
+		const menu = activeMenu.value
+		return menu == null ? 1 : menu!.columns
+	})
+
+	const activeOptions = computed((): DropdownOption[] => {
+		const list: DropdownOption[] = []
+		const all = normalizedOptions.value
+		for (let i = 0; i < all.length; i++) {
+			if (all[i].menu == activeIndex.value) {
+				list.push(all[i])
+			}
+		}
+		return list
+	})
+
+	const draftEmpty = computed((): boolean => draft.value.length == 0)
+
+	const overlayStyle = computed((): Record<string, string | number> => {
+		return {
+			top: overlayTopPx.value.toString() + 'px',
+			'z-index': effectiveZIndex.value.toString(),
+		} as Record<string, any>
+	})
+
+	const scrollMaxStyle = computed((): Record<string, string | number> => {
+		// 实测多选底栏总高：上/下 padding 12px + md 按钮 42px + 1px 顶线 = 67px（取 68px 整）
+		const footerH = activeMultiple.value ? 68 : 0
+		const avail = Math.max(120, winSize.height.value - overlayTopPx.value - footerH - 24)
+		const cap = props.height > 120 ? props.height : 280
+		const h = avail < cap ? avail : cap
+		return { maxHeight: h.toString() + 'px' } as Record<string, any>
+	})
+
+	const panelClass = computed((): string => {
+		const parts: string[] = ['ms-dropdown__panel']
+		if (panelSlidIn.value) {
+			parts.push('ms-dropdown__panel--shown')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-dropdown__panel--static')
+		}
+		return parts.join(' ')
+	})
+
+	function barText(menu: DropdownMenu): string {
+		const values = menuValues(menu.index)
+		if (menu.multiple) {
+			if (values.length > 0) {
+				return menu.label + ' (' + values.length.toString() + ')'
+			}
+			return menu.label
+		}
+		if (values.length == 0) {
+			return menu.label
+		}
+		const label = optionLabelMap.value.get(menu.index.toString() + '\n' + values[0]) ?? ''
+		return label.length > 0 ? label : menu.label
+	}
+
+	function isMenuHighlighted(menu: DropdownMenu): boolean {
+		if (menu.index == activeIndex.value) {
+			return true
+		}
+		const vals = menuValues(menu.index)
+		return vals.length > 0
+	}
+
+	function barItemClass(menu: DropdownMenu): string {
+		const parts: string[] = ['ms-dropdown__bar-item']
+		if (menu.disabled) {
+			parts.push('ms-dropdown__bar-item--disabled')
+		} else {
+			parts.push('ms-dropdown__bar-item--interactive')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-dropdown__bar-item--static')
+		}
+		return parts.join(' ')
+	}
+
+	function barLabelClass(menu: DropdownMenu): string {
+		if (menu.disabled) {
+			return 'ms-dropdown__bar-label ms-dropdown__bar-label--disabled'
+		}
+		return isMenuHighlighted(menu)
+			? 'ms-dropdown__bar-label ms-dropdown__bar-label--active'
+			: 'ms-dropdown__bar-label ms-dropdown__bar-label--idle'
+	}
+
+	function barArrowClass(menu: DropdownMenu): string {
+		const parts: string[] = ['ms-dropdown__arrow']
+		if (menu.index == activeIndex.value && !isClosing.value) {
+			parts.push('ms-dropdown__arrow--open')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-dropdown__arrow--static')
+		}
+		return parts.join(' ')
+	}
+
+	function barIconTone(menu: DropdownMenu): string {
+		if (menu.disabled) {
+			return 'secondary'
+		}
+		return isMenuHighlighted(menu) ? 'primary' : 'secondary'
+	}
+
+	function columnClass(): string {
+		const columns = activeColumns.value
+		if (columns == 3) {
+			return 'ms-dropdown__opt--c3'
+		}
+		if (columns == 2) {
+			return 'ms-dropdown__opt--c2'
+		}
+		return 'ms-dropdown__opt--c1'
+	}
+
+	function isChecked(option: DropdownOption): boolean {
+		if (activeMultiple.value) {
+			return draft.value.indexOf(option.value) >= 0
+		}
+		return menuValues(option.menu).indexOf(option.value) >= 0
+	}
+
+	function optionClass(option: DropdownOption): string {
+		const parts: string[] = ['ms-dropdown__opt', columnClass()]
+		if (option.disabled) {
+			parts.push('ms-dropdown__opt--disabled')
+		} else {
+			parts.push('ms-dropdown__opt--interactive')
+			if (isChecked(option)) {
+				parts.push('ms-dropdown__opt--checked')
+			}
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-dropdown__opt--static')
+		}
+		return parts.join(' ')
+	}
+
+	function optionLabelClass(option: DropdownOption): string {
+		if (option.disabled) {
+			return 'ms-dropdown__opt-label ms-dropdown__opt-label--disabled'
+		}
+		return isChecked(option)
+			? 'ms-dropdown__opt-label ms-dropdown__opt-label--checked'
+			: 'ms-dropdown__opt-label ms-dropdown__opt-label--idle'
+	}
+
+	function barHoverClass(menu: DropdownMenu): string {
+		return menu.disabled ? 'none' : 'ms-dropdown__bar-item--pressed'
+	}
+
+	function optionHoverClass(option: DropdownOption): string {
+		return option.disabled ? 'none' : 'ms-dropdown__opt--pressed'
+	}
+
+	function measureBarBottom(): Promise<number> {
+		return new Promise<number>((resolve) => {
+			let winTop = 0
+			// #ifdef WEB
+			try {
+				winTop = uni.getWindowInfo().windowTop
+			} catch (_e) {
+				winTop = 0
+			}
+			// #endif
+			// #ifdef MP-WEIXIN
+			if (instance == null || instance.proxy == null) {
+				resolve(48)
+				return
+			}
+			const q = uni.createSelectorQuery().in(instance.proxy)
+			q.select('.ms-dropdown__bar').boundingClientRect()
+			q.exec((res: any) => {
+				const r = Array.isArray(res) && res.length > 0 ? (res[0] as any) : null
+				const b = r != null && typeof r.bottom == 'number' ? Math.round(r.bottom as number) : 48
+				resolve(b > 0 ? b : 48)
+			})
+			// #endif
+			// #ifndef MP-WEIXIN
+			const el = barRef.value
+			if (el == null) {
+				resolve(Math.round(48 + winTop))
+				return
+			}
+			el.getBoundingClientRectAsync()
+				.then((r) => {
+					const b = r != null ? Math.round(r.bottom) : Math.round(48 + winTop)
+					resolve(b > 0 ? b : Math.round(48 + winTop))
+				})
+				.catch(() => {
+					resolve(Math.round(48 + winTop))
+				})
+			// #endif
+		})
+	}
+
+	const isClosing = ref(false)
+
+	function close(): void {
+		if (activeIndex.value < 0 && !overlayMounted.value) {
+			return
+		}
+		if (isClosing.value || hideTimer != -1) {
+			return
+		}
+		const index = activeIndex.value
+		isClosing.value = true
+		animSeq = animSeq + 1
+		const seq = animSeq
+		const finalize = (): void => {
+			clearHideTimer()
+			if (isDestroyed || seq != animSeq) {
+				return
+			}
+			isClosing.value = false
+			activeIndex.value = -1
+			panelSlidIn.value = false
+			overlayMounted.value = false
+			if (index >= 0) {
+				emit('close', index)
+			}
+		}
+		if (props.showOverlay) {
+			animateOpacity(maskElId(), 1, 0, null)
+		}
+		// #ifdef MP-WEIXIN
+		const started = animateOpacity(panelElId(), 1, 0, finalize)
+		if (!started) {
+			finalize()
+		}
+		// #endif
+		// #ifndef MP-WEIXIN
+		animateOpacity(panelElId(), 1, 0, null)
+		const dur = resolvedFadeMs()
+		if (dur <= 0) {
+			finalize()
+		} else {
+			const exitDur = Math.max(120, Math.round(dur * 0.78))
+			hideTimer = setTimeout(finalize, exitDur + 24)
+		}
+		// #endif
+	}
+
+	function open(menu: DropdownMenu): void {
+		const wasClosing = isClosing.value || hideTimer != -1
+		isClosing.value = false
+		clearHideTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		const wasMounted = overlayMounted.value
+		measureBarBottom().then((topPx: number) => {
+			if (isDestroyed || seq != animSeq) {
+				return
+			}
+			overlayTopPx.value = topPx
+			activeIndex.value = menu.index
+			overlayMounted.value = true
+			draft.value = menuValues(menu.index).slice()
+			afterRender(() => {
+				if (isDestroyed || !overlayMounted.value || seq != animSeq || isClosing.value || hideTimer != -1) {
+					return
+				}
+				syncMsA11y(panelRef.value, { role: 'listbox', 'aria-label': menu.label })
+				if (!wasMounted || wasClosing) {
+					if (props.showOverlay) {
+						animateOpacity(maskElId(), 0, 1, null)
+					}
+					animateOpacity(panelElId(), 0, 1, null)
+				}
+			})
+			emit('open', menu.index)
+		})
+	}
+
+	function onToggle(menu: DropdownMenu): void {
+		if (menu.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (menu.index == activeIndex.value && !isClosing.value && hideTimer == -1) {
+			close()
+			return
+		}
+		open(menu)
+	}
+
+	function writeMenuValues(menuIndex: number, values: string[]): void {
+		const next = cloneMap(selectedMap.value)
+		next.set(menuIndex, values.slice())
+		selectedMap.value = next
+		emit('update:modelValue', toModelMatrix(next))
+	}
+
+	function onSelect(option: DropdownOption): void {
+		if (option.disabled || isClosing.value || hideTimer != -1) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (activeMultiple.value) {
+			const next: string[] = []
+			let removed = false
+			for (let i = 0; i < draft.value.length; i++) {
+				if (draft.value[i] == option.value) {
+					removed = true
+					continue
+				}
+				next.push(draft.value[i])
+			}
+			if (!removed) {
+				next.push(option.value)
+			}
+			draft.value = next
+			return
+		}
+		const single: string[] = [option.value]
+		writeMenuValues(option.menu, single)
+		emit('change', option.menu, single)
+		close()
+	}
+
+	function onConfirm(): void {
+		const index = activeIndex.value
+		if (index < 0 || isClosing.value || hideTimer != -1) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		const values = draft.value.slice()
+		writeMenuValues(index, values)
+		emit('change', index, values)
+		emit('confirm', index, values)
+		close()
+	}
+
+	function onReset(): void {
+		const index = activeIndex.value
+		if (index < 0 || isClosing.value || hideTimer != -1) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		draft.value = [] as string[]
+		emit('reset', index)
+	}
+
+	function onMaskClick(): void {
+		const allowClose = props.closeOnOverlayClick != null ? props.closeOnOverlayClick! : props.closeOnClickOverlay
+		if (!allowClose) {
+			return
+		}
+		close()
+	}
+
+	useMsBackStack(overlayMounted, () => {
+		close()
+	})
+
+	function openMenu(index: number): void {
+		const list = normalizedMenus.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].index == index && !list[i].disabled) {
+				open(list[i])
+				return
+			}
+		}
+	}
+
+	function resetMenu(index: number = -1): void {
+		if (index >= 0) {
+			writeMenuValues(index, [] as string[])
+			if (activeIndex.value == index) {
+				draft.value = [] as string[]
+			}
+			emit('change', index, [] as string[])
+			emit('reset', index)
+			return
+		}
+		const empty = new Map<number, string[]>()
+		const menus = normalizedMenus.value
+		for (let i = 0; i < menus.length; i++) {
+			empty.set(menus[i].index, [] as string[])
+		}
+		selectedMap.value = empty
+		draft.value = [] as string[]
+		emit('update:modelValue', toModelMatrix(empty))
+		emit('change', -1, [] as string[])
+		emit('reset', -1)
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(e: KeyboardEvent): void {
+		if (e.key == 'Escape' && overlayMounted.value && hideTimer == -1) {
+			close()
+		}
+	}
+	// #endif
+
+	watch(
+		(): string => {
+			if (props.modelValue != null) {
+				return 'mv:' + JSON.stringify(props.modelValue)
+			}
+			const mSig = normalizedMenus.value.map((m: DropdownMenu): string => m.index.toString()).join(',')
+			const oParts: string[] = []
+			for (let i = 0; i < props.options.length; i++) {
+				const raw = props.options[i]
+				if (raw == null) {
+					continue
+				}
+				if (typeof raw == 'string') {
+					oParts.push(raw as string)
+				} else {
+					const row = raw as Record<string, any>
+					oParts.push(
+						readNumber(row, 'menu', 0).toString() +
+							':' +
+							readString(row, 'value') +
+							':' +
+							(readBoolean(row, 'checked') ? '1' : '0'),
+					)
+				}
+			}
+			return 'm:' + mSig + '|o:' + oParts.join('|')
+		},
+		() => {
+			initSelection(props.modelValue == null)
+		},
+	)
+
+	onMounted(() => {
+		if (selectedMap.value.size == 0 && normalizedMenus.value.length > 0) {
+			initSelection(false)
+		}
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		animSeq = animSeq + 1
+		clearHideTimer()
+		clearSettleTimers()
+		// #ifdef MP-WEIXIN
+		mpFadeStop(maskFadeJob)
+		mpFadeStop(panelFadeJob)
+		// #endif
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	initSelection(false)
+
+	defineExpose({
+		open: openMenu,
+		close,
+		reset: resetMenu,
+		getValues(index: number): string[] {
+			return menuValues(index)
+		},
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<view ref="barRef" class="ms-dropdown__bar">
+			<view
+				v-for="menu in normalizedMenus"
+				:key="menu.index"
+				:class="barItemClass(menu)"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: menu.disabled ? -1 : 0, 'aria-expanded': menu.index == activeIndex && !isClosing ? 'true' : 'false', 'aria-disabled': menu.disabled ? 'true' : 'false' })"
+				:hover-class="barHoverClass(menu)"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onToggle(menu)"
+				@keydown.enter.prevent="onToggle(menu)"
+				@keydown.space.prevent="onToggle(menu)"
+			>
+				<text :class="barLabelClass(menu)" :max-lines="1">{{ barText(menu) }}</text>
+				<view :class="barArrowClass(menu)">
+					<ms-icon
+						name="arrow-down-s-line"
+						size="sm"
+						:tone="barIconTone(menu)"
+						:pressable="false"
+					/>
+				</view>
+			</view>
+		</view>
+
+		<!-- 悬浮遮罩与下拉面板：position: fixed 铺满菜单栏下方视口，不推挤下方文档流、不裁切多选底栏 -->
+		<view v-if="overlayMounted" :class="overlayClass" :style="overlayStyle">
+			<view
+				v-if="showClickMask"
+				ref="maskRef"
+				:id="maskElId()"
+				:class="maskClass"
+				@click="onMaskClick"
+				@touchmove.stop.prevent=""
+			/>
+			<view ref="panelRef" :id="panelElId()" :class="panelClass">
+				<slot v-if="hasCustomPanelSlot" name="panel" :menu="activeMenu" :close="close" />
+				<template v-else>
+					<scroll-view class="ms-dropdown__scroll" :style="scrollMaxStyle" direction="vertical" :show-scrollbar="false">
+						<view v-if="activeOptions.length == 0" class="ms-dropdown__empty">
+							<text class="ms-dropdown__empty-text">{{ _i18nEmptyText }}</text>
+						</view>
+						<view v-else class="ms-dropdown__options">
+							<view
+								v-for="option in activeOptions"
+								:key="option.index"
+								:class="optionClass(option)"
+								:ref="(el: any) => bindMsA11y(el, { role: 'option', tabindex: option.disabled ? -1 : 0, 'aria-selected': isChecked(option) ? 'true' : 'false', 'aria-disabled': option.disabled ? 'true' : 'false' })"
+								:hover-class="optionHoverClass(option)"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onSelect(option)"
+								@keydown.enter.prevent="onSelect(option)"
+								@keydown.space.prevent="onSelect(option)"
+							>
+								<text :class="optionLabelClass(option)">{{ option.label }}</text>
+								<ms-icon
+									v-if="isChecked(option)"
+									class="ms-dropdown__opt-check"
+									name="check-line"
+									size="sm"
+									tone="primary"
+									:pressable="false"
+								/>
+							</view>
+						</view>
+					</scroll-view>
+					<view v-if="activeMultiple" class="ms-dropdown__footer">
+						<view class="ms-dropdown__footer-btn">
+							<ms-button theme="light" size="md" block :disabled="draftEmpty" @click="onReset">
+								{{ resetLabel }}
+							</ms-button>
+						</view>
+						<view class="ms-dropdown__footer-btn">
+							<ms-button theme="primary" size="md" block @click="onConfirm">{{ confirmLabel }}</ms-button>
+						</view>
+					</view>
+				</template>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-dropdown {
+		width: 100%;
+		height: $ms-dropdown-bar-height;
+		flex-direction: column;
+		position: relative;
+	}
+
+	.ms-dropdown__bar {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		height: $ms-dropdown-bar-height;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-dropdown__bar-item {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		height: $ms-dropdown-bar-height;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-dropdown__bar-item--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-dropdown__bar-item--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -3px;
+	}
+	/* #endif */
+
+	.ms-dropdown__bar-item--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-dropdown__bar-item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-dropdown__bar-item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-dropdown__bar-label {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		flex-shrink: 1;
+		min-width: 0;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		margin-right: $ms-space-1;
+		transition-property: color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-dropdown__arrow {
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-dropdown__arrow--open {
+		transform: rotate(180deg);
+	}
+
+	.ms-dropdown__arrow--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-dropdown__bar-label--idle {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-dropdown__bar-label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-dropdown__bar-label--disabled {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-dropdown__overlay {
+		position: fixed;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	.ms-dropdown__overlay--compact {
+		bottom: auto;
+	}
+
+	.ms-dropdown__mask {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		bottom: 0;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+		opacity: 0;
+		/* #ifdef APP-HARMONY */
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	.ms-dropdown__mask--clear {
+		background-color: rgba(0, 0, 0, 0);
+		opacity: 1;
+	}
+
+	.ms-dropdown__panel {
+		position: relative;
+		flex-direction: column;
+		width: 100%;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-bottom-left-radius: $ms-radius-md;
+		border-bottom-right-radius: $ms-radius-md;
+		overflow: hidden;
+		opacity: 0;
+		z-index: 1;
+		/* #ifdef MP-WEIXIN */
+		transform: translateY(-12px);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		transform: translateY(-12px);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef MP-WEIXIN || APP-HARMONY */
+	.ms-dropdown__panel--shown {
+		transform: translateY(0px);
+	}
+	/* #endif */
+
+	.ms-dropdown__panel--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-dropdown__scroll {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-dropdown__empty {
+		padding-top: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-dropdown__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-dropdown__options {
+		flex-direction: row;
+		flex-wrap: wrap;
+		width: 100%;
+	}
+
+	.ms-dropdown__opt {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		min-height: $ms-dropdown-option-height;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		box-sizing: border-box;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-dropdown__opt--interactive:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-dropdown__opt--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-dropdown__opt--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-dropdown__opt--c1 {
+		width: 100%;
+	}
+
+	.ms-dropdown__opt--c2 {
+		width: 50%;
+	}
+
+	.ms-dropdown__opt--c3 {
+		width: 33.3%;
+	}
+
+	.ms-dropdown__opt--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-dropdown__opt--checked {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	/* #ifdef WEB */
+	.ms-dropdown__opt--checked:hover {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+	/* #endif */
+
+	.ms-dropdown__opt--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-dropdown__opt-label {
+		margin-top: $ms-space-2;
+		margin-bottom: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		flex: 1;
+		white-space: normal;
+	}
+
+	.ms-dropdown__opt-check {
+		margin-left: $ms-space-2;
+		flex-shrink: 0;
+	}
+
+	.ms-dropdown__opt-label--idle {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-dropdown__opt-label--checked {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-dropdown__opt-label--disabled {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-dropdown__footer {
+		flex-direction: row;
+		align-items: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-dropdown__footer-btn {
+		flex: 1;
+		flex-direction: column;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+	}
+</style>

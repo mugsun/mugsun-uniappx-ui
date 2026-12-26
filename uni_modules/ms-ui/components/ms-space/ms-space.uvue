@@ -1,0 +1,275 @@
+<script setup lang="ts">
+	/**
+	 * 间距布局容器：统一管理水平 / 垂直排列子项之间的留白，无需手写逐项 margin。
+	 *
+	 * - Web 与微信小程序走原生 CSS gap（零尾项多余留白）。
+	 * - App 蒸汽端通过 UniElement.children 直接同步子项 margin-right / margin-bottom，
+	 *   尾项清零，换行时自动对称抵消，零关系选择器、零编译告警。
+	 */
+	import type { MsDirection, MsSize } from '../../types'
+	import { useMsConfig } from '../../common/config-context'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsSpace',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Align = 'start' | 'center' | 'end' | 'stretch'
+	type Justify = 'start' | 'center' | 'end' | 'between' | 'around'
+
+	type Props = {
+		/** 排列方向：horizontal | vertical */
+		direction?: MsDirection
+		/** 间距档位（xs=4 / sm=8 / md=12 / lg=16 / xl=24）或像素数值 */
+		size?: MsSize | number
+		/** 交叉轴对齐 */
+		align?: Align
+		/** 主轴对齐 */
+		justify?: Justify
+		/** 水平排列时是否自动换行 */
+		wrap?: boolean
+		/** 是否占满父容器宽度 */
+		fill?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		direction: 'horizontal',
+		align: 'center',
+		justify: 'start',
+		wrap: false,
+		fill: false,
+		customClass: '',
+	})
+
+	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+	// #ifdef APP
+	const innerRef = ref<UniElement | null>(null)
+	// #endif
+	let isDestroyed = false
+
+	const gapPx = computed((): number => {
+		if (typeof props.size == 'number') {
+			return !isNaN(props.size) && props.size >= 0 ? props.size : 0
+		}
+		const sz = msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl'])
+		if (sz == 'xs') return 4
+		if (sz == 'sm') return 8
+		if (sz == 'lg') return 16
+		if (sz == 'xl') return 24
+		return 12
+	})
+
+	const isVertical = computed((): boolean => props.direction == 'vertical')
+	const isAppWrap = computed((): boolean => {
+		// #ifdef APP
+		return props.wrap && !isVertical.value
+		// #endif
+		// #ifndef APP
+		return false
+		// #endif
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-space',
+			isVertical.value ? 'ms-space--vertical' : 'ms-space--horizontal',
+			'ms-space--align-' + props.align,
+			'ms-space--justify-' + props.justify,
+			'custom-class',
+		]
+		if (props.wrap && !isVertical.value) {
+			parts.push('ms-space--wrap')
+		}
+		if (props.fill || isVertical.value) {
+			// #ifdef APP
+			if (props.wrap && !isVertical.value) {
+				parts.push('ms-space--stretch')
+			} else {
+				parts.push('ms-space--fill')
+			}
+			// #endif
+			// #ifndef APP
+			parts.push('ms-space--fill')
+			// #endif
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const g = gapPx.value
+		// #ifdef WEB || MP-WEIXIN
+		style['row-gap'] = g.toString() + 'px'
+		style['column-gap'] = g.toString() + 'px'
+		// #endif
+		return style
+	})
+
+	// #ifdef APP
+	const wrapInnerClass = computed((): string => {
+		return [
+			'ms-space__wrap-inner',
+			'ms-space--align-' + props.align,
+			'ms-space--justify-' + props.justify,
+		].join(' ')
+	})
+
+	const wrapInnerStyle = computed((): Record<string, string | number> => {
+		const g = gapPx.value
+		if (g <= 0) return {}
+		return {
+			'margin-right': '-' + g.toString() + 'px',
+			'margin-bottom': '-' + g.toString() + 'px',
+		}
+	})
+	// #endif
+
+	function syncAppChildMargins(): void {
+		// #ifdef APP
+		if (isDestroyed) return
+		const el = isAppWrap.value ? innerRef.value : rootRef.value
+		if (el == null) return
+		const kids = el.children
+		if (kids == null || kids.length == 0) return
+		const g = gapPx.value.toString() + 'px'
+		const vert = isVertical.value
+		const wrapMode = props.wrap && !vert
+		for (let i = 0; i < kids.length; i++) {
+			const child = kids[i]
+			const isLast = i == kids.length - 1
+			if (vert) {
+				child.style.setProperty('margin-right', '0px')
+				child.style.setProperty('margin-bottom', isLast ? '0px' : g)
+			} else if (wrapMode) {
+				child.style.setProperty('margin-right', g)
+				child.style.setProperty('margin-bottom', g)
+			} else {
+				child.style.setProperty('margin-right', isLast ? '0px' : g)
+				child.style.setProperty('margin-bottom', '0px')
+			}
+		}
+		// #endif
+	}
+
+	watch(
+		(): string => props.direction + '|' + gapPx.value.toString() + '|' + (props.wrap ? '1' : '0'),
+		() => {
+			nextTick(() => syncAppChildMargins())
+		},
+	)
+
+	onMounted(() => {
+		isDestroyed = false
+		nextTick(() => syncAppChildMargins())
+	})
+
+	onUpdated(() => {
+		syncAppChildMargins()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+	})
+
+	defineExpose({
+		sync: syncAppChildMargins,
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<!-- #ifdef APP -->
+		<view v-if="isAppWrap" ref="innerRef" :class="wrapInnerClass" :style="wrapInnerStyle">
+			<slot />
+		</view>
+		<slot v-else />
+		<!-- #endif -->
+		<!-- #ifndef APP -->
+		<slot />
+		<!-- #endif -->
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-space {
+		box-sizing: border-box;
+	}
+
+	/* #ifdef APP */
+	.ms-space__wrap-inner {
+		flex-direction: row;
+		flex-wrap: wrap;
+		flex: 1;
+		min-width: 0;
+		box-sizing: border-box;
+	}
+	/* #endif */
+
+	.ms-space--horizontal {
+		flex-direction: row;
+	}
+
+	.ms-space--vertical {
+		flex-direction: column;
+	}
+
+	.ms-space--wrap {
+		flex-wrap: wrap;
+	}
+
+	.ms-space--fill {
+		width: 100%;
+	}
+
+	.ms-space--stretch {
+		align-self: stretch;
+	}
+
+	.ms-space--align-start {
+		align-items: flex-start;
+	}
+
+	.ms-space--align-center {
+		align-items: center;
+	}
+
+	.ms-space--align-end {
+		align-items: flex-end;
+	}
+
+	.ms-space--align-stretch {
+		align-items: stretch;
+	}
+
+	.ms-space--justify-start {
+		justify-content: flex-start;
+	}
+
+	.ms-space--justify-center {
+		justify-content: center;
+	}
+
+	.ms-space--justify-end {
+		justify-content: flex-end;
+	}
+
+	.ms-space--justify-between {
+		justify-content: space-between;
+	}
+
+	.ms-space--justify-around {
+		justify-content: space-around;
+	}
+</style>

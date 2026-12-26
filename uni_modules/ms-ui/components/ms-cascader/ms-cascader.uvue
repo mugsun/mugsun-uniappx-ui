@@ -1,0 +1,666 @@
+<script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
+	/**
+	 * 级联选择：同时支持扁平 parent 与树形 children / 自定义 fieldNames / 异步懒加载 lazyLoad；
+	 * 修复 options 监听指纹漏触发、单选 checkStrictly 叶子节点心智割裂、单选清空与 ref.clear() 同步；
+	 * 内置可选搜索过滤与表单触发行（fieldLabel）。
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import CascaderPanel from './cascader-panel.uvue'
+	import {
+		buildCascaderIndex,
+		buildSelectionStats,
+		findCascaderPath,
+		formatCascaderPath,
+		formatCascaderValueLabel,
+		getCascaderChildren,
+		hasCascaderChildren,
+		searchCascaderNodes,
+		type CascaderFieldNames,
+		type CascaderIndex,
+		type CascaderNode,
+		type CascaderRowItem,
+		type CascaderSelectionStats,
+	} from './cascader-util'
+
+	defineOptions({
+		name: 'MsCascader',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type ThemeMode = 'step' | 'tab'
+
+	type Props = {
+		/** 节点数组：支持扁平（value+label+parent）或嵌套树形（children） */
+		options?: Record<string, any>[]
+		/** 自定义字段名映射 */
+		fieldNames?: CascaderFieldNames | null
+		/** 异步懒加载子节点回调 */
+		lazyLoad?: ((node: CascaderNode, level: number) => Promise<Record<string, any>[]>) | null
+		/** 单选模式选中的 value（兼容 v-model:value） */
+		value?: string
+		/** 单选模式选中的 value（兼容默认 v-model） */
+		modelValue?: string | null
+		/** 多选模式选中的 value 数组（v-model:values） */
+		values?: string[]
+		/** 是否开启多选模式 */
+		multiple?: boolean
+		/** 是否使用弹出层包裹；false 时内联渲染面板 */
+		usePopup?: boolean
+		/** 是否显示（usePopup=true 时生效） */
+		visible?: boolean
+		/** 标题 */
+		title?: string
+		/** 未选中时的步骤占位文案 */
+		placeholder?: string
+		/** 展示风格：step / tab */
+		theme?: ThemeMode
+		/** 每级次标题 */
+		subTitles?: string[]
+		/** 父子不关联：任意一项可选，头部出确定 */
+		checkStrictly?: boolean
+		/** 是否开启头部一键清空按钮 */
+		clearable?: boolean
+		/** 是否开启路径搜索过滤 */
+		searchable?: boolean
+		/** 内置表单触发行标题（传值后免手写 ms-cell 胶水） */
+		fieldLabel?: string
+		/** 内置表单触发行未选占位 */
+		fieldPlaceholder?: string
+		/** 内置表单触发行是否显示底部分割线（置于卡片末行时传 false） */
+		bordered?: boolean
+		/** 是否显示关闭按钮（仅弹层且非确定模式时生效） */
+		closeBtn?: boolean
+		/** 选项区高度 px */
+		optionsHeight?: number
+		/** 当前级选项数超过该阈值时启用固定行高窗口化渲染 */
+		windowThreshold?: number
+		/** 多选上限；<=0 不限 */
+		max?: number
+		/** 空态文案 */
+		emptyText?: string
+		/** 弹层层级 */
+		zIndex?: number
+		/** 交互时是否触发触觉反馈 */
+		haptic?: boolean
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		options: (): Record<string, any>[] => [] as Record<string, any>[],
+		fieldNames: null,
+		lazyLoad: null,
+		value: '',
+		modelValue: null,
+		values: (): string[] => [] as string[],
+		multiple: false,
+		usePopup: true,
+		visible: false,
+		title: '',
+		placeholder: '选择选项',
+		theme: 'step',
+		subTitles: (): string[] => [] as string[],
+		checkStrictly: false,
+		clearable: true,
+		searchable: false,
+		fieldLabel: '',
+		fieldPlaceholder: '请选择',
+		bordered: true,
+		closeBtn: true,
+		optionsHeight: 280,
+		windowThreshold: 40,
+		max: -1,
+		emptyText: '暂无数据',
+		zIndex: 0,
+		haptic: true,
+		disabled: false,
+		customClass: '',
+	})
+	const _formField = useMsFormField()
+	const _effDisabled = computed((): boolean => props.disabled || _formField.formDisabled.value || _formField.formReadonly.value)
+
+	const emit = defineEmits([
+		'update:visible',
+		'update:value',
+		'update:modelValue',
+		'update:values',
+		'change',
+		'pick',
+		'close',
+		'overlimit',
+		'clear',
+	])
+	const msConfig = useMsConfig()
+	const _i18nFieldPlaceholder = computed((): string => msConfig.tDefault(props.fieldPlaceholder, '请选择', 'select'))
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+
+	const innerVisible = ref<boolean>(props.visible)
+	const lazyCache = new Map<string, Record<string, any>[]>()
+	const lazyVersion = ref<number>(0)
+	const lazyLoading = ref<boolean>(false)
+	const searchKeyword = ref<string>('')
+	let lazySeq = 0
+	let isDestroy = false
+
+	const isPopupOpen = computed((): boolean => (props.fieldLabel.length > 0 ? innerVisible.value : props.visible))
+	const currentVal = computed((): string => (props.modelValue != null ? props.modelValue! : props.value))
+
+	const index = computed((): CascaderIndex => {
+		const _v = lazyVersion.value
+		return buildCascaderIndex(props.options, props.fieldNames, _v >= 0 ? lazyCache : null)
+	})
+
+	const picked = ref<string[]>([] as string[])
+	const stepIndex = ref<number>(0)
+	const selectedValues = ref<string[]>([] as string[])
+
+	const selectionStats = computed((): CascaderSelectionStats => buildSelectionStats(index.value, selectedValues.value))
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-cascader-root', 'custom-class']
+		if (_effDisabled.value) {
+			parts.push('ms-cascader-root--disabled')
+			// 仅在内联面板模式且非禁用表单项内施加根节点淡化；弹窗 fieldLabel 模式由内部 ms-cell 自带淡化，避免独立禁用二次叠乘
+			if (!props.usePopup && !_formField.formItemDisabled.value) {
+				parts.push('ms-cascader-root--disabled-fade')
+			}
+		}
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const confirmedNote = computed((): string => {
+		if (props.multiple) {
+			const labels = labelsOfSelected(props.values)
+			return labels.length > 0 ? labels.join(msConfig.t('listSep', '、')) : _i18nFieldPlaceholder.value
+		}
+		const txt = formatCascaderValueLabel(index.value, currentVal.value)
+		return txt.length > 0 ? txt : _i18nFieldPlaceholder.value
+	})
+
+	const canClearPanel = computed((): boolean => {
+		if (!props.clearable) return false
+		if (props.multiple) return selectedValues.value.length > 0
+		return picked.value.length > 0
+	})
+
+	function syncFromProps(): void {
+		if (props.multiple) {
+			selectedValues.value = props.values.slice()
+			if (props.values.length > 0) {
+				const firstPath = findCascaderPath(index.value, props.values[0])
+				picked.value = firstPath.length > 1 ? firstPath.slice(0, firstPath.length - 1) : ([] as string[])
+				stepIndex.value = picked.value.length
+			} else {
+				picked.value = [] as string[]
+				stepIndex.value = 0
+			}
+			return
+		}
+		const path = findCascaderPath(index.value, currentVal.value)
+		picked.value = path
+		stepIndex.value = path.length > 0 ? path.length - 1 : 0
+	}
+
+	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '选择选项', 'cascaderSelectOption'))
+
+	const steps = computed((): string[] => {
+		const list: string[] = []
+		const idx = index.value
+		const lazyMode = props.lazyLoad != null
+		for (let i = 0; i < picked.value.length; i++) {
+			const node = idx.nodeMap.get(picked.value[i])
+			list.push(node == null ? _i18nPlaceholder.value : node.label)
+		}
+		const last = picked.value.length == 0 ? '' : picked.value[picked.value.length - 1]
+		if (picked.value.length == 0 || hasCascaderChildren(idx, last, lazyMode)) {
+			list.push(_i18nPlaceholder.value)
+		}
+		return list
+	})
+
+	const currentOptions = computed((): CascaderNode[] => {
+		const idx = index.value
+		if (stepIndex.value == 0) return getCascaderChildren(idx, '')
+		const parentIndex = stepIndex.value - 1
+		if (parentIndex >= picked.value.length) return [] as CascaderNode[]
+		return getCascaderChildren(idx, picked.value[parentIndex])
+	})
+
+	const currentSubTitle = computed((): string => {
+		return stepIndex.value < props.subTitles.length ? props.subTitles[stepIndex.value] : ''
+	})
+
+	const panelRows = computed((): CascaderRowItem[] => {
+		const idx = index.value
+		const stats = selectionStats.value
+		const kw = searchKeyword.value.trim()
+		if (props.searchable && kw.length > 0) {
+			const hits = searchCascaderNodes(idx, kw, props.checkStrictly)
+			const out: CascaderRowItem[] = []
+			for (let i = 0; i < hits.length; i++) {
+				const h = hits[i]
+				out.push({
+					value: h.value,
+					label: h.pathText,
+					pathText: h.pathText,
+					disabled: h.disabled,
+					hasChildren: false,
+					chosen: !props.multiple && picked.value.length > 0 && picked.value[picked.value.length - 1] == h.value,
+					selected: props.multiple && stats.selectedSet.has(h.value),
+					ancestor: false,
+					descCount: 0,
+				})
+			}
+			return out
+		}
+		const list = currentOptions.value
+		const lazyMode = props.lazyLoad != null
+		const curStep = stepIndex.value
+		const curPicked = curStep < picked.value.length ? picked.value[curStep] : ''
+		const rows: CascaderRowItem[] = []
+		for (let i = 0; i < list.length; i++) {
+			const item = list[i]
+			const cnt = stats.descendantCount.get(item.value)
+			rows.push({
+				value: item.value,
+				label: item.label,
+				disabled: item.disabled,
+				hasChildren: hasCascaderChildren(idx, item.value, lazyMode),
+				chosen: !props.multiple && curPicked == item.value,
+				selected: props.multiple && stats.selectedSet.has(item.value),
+				ancestor: props.multiple && stats.ancestorHighlight.has(item.value),
+				descCount: cnt != null ? cnt : 0,
+			})
+		}
+		return rows
+	})
+
+	function labelsOfSelected(vals: string[]): string[] {
+		const out: string[] = []
+		const idx = index.value
+		for (let i = 0; i < vals.length; i++) {
+			out.push(formatCascaderValueLabel(idx, vals[i]))
+		}
+		return out
+	}
+
+	function closePanel(resetDraft: boolean): void {
+		if (!props.usePopup) return
+		searchKeyword.value = ''
+		if (resetDraft) syncFromProps()
+		innerVisible.value = false
+		emit('update:visible', false)
+		emit('close')
+	}
+
+	function close(): void {
+		closePanel(true)
+	}
+
+	function open(): void {
+		if (!props.usePopup || _effDisabled.value) return
+		innerVisible.value = true
+		syncFromProps()
+		emit('update:visible', true)
+	}
+
+	function onPopupVisible(openNext: boolean): void {
+		if (!openNext) closePanel(true)
+	}
+
+	function commitSingle(path: string[]): void {
+		const leaf = path.length == 0 ? '' : path[path.length - 1]
+		emit('update:value', leaf)
+		emit('update:modelValue', leaf)
+		emit('change', leaf, formatCascaderPath(index.value, path))
+		_formField.notifyChange()
+		closePanel(false)
+	}
+
+	function commitMultiple(shouldClose: boolean): void {
+		const nextVals = selectedValues.value.slice()
+		const nextLabels = labelsOfSelected(nextVals)
+		emit('update:values', nextVals)
+		emit('change', nextVals, nextLabels)
+		_formField.notifyChange()
+		if (shouldClose) closePanel(false)
+	}
+
+	function toggleMultiValue(value: string): void {
+		const next = selectedValues.value.slice()
+		const pos = next.indexOf(value)
+		if (pos >= 0) {
+			next.splice(pos, 1)
+		} else {
+			if (props.max > 0 && next.length >= props.max) {
+				if (props.haptic) msConfig.triggerHaptic('medium')
+				emit('overlimit', props.max)
+				return
+			}
+			next.push(value)
+		}
+		selectedValues.value = next
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (!props.usePopup) commitMultiple(false)
+	}
+
+	function clear(): void {
+		if (_effDisabled.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.multiple) {
+			selectedValues.value = [] as string[]
+			emit('clear')
+			commitMultiple(false)
+			return
+		}
+		picked.value = [] as string[]
+		stepIndex.value = 0
+		emit('clear')
+		emit('update:value', '')
+		emit('update:modelValue', '')
+		emit('change', '', '')
+		_formField.notifyChange()
+	}
+
+	function onToggleCheck(value: string): void {
+		if (_effDisabled.value) return
+		const node = index.value.nodeMap.get(value)
+		if (node == null || node.disabled) return
+		emit('pick', node.value, node.label, stepIndex.value)
+		toggleMultiValue(node.value)
+	}
+
+	function loadChildrenIfNeeded(node: CascaderNode, nextStep: number): boolean {
+		if (props.lazyLoad == null || node.isLeaf) return false
+		if (getCascaderChildren(index.value, node.value).length > 0 || lazyCache.has(node.value)) return false
+		const seq = ++lazySeq
+		lazyLoading.value = true
+		Promise.resolve(props.lazyLoad(node, nextStep))
+			.then((kids) => {
+				if (isDestroy || seq != lazySeq) return
+				lazyLoading.value = false
+				const arr = Array.isArray(kids) ? kids : ([] as Record<string, any>[])
+				lazyCache.set(node.value, arr)
+				lazyVersion.value = lazyVersion.value + 1
+				if (arr.length > 0) {
+					stepIndex.value = nextStep
+				} else if (!props.multiple && !props.checkStrictly) {
+					commitSingle(picked.value)
+				}
+			})
+			.catch(() => {
+				if (!isDestroy && seq == lazySeq) lazyLoading.value = false
+			})
+		return true
+	}
+
+	function onPick(value: string): void {
+		if (_effDisabled.value) return
+		const idx = index.value
+		const item = idx.nodeMap.get(value)
+		if (item == null || item.disabled) return
+		const searchingNow = props.searchable && searchKeyword.value.trim().length > 0
+		if (searchingNow) {
+			const fullPath = findCascaderPath(idx, item.value)
+			searchKeyword.value = ''
+			if (props.multiple) {
+				toggleMultiValue(item.value)
+				return
+			}
+			picked.value = fullPath
+			stepIndex.value = Math.max(0, fullPath.length - 1)
+			emit('pick', item.value, item.label, stepIndex.value)
+			if (!props.checkStrictly) commitSingle(fullPath)
+			return
+		}
+
+		const lazyMode = props.lazyLoad != null
+		const hasChild = hasCascaderChildren(idx, item.value, lazyMode)
+		if (props.multiple) {
+			emit('pick', item.value, item.label, stepIndex.value)
+			if (hasChild) {
+				const path = picked.value.slice(0, stepIndex.value)
+				path.push(item.value)
+				picked.value = path
+				if (!loadChildrenIfNeeded(item, path.length)) {
+					stepIndex.value = path.length
+				}
+				if (props.haptic) msConfig.triggerHaptic('light')
+				return
+			}
+			toggleMultiValue(item.value)
+			return
+		}
+
+		const path = picked.value.slice(0, stepIndex.value)
+		path.push(item.value)
+		picked.value = path
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('pick', item.value, item.label, stepIndex.value)
+		if (hasChild) {
+			if (!loadChildrenIfNeeded(item, path.length)) {
+				stepIndex.value = path.length
+			}
+			return
+		}
+		// 单选 + checkStrictly=true 时，叶子节点与父级保持一致：高亮等待点头部「确定」提交
+		if (props.checkStrictly) {
+			return
+		}
+		commitSingle(path)
+	}
+
+	function onStepTap(target: number): void {
+		if (target <= picked.value.length) {
+			if (target != stepIndex.value && props.haptic) msConfig.triggerHaptic('light')
+			stepIndex.value = target
+		}
+	}
+
+	function onConfirm(): void {
+		if (_effDisabled.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.multiple) {
+			commitMultiple(true)
+			return
+		}
+		commitSingle(picked.value)
+	}
+
+	function onSearchInput(val: string): void {
+		searchKeyword.value = val
+	}
+
+	watch(
+		(): boolean => props.visible,
+		(shown: boolean) => {
+			if (shown && _effDisabled.value) {
+				innerVisible.value = false
+				emit('update:visible', false)
+				return
+			}
+			innerVisible.value = shown
+			if (shown) syncFromProps()
+		},
+	)
+
+	/** 深度响应 options 引用或内容变更，清掉陈旧懒加载缓存并不再漏掉中间节点改动 */
+	watch(
+		() => props.options,
+		() => {
+			if (lazyCache.size > 0) {
+				lazyCache.clear()
+				lazyVersion.value = lazyVersion.value + 1
+			}
+			if (
+				!props.usePopup ||
+				!isPopupOpen.value ||
+				(picked.value.length == 0 && (currentVal.value.length > 0 || props.values.length > 0))
+			) {
+				syncFromProps()
+			}
+		},
+		{ deep: true },
+	)
+
+	watch(
+		(): string => currentVal.value,
+		() => {
+			if (!props.multiple && (!props.usePopup || !isPopupOpen.value)) syncFromProps()
+		},
+	)
+
+	watch(
+		(): string => props.values.join(','),
+		() => {
+			if (props.multiple && (!props.usePopup || !isPopupOpen.value)) syncFromProps()
+		},
+	)
+
+	watch(
+		(): boolean => props.multiple,
+		() => syncFromProps(),
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		syncFromProps()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		lazySeq = lazySeq + 1
+	})
+
+	const { height: winHeight } = useWindowSize()
+	const effectiveOptionsHeight = computed((): number => {
+		const cap = Math.max(160, Math.round(winHeight.value * 0.48))
+		return props.optionsHeight > cap ? cap : props.optionsHeight
+	})
+
+	defineExpose({
+		getLabel(): string {
+			if (props.multiple) return labelsOfSelected(selectedValues.value).join(msConfig.t('listSep', '、'))
+			return formatCascaderPath(index.value, picked.value)
+		},
+		getValues(): string[] {
+			if (props.multiple) return selectedValues.value.slice()
+			return picked.value.length > 0 ? [picked.value[picked.value.length - 1]] : ([] as string[])
+		},
+		open,
+		close,
+		confirm: onConfirm,
+		clear,
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<ms-cell
+			v-if="usePopup && fieldLabel.length > 0"
+			:title="fieldLabel"
+			:note="confirmedNote"
+			:bordered="bordered"
+			:disabled="_effDisabled"
+			arrow
+			@click="open"
+		/>
+		<ms-popup
+			v-if="usePopup"
+			:visible="isPopupOpen"
+			placement="bottom"
+			:body-padding="false"
+			:z-index="zIndex"
+			:haptic="haptic"
+			:show-handle="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPopupVisible"
+		>
+			<view class="ms-cascader-slot">
+				<CascaderPanel
+					:inline="false"
+					:title="title"
+					:theme="theme"
+					:steps="steps"
+					:step-index="stepIndex"
+					:sub-title="currentSubTitle"
+					:rows="panelRows"
+					:options-height="effectiveOptionsHeight"
+					:multiple="multiple"
+					:selected-count="selectedValues.length"
+					:can-clear="canClearPanel"
+					:empty-text="_i18nEmptyText"
+					:check-strictly="checkStrictly"
+					:close-btn="closeBtn"
+					:window-threshold="windowThreshold"
+					:searchable="searchable"
+					:search-keyword="searchKeyword"
+					:loading="lazyLoading"
+					@step-tap="onStepTap"
+					@pick="onPick"
+					@toggle-check="onToggleCheck"
+					@confirm="onConfirm"
+					@clear="clear"
+					@close="close"
+					@search-input="onSearchInput"
+				/>
+			</view>
+		</ms-popup>
+		<CascaderPanel
+			v-else
+			:inline="true"
+			:title="title"
+			:theme="theme"
+			:steps="steps"
+			:step-index="stepIndex"
+			:sub-title="currentSubTitle"
+			:rows="panelRows"
+			:options-height="effectiveOptionsHeight"
+			:multiple="multiple"
+			:selected-count="selectedValues.length"
+			:can-clear="canClearPanel"
+			:empty-text="_i18nEmptyText"
+			:check-strictly="checkStrictly"
+			:close-btn="false"
+			:window-threshold="windowThreshold"
+			:searchable="searchable"
+			:search-keyword="searchKeyword"
+			:loading="lazyLoading"
+			@step-tap="onStepTap"
+			@pick="onPick"
+			@toggle-check="onToggleCheck"
+			@confirm="onConfirm"
+			@clear="clear"
+			@close="close"
+			@search-input="onSearchInput"
+		/>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-cascader-root {
+		width: 100%;
+	}
+
+	.ms-cascader-root--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-cascader-root--disabled-fade {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-cascader-slot {
+		width: 100%;
+	}
+</style>

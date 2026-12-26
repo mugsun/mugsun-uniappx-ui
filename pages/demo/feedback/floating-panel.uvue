@@ -1,0 +1,535 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">浮动面板</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-floating-panel</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">底部常驻多档停靠可拖抽屉，支持速度吸档与内嵌长列表滚动交接。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">实时停靠状态与手势回显</text>
+				</view>
+				<text class="demo-part-desc">拖动屏幕底部面板的手柄或内容区，观察高度、档位与归一化进度。</text>
+				<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+					<view class="demo-fp-metrics">
+						<view class="demo-fp-metric">
+							<text class="demo-fp-metric-val">{{ panelHeight }}px</text>
+							<text class="demo-fp-metric-key">当前高度</text>
+						</view>
+						<view class="demo-fp-metric">
+							<text class="demo-fp-metric-val">第 {{ anchorIndex + 1 }} 档</text>
+							<text class="demo-fp-metric-key">停靠锚点</text>
+						</view>
+						<view class="demo-fp-metric demo-fp-metric--last">
+							<text class="demo-fp-metric-val">{{ progressPercent }}%</text>
+							<text class="demo-fp-metric-key">展开进度</text>
+						</view>
+					</view>
+					<text class="demo-result">最近事件：{{ dragEventLog }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">多档锚点与命令式切换</text>
+				</view>
+				<ms-sheet id="demo-section-anchors" radius="lg" padding="md" class="demo-section">
+					<text class="demo-subtitle">切换锚点方案</text>
+					<view class="demo-wrap demo-gap-b">
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="anchorPreset == 'three' ? 'primary' : 'default'"
+								:variant="anchorPreset == 'three' ? 'solid' : 'outline'"
+								@click="useThreeAnchors"
+							>
+								三档 [110, 300, 520]
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button
+								size="sm"
+								:theme="anchorPreset == 'two' ? 'primary' : 'default'"
+								:variant="anchorPreset == 'two' ? 'solid' : 'outline'"
+								@click="useTwoAnchors"
+							>
+								两档 [110, 440]
+							</ms-button>
+						</view>
+					</view>
+
+					<text class="demo-subtitle">程序化控制</text>
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-fp-collapse" size="sm" variant="outline" @click="doCollapse">
+								收起
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-fp-mid" size="sm" variant="outline" theme="primary" @click="doSnapMid">
+								停靠半屏
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-fp-expand" size="sm" variant="outline" theme="primary" @click="doExpand">
+								完全展开
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="doSetHeight">定位至 240px</ms-button>
+						</view>
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">拖拽区域与禁用控制</text>
+				</view>
+				<ms-sheet id="demo-section-header-only" radius="lg" padding="md" class="demo-section">
+					<view class="demo-row demo-row--between demo-gap-b">
+						<view class="demo-flex-1 demo-fp-switch-meta">
+							<text class="demo-fp-switch-title">仅标题栏可拖</text>
+							<text class="demo-hint">开启后内容区只负责滚动，拖动顶部手柄栏切档。</text>
+						</view>
+						<ms-switch v-model="headerOnly" @change="onHeaderOnlyChange" />
+					</view>
+					<view class="demo-row demo-row--between demo-subsection">
+						<view class="demo-flex-1 demo-fp-switch-meta">
+							<text class="demo-fp-switch-title">禁用手动拖拽</text>
+							<text class="demo-hint">手势锁定，但仍可通过上方按钮程序切换。</text>
+						</view>
+						<ms-switch v-model="panelDisabled" @change="onDisabledChange" />
+					</view>
+					<view class="demo-row demo-row--between demo-subsection">
+						<view class="demo-flex-1 demo-fp-switch-meta">
+							<text class="demo-fp-switch-title">自定义标题栏</text>
+							<text class="demo-hint">替换默认居中手柄条为带标题与展开状态的自定义顶栏。</text>
+						</view>
+						<ms-switch v-model="useCustomHeader" />
+					</view>
+					<view class="demo-row demo-row--between demo-subsection">
+						<view class="demo-flex-1 demo-fp-switch-meta">
+							<text class="demo-fp-switch-title">标准默认面板</text>
+							<text class="demo-hint">采用默认三档停靠比例与自带居中拖拽手柄。</text>
+						</view>
+						<ms-switch v-model="showDefaultPanel" />
+					</view>
+					<view class="demo-row demo-row--between demo-subsection">
+						<view class="demo-flex-1 demo-fp-switch-meta">
+							<text class="demo-fp-switch-title">空列表占位态</text>
+							<text class="demo-hint">切换为空数据时在面板内展示紧凑空状态。</text>
+						</view>
+						<ms-switch id="probe-fp-empty-switch" v-model="showEmptyList" />
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">长列表滚动交接说明</text>
+				</view>
+				<ms-sheet id="demo-section-scroll" radius="lg" padding="md" class="demo-section">
+					<text class="demo-inline-text">
+						底部面板内置 30 条附近站点记录：首档收起时上拉直接展开；停靠半屏或全屏后列表可顺滑滚动，滚回顶部继续下拉即可平滑收拢。
+					</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-fp-spacer" />
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-floating-panel v-if="showDefaultPanel">
+			<view class="demo-fp-list">
+				<text class="demo-fp-list-title">默认浮动面板</text>
+				<text class="demo-fp-list-sub">默认停靠高度，上下拖动可自由切换档位</text>
+			</view>
+		</ms-floating-panel>
+
+		<ms-floating-panel
+			v-else
+			id="probe-floating-panel"
+			ref="panelRef"
+			v-model:height="panelHeight"
+			v-model:anchor-index="anchorIndex"
+			:anchors="activeAnchors"
+			:content-draggable="!headerOnly"
+			:disabled="panelDisabled"
+			@height-change="onHeightChange"
+			@drag-start="onDragStart"
+			@drag-end="onDragEnd"
+		>
+			<template #header="slotProps">
+				<view v-if="useCustomHeader" class="demo-fp-custom-header">
+					<view class="demo-fp-custom-bar" />
+					<view class="demo-fp-custom-row">
+						<ms-icon name="location" size="md" tone="primary" :pressable="false" />
+						<text class="demo-fp-custom-title">附近服务网点（30）</text>
+						<ms-tag size="sm" theme="primary" variant="light">
+							{{ slotProps.expanded ? '已展开' : '档位 ' + (slotProps.anchorIndex + 1).toString() }}
+						</ms-tag>
+					</view>
+				</view>
+				<view v-else class="demo-fp-default-header">
+					<view class="demo-fp-custom-bar" />
+					<view class="demo-fp-list-head">
+						<text class="demo-fp-list-title">附近服务网点</text>
+						<text class="demo-fp-list-sub">{{ showEmptyList ? '暂无匹配站点' : '共 ' + stationList.length.toString() + ' 处 · 上拉展开浏览' }}</text>
+					</view>
+				</view>
+			</template>
+
+			<view class="demo-fp-list">
+				<ms-empty v-if="showEmptyList" preset="search" size="sm" description="当前区域暂无可用服务网点" />
+				<template v-else>
+					<view v-for="item in stationList" :key="item.id" class="demo-fp-row">
+						<view class="demo-fp-row-main">
+							<text class="demo-fp-row-name">{{ item.name }}</text>
+							<text class="demo-fp-row-addr">{{ item.address }}</text>
+						</view>
+						<text class="demo-fp-row-dist">{{ item.distance }}</text>
+					</view>
+				</template>
+			</view>
+		</ms-floating-panel>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type StationItem = {
+		id: number
+		name: string
+		address: string
+		distance: string
+	}
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const panelRef = ref<any>(null)
+	const anchorPreset = ref<string>('three')
+	const activeAnchors = ref<number[]>([110, 300, 520])
+	const panelHeight = ref<number>(110)
+	const anchorIndex = ref<number>(0)
+	const progress = ref<number>(0)
+	const headerOnly = ref<boolean>(false)
+	const panelDisabled = ref<boolean>(false)
+	const useCustomHeader = ref<boolean>(false)
+	const showDefaultPanel = ref<boolean>(false)
+	const showEmptyList = ref<boolean>(false)
+	const dragEventLog = ref<string>('等待拖动或点击按钮')
+	const lastClick = ref<string>('none')
+
+	const progressPercent = computed((): number => {
+		return Math.round(progress.value * 100)
+	})
+
+	const stationList = computed((): StationItem[] => {
+		const districts = ['云栖园区', '科创东路', '滨江大道', '西溪中心', '文一西路', '钱江新城']
+		const items: StationItem[] = []
+		for (let i = 1; i <= 30; i++) {
+			const dist = (i * 0.2 + 0.3).toFixed(1)
+			const area = districts[(i - 1) % districts.length]
+			items.push({
+				id: i,
+				name: '服务站点 #' + (i < 10 ? '0' + i.toString() : i.toString()),
+				address: area + ' ' + (100 + i * 3).toString() + ' 号综合大厅',
+				distance: dist + ' km',
+			} as StationItem)
+		}
+		return items
+	})
+
+	function onHeightChange(payload: Record<string, any>): void {
+		const h = payload['height']
+		const p = payload['progress']
+		if (h != null) {
+			panelHeight.value = h as number
+		}
+		if (p != null) {
+			progress.value = p as number
+		}
+	}
+
+	function onDragStart(payload: Record<string, any>): void {
+		const h = payload['height']
+		dragEventLog.value = '开始拖动（当前 ' + (h == null ? '0' : (h as number).toString()) + 'px）'
+		lastClick.value = 'drag-start'
+	}
+
+	function onDragEnd(payload: Record<string, any>): void {
+		const h = payload['height']
+		const idx = payload['anchorIndex']
+		dragEventLog.value =
+			'已停靠至第 ' +
+			((idx == null ? 0 : (idx as number)) + 1).toString() +
+			' 档（' +
+			(h == null ? '0' : (h as number).toString()) +
+			'px）'
+		lastClick.value = 'drag-end:' + (idx == null ? '0' : (idx as number).toString())
+	}
+
+	function useThreeAnchors(): void {
+		anchorPreset.value = 'three'
+		activeAnchors.value = [110, 300, 520]
+		dragEventLog.value = '已切换为三档方案'
+		lastClick.value = 'anchors:three'
+	}
+
+	function useTwoAnchors(): void {
+		anchorPreset.value = 'two'
+		activeAnchors.value = [110, 440]
+		dragEventLog.value = '已切换为两档方案'
+		lastClick.value = 'anchors:two'
+	}
+
+	function doCollapse(): void {
+		if (panelRef.value != null) {
+			panelRef.value.collapse()
+			dragEventLog.value = '已收起至首档'
+			lastClick.value = 'cmd:collapse'
+		}
+	}
+
+	function doSnapMid(): void {
+		if (panelRef.value != null) {
+			panelRef.value.snapTo(1)
+			dragEventLog.value = '已停靠至半屏档'
+			lastClick.value = 'cmd:snapTo-1'
+		}
+	}
+
+	function doExpand(): void {
+		if (panelRef.value != null) {
+			panelRef.value.expand()
+			dragEventLog.value = '已完全展开'
+			lastClick.value = 'cmd:expand'
+		}
+	}
+
+	function doSetHeight(): void {
+		if (panelRef.value != null) {
+			panelRef.value.setHeight(240, true)
+			dragEventLog.value = '已定位至 240px'
+			lastClick.value = 'cmd:setHeight-240'
+		}
+	}
+
+	function onHeaderOnlyChange(val: boolean): void {
+		lastClick.value = 'header-only:' + (val ? 'true' : 'false')
+	}
+
+	function onDisabledChange(val: boolean): void {
+		lastClick.value = 'disabled:' + (val ? 'true' : 'false')
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			expand(): void {
+				doExpand()
+			},
+			collapse(): void {
+				doCollapse()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-fp-metrics {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-fp-metric {
+		flex: 1;
+		align-items: center;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-fp-metric--last {
+		margin-right: 0;
+	}
+
+	.demo-fp-metric-val {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-bottom: 2px;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.demo-fp-metric-key {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-fp-switch-meta {
+		padding-right: $ms-space-3;
+	}
+
+	.demo-fp-switch-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-fp-spacer {
+		height: 150px;
+	}
+
+	.demo-fp-custom-header {
+		width: 100%;
+		flex-direction: column;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-fp-custom-bar {
+		width: 36px;
+		height: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		align-self: center;
+		margin-bottom: $ms-space-2;
+		opacity: $ms-opacity-disabled;
+	}
+
+	.demo-fp-custom-row {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-fp-custom-title {
+		flex: 1;
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-fp-list {
+		width: 100%;
+		flex-direction: column;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-5;
+	}
+
+	.demo-fp-default-header {
+		width: 100%;
+		flex-direction: column;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-top: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-fp-list-head {
+		flex-direction: row;
+		align-items: flex-end;
+		justify-content: space-between;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-3;
+	}
+
+	.demo-fp-list-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-fp-list-sub {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-fp-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-fp-row-main {
+		flex: 1;
+		min-width: 0;
+		flex-direction: column;
+		padding-right: $ms-space-2;
+	}
+
+	.demo-fp-row-name {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: 2px;
+	}
+
+	.demo-fp-row-addr {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-fp-row-dist {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		flex-shrink: 0;
+	}
+</style>

@@ -1,0 +1,279 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">标签输入</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-input-tag</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">输入后回车或点击按钮生成标签，支持内外排布与数量上限。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">标签在外 / 在内</text>
+			</view>
+			<ms-sheet id="demo-section-position" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">标签在外（带添加按钮）</text>
+				<ms-input-tag
+					id="probe-input-tag"
+					v-model="outsideTags"
+					:separators="tagSeparators"
+					placeholder="输入或逗号添加"
+					@add="onAdd"
+					@remove="onRemove"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">标签在内（连续回车录入）</text>
+					<ms-input-tag
+						v-model="insideTags"
+						position="inside"
+						placeholder="继续输入标签"
+						@add="onAdd"
+						@remove="onRemove"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">上限与无按钮</text>
+			</view>
+			<ms-sheet id="demo-section-limit" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">最多 3 个标签（带计数）</text>
+				<ms-input-tag
+					id="probe-input-tag-limit"
+					v-model="limitTags"
+					:max-count="3"
+					show-count
+					button-text="加入"
+					placeholder="最多添加 3 个"
+					@add="onAdd"
+					@remove="onRemove"
+					@exceed="onExceed"
+				/>
+				<text v-if="exceedHint.length > 0" class="demo-exceed-hint">{{ exceedHint }}</text>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">隐藏添加按钮（仅回车）</text>
+					<ms-input-tag
+						v-model="noBtnTags"
+						:show-button="false"
+						placeholder="输入后回车确认"
+						@add="onAdd"
+						@remove="onRemove"
+					/>
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">一键清空与失焦自动生成</text>
+					<ms-input-tag
+						id="probe-input-tag-blur"
+						v-model="blurTags"
+						clearable
+						save-on-blur
+						placeholder="失焦自动添加"
+						@add="onAdd"
+						@remove="onRemove"
+						@clear="onClear"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet id="demo-section-state" radius="lg" padding="md" class="demo-section">
+				<ms-input-tag v-model="disabledTags" disabled placeholder="已禁用" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义标签样式</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-input-tag
+					v-model="slotTags"
+					placeholder="输入后回车查看自定义标签"
+					@add="onAdd"
+					@remove="onRemove"
+				>
+					<template #tag="{ tags, remove, disabled }">
+						<view
+							v-for="(item, idx) in tags"
+							:key="idx.toString() + '-' + item"
+							class="demo-custom-chip"
+							hover-class="demo-custom-chip--pressed"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="remove(idx)"
+						>
+							<text class="demo-custom-chip-no">{{ idx + 1 }}</text>
+							<text class="demo-custom-chip-text">{{ item }}</text>
+							<text v-if="!disabled" class="demo-custom-chip-x">×</text>
+						</view>
+					</template>
+				</ms-input-tag>
+				<text class="demo-result">点标签可直接删除</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">键盘避让</text>
+			</view>
+			<ms-sheet id="demo-section-keyboard" radius="lg" padding="md" class="demo-section">
+				<ms-input-tag
+					v-model="kbTags"
+					:adjust-position="adjustPosOn"
+					:cursor-spacing="16"
+					placeholder="聚焦体验键盘自动避让"
+					@keyboardheightchange="onKeyboardHeightChange"
+				/>
+				<view class="demo-subsection">
+					<view class="demo-row">
+						<ms-button class="demo-row-gap" size="sm" theme="default" @click="toggleAdjustPos">
+							键盘上推：{{ adjustPosOn ? '开' : '关' }}
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">键盘高度：{{ keyboardHeight }}px（变化 {{ keyboardCount }} 次）</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const exceedHint = ref('')
+	const tagSeparators = [',', '，'] as string[]
+	const outsideTags = ref(['产品', '设计'] as string[])
+	const insideTags = ref(['前端', '后端', '测试'] as string[])
+	const limitTags = ref(['默认标签'] as string[])
+	const noBtnTags = ref([] as string[])
+	const blurTags = ref(['设计系统', '蒸汽模式'] as string[])
+	const disabledTags = ref(['只读标签', '不可删除'] as string[])
+	const slotTags = ref(['高优先', '交互优化'] as string[])
+	const kbTags = ref(['移动端'] as string[])
+	const adjustPosOn = ref(true)
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+
+	function onAdd(tag: string): void {
+		lastClick.value = 'ms-input-tag add ' + tag
+	}
+
+	function onRemove(tag: string, index: number): void {
+		lastClick.value = 'ms-input-tag remove ' + tag + ' #' + index.toString()
+		exceedHint.value = ''
+	}
+
+	function onClear(): void {
+		lastClick.value = 'ms-input-tag clear'
+	}
+
+	function onExceed(max: number): void {
+		lastClick.value = 'ms-input-tag exceed ' + max.toString()
+		exceedHint.value = '已达上限 ' + max.toString() + ' 个，请先删除已有标签'
+	}
+
+	function toggleAdjustPos(): void {
+		adjustPosOn.value = !adjustPosOn.value
+		lastClick.value = 'ms-input-tag adjustPosition ' + (adjustPosOn.value ? 'on' : 'off')
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			inputTagTap(): void {
+				lastClick.value = 'input-tag-ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-exceed-hint {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.demo-custom-chip {
+		flex-direction: row;
+		align-items: center;
+		min-height: 28px;
+		padding-top: $ms-space-1;
+		padding-bottom: $ms-space-1;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		margin-right: $ms-space-2;
+		margin-bottom: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.demo-custom-chip--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.demo-custom-chip-no {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-right: $ms-space-1;
+	}
+
+	.demo-custom-chip-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-custom-chip-x {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-left: $ms-space-1;
+	}
+</style>

@@ -1,0 +1,266 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">遮罩层</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-overlay</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">半透明全屏遮罩，用于承托浮层、毛玻璃背景并阻挡底层滚动。</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">基础与带内容</text>
+				</view>
+				<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-base" size="sm" theme="primary" @click="openBase">基础遮罩</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-card" size="sm" variant="outline" theme="primary" @click="openCustom('normal', true, false, false, '遮罩上的内容卡片')">
+								嵌入内容
+							</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-locked" size="sm" variant="outline" @click="openCustom('normal', false, false, false, '点击遮罩不可关闭，请点击下方按钮')">
+								禁止点击关闭
+							</ms-button>
+						</view>
+					</view>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">浓度、毛玻璃与关闭钮</text>
+				</view>
+				<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="openCustom('light', true, false, false, '浅色半透明遮罩')">浅色</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" variant="outline" @click="openCustom('heavy', true, false, false, '深色沉浸遮罩')">深色</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-blur" size="sm" variant="outline" theme="primary" @click="openCustom('normal', true, true, true, '毛玻璃背景与底部悬浮关闭钮', 'bottom', false)">毛玻璃</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-topright" size="sm" variant="outline" @click="openCustom('heavy', true, false, true, '右上角快捷关闭按钮与深色遮罩', 'top-right', false)">右上关闭</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-fullscreen" size="sm" variant="outline" @click="openCustom('normal', true, true, false, '全屏毛玻璃遮罩，完整覆盖顶部导航栏', 'bottom', true)">全屏覆盖</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button id="probe-open-program" size="sm" variant="outline" @click="onProgramOpen">命令式打开</ms-button>
+						</view>
+					</view>
+					<text id="demo-overlay-status" class="demo-result">{{ statusText }}</text>
+				</ms-sheet>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-overlay
+			id="probe-overlay-base"
+			v-model:visible="showBase"
+			@click="onBaseMaskClick"
+		/>
+
+		<ms-overlay
+			id="probe-overlay-custom"
+			ref="customOverlay"
+			v-model:visible="showCustom"
+			:dim="customDim"
+			:closable="customClosable"
+			:blur="customBlur"
+			:show-close="customShowClose"
+			:close-position="customClosePos"
+			:full-screen="customFullScreen"
+			@close="onOverlayClose"
+		>
+			<view class="demo-overlay-card">
+				<text class="demo-overlay-card-title">{{ customTitle }}</text>
+				<text class="demo-overlay-card-desc">{{ customText }}</text>
+				<view v-if="!customShowClose" class="demo-overlay-action">
+					<ms-button id="probe-overlay-close-btn" size="sm" theme="primary" block @click="closeCustom">知道了</ms-button>
+				</view>
+			</view>
+		</ms-overlay>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type Dim = 'light' | 'normal' | 'heavy'
+	type ClosePos = 'bottom' | 'top-right'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const showBase = ref(false)
+	const showCustom = ref(false)
+	const customDim = ref('normal' as Dim)
+	const customClosable = ref(true)
+	const customBlur = ref(false)
+	const customShowClose = ref(false)
+	const customClosePos = ref('bottom' as ClosePos)
+	const customFullScreen = ref(false)
+	const customTitle = ref('浮层提示')
+	const customText = ref('')
+	const lastClick = ref('none')
+	const statusText = ref('点击上方按钮体验遮罩浓度、毛玻璃、全屏与返回键关闭')
+	const customOverlay = ref<MsOverlayComponentPublicInstance | null>(null)
+
+	function openBase(): void {
+		showBase.value = true
+		lastClick.value = 'overlay-open'
+		statusText.value = '已打开基础遮罩（点击遮罩或按 Esc 关闭）'
+	}
+
+	function onBaseMaskClick(): void {
+		if (!showBase.value) {
+			return
+		}
+		lastClick.value = 'overlay-mask'
+		statusText.value = '已点击遮罩关闭'
+	}
+
+	function openCustom(
+		dim: Dim,
+		closable: boolean,
+		blur: boolean,
+		showClose: boolean,
+		text: string,
+		closePos: ClosePos = 'bottom',
+		fullScreen: boolean = false,
+	): void {
+		customDim.value = dim
+		customClosable.value = closable
+		customBlur.value = blur
+		customShowClose.value = showClose
+		customClosePos.value = closePos
+		customFullScreen.value = fullScreen
+		customTitle.value = fullScreen ? '全屏遮罩' : blur ? '毛玻璃遮罩' : !closable ? '锁定遮罩' : '遮罩内容卡片'
+		customText.value = text
+		showCustom.value = true
+		lastClick.value = fullScreen ? 'overlay-fullscreen' : closePos == 'top-right' ? 'overlay-top-right' : 'overlay-' + dim
+		statusText.value = '当前展示：' + customTitle.value
+	}
+
+	function closeCustom(): void {
+		showCustom.value = false
+		statusText.value = '已关闭内容遮罩'
+	}
+
+	function onProgramOpen(): void {
+		customDim.value = 'normal'
+		customClosable.value = true
+		customBlur.value = false
+		customShowClose.value = false
+		customClosePos.value = 'bottom'
+		customFullScreen.value = false
+		customTitle.value = '命令式打开'
+		customText.value = '通过方法直接唤起的遮罩，按 Esc 或点击空白处即可关闭。'
+		customOverlay.value?.open()
+		lastClick.value = 'overlay-program-open'
+		statusText.value = '已通过命令式方法打开遮罩'
+	}
+
+	function onOverlayClose(): void {
+		lastClick.value = 'overlay-close'
+		statusText.value = '遮罩已关闭'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			openBaseOverlay(): void {
+				openBase()
+			},
+			closeBaseOverlay(): void {
+				showBase.value = false
+			},
+			getBaseOverlayOpen(): boolean {
+				return showBase.value
+			},
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-overlay-card {
+		width: 280px;
+		/* #ifndef APP */
+		max-width: 100%;
+		/* #endif */
+		padding: $ms-space-5;
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-shadow: $ms-shadow-lg;
+		flex-direction: column;
+		align-items: center;
+		box-sizing: border-box;
+	}
+
+	.demo-overlay-card-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		line-height: 1.4;
+		text-align: center;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-overlay-card-desc {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.5;
+		text-align: center;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-overlay-action {
+		width: 100%;
+		margin-top: $ms-space-4;
+	}
+</style>

@@ -1,0 +1,122 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">AI 语音输入</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-voice-input</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按住说话实时波形与秒表计时，手指上滑平滑切换至取消区。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认对话语音条</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-voice-bubble">
+					<text class="demo-voice-bubble-role">智能助手</text>
+					<text class="demo-voice-bubble-text">请按住下方语音条说出你的问题，松开后立即转写并发送。</text>
+				</view>
+				<ms-voice-input id="probe-voice-default" @start="onStart" @finish="onFinish" @cancel="onCancel" @too-short="onTooShort" />
+				<text id="probe-voice-status" class="demo-result">{{ statusText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">实时音量电平联动</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-space direction="vertical" size="md" align="stretch">
+					<ms-segmented id="probe-voice-level" v-model="levelIdx" :options="levelLabels" block />
+					<ms-voice-input
+						id="probe-voice-custom"
+						hold-text="长按录入语音指令"
+						release-text="松开立即识别，上滑取消"
+						:level="activeLevel"
+						:min-duration="1"
+						:max-duration="30"
+						@start="onStart"
+						@finish="onFinish"
+						@cancel="onCancel"
+						@too-short="onTooShort"
+					/>
+					<text class="demo-voice-tip">当前波形驱动：{{ levelLabels[levelIdx] }}</text>
+				</ms-space>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-voice-input id="probe-voice-disabled" :disabled="true" hold-text="麦克风权限未开启" />
+			</ms-sheet>
+		</view>
+		<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const statusText = ref('按住说话，松开发送，上滑可取消')
+	const levelLabels = ['自动波形', '轻声', '中等', '高音量']
+	const levelValues: (number | null)[] = [null, 0.25, 0.62, 0.96]
+	const levelIdx = ref(0)
+	const activeLevel = computed((): number | null => levelValues[levelIdx.value])
+
+	function onStart(): void {
+		statusText.value = '正在采集语音...'
+	}
+
+	function onTooShort(): void {
+		statusText.value = '说话时间太短，请按住稍长一点'
+	}
+
+	function onFinish(payload: { duration: number }): void {
+		statusText.value = '已发送语音消息（时长 ' + payload.duration.toString() + 's）'
+	}
+
+	function onCancel(payload: { duration: number }): void {
+		statusText.value = '已上滑取消（录制 ' + payload.duration.toString() + 's）'
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-voice-bubble {
+		flex-direction: column;
+		padding: $ms-space-3;
+		margin-bottom: $ms-space-4;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-voice-bubble-role {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		margin-bottom: $ms-space-1;
+	}
+
+	.demo-voice-bubble-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-voice-tip {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

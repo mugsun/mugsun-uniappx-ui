@@ -1,0 +1,951 @@
+<script setup lang="ts">
+	/**
+	 * 树形控件：非受控内部态兜底、O(N) 单趟选中/半选与父索引计算、disabled 分支不穿透、
+	 * props.list 切换自动清懒加载缓存、childrenKey/defaultExpandAll/accordion/selectable/filterText、
+	 * 窄屏自适应缩进、App :max-lines="1"、flatten、ARIA 与 externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import {
+		allDescendantIds,
+		buildParentMap,
+		classifyChecked,
+		collectSubtreeIds,
+		computeFilterSets,
+		computeLinkStates,
+		expandFolderIds,
+		findNode,
+		flattenVisible,
+		hasNativeChildren,
+		readChildren,
+		syncParentChecked,
+		type MsTreeCheckedDetail,
+	} from './tree-util'
+	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsTree',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	const MAX_INDENT_DEPTH = 12
+
+	type TreeLoadChildren = (node: Record<string, any>, id: string) => Promise<Record<string, any>[]>
+
+	type TreeViewRow = {
+		id: string
+		label: string
+		matchBefore: string
+		matchHit: string
+		matchAfter: string
+		hasMatch: boolean
+		depth: number
+		disabled: boolean
+		hasChildren: boolean
+		expanded: boolean
+		loading: boolean
+		checked: boolean
+		indeterminate: boolean
+		selected: boolean
+		checkDisabled: boolean
+		node: Record<string, any>
+		rowStyle: Record<string, any>
+		rowClass: string
+		contentClass: string
+		labelClass: string
+	}
+
+	type Props = {
+		/** 数据列表 */
+		list?: Record<string, any>[]
+		/** 当前值（兼容 v-model:value；不传时启用内部非受控状态） */
+		value?: string[] | null
+		/** 当前值（兼容默认 v-model） */
+		modelValue?: string[] | null
+		/** 展开的文件夹 id 列表（兼容 v-model:folderIds；不传时启用内部非受控状态） */
+		folderIds?: string[] | null
+		/** 是否可选中复选框 */
+		checkable?: boolean
+		/** 是否开启单节点高亮选中态 */
+		selectable?: boolean
+		/** 当前高亮单选节点 id（兼容 v-model:selectedId） */
+		selectedId?: string | null
+		/** 选父是否联动子；选子是否回写父 */
+		parentLink?: boolean
+		/** 是否禁用父级勾选框 */
+		disabledParent?: boolean
+		/** 整树勾选禁用（仍可展开浏览） */
+		disabled?: boolean
+		/** id 字段名 */
+		idKey?: string
+		/** 标签字段名 */
+		labelKey?: string
+		/** 子节点数组字段名 */
+		childrenKey?: string
+		/** 声明存在未加载子树的布尔字段名 */
+		hasChildrenKey?: string
+		/** 默认展开全部父节点 */
+		defaultExpandAll?: boolean
+		/** 手风琴模式：同级仅保留一个展开节点 */
+		accordion?: boolean
+		/** 节点搜索过滤关键词（自动展开命中分支并高亮匹配段） */
+		filterText?: string
+		/** 异步懒加载回调 */
+		loadChildren?: TreeLoadChildren | null
+		/** 点击节点文案时是否同时触发展开/折叠（checkable=false 时默认开启） */
+		expandOnClickNode?: boolean
+		/** 列表为空时的占位文案 */
+		emptyText?: string
+		/** 交互时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 无障碍描述 */
+		ariaLabel?: string
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		value: null,
+		modelValue: null,
+		folderIds: null,
+		checkable: true,
+		selectable: false,
+		selectedId: null,
+		parentLink: false,
+		disabledParent: false,
+		disabled: false,
+		idKey: 'id',
+		labelKey: 'text',
+		childrenKey: 'children',
+		hasChildrenKey: 'hasChildren',
+		defaultExpandAll: false,
+		accordion: false,
+		filterText: '',
+		loadChildren: null,
+		expandOnClickNode: false,
+		emptyText: '暂无数据',
+		haptic: true,
+		ariaLabel: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits([
+		'update:value',
+		'update:modelValue',
+		'update:folderIds',
+		'update:selectedId',
+		'change',
+		'expand-change',
+		'node-click',
+		'select',
+		'load-error',
+		'load-empty',
+	])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
+
+	const rootRef = ref<UniElement | null>(null)
+	const { isCompact } = useWindowSize()
+
+	const innerValue = ref<string[]>([])
+	const innerFolderIds = ref<string[]>([])
+	const innerSelectedId = ref<string>('')
+
+	/** 内部不可变子树缓存：绝不就地改写宿主 list 深层对象 */
+	const loadedMap = new Map<string, Record<string, any>[]>()
+	const loadedVer = ref<number>(0)
+	const loadingIds = ref<string[]>([])
+	let loadGen = 0
+	let unmounted = false
+
+	const isFolderControlled = computed((): boolean => {
+		return props.folderIds != null
+	})
+
+	const currentVal = computed((): string[] => {
+		if (props.modelValue != null) return props.modelValue!
+		if (props.value != null) return props.value!
+		return innerValue.value
+	})
+
+	const currentFolderIds = computed((): string[] => {
+		if (props.folderIds != null) return props.folderIds!
+		return innerFolderIds.value
+	})
+
+	const currentSelectedId = computed((): string => {
+		if (props.selectedId != null) return props.selectedId!
+		return innerSelectedId.value
+	})
+
+	const rootClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-tree custom-class ' + props.customClass
+			: 'ms-tree custom-class'
+	})
+
+	function collectParentIds(nodes: Record<string, any>[], out: string[], seen: Set<string>): void {
+		for (let i = 0; i < nodes.length; i++) {
+			const node = nodes[i]
+			const idRaw = node[props.idKey]
+			const id = idRaw == null ? '' : '' + idRaw
+			const children = readChildren(node, props.idKey, loadedMap, props.childrenKey)
+			if (children.length > 0) {
+				if (id.length > 0 && !seen.has(id)) {
+					seen.add(id)
+					out.push(id)
+				}
+				collectParentIds(children, out, seen)
+			}
+		}
+	}
+
+	function initDefaultExpanded(): void {
+		if (props.defaultExpandAll && !isFolderControlled.value) {
+			const all: string[] = [] as string[]
+			collectParentIds(props.list, all, new Set<string>())
+			innerFolderIds.value = all
+		}
+	}
+
+	initDefaultExpanded()
+
+	function removeId(ids: string[], id: string): string[] {
+		const next: string[] = [] as string[]
+		for (let i = 0; i < ids.length; i++) {
+			if (ids[i] != id) next.push(ids[i])
+		}
+		return next
+	}
+
+	function addUnique(ids: string[], id: string): string[] {
+		if (ids.indexOf(id) >= 0) return ids
+		const next = ids.slice()
+		next.push(id)
+		return next
+	}
+
+	const filterInfo = computed(() => {
+		const _ver = loadedVer.value
+		if (_ver < 0) {
+			return null
+		}
+		const q = props.filterText.trim()
+		if (q.length == 0) {
+			return null
+		}
+		return computeFilterSets(props.list, q, props.idKey, props.labelKey, loadedMap, props.childrenKey)
+	})
+
+	const openIds = computed((): string[] => {
+		const _ver = loadedVer.value
+		if (_ver < 0) return [] as string[]
+		const base = expandFolderIds(props.list, currentFolderIds.value, props.idKey, loadedMap, props.childrenKey)
+		const f = filterInfo.value
+		if (f == null || f.expandSet.size == 0) {
+			return base
+		}
+		const merged = new Set<string>(base)
+		f.expandSet.forEach((id: string) => merged.add(id))
+		const out: string[] = [] as string[]
+		merged.forEach((id: string) => out.push(id))
+		return out
+	})
+
+	/** 复用缩进样式缓存（窄屏 320~360px 自动收敛步长，避免标签被挤到不足 100px） */
+	const indentStyleCache = computed((): Record<string, any>[] => {
+		const step = isCompact.value ? 12 : 16
+		const maxPx = isCompact.value ? 120 : 192
+		const cache: Record<string, any>[] = [] as Record<string, any>[]
+		for (let d = 0; d <= MAX_INDENT_DEPTH; d++) {
+			const px = Math.min(d * step, maxPx)
+			const style: Record<string, string | number> = {}
+			style['padding-left'] = px.toString() + 'px'
+			cache.push(style)
+		}
+		return cache
+	})
+
+	function getIndentStyle(depth: number): Record<string, string | number> {
+		const idx = depth < 0 ? 0 : depth > MAX_INDENT_DEPTH ? MAX_INDENT_DEPTH : depth
+		return indentStyleCache.value[idx]
+	}
+
+	const viewRows = computed((): TreeViewRow[] => {
+		const _ver = loadedVer.value
+		if (_ver < 0) return [] as TreeViewRow[]
+		const rows: TreeViewRow[] = [] as TreeViewRow[]
+		const selected = currentVal.value
+		const selectedSet = new Set<string>(selected)
+		const loadingSet = new Set<string>(loadingIds.value)
+		const f = filterInfo.value
+		const query = props.filterText.trim()
+		const queryLower = query.toLowerCase()
+		const linkStates = props.parentLink
+			? computeLinkStates(props.list, selected, props.idKey, loadedMap, props.childrenKey)
+			: null
+
+		const source = flattenVisible(
+			props.list,
+			openIds.value,
+			props.idKey,
+			props.labelKey,
+			props.hasChildrenKey,
+			loadedMap,
+			props.childrenKey,
+			f != null ? f.visibleSet : null,
+		)
+
+		const curSelId = props.selectable ? currentSelectedId.value : ''
+
+		for (let i = 0; i < source.length; i++) {
+			const row = source[i]
+			const checked =
+				linkStates != null ? linkStates.checkedSet.has(row.id) : selectedSet.has(row.id)
+			const indeterminate =
+				linkStates != null ? linkStates.indeterminateSet.has(row.id) : false
+			const checkDisabled =
+				props.disabled || row.disabled || (props.disabledParent && row.hasChildren)
+			const isSelected = props.selectable && curSelId.length > 0 && curSelId == row.id
+
+			let matchBefore = row.label
+			let matchHit = ''
+			let matchAfter = ''
+			let hasMatch = false
+			if (queryLower.length > 0) {
+				const hitIdx = row.label.toLowerCase().indexOf(queryLower)
+				if (hitIdx >= 0) {
+					hasMatch = true
+					matchBefore = row.label.slice(0, hitIdx)
+					matchHit = row.label.slice(hitIdx, hitIdx + query.length)
+					matchAfter = row.label.slice(hitIdx + query.length)
+				}
+			}
+
+			let rowClass = 'ms-tree__row'
+			if (isSelected) rowClass = rowClass + ' ms-tree__row--selected'
+			let contentClass = row.disabled
+				? 'ms-tree__content ms-tree__content--disabled'
+				: 'ms-tree__content'
+			if (msConfig.reducedMotion.value) {
+				contentClass = contentClass + ' ms-tree__motion--static'
+			}
+			let labelClass = 'ms-tree__label'
+			if (row.disabled) labelClass = labelClass + ' ms-tree__label--disabled'
+			if (isSelected) labelClass = labelClass + ' ms-tree__label--selected'
+
+			rows.push({
+				id: row.id,
+				label: row.label,
+				matchBefore: matchBefore,
+				matchHit: matchHit,
+				matchAfter: matchAfter,
+				hasMatch: hasMatch,
+				depth: row.depth,
+				disabled: row.disabled,
+				hasChildren: row.hasChildren,
+				expanded: row.expanded,
+				loading: loadingSet.has(row.id),
+				checked: checked,
+				indeterminate: indeterminate,
+				selected: isSelected,
+				checkDisabled: checkDisabled,
+				node: row.node,
+				rowStyle: getIndentStyle(row.depth),
+				rowClass: rowClass,
+				contentClass: contentClass,
+				labelClass: labelClass,
+			} as TreeViewRow)
+		}
+		return rows
+	})
+
+	function buildDetail(ids: string[]): MsTreeCheckedDetail {
+		return classifyChecked(props.list, ids, props.idKey, props.hasChildrenKey, loadedMap, props.childrenKey)
+	}
+
+	function emitFolder(next: string[]): void {
+		innerFolderIds.value = next
+		emit('update:folderIds', next)
+		emit('expand-change', next)
+	}
+
+	function emitValue(next: string[]): void {
+		innerValue.value = next
+		const detail = buildDetail(next)
+		emit('update:value', next)
+		emit('update:modelValue', next)
+		emit('change', next, detail)
+	}
+
+	function readErrorMessage(err: any): string {
+		if (err == null) return msConfig.t('loadFailed', '加载失败')
+		if (typeof err == 'string') return err
+		const rec = err as Record<string, any>
+		return rec['message'] != null ? '' + rec['message'] : '' + err
+	}
+
+	function dropSubtreeFromOpen(baseOpen: string[], rootId: string): string[] {
+		const target = findNode(props.list, rootId, props.idKey, loadedMap, props.childrenKey)
+		if (target == null) {
+			return removeId(baseOpen, rootId)
+		}
+		const drop = collectSubtreeIds(target, props.idKey, loadedMap, props.childrenKey)
+		const next: string[] = [] as string[]
+		for (let i = 0; i < baseOpen.length; i++) {
+			if (!drop.has(baseOpen[i])) {
+				next.push(baseOpen[i])
+			}
+		}
+		return next
+	}
+
+	function applyAccordionExpand(baseOpen: string[], targetId: string): string[] {
+		if (!props.accordion) {
+			return addUnique(baseOpen, targetId)
+		}
+		const parentMap = buildParentMap(props.list, props.idKey, loadedMap, props.childrenKey)
+		const targetParent = parentMap.get(targetId) ?? ''
+		const drop = new Set<string>()
+		for (let i = 0; i < baseOpen.length; i++) {
+			const oid = baseOpen[i]
+			const op = parentMap.get(oid) ?? ''
+			if (op == targetParent && oid != targetId) {
+				const sib = findNode(props.list, oid, props.idKey, loadedMap, props.childrenKey)
+				if (sib != null) {
+					const sub = collectSubtreeIds(sib, props.idKey, loadedMap, props.childrenKey)
+					sub.forEach((sid: string) => drop.add(sid))
+				} else {
+					drop.add(oid)
+				}
+			}
+		}
+		const keep: string[] = [] as string[]
+		for (let i = 0; i < baseOpen.length; i++) {
+			if (!drop.has(baseOpen[i])) {
+				keep.push(baseOpen[i])
+			}
+		}
+		return addUnique(keep, targetId)
+	}
+
+	function onToggleExpand(row: TreeViewRow): void {
+		if (!row.hasChildren) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (row.expanded) {
+			emitFolder(dropSubtreeFromOpen(openIds.value, row.id))
+			return
+		}
+		const loader = props.loadChildren
+		const needsLoad =
+			loader != null &&
+			!hasNativeChildren(row.node, props.childrenKey) &&
+			!loadedMap.has(row.id)
+		if (needsLoad) {
+			if (loadingIds.value.indexOf(row.id) >= 0) {
+				return
+			}
+			loadingIds.value = addUnique(loadingIds.value, row.id)
+			const gen = loadGen
+			const targetId = row.id
+			const parentWasChecked = row.checked
+			loader!(row.node, targetId)
+				.then((children: Record<string, any>[]) => {
+					loadingIds.value = removeId(loadingIds.value, targetId)
+					if (unmounted || gen != loadGen) return
+					const safeList = Array.isArray(children) ? children : ([] as Record<string, any>[])
+					loadedMap.set(targetId, safeList)
+					loadedVer.value = loadedVer.value + 1
+					if (safeList.length > 0) {
+						emitFolder(applyAccordionExpand(openIds.value, targetId))
+						if (props.parentLink && parentWasChecked) {
+							const loadedNode = findNode(props.list, targetId, props.idKey, loadedMap, props.childrenKey)
+							if (loadedNode != null) {
+								const desc = allDescendantIds(loadedNode, props.idKey, loadedMap, props.childrenKey)
+								if (desc.length > 0) {
+									const set = new Set<string>(currentVal.value)
+									for (let i = 0; i < desc.length; i++) {
+										set.add(desc[i])
+									}
+									const merged: string[] = [] as string[]
+									set.forEach((v: string) => merged.push(v))
+									const nextVal = syncParentChecked(props.list, merged, props.idKey, loadedMap, props.childrenKey)
+									emitValue(nextVal)
+								}
+							}
+						}
+					} else {
+						emit('load-empty', { id: targetId, node: row.node })
+					}
+				})
+				.catch((err: any) => {
+					loadingIds.value = removeId(loadingIds.value, targetId)
+					if (unmounted || gen != loadGen) return
+					emit('load-error', {
+						id: targetId,
+						message: readErrorMessage(err),
+					})
+				})
+			return
+		}
+		emitFolder(applyAccordionExpand(openIds.value, row.id))
+	}
+
+	function onCheck(row: TreeViewRow): void {
+		if (!props.checkable || row.checkDisabled) {
+			return
+		}
+		const node = findNode(props.list, row.id, props.idKey, loadedMap, props.childrenKey)
+		if (node == null) {
+			return
+		}
+		const set = new Set<string>(currentVal.value)
+		if (props.parentLink) {
+			const realKids = readChildren(node, props.idKey, loadedMap, props.childrenKey)
+			const descendants = allDescendantIds(node, props.idKey, loadedMap, props.childrenKey)
+			// 父节点有子节点但全部被禁用：禁止孤立勾选该父节点
+			if (realKids.length > 0 && descendants.length == 0) {
+				return
+			}
+			if (descendants.length > 0) {
+				let allOn = true
+				for (let i = 0; i < descendants.length; i++) {
+					if (!set.has(descendants[i])) {
+						allOn = false
+						break
+					}
+				}
+				if (allOn || row.checked) {
+					for (let i = 0; i < descendants.length; i++) {
+						set.delete(descendants[i])
+					}
+					set.delete(row.id)
+				} else {
+					for (let i = 0; i < descendants.length; i++) {
+						set.add(descendants[i])
+					}
+					set.add(row.id)
+				}
+			} else {
+				if (set.has(row.id)) {
+					set.delete(row.id)
+				} else {
+					set.add(row.id)
+				}
+			}
+			const arr: string[] = [] as string[]
+			set.forEach((v: string) => arr.push(v))
+			const synced = syncParentChecked(props.list, arr, props.idKey, loadedMap, props.childrenKey)
+			emitValue(synced)
+			return
+		}
+		if (set.has(row.id)) {
+			set.delete(row.id)
+		} else {
+			set.add(row.id)
+		}
+		const next: string[] = [] as string[]
+		set.forEach((v: string) => next.push(v))
+		emitValue(next)
+	}
+
+	function onLabelTap(row: TreeViewRow): void {
+		if (row.disabled) {
+			return
+		}
+		if (props.selectable) {
+			innerSelectedId.value = row.id
+			emit('update:selectedId', row.id)
+			emit('select', row.id, row.node)
+		}
+		emit('node-click', row.id, row.node)
+		if (row.hasChildren && (!props.checkable || props.expandOnClickNode)) {
+			onToggleExpand(row)
+		} else if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+	}
+
+	function chevronClass(row: TreeViewRow): string {
+		const parts: string[] = ['ms-tree__chevron']
+		if (row.expanded) parts.push('ms-tree__chevron--open')
+		if (msConfig.reducedMotion.value) parts.push('ms-tree__chevron--static')
+		return parts.join(' ')
+	}
+
+	function expandAll(): void {
+		const all: string[] = [] as string[]
+		collectParentIds(props.list, all, new Set<string>())
+		emitFolder(all)
+	}
+
+	function collapseAll(): void {
+		emitFolder([] as string[])
+	}
+
+	function getCheckedDetail(): MsTreeCheckedDetail {
+		return buildDetail(currentVal.value)
+	}
+
+	function clearLoadedCache(id?: string): void {
+		loadGen = loadGen + 1
+		if (id != null && id.length > 0) {
+			loadedMap.delete(id)
+			loadingIds.value = removeId(loadingIds.value, id)
+		} else {
+			loadedMap.clear()
+			loadingIds.value = [] as string[]
+		}
+		loadedVer.value = loadedVer.value + 1
+	}
+
+	// 切换数据源时自动清理旧懒加载缓存并废止在途请求，杜绝幽灵子树
+	watch(
+		() => props.list,
+		() => {
+			loadGen = loadGen + 1
+			loadedMap.clear()
+			loadingIds.value = [] as string[]
+			loadedVer.value = loadedVer.value + 1
+			initDefaultExpanded()
+		},
+	)
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'tree',
+			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : msConfig.t('a11yTree', '树形列表'),
+			'aria-multiselectable': props.checkable ? 'true' : 'false',
+		})
+	}
+
+	watch(
+		(): string => props.ariaLabel + '|' + (props.checkable ? '1' : '0') + '|' + msConfig.locale.value,
+		() => syncA11y(),
+	)
+
+	// #ifdef APP-HARMONY
+	const hmTreeNudge = ref(false)
+	let hmTreeTimer = -1
+	const hmTreeStyle = computed((): Record<string, string> => {
+		return hmTreeNudge.value ? { paddingBottom: '1px' } : {}
+	})
+	watch(
+		(): number => viewRows.value.length,
+		() => {
+			if (hmTreeTimer != -1) {
+				clearTimeout(hmTreeTimer)
+				hmTreeTimer = -1
+			}
+			hmTreeNudge.value = true
+			hmTreeTimer = setTimeout(() => {
+				hmTreeTimer = -1
+				if (!unmounted) hmTreeNudge.value = false
+			}, 32)
+		},
+	)
+	// #endif
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		unmounted = true
+		loadGen = loadGen + 1
+		// #ifdef APP-HARMONY
+		if (hmTreeTimer != -1) {
+			clearTimeout(hmTreeTimer)
+			hmTreeTimer = -1
+		}
+		// #endif
+	})
+
+	defineExpose({
+		getCheckedDetail,
+		clearLoadedCache,
+		expandAll,
+		collapseAll,
+	})
+</script>
+
+<template>
+	<!-- #ifdef APP-HARMONY -->
+	<view ref="rootRef" :class="rootClass" :style="hmTreeStyle">
+	<!-- #endif -->
+	<!-- #ifndef APP-HARMONY -->
+	<view ref="rootRef" :class="rootClass">
+	<!-- #endif -->
+		<view v-if="viewRows.length == 0" class="ms-tree__empty-wrap">
+			<slot name="empty">
+				<text v-if="emptyText.length > 0" class="ms-tree__empty">{{ _i18nEmptyText }}</text>
+			</slot>
+		</view>
+		<view
+			v-for="row in viewRows"
+			:key="row.id"
+			:class="row.rowClass"
+			:style="row.rowStyle"
+			:ref="(el: any) => bindMsA11y(el, { role: 'treeitem', 'aria-expanded': row.hasChildren ? (row.expanded ? 'true' : 'false') : undefined, 'aria-selected': selectable ? (row.selected ? 'true' : 'false') : undefined, 'aria-disabled': row.disabled ? 'true' : 'false' })"
+		>
+			<view
+				:class="
+					(row.hasChildren ? 'ms-tree__expand ms-tree__expand--clickable' : 'ms-tree__expand') +
+					(msConfig.reducedMotion.value ? ' ms-tree__motion--static' : '')
+				"
+				:ref="(el: any) => bindMsA11y(el, { role: row.hasChildren ? 'button' : undefined, tabindex: row.hasChildren ? 0 : -1 })"
+				:hover-class="row.hasChildren ? 'ms-tree__expand--pressed' : 'none'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onToggleExpand(row)"
+				@keydown.enter.prevent="onToggleExpand(row)"
+				@keydown.space.prevent="onToggleExpand(row)"
+			>
+				<ms-loading v-if="row.loading" size="sm" text="" />
+				<view v-else-if="row.hasChildren" :class="chevronClass(row)">
+					<ms-icon
+						name="arrow-right-s-line"
+						size="sm"
+						tone="secondary"
+						:pressable="false"
+					/>
+				</view>
+				<view v-else class="ms-tree__expand-spacer" />
+			</view>
+			<view v-if="checkable" class="ms-tree__check">
+				<ms-checkbox
+					:model-value="row.checked"
+					:indeterminate="row.indeterminate"
+					:disabled="row.checkDisabled"
+					:haptic="haptic"
+					@change="onCheck(row)"
+				/>
+			</view>
+			<view
+				:class="row.contentClass"
+				:ref="(el: any) => bindMsA11y(el, { tabindex: row.disabled ? -1 : 0 })"
+				:hover-class="row.disabled ? 'none' : 'ms-tree__label--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onLabelTap(row)"
+				@keydown.enter.prevent="onLabelTap(row)"
+				@keydown.space.prevent="onLabelTap(row)"
+			>
+				<slot
+					name="node"
+					:node="row.node"
+					:id="row.id"
+					:label="row.label"
+					:depth="row.depth"
+					:expanded="row.expanded"
+					:checked="row.checked"
+					:indeterminate="row.indeterminate"
+					:selected="row.selected"
+					:hasChildren="row.hasChildren"
+					:loading="row.loading"
+					:disabled="row.disabled"
+				>
+					<view v-if="row.hasMatch" class="ms-tree__match-wrap">
+						<text v-if="row.matchBefore.length > 0" :class="row.labelClass + ' ms-tree__label--seg'" :max-lines="1">{{ row.matchBefore }}</text>
+						<text class="ms-tree__label-hit" :max-lines="1" flatten>{{ row.matchHit }}</text>
+						<text v-if="row.matchAfter.length > 0" :class="row.labelClass + ' ms-tree__label--seg'" :max-lines="1">{{ row.matchAfter }}</text>
+					</view>
+					<text v-else :class="row.labelClass" :max-lines="1">{{ row.label }}</text>
+				</slot>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-tree {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-tree__empty-wrap {
+		width: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-tree__empty {
+		padding-top: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-tree__row {
+		width: 100%;
+		min-height: $ms-tree-row-h;
+		flex-direction: row;
+		align-items: center;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		box-sizing: border-box;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	/* #ifdef WEB */
+	.ms-tree__row:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+	/* #endif */
+
+	.ms-tree__row--selected {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-tree__expand {
+		width: 36px;
+		height: $ms-tree-row-h;
+		border-radius: $ms-radius-sm;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tree__expand--clickable {
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-tree__expand--clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-tree__expand--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tree__chevron {
+		width: 16px;
+		height: 16px;
+		align-items: center;
+		justify-content: center;
+		transform: rotate(0deg);
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-tree__chevron--open {
+		transform: rotate(90deg);
+	}
+
+	.ms-tree__chevron--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-tree__expand-spacer {
+		width: 16px;
+		height: 16px;
+	}
+
+	.ms-tree__check {
+		flex-shrink: 0;
+		margin-right: $ms-space-1;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-tree__content {
+		flex: 1;
+		min-width: 0;
+		min-height: $ms-tree-row-h;
+		flex-direction: row;
+		align-items: center;
+		overflow: hidden;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-tree__content:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+		border-radius: $ms-radius-sm;
+	}
+	/* #endif */
+
+	.ms-tree__content--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-tree__match-wrap {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		overflow: hidden;
+	}
+
+	.ms-tree__label {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-tree__label--seg {
+		flex: 0 1 auto;
+	}
+
+	.ms-tree__label-hit {
+		flex-shrink: 0;
+		padding-left: 3px;
+		padding-right: 3px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-tree__label--disabled {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-tree__label--selected {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-tree__label--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-tree__motion--static {
+		transition-duration: 0ms;
+	}
+</style>

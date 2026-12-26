@@ -1,0 +1,306 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">输入框</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-input</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">单行文本输入，支持图标、密码、清空、字数统计与焦点控制。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<ms-sheet id="demo-section-base" radius="lg" padding="md" class="demo-section">
+				<ms-input id="probe-basic-input" v-model="basicVal" placeholder="请输入内容" clearable />
+				<view class="demo-subsection">
+					<ms-input id="probe-filled-input" v-model="filledVal" variant="filled" prefix-icon="search" placeholder="轻填充样式输入框" clearable />
+				</view>
+				<view class="demo-subsection">
+					<ms-input v-model="labelVal" label="手机号" type="tel" placeholder="请输入 11 位手机号" clearable />
+				</view>
+				<view class="demo-subsection">
+					<ms-input id="probe-pwd-input" v-model="pwdVal" label="密码" type="password" placeholder="请输入密码" clearable />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标与对齐</text>
+			</view>
+			<ms-sheet id="demo-section-prefix" radius="lg" padding="md" class="demo-section">
+				<ms-input v-model="iconVal" prefix-icon="search" placeholder="带前缀图标" clearable />
+				<view class="demo-subsection">
+					<ms-input v-model="amountVal" label="金额" align="right" type="digit" placeholder="0.00">
+						<template #suffix>
+							<text class="demo-input-unit">元</text>
+						</template>
+					</ms-input>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">字数与状态</text>
+			</view>
+			<ms-sheet id="demo-section-status" radius="lg" padding="md" class="demo-section">
+				<ms-input v-model="countVal" placeholder="最多输入 20 字" :maxlength="20" show-count tips="支持字数统计" />
+				<view class="demo-subsection">
+					<ms-input v-model="errVal" :status="errStatus" :tips="errTips" placeholder="输入邮箱实时校验" clearable />
+				</view>
+				<view class="demo-subsection">
+					<ms-input model-value="禁用不可编辑" disabled />
+				</view>
+				<view class="demo-subsection">
+					<ms-input model-value="只读仅展示" readonly />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">焦点与回车键</text>
+			</view>
+			<ms-sheet id="demo-section-focus" radius="lg" padding="md" class="demo-section">
+				<ms-input
+					ref="focusInputRef"
+					v-model="focusVal"
+					placeholder="支持命令式聚焦、失焦与清空"
+					confirm-type="search"
+					clearable
+					@confirm="onConfirm"
+				/>
+				<view class="demo-input-actions">
+					<view class="demo-wrap">
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" @click="doFocus">聚焦</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" theme="default" @click="doBlur">失焦</ms-button>
+						</view>
+						<view class="demo-wrap-cell">
+							<ms-button size="sm" theme="default" @click="doClear">清空</ms-button>
+						</view>
+					</view>
+				</view>
+				<text id="demo-input-focus-note" class="demo-result">{{ focusNote }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">光标、保持键盘与失焦去空白</text>
+			</view>
+			<ms-sheet id="demo-section-native" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">失焦去首尾空白（输入过程保留空格）</text>
+				<ms-input
+					id="probe-trim-input"
+					v-model="trimVal"
+					trim
+					placeholder="前后输入空格后失焦观察"
+					clearable
+					@blur="onTrimBlur"
+				/>
+				<text id="demo-trim-preview" class="demo-result demo-input-trim-preview">当前值：[{{ trimVal }}]（长度 {{ trimVal.length }}）</text>
+
+				<view class="demo-subsection">
+					<text class="demo-subtitle">选中范围与自定义光标色</text>
+					<ms-input
+						ref="selectInputRef"
+						v-model="selectVal"
+						:selection-start="0"
+						:selection-end="4"
+						cursor-color="#0088ff"
+						placeholder="聚焦时自动选中前 4 个字符"
+					/>
+					<view class="demo-input-actions">
+						<view class="demo-wrap">
+							<view class="demo-wrap-cell">
+								<ms-button size="sm" @click="doSelectFocus">聚焦选中</ms-button>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="demo-subsection">
+					<text class="demo-subtitle">键盘交互与光标定位</text>
+					<ms-input
+						v-model="cursorVal"
+						:cursor="2"
+						:confirm-hold="confirmHoldOn"
+						:hold-keyboard="holdKeyboardOn"
+						:cursor-spacing="20"
+						placeholder="支持保持键盘与光标定位"
+						@keyboardheightchange="onKeyboardHeightChange"
+					/>
+					<view class="demo-input-actions">
+						<view class="demo-wrap">
+							<view class="demo-wrap-cell">
+								<ms-button size="sm" variant="outline" @click="toggleConfirmHold">
+									确认保键盘：{{ confirmHoldOn ? '开' : '关' }}
+								</ms-button>
+							</view>
+							<view class="demo-wrap-cell">
+								<ms-button size="sm" variant="outline" @click="toggleHoldKeyboard">
+									点页保键盘：{{ holdKeyboardOn ? '开' : '关' }}
+								</ms-button>
+							</view>
+						</view>
+					</view>
+					<text class="demo-result">键盘高度回显：{{ keyboardHeight }}px（触发 {{ keyboardCount }} 次）</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-trim-val" class="demo-probe-line">{{ trimVal }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const basicVal = ref('')
+	const filledVal = ref('')
+	const labelVal = ref('')
+	const pwdVal = ref('123456')
+	const iconVal = ref('')
+	const amountVal = ref('')
+	const countVal = ref('')
+	const errVal = ref('invalid-email')
+	const isEmailValid = computed((): boolean => {
+		const v = errVal.value.trim()
+		const at = v.indexOf('@')
+		const dot = v.lastIndexOf('.')
+		return at > 0 && dot > at + 1 && dot < v.length - 1 && v.indexOf(' ') < 0
+	})
+	const errStatus = computed((): 'error' | 'success' | 'default' => {
+		if (errVal.value.trim().length == 0) return 'default'
+		return isEmailValid.value ? 'success' : 'error'
+	})
+	const errTips = computed((): string => {
+		if (errVal.value.trim().length == 0) return '请输入常用邮箱'
+		return isEmailValid.value ? '邮箱格式正确' : '请输入正确的邮箱格式'
+	})
+	const focusVal = ref('')
+	const focusInputRef = ref<MsInputComponentPublicInstance | null>(null)
+	const trimVal = ref('  hello world  ')
+	const selectVal = ref('示例文本内容')
+	const selectInputRef = ref<MsInputComponentPublicInstance | null>(null)
+	const cursorVal = ref('定位光标')
+	const confirmHoldOn = ref(true)
+	const holdKeyboardOn = ref(false)
+	const keyboardHeight = ref(0)
+	const keyboardCount = ref(0)
+	const lastClick = ref('none')
+	const focusNote = ref('点击下方按钮或按回车键查看响应')
+
+	function doFocus(): void {
+		focusInputRef.value?.focus()
+		focusNote.value = '已聚焦输入框'
+		lastClick.value = 'focus'
+	}
+
+	function doBlur(): void {
+		focusInputRef.value?.blur()
+		focusNote.value = '已收起焦点'
+		lastClick.value = 'blur'
+	}
+
+	function doClear(): void {
+		focusInputRef.value?.clear()
+		focusNote.value = '已清空输入内容'
+		lastClick.value = 'clear'
+	}
+
+	function onConfirm(value: string): void {
+		lastClick.value = 'confirm:' + value
+		focusNote.value = value.length > 0 ? '已提交搜索：' + value : '已确认提交'
+	}
+
+	function onTrimBlur(): void {
+		lastClick.value = 'trim:' + trimVal.value
+	}
+
+	function doSelectFocus(): void {
+		selectInputRef.value?.focus()
+		lastClick.value = 'select-focus'
+	}
+
+	function toggleConfirmHold(): void {
+		confirmHoldOn.value = !confirmHoldOn.value
+		lastClick.value = 'confirmHold:' + (confirmHoldOn.value ? 'on' : 'off')
+	}
+
+	function toggleHoldKeyboard(): void {
+		holdKeyboardOn.value = !holdKeyboardOn.value
+		lastClick.value = 'holdKeyboard:' + (holdKeyboardOn.value ? 'on' : 'off')
+	}
+
+	function onKeyboardHeightChange(evt: any): void {
+		keyboardCount.value = keyboardCount.value + 1
+		if (evt != null && evt.detail != null && typeof evt.detail.height == 'number') {
+			keyboardHeight.value = evt.detail.height as number
+		}
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getTrimValue: (): string => trimVal.value,
+			doFocus,
+			doBlur,
+			doClear,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-input-unit {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-left: $ms-space-2;
+	}
+
+	.demo-input-actions {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-input-trim-preview {
+		/* #ifndef APP */
+		white-space: pre-wrap;
+		/* #endif */
+	}
+</style>

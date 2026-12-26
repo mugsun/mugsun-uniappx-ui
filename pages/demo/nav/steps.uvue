@@ -1,0 +1,371 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">步骤条</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-steps</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">引导流程节点并清晰展示当前进度。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">水平步骤与风格</text>
+			</view>
+			<ms-sheet id="demo-section-horizontal" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认样式</text>
+				<ms-steps :items="defaultItems" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">基础可点击</text>
+					<ms-steps id="probe-steps" v-model:current="baseCurrent" :items="baseItems" clickable @change="onBaseChange" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">自定义图标</text>
+					<ms-steps id="probe-steps-icon" v-model:current="iconCurrent" :items="iconItems" clickable @change="onIconChange" />
+				</view>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">点状风格</text>
+					<ms-steps id="probe-steps-dot" v-model:current="dotCurrent" :items="baseItems" theme="dot" clickable @change="onDotChange" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态与只读</text>
+			</view>
+			<ms-sheet id="demo-section-status" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">错误态</text>
+				<ms-steps id="probe-steps-error" :items="errorItems" :current="1" current-status="error" @change="onErrorChange" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">全部完成 · 只读</text>
+					<ms-steps id="probe-steps-finish" :items="baseItems" :current="3" readonly />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">垂直步骤</text>
+			</view>
+			<ms-sheet id="demo-section-vertical" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">标准垂直</text>
+				<ms-steps
+					id="probe-steps-vertical"
+					v-model:current="verticalCurrent"
+					:items="verticalItems"
+					direction="vertical"
+					clickable
+					@change="onVerticalChange"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">垂直点状 · 只读</text>
+					<ms-steps :items="verticalItems" :current="1" direction="vertical" theme="dot" readonly />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">倒序步骤</text>
+			</view>
+			<ms-sheet id="demo-section-reverse" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">垂直倒序（最新进展置顶，含四态连线）</text>
+				<ms-steps
+					:items="logisticsItems"
+					:current="2"
+					direction="vertical"
+					reverse
+					@click="onReverseClick"
+				/>
+				<view class="demo-subsection">
+					<text class="demo-subtitle">水平倒序 · 可点击（回调原始下标）</text>
+					<ms-steps
+						v-model:current="reverseCurrent"
+						:items="baseItems"
+						reverse
+						clickable
+						@click="onReverseClick"
+						@change="onReverseChange"
+					/>
+					<text class="demo-steps-note">{{ reverseProbeText }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义内容插槽</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<ms-steps v-model:current="slotCurrent" :items="approvalItems" direction="vertical" reverse>
+					<template #content="{ item, index, status }">
+						<view class="demo-steps-slot-card">
+							<view class="demo-steps-slot-head">
+								<text class="demo-steps-slot-title">{{ stepField(item, 'title') }}</text>
+								<ms-tag size="sm" :theme="statusTagTheme(status)">{{ statusLabel(status) }}</ms-tag>
+							</view>
+							<text class="demo-steps-slot-desc">{{ stepField(item, 'content') }}</text>
+							<view class="demo-steps-slot-foot">
+								<text class="demo-steps-slot-time">{{ stepField(item, 'time') }} · 步骤 #{{ index + 1 }}</text>
+								<ms-button
+									v-if="status == 'process'"
+									size="sm"
+									variant="outline"
+									theme="primary"
+									@click.stop="onAdvanceApproval"
+								>
+									通过进入下一步
+								</ms-button>
+							</view>
+						</view>
+					</template>
+				</ms-steps>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多步横滑与紧凑排布</text>
+			</view>
+			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">四步水平紧凑排布</text>
+				<ms-steps :items="fourStepItems" :current="2" readonly />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">五步横向滚动（不挤压）</text>
+					<ms-steps v-model:current="scrollCurrent" :items="fiveStepItems" scrollable clickable />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const defaultItems = [
+		{ title: '提交申请', content: '填写信息' },
+		{ title: '资料审核', content: '等待确认' },
+		{ title: '审批通过', content: '完成办理' },
+	] as Record<string, any>[]
+
+	const baseItems = [
+		{ title: '填写资料', content: '基本信息' } as Record<string, any>,
+		{ title: '提交审核', content: '等待复核' } as Record<string, any>,
+		{ title: '办理完成', content: '生效通知' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const verticalItems = [
+		{ title: '已提交申请', content: '2026-03-10 09:30' } as Record<string, any>,
+		{ title: '审核处理中', content: '预计 1 个工作日内完成' } as Record<string, any>,
+		{ title: '审批完成', content: '结果将通过消息通知' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const iconItems = [
+		{ title: '下单', content: '已完成', icon: 'check-line' } as Record<string, any>,
+		{ title: '发货', content: '配送中', icon: 'inbox-line' } as Record<string, any>,
+		{ title: '收货', content: '待签收', icon: 'home-3-line' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const errorItems = [
+		{ title: '已完成', content: '基础信息' } as Record<string, any>,
+		{ title: '校验失败', content: '请重新提交' } as Record<string, any>,
+		{ title: '未开始', content: '结果通知' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const logisticsItems = [
+		{ title: '已下单', content: '2026-04-01 09:00 订单确认' } as Record<string, any>,
+		{ title: '仓库揽收', content: '2026-04-01 14:20 华东转运中心已发出' } as Record<string, any>,
+		{ title: '派件异常', content: '2026-04-02 10:15 电话未接通，待二次派送', status: 'error' } as Record<string, any>,
+		{ title: '待签收', content: '签收后流程完结' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const approvalItems = [
+		{ title: '提交预算单', content: '研发部提交季度采购申请', time: '09:15' } as Record<string, any>,
+		{ title: '部门主管复核', content: '已核对项目编码与预算额度', time: '10:40' } as Record<string, any>,
+		{ title: '财务终审', content: '等待确认付款批次与发票抬头信息', time: '进行中' } as Record<string, any>,
+		{ title: '归档放款', content: '审核通过后自动触发结算流程', time: '待处理' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const fourStepItems = [
+		{ title: '实名认证', content: '已完成' } as Record<string, any>,
+		{ title: '资料审核', content: '已通过' } as Record<string, any>,
+		{ title: '协议签署', content: '处理中' } as Record<string, any>,
+		{ title: '开通生效', content: '未开始' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const fiveStepItems = [
+		{ title: '提交订单', content: '09:00' } as Record<string, any>,
+		{ title: '支付完成', content: '09:02' } as Record<string, any>,
+		{ title: '商家备货', content: '处理中' } as Record<string, any>,
+		{ title: '物流配送', content: '待发货' } as Record<string, any>,
+		{ title: '确认签收', content: '待签收' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const baseCurrent = ref(1)
+	const iconCurrent = ref(1)
+	const dotCurrent = ref(1)
+	const verticalCurrent = ref(1)
+	const reverseCurrent = ref(1)
+	const slotCurrent = ref(2)
+	const scrollCurrent = ref(2)
+	const reverseProbeText = ref('当前位于第 2 步（点击任意步查看回调序号）')
+	const lastClick = ref('none')
+
+	function onBaseChange(current: number, previous: number): void {
+		lastClick.value = 'ms-steps base ' + current.toString() + ' from ' + previous.toString()
+	}
+
+	function onIconChange(current: number, previous: number): void {
+		lastClick.value = 'ms-steps icon ' + current.toString()
+	}
+
+	function onDotChange(current: number, previous: number): void {
+		lastClick.value = 'ms-steps dot ' + current.toString()
+	}
+
+	function onErrorChange(current: number, previous: number): void {
+		lastClick.value = 'ms-steps error ' + current.toString()
+	}
+
+	function onVerticalChange(current: number, previous: number): void {
+		lastClick.value = 'ms-steps vertical ' + current.toString()
+	}
+
+	function onReverseClick(rawIndex: number): void {
+		reverseProbeText.value = '已点击第 ' + (rawIndex + 1).toString() + ' 步（当前第 ' + (reverseCurrent.value + 1).toString() + ' 步）'
+		lastClick.value = 'ms-steps reverse-click ' + rawIndex.toString()
+	}
+
+	function onReverseChange(current: number, previous: number): void {
+		reverseProbeText.value = '已切至第 ' + (current + 1).toString() + ' 步（原第 ' + (previous + 1).toString() + ' 步）'
+		lastClick.value = 'ms-steps reverse-change ' + current.toString()
+	}
+
+	function stepField(item: Record<string, any>, key: string): string {
+		const val = item[key]
+		return val == null ? '' : (val as string)
+	}
+
+	function statusTagTheme(status: string): string {
+		if (status == 'finish') {
+			return 'success'
+		}
+		if (status == 'error') {
+			return 'danger'
+		}
+		if (status == 'process') {
+			return 'primary'
+		}
+		return 'default'
+	}
+
+	function statusLabel(status: string): string {
+		if (status == 'finish') {
+			return '已完成'
+		}
+		if (status == 'error') {
+			return '异常'
+		}
+		if (status == 'process') {
+			return '进行中'
+		}
+		return '待开始'
+	}
+
+	function onAdvanceApproval(): void {
+		const next = slotCurrent.value + 1
+		slotCurrent.value = next > approvalItems.length ? 0 : next
+		lastClick.value = 'ms-steps slot-advance ' + slotCurrent.value.toString()
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			stepsTap(): void {
+				baseCurrent.value = 2
+				onBaseChange(2, 1)
+			},
+			getStepsCurrent(): number {
+				return baseCurrent.value
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-steps-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-steps-slot-card {
+		flex-direction: column;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-steps-slot-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-steps-slot-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-steps-slot-desc {
+		margin-top: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: normal;
+	}
+
+	.demo-steps-slot-foot {
+		margin-top: $ms-space-2;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+	}
+
+	.demo-steps-slot-time {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

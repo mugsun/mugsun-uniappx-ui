@@ -1,0 +1,203 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-wm-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">水印</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-watermark</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">在内容区域平铺防泄密文字水印，不遮挡交互事件。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认样式</text>
+			</view>
+			<ms-sheet id="demo-section-default" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-watermark>
+					<view class="demo-wm-panel demo-wm-panel--sm">
+						<text class="demo-wm-panel-title">默认水印</text>
+						<text class="demo-wm-panel-desc">开箱即可在内容区铺开斜向防泄密文字水印。</text>
+					</view>
+				</ms-watermark>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">局部卡片与全页水印</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-watermark id="probe-watermark" content="仅内部使用" sub-content="工号 1024 · 2026">
+					<view class="demo-wm-panel">
+						<text class="demo-wm-panel-title">业务卡片</text>
+						<text class="demo-wm-panel-desc">支持双行防泄密文案，悬浮覆盖内容区，不影响正常点击与滚动。</text>
+					</view>
+				</ms-watermark>
+				<view class="demo-wm-footer">
+					<ms-button id="demo-wm-full-btn" size="sm" variant="outline" @click="toggleFullPage">
+						{{ fullPageOn ? '关闭全页水印' : '体验全页覆盖水印' }}
+					</ms-button>
+					<text id="probe-wm-status" class="demo-wm-status">{{ fullPageOn ? '全页已开启' : '当前局部水印' }}</text>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">密度与砖墙错位排布</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="none" class="demo-section demo-section--flush">
+				<ms-watermark id="probe-wm-live" content="Mugsun 内部" :sub-content="liveSub" :density="liveDensity" :layout="liveLayout">
+					<view class="demo-wm-panel demo-wm-panel--sm demo-wm-panel--row">
+						<text class="demo-wm-panel-title">实时排布预览</text>
+						<text class="demo-wm-panel-desc">密度：{{ densityLabels[densityIdx] }} · 排布：{{ liveLayout == 'stagger' ? '砖墙错位' : '标准矩形' }}</text>
+					</view>
+				</ms-watermark>
+				<view class="demo-wm-controls demo-wm-panel--row">
+					<ms-space size="sm" wrap align="center" justify="between" fill>
+						<ms-segmented id="probe-wm-density" v-model="densityIdx" :options="densityLabels" size="sm" />
+						<ms-button id="probe-wm-layout" size="sm" variant="outline" @click="toggleLayout">
+							{{ liveLayout == 'stagger' ? '切至矩形' : '切至错位' }}
+						</ms-button>
+					</ms-space>
+				</view>
+				<ms-watermark content="Mugsun" density="sm">
+					<view class="demo-wm-panel demo-wm-panel--sm demo-wm-panel--row">
+						<text class="demo-wm-panel-desc">紧凑密度</text>
+					</view>
+				</ms-watermark>
+				<ms-watermark content="错位" density="md" layout="stagger">
+					<view class="demo-wm-panel demo-wm-panel--sm demo-wm-panel--row">
+						<text class="demo-wm-panel-desc">奇数行错位排布</text>
+					</view>
+				</ms-watermark>
+				<ms-watermark content="稀疏" density="lg">
+					<view class="demo-wm-panel demo-wm-panel--sm">
+						<text class="demo-wm-panel-desc">稀疏密度</text>
+					</view>
+				</ms-watermark>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+		<ms-watermark v-if="fullPageOn" content="Mugsun 内部预览" sub-content="禁止外传" :full-page="true" />
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const fullPageOn = ref(false)
+	const densityLabels = ['紧凑', '默认', '稀疏']
+	const densityValues = ['sm', 'md', 'lg']
+	const densityIdx = ref(1)
+	const liveLayout = ref<'rectangular' | 'stagger'>('rectangular')
+	const liveDensity = computed((): string => densityValues[densityIdx.value])
+	const liveSub = computed((): string => (liveLayout.value == 'stagger' ? '错位排布' : '矩形排布'))
+
+	function toggleFullPage(): void {
+		fullPageOn.value = !fullPageOn.value
+		lastClick.value = fullPageOn.value ? 'ms-watermark full-on' : 'ms-watermark full-off'
+	}
+
+	function toggleLayout(): void {
+		liveLayout.value = liveLayout.value == 'stagger' ? 'rectangular' : 'stagger'
+		lastClick.value = 'ms-watermark layout:' + liveLayout.value
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			watermarkPing(): void {
+				lastClick.value = 'ms-watermark ready'
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-wm-scroll {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+	}
+
+	.demo-wm-panel {
+		flex-direction: column;
+		padding: $ms-space-4;
+		min-height: 132px;
+	}
+
+	.demo-wm-panel--sm {
+		min-height: 96px;
+	}
+
+	.demo-wm-panel--row {
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-wm-footer {
+		padding: 12px 16px;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-wm-status {
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-wm-controls {
+		padding: 10px 16px;
+		flex-direction: column;
+	}
+
+	.demo-wm-panel-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-2;
+	}
+
+	.demo-wm-panel-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.5;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

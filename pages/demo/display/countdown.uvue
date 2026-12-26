@@ -1,0 +1,393 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">倒计时</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-countdown</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">实时倒计时，支持毫秒级刷新与暂停恢复。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">形态与格式</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<view class="demo-cd-row demo-cd-row--first">
+					<text class="demo-cd-label">默认归零</text>
+					<ms-countdown />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">纯文本</text>
+					<ms-countdown :time="demoTime" />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">毫秒级</text>
+					<ms-countdown :time="demoTime" format="HH:mm:ss:SSS" millisecond />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">方形底</text>
+					<ms-countdown :time="demoTime" theme="square" />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">圆形带单位</text>
+					<ms-countdown :time="demoTime" theme="round" split-with-unit />
+				</view>
+				<view class="demo-cd-row demo-cd-row--last">
+					<text class="demo-cd-label">含天数</text>
+					<ms-countdown :time="90061000" format="DD:HH:mm:ss" split-with-unit />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">尺寸与语义色</text>
+			</view>
+			<ms-sheet id="demo-section-size" radius="lg" padding="md" class="demo-section">
+				<view class="demo-cd-row demo-cd-row--first">
+					<text class="demo-cd-label">小号</text>
+					<ms-countdown :time="demoTime" size="sm" theme="square" />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">中号</text>
+					<ms-countdown :time="demoTime" size="md" theme="square" />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">大号</text>
+					<ms-countdown :time="demoTime" size="lg" theme="square" />
+				</view>
+				<view class="demo-cd-row">
+					<text class="demo-cd-label">限时抢购</text>
+					<ms-countdown :time="demoTime" size="md" theme="square" tone="danger" />
+				</view>
+				<view class="demo-cd-row demo-cd-row--last">
+					<text class="demo-cd-label">中性色盒</text>
+					<ms-countdown :time="demoTime" size="md" theme="round" tone="neutral" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">手动控制</text>
+			</view>
+			<ms-sheet id="demo-section-control" radius="lg" padding="md" class="demo-section">
+				<view id="probe-pause-countdown" class="demo-cd-ctrl">
+					<ms-countdown
+						ref="probeCountdown"
+						:time="probeTime"
+						format="mm:ss"
+						theme="square"
+						size="lg"
+						:auto-start="false"
+						@finish="onFinish"
+					/>
+					<text class="demo-cd-status">{{ statusText }}</text>
+				</view>
+				<view class="demo-subsection">
+					<view class="demo-cd-btn-grid">
+						<view class="demo-cd-btn-cell">
+							<ms-button id="probe-cd-start" size="sm" theme="primary" block @click="onProbeStart">开始</ms-button>
+						</view>
+						<view class="demo-cd-btn-cell">
+							<ms-button id="probe-cd-pause" size="sm" variant="outline" block @click="onProbePause">暂停</ms-button>
+						</view>
+						<view class="demo-cd-btn-cell">
+							<ms-button id="probe-cd-reset" size="sm" variant="outline" block @click="onProbeReset">重置</ms-button>
+						</view>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义布局与验证码读秒</text>
+			</view>
+			<ms-sheet id="demo-section-slot" radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">限时活动卡片</text>
+				<ms-countdown :time="93784000" format="DD:HH:mm:ss">
+					<template #default="{ status, days, hours, minutes, seconds, formatted }">
+						<view class="demo-cd-promo">
+							<view class="demo-cd-promo-head">
+								<text class="demo-cd-promo-title">距离本场结束</text>
+								<ms-tag size="sm" :theme="status == 'running' ? 'primary' : 'default'">
+									{{ promoStatusLabel(status) }}
+								</ms-tag>
+							</view>
+							<view class="demo-cd-promo-nums">
+								<view class="demo-cd-promo-pill">
+									<text class="demo-cd-promo-num">{{ days }}</text>
+									<text class="demo-cd-promo-unit">天</text>
+								</view>
+								<view class="demo-cd-promo-pill">
+									<text class="demo-cd-promo-num">{{ hours }}</text>
+									<text class="demo-cd-promo-unit">时</text>
+								</view>
+								<view class="demo-cd-promo-pill">
+									<text class="demo-cd-promo-num">{{ minutes }}</text>
+									<text class="demo-cd-promo-unit">分</text>
+								</view>
+								<view class="demo-cd-promo-pill demo-cd-promo-pill--last">
+									<text class="demo-cd-promo-num">{{ seconds }}</text>
+									<text class="demo-cd-promo-unit">秒</text>
+								</view>
+							</view>
+							<text class="demo-cd-promo-raw">剩余时间：{{ formatted }}</text>
+						</view>
+					</template>
+				</ms-countdown>
+
+				<view class="demo-subsection">
+					<text class="demo-subtitle">验证码按钮读秒</text>
+					<view class="demo-cd-sms-row">
+						<ms-countdown
+							ref="smsCountdown"
+							:time="30000"
+							format="ss"
+							:auto-start="false"
+							@finish="onSmsFinish"
+						>
+							<template #default="{ status, seconds }">
+								<ms-button
+									id="demo-cd-sms-btn"
+									size="sm"
+									:theme="status == 'running' ? 'default' : 'primary'"
+									:disabled="status == 'running'"
+									@click="onSendSms"
+								>
+									{{ status == 'running' ? seconds + 's 后重新获取' : '获取验证码' }}
+								</ms-button>
+							</template>
+						</ms-countdown>
+						<text class="demo-cd-status">{{ smsTip }}</text>
+					</view>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const demoTime = 5760000
+	const probeTime = 15000
+	const lastClick = ref('')
+	const statusText = ref('待开始')
+	const smsTip = ref('点击触发 30s 读秒')
+	const probeCountdown = ref<MsCountdownComponentPublicInstance | null>(null)
+	const smsCountdown = ref<MsCountdownComponentPublicInstance | null>(null)
+
+	function promoStatusLabel(st: string): string {
+		if (st == 'running') {
+			return '进行中'
+		}
+		if (st == 'paused') {
+			return '已暂停'
+		}
+		if (st == 'finished') {
+			return '已结束'
+		}
+		return '未开始'
+	}
+
+	function onProbeStart(): void {
+		probeCountdown.value?.start()
+		statusText.value = '计时中'
+		lastClick.value = 'ms-countdown start'
+	}
+
+	function onProbePause(): void {
+		probeCountdown.value?.pause()
+		statusText.value = '已暂停'
+		lastClick.value = 'ms-countdown pause'
+	}
+
+	function onProbeReset(): void {
+		probeCountdown.value?.reset()
+		statusText.value = '已重置'
+		lastClick.value = 'ms-countdown reset'
+	}
+
+	function onFinish(): void {
+		statusText.value = '已结束'
+		lastClick.value = 'ms-countdown finish'
+	}
+
+	function onSendSms(): void {
+		smsCountdown.value?.reset()
+		smsCountdown.value?.start()
+		smsTip.value = '已发送验证码'
+		lastClick.value = 'ms-countdown sms-start'
+	}
+
+	function onSmsFinish(): void {
+		smsTip.value = '可重新获取'
+		lastClick.value = 'ms-countdown sms-finish'
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			countdownPause: (): void => onProbePause(),
+			countdownStart: (): void => onProbeStart(),
+			countdownReset: (): void => onProbeReset(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-cd-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-cd-row--first {
+		padding-top: 0;
+	}
+
+	.demo-cd-row--last {
+		padding-bottom: 0;
+		border-bottom-width: 0;
+	}
+
+	.demo-cd-label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-cd-ctrl {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-cd-btn-grid {
+		flex-direction: row;
+		align-items: center;
+		margin-left: -4px;
+		margin-right: -4px;
+	}
+
+	.demo-cd-btn-cell {
+		flex: 1;
+		padding-left: 4px;
+		padding-right: 4px;
+		min-width: 0;
+	}
+
+	.demo-cd-status {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-cd-promo {
+		width: 100%;
+		flex-direction: column;
+		padding: $ms-space-3;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.demo-cd-promo-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-cd-promo-title {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-cd-promo-nums {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-2;
+	}
+
+	.demo-cd-promo-pill {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		margin-right: $ms-space-2;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
+	.demo-cd-promo-pill--last {
+		margin-right: 0;
+	}
+
+	.demo-cd-promo-num {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.demo-cd-promo-unit {
+		margin-left: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-cd-promo-raw {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.demo-cd-sms-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+</style>

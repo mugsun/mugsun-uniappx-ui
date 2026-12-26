@@ -1,0 +1,892 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	/**
+	 * 动效轮播：
+	 * - 双向方向状态机（lastDir + leavingIndex），修复反向切页与 2 图循环方向错乱；
+	 * - 触摸手势增加 |dx|>|dy| 方向锁防竖滑误触、补齐 Web 鼠标拖拽与键盘左右键切换、切后台自动暂停 autoplay；
+	 * - 图文轮播自动叠加底部 scrim 遮罩保对比度、扩大指示点触控热区且零 width 重排、支持 v-model / #empty / previewable。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	defineOptions({
+		name: 'MsSwiperFx',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type FxEffect = 'fade' | 'slide' | 'zoom' | 'scale-slide'
+
+	type SlideRow = {
+		image: string
+		color: string
+		label: string
+		index: number
+		raw: Record<string, any>
+	}
+
+	type Props = {
+		/** 数据列表 */
+		list?: Record<string, any>[]
+		/** 切换特效：fade / slide / zoom / scale-slide */
+		effect?: FxEffect
+		/** 当前索引（兼容 v-model:current） */
+		current?: number | null
+		/** 当前索引（兼容默认 v-model） */
+		modelValue?: number | null
+		/** 高度（px） */
+		height?: number
+		/** 是否自动播放 */
+		autoplay?: boolean
+		/** 间隔（ms） */
+		interval?: number
+		/** 时长（ms） */
+		duration?: number
+		/** 是否循环 */
+		loop?: boolean
+		/** 是否显示指示点 */
+		showDots?: boolean
+		/** 是否显示左右切换箭头 */
+		showArrows?: boolean
+		/** 图片点击是否拉起 uni.previewImage 大图预览 */
+		previewable?: boolean
+		/** 空列表提示文案 */
+		emptyText?: string
+		/** 点击或滑动切换时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		list: (): Record<string, any>[] => [] as Record<string, any>[],
+		effect: 'fade',
+		current: null,
+		modelValue: null,
+		height: 160,
+		autoplay: false,
+		interval: 3500,
+		duration: 600,
+		loop: true,
+		showDots: true,
+		showArrows: false,
+		previewable: false,
+		emptyText: '暂无轮播内容',
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['change', 'click', 'update:current', 'update:modelValue'])
+	const msConfig = useMsConfig()
+	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无轮播内容', 'emptySlide'))
+	const _i18nPrevLabel = computed((): string => msConfig.t('prevPage', '上一页'))
+	const _i18nNextLabel = computed((): string => msConfig.t('nextPage', '下一页'))
+
+	const rootRef = ref<UniElement | null>(null)
+	const externalCurrent = computed((): number | null => {
+		if (props.modelValue != null) return props.modelValue
+		if (props.current != null) return props.current
+		return null
+	})
+
+	const startIdx = (): number => {
+		const ext = externalCurrent.value
+		if (ext != null && props.list.length > 0 && ext >= 0 && ext < props.list.length) return ext
+		return 0
+	}
+
+	const active = ref(startIdx())
+	const logicalActive = ref(active.value)
+	const leavingIndex = ref(-1)
+	const lastDir = ref<1 | -1>(1)
+	const prepIndex = ref(-1)
+	const prepSide = ref<'prev' | 'next'>('next')
+
+	let autoTimer = -1
+	let prepTimer = -1
+	let transSeq = 0
+	let touchActive = false
+	let axis: 'none' | 'x' | 'y' = 'none'
+	let touchX = 0
+	let touchY = 0
+	let lastDragEndAt = 0
+	let isDestroy = false
+	let appHidden = false
+	// #ifdef WEB
+	let mouseDragging = false
+	let attachedRootDom: HTMLElement | null = null
+	// #endif
+
+	const LOCK_PX = 8
+	const SWIPE_THRESHOLD = 36
+	const CLICK_SWALLOW_MS = 280
+
+	function readStr(row: Record<string, any>, key: string): string {
+		const v = row[key]
+		if (v == null) return ''
+		return typeof v == 'string' ? v : v.toString()
+	}
+
+	const slides = computed((): SlideRow[] => {
+		const out: SlideRow[] = [] as SlideRow[]
+		for (let i = 0; i < props.list.length; i++) {
+			const row = props.list[i]
+			out.push({
+				image: readStr(row, 'image'),
+				color: readStr(row, 'color'),
+				label: readStr(row, 'label'),
+				index: i,
+				raw: row,
+			} as SlideRow)
+		}
+		return out
+	})
+
+	const safeInterval = computed((): number => (props.interval >= 400 ? props.interval : 400))
+	const safeDuration = computed((): number => {
+		if (msConfig.reducedMotion.value) return 0
+		return props.duration >= 0 ? props.duration : 0
+	})
+
+	const activeIsPlain = computed((): boolean => {
+		const list = slides.value
+		if (list.length == 0 || active.value < 0 || active.value >= list.length) return false
+		const cur = list[active.value]
+		return cur.image.length == 0 && cur.color.length == 0
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-swiper-fx', 'ms-swiper-fx--' + props.effect, 'custom-class']
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ') + ' '
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => ({
+		height: (props.height > 0 ? props.height : 160).toString() + 'px',
+	}))
+
+	function clearPrepTimer(): void {
+		if (prepTimer != -1) {
+			clearTimeout(prepTimer)
+			prepTimer = -1
+		}
+	}
+
+	function currentRestingSide(idx: number): 'prev' | 'next' {
+		if (idx == prepIndex.value) return prepSide.value
+		if (idx == leavingIndex.value) return lastDir.value >= 0 ? 'prev' : 'next'
+		return lastDir.value >= 0 ? 'next' : 'prev'
+	}
+
+	/** 双向方向状态机：支持两阶段瞬时归位（prepIndex），2 张图循环与首帧倒翻均从正确入场侧平滑进入 */
+	function slideClass(item: SlideRow): string {
+		let cls = 'ms-swiper-fx__slide'
+		const fx = props.effect
+		if (item.index == active.value) {
+			cls = cls + ' ms-swiper-fx__slide--active ms-swiper-fx__slide--' + fx + '-active'
+		} else if (item.index == prepIndex.value) {
+			const side = prepSide.value
+			cls = cls + ' ms-swiper-fx__slide--' + side + ' ms-swiper-fx__slide--' + fx + '-' + side
+		} else if (item.index == leavingIndex.value) {
+			const side = lastDir.value >= 0 ? 'prev' : 'next'
+			cls = cls + ' ms-swiper-fx__slide--' + side + ' ms-swiper-fx__slide--' + fx + '-' + side
+		} else {
+			const side = lastDir.value >= 0 ? 'next' : 'prev'
+			cls = cls + ' ms-swiper-fx__slide--' + side + ' ms-swiper-fx__slide--' + fx + '-' + side
+		}
+		return cls
+	}
+
+	function slideStyle(item: SlideRow): Record<string, string | number> {
+		const style: Record<string, string | number> = {}
+		style['transition-duration'] = (item.index == prepIndex.value ? 0 : safeDuration.value).toString() + 'ms'
+		if (item.color.length > 0) {
+			style['background-color'] = item.color
+		}
+		return style
+	}
+
+	function labelClass(item: SlideRow): string {
+		if (item.image.length == 0 && item.color.length == 0) {
+			return 'ms-swiper-fx__label ms-swiper-fx__label--plain'
+		}
+		return 'ms-swiper-fx__label ms-swiper-fx__label--tinted'
+	}
+
+	function dotPillClass(item: SlideRow): string {
+		const on = item.index == active.value
+		if (activeIsPlain.value) {
+			return on ? 'ms-swiper-fx__dot ms-swiper-fx__dot--plain-on' : 'ms-swiper-fx__dot ms-swiper-fx__dot--plain'
+		}
+		return on ? 'ms-swiper-fx__dot ms-swiper-fx__dot--on' : 'ms-swiper-fx__dot'
+	}
+
+	function goTo(index: number, emitChange: boolean, dirHint?: 1 | -1): void {
+		const total = slides.value.length
+		if (total == 0) return
+		const fromIdx = logicalActive.value
+		let nextIdx = index
+		let dir: 1 | -1 = dirHint != null ? dirHint : index >= fromIdx ? 1 : -1
+		if (nextIdx < 0) {
+			nextIdx = props.loop ? total - 1 : 0
+			dir = -1
+		}
+		if (nextIdx > total - 1) {
+			nextIdx = props.loop ? 0 : total - 1
+			dir = 1
+		}
+		if (nextIdx == fromIdx) return
+		clearPrepTimer()
+		transSeq = transSeq + 1
+		const seq = transSeq
+		logicalActive.value = nextIdx
+		emit('update:current', nextIdx)
+		emit('update:modelValue', nextIdx)
+		if (emitChange) {
+			emit('change', nextIdx)
+		}
+		const incomingSide: 'prev' | 'next' = dir >= 0 ? 'next' : 'prev'
+		const needPrep = props.effect != 'fade' && safeDuration.value > 0 && currentRestingSide(nextIdx) != incomingSide
+		if (needPrep) {
+			prepIndex.value = nextIdx
+			prepSide.value = incomingSide
+			prepTimer = setTimeout(() => {
+				prepTimer = -1
+				if (isDestroy || seq != transSeq) return
+				const curActive = active.value
+				prepIndex.value = -1
+				leavingIndex.value = curActive
+				lastDir.value = dir
+				active.value = nextIdx
+			}, 24)
+			return
+		}
+		prepIndex.value = -1
+		leavingIndex.value = active.value
+		lastDir.value = dir
+		active.value = nextIdx
+	}
+
+	function jumpTo(index: number): void {
+		goTo(index, true)
+	}
+
+	function next(): void {
+		goTo(logicalActive.value + 1, true, 1)
+	}
+
+	function prev(): void {
+		goTo(logicalActive.value - 1, true, -1)
+	}
+
+	function getCurrent(): number {
+		return logicalActive.value
+	}
+
+	function clearAuto(): void {
+		if (autoTimer != -1) {
+			clearInterval(autoTimer)
+			autoTimer = -1
+		}
+	}
+
+	function setupAuto(): void {
+		clearAuto()
+		if (isDestroy || appHidden || !props.autoplay || slides.value.length < 2) {
+			return
+		}
+		autoTimer = setInterval(() => {
+			if (isDestroy || appHidden) {
+				clearAuto()
+				return
+			}
+			goTo(logicalActive.value + 1, true, 1)
+		}, safeInterval.value)
+	}
+
+	function onTouchStart(e: UniTouchEvent): void {
+		if (e.touches.length == 0) return
+		touchActive = true
+		axis = 'none'
+		touchX = e.touches[0].clientX
+		touchY = e.touches[0].clientY
+		clearAuto()
+	}
+
+	function onTouchMove(e: UniTouchEvent): void {
+		if (!touchActive || axis == 'y' || e.touches.length == 0) return
+		const dx = e.touches[0].clientX - touchX
+		const dy = e.touches[0].clientY - touchY
+		if (axis == 'none') {
+			const absX = Math.abs(dx)
+			const absY = Math.abs(dy)
+			if (absX < LOCK_PX && absY < LOCK_PX) return
+			axis = absX > absY ? 'x' : 'y'
+			if (axis == 'y') return
+		}
+		// #ifdef WEB
+		if (e.cancelable) e.preventDefault()
+		// #endif
+		// #ifndef WEB
+		if (typeof (e as any).preventDefault == 'function') {
+			try {
+				e.preventDefault()
+			} catch (_) {}
+		}
+		// #endif
+	}
+
+	function onTouchEnd(e: UniTouchEvent): void {
+		const wasX = axis == 'x'
+		touchActive = false
+		axis = 'none'
+		if (wasX) {
+			lastDragEndAt = Date.now()
+			if (e.changedTouches.length > 0) {
+				const dx = e.changedTouches[0].clientX - touchX
+				if (dx > SWIPE_THRESHOLD) {
+					if (props.haptic) msConfig.triggerHaptic('light')
+					goTo(logicalActive.value - 1, true, -1)
+				} else if (dx < -SWIPE_THRESHOLD) {
+					if (props.haptic) msConfig.triggerHaptic('light')
+					goTo(logicalActive.value + 1, true, 1)
+				}
+			}
+		}
+		setupAuto()
+	}
+
+	function onTouchCancel(): void {
+		touchActive = false
+		axis = 'none'
+		setupAuto()
+	}
+
+	// #ifdef WEB
+	function detachWebMouse(): void {
+		if (!mouseDragging) return
+		mouseDragging = false
+		window.removeEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onWebMouseUp(evt: MouseEvent): void {
+		if (!mouseDragging) return
+		detachWebMouse()
+		const dx = evt.clientX - touchX
+		const dy = evt.clientY - touchY
+		if (Math.abs(dx) > LOCK_PX || Math.abs(dy) > LOCK_PX) {
+			lastDragEndAt = Date.now()
+		}
+		if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > SWIPE_THRESHOLD) {
+			if (dx > 0) goTo(logicalActive.value - 1, true, -1)
+			else goTo(logicalActive.value + 1, true, 1)
+		}
+		setupAuto()
+	}
+
+	function onWebMouseDown(evt: MouseEvent): void {
+		if (evt.button != 0 || slides.value.length < 2) return
+		mouseDragging = true
+		touchX = evt.clientX
+		touchY = evt.clientY
+		clearAuto()
+		window.addEventListener('mouseup', onWebMouseUp)
+	}
+
+	function onRootKeyDown(evt: KeyboardEvent): void {
+		if (slides.value.length < 2) return
+		if (evt.key == 'ArrowRight') {
+			evt.preventDefault()
+			next()
+		} else if (evt.key == 'ArrowLeft') {
+			evt.preventDefault()
+			prev()
+		}
+	}
+
+	function onDocVisibilityChange(): void {
+		appHidden = document.visibilityState == 'hidden'
+		if (appHidden) clearAuto()
+		else setupAuto()
+	}
+	// #endif
+
+	// #ifndef WEB
+	const onAppHide = (): void => {
+		appHidden = true
+		clearAuto()
+	}
+
+	const onAppShow = (): void => {
+		appHidden = false
+		setupAuto()
+	}
+	// #endif
+
+	function onDotTap(index: number): void {
+		if (index == logicalActive.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		goTo(index, true, index > logicalActive.value ? 1 : -1)
+	}
+
+	function onArrowTap(dir: 1 | -1): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (dir > 0) next()
+		else prev()
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			if (typeof evt?.stopPropagation == 'function') evt.stopPropagation()
+			fn()
+		}
+	}
+
+	function onSlideTap(item: SlideRow): void {
+		if (Date.now() - lastDragEndAt < CLICK_SWALLOW_MS) return
+		if (item.index != active.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.previewable && item.image.length > 0) {
+			const urls: string[] = []
+			for (let i = 0; i < slides.value.length; i++) {
+				if (slides.value[i].image.length > 0) urls.push(slides.value[i].image)
+			}
+			if (urls.length > 0) {
+				uni.previewImage({ current: item.image, urls })
+			}
+		}
+		emit('click', item.index)
+	}
+
+	watch(
+		(): number | null => externalCurrent.value,
+		(n: number | null) => {
+			if (n != null && n != logicalActive.value) {
+				goTo(n, false)
+			}
+		},
+	)
+
+	watch(
+		(): string => (props.autoplay ? '1' : '0') + ':' + props.interval.toString(),
+		() => {
+			setupAuto()
+		},
+	)
+
+	watch(
+		(): number => slides.value.length,
+		(len: number) => {
+			clearPrepTimer()
+			prepIndex.value = -1
+			if (len == 0) {
+				active.value = 0
+				logicalActive.value = 0
+				leavingIndex.value = -1
+			} else if (logicalActive.value >= len) {
+				active.value = len - 1
+				logicalActive.value = len - 1
+				emit('update:current', active.value)
+				emit('update:modelValue', active.value)
+			}
+			setupAuto()
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			syncMsA11y(rootRef.value, {
+				role: 'region',
+				'aria-roledescription': 'carousel',
+				'aria-label': msConfig.t('a11ySwiperFx', '动效轮播'),
+				tabindex: '0',
+			})
+		},
+	)
+
+	onMounted(() => {
+		isDestroy = false
+		appHidden = false
+		syncMsA11y(rootRef.value, {
+			role: 'region',
+			'aria-roledescription': 'carousel',
+			'aria-label': msConfig.t('a11ySwiperFx', '动效轮播'),
+			tabindex: '0',
+		})
+		// #ifdef WEB
+		document.addEventListener('visibilitychange', onDocVisibilityChange)
+		const rawEl = rootRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		if (domEl instanceof HTMLElement) {
+			attachedRootDom = domEl
+			attachedRootDom.addEventListener('mousedown', onWebMouseDown)
+			attachedRootDom.addEventListener('keydown', onRootKeyDown)
+		}
+		// #endif
+		// #ifndef WEB
+		if (typeof (uni as any).onAppHide == 'function') {
+			uni.onAppHide(onAppHide)
+		}
+		if (typeof (uni as any).onAppShow == 'function') {
+			uni.onAppShow(onAppShow)
+		}
+		// #endif
+		setupAuto()
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		transSeq = transSeq + 1
+		clearPrepTimer()
+		clearAuto()
+		// #ifdef WEB
+		detachWebMouse()
+		document.removeEventListener('visibilitychange', onDocVisibilityChange)
+		if (attachedRootDom != null) {
+			attachedRootDom.removeEventListener('mousedown', onWebMouseDown)
+			attachedRootDom.removeEventListener('keydown', onRootKeyDown)
+			attachedRootDom = null
+		}
+		// #endif
+		// #ifndef WEB
+		if (typeof (uni as any).offAppHide == 'function') {
+			uni.offAppHide(onAppHide)
+		}
+		if (typeof (uni as any).offAppShow == 'function') {
+			uni.offAppShow(onAppShow)
+		}
+		// #endif
+	})
+
+	defineExpose({
+		next,
+		prev,
+		goTo: jumpTo,
+		getCurrent,
+	})
+</script>
+
+<template>
+	<view
+		ref="rootRef"
+		:class="rootClass"
+		:style="rootStyle"
+		@touchstart="onTouchStart"
+		@touchmove="onTouchMove"
+		@touchend="onTouchEnd"
+		@touchcancel="onTouchCancel"
+	>
+		<view v-if="slides.length == 0" class="ms-swiper-fx__empty">
+			<slot name="empty">
+				<text class="ms-swiper-fx__empty-text" flatten>{{ _i18nEmptyText }}</text>
+			</slot>
+		</view>
+
+		<view v-else class="ms-swiper-fx__track">
+			<view
+				v-for="item in slides"
+				:key="item.index"
+				:class="slideClass(item)"
+				:style="slideStyle(item)"
+				@click="onSlideTap(item)"
+			>
+				<slot
+					name="item"
+					:item="item.raw"
+					:index="item.index"
+					:active="item.index == active"
+				>
+					<image
+						v-if="item.image.length > 0"
+						class="ms-swiper-fx__img"
+						:src="item.image"
+						mode="aspectFill"
+						lazy-load
+					/>
+					<view v-if="item.image.length > 0 && item.label.length > 0" class="ms-swiper-fx__scrim" />
+					<text v-if="item.label.length > 0" :class="labelClass(item)">{{ item.label }}</text>
+				</slot>
+			</view>
+		</view>
+
+		<view
+			v-if="showArrows && slides.length > 1"
+			:class="msConfig.reducedMotion.value ? 'ms-swiper-fx__arrow ms-swiper-fx__arrow--left ms-swiper-fx__no-motion' : 'ms-swiper-fx__arrow ms-swiper-fx__arrow--left'"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nPrevLabel })"
+			hover-class="ms-swiper-fx__dot--pressed"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click.stop="onArrowTap(-1)"
+			@keydown.stop="(e: any) => onKeyAction(e, () => onArrowTap(-1))"
+		>
+			<ms-icon name="chevron-back" size="md" tone="inverse" :pressable="false" />
+		</view>
+		<view
+			v-if="showArrows && slides.length > 1"
+			:class="msConfig.reducedMotion.value ? 'ms-swiper-fx__arrow ms-swiper-fx__arrow--right ms-swiper-fx__no-motion' : 'ms-swiper-fx__arrow ms-swiper-fx__arrow--right'"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nNextLabel })"
+			hover-class="ms-swiper-fx__dot--pressed"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click.stop="onArrowTap(1)"
+			@keydown.stop="(e: any) => onKeyAction(e, () => onArrowTap(1))"
+		>
+			<ms-icon name="chevron-forward" size="md" tone="inverse" :pressable="false" />
+		</view>
+
+		<view v-if="showDots && slides.length > 1" class="ms-swiper-fx__dots">
+			<view
+				v-for="item in slides"
+				:key="'d-' + item.index"
+				class="ms-swiper-fx__dot-hit"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-current': item.index == active ? 'true' : undefined, 'aria-label': item.label.length > 0 ? item.label : (item.index + 1).toString() })"
+				hover-class="ms-swiper-fx__dot--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click.stop="onDotTap(item.index)"
+				@keydown.stop="(e: any) => onKeyAction(e, () => onDotTap(item.index))"
+			>
+				<view :class="msConfig.reducedMotion.value ? dotPillClass(item) + ' ms-swiper-fx__no-motion' : dotPillClass(item)" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-swiper-fx {
+		width: 100%;
+		height: $ms-swiper-fx-h;
+		overflow: hidden;
+		border-radius: $ms-swiper-fx-radius;
+		position: relative;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	/* #ifdef WEB */
+	.ms-swiper-fx:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-swiper-fx__empty {
+		width: 100%;
+		height: 100%;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-swiper-fx__empty-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-swiper-fx__track {
+		width: 100%;
+		height: 100%;
+		position: relative;
+	}
+
+	.ms-swiper-fx__slide {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		opacity: 0;
+		transform: translateX(0px) scale(1);
+		pointer-events: none;
+		justify-content: center;
+		align-items: center;
+		transition-property: transform, opacity;
+		transition-duration: 600ms;
+		transition-timing-function: $ms-motion-ease-out;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-swiper-fx__slide--active {
+		transform: translateX(0px) scale(1);
+		opacity: 1;
+		pointer-events: auto;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-swiper-fx__slide--prev {
+		opacity: 0;
+		pointer-events: none;
+		z-index: 1;
+	}
+
+	.ms-swiper-fx__slide--next {
+		opacity: 0;
+		pointer-events: none;
+		z-index: 1;
+	}
+
+	.ms-swiper-fx__slide--slide-prev {
+		transform: translateX(-28px);
+	}
+
+	.ms-swiper-fx__slide--slide-next {
+		transform: translateX(28px);
+	}
+
+	.ms-swiper-fx__slide--zoom-prev {
+		transform: scale(1.06);
+	}
+
+	.ms-swiper-fx__slide--zoom-next {
+		transform: scale(0.92);
+	}
+
+	.ms-swiper-fx__slide--scale-slide-prev {
+		transform: translateX(-22px) scale(0.94);
+	}
+
+	.ms-swiper-fx__slide--scale-slide-next {
+		transform: translateX(22px) scale(0.94);
+	}
+
+	.ms-swiper-fx__img {
+		width: 100%;
+		height: 100%;
+		position: absolute;
+		left: 0;
+		top: 0;
+	}
+
+	.ms-swiper-fx__scrim {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		top: 0;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+		pointer-events: none;
+	}
+
+	.ms-swiper-fx__label {
+		position: relative;
+		z-index: 1;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		text-align: center;
+	}
+
+	.ms-swiper-fx__label--plain {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-swiper-fx__label--tinted {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-swiper-fx__arrow {
+		position: absolute;
+		top: 50%;
+		transform: translateY(-50%);
+		width: 40px;
+		height: 40px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-scrim-light, #{$ms-color-scrim-light});
+		align-items: center;
+		justify-content: center;
+		z-index: 4;
+		transition-property: background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-swiper-fx__arrow:hover {
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+	}
+
+	.ms-swiper-fx__arrow:focus-visible,
+	.ms-swiper-fx__dot-hit:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-swiper-fx__arrow--left {
+		left: $ms-space-2;
+	}
+
+	.ms-swiper-fx__arrow--right {
+		right: $ms-space-2;
+	}
+
+	.ms-swiper-fx__dots {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: $ms-space-2;
+		flex-direction: row;
+		justify-content: center;
+		align-items: center;
+		z-index: 3;
+	}
+
+	.ms-swiper-fx__no-motion {
+		transition-duration: 0ms;
+	}
+
+	/** 扩大指示点触控热区至 28×36px，视觉仍保持克制小点 */
+	.ms-swiper-fx__dot-hit {
+		min-width: 28px;
+		height: 36px;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-swiper-fx__dot {
+		width: $ms-swiper-fx-dot;
+		height: $ms-swiper-fx-dot;
+		border-radius: $ms-radius-pill;
+		opacity: 0.72;
+		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
+		transform: scale(0.85);
+		transition-property: transform, background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-swiper-fx__dot--on {
+		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+		opacity: 1;
+		transform: scale(1.25);
+	}
+
+	.ms-swiper-fx__dot--plain {
+		background-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+
+	.ms-swiper-fx__dot--plain-on {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		opacity: 1;
+		transform: scale(1.25);
+	}
+
+	.ms-swiper-fx__dot--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

@@ -1,0 +1,290 @@
+<template>
+	<view :class="pageClass">
+		<scroll-view class="demo-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
+			<view class="demo-head">
+				<view class="demo-head-row">
+					<text class="demo-head-title">{{ barLocale == 'en-US' ? 'Snackbar' : '消息条' }}</text>
+					<view class="demo-head-tag">
+						<text class="demo-head-tag-text">ms-snackbar</text>
+					</view>
+				</view>
+				<text class="demo-head-desc">
+					{{ barLocale == 'en-US' ? 'Floating top or bottom bar with action & keyboard dismiss.' : '顶部或底部的悬浮消息条，可附带操作按钮。' }}
+				</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">{{ barLocale == 'en-US' ? 'Basic' : '基础用法' }}</text>
+					<view class="demo-row">
+						<ms-button
+							id="probe-snackbar-locale-zh"
+							size="xs"
+							class="demo-row-gap"
+							:variant="barLocale == 'zh-CN' ? 'solid' : 'outline'"
+							@click="setBarLocale('zh-CN')"
+						>
+							中文
+						</ms-button>
+						<ms-button
+							id="probe-snackbar-locale"
+							size="xs"
+							class="demo-row-gap"
+							:variant="barLocale == 'en-US' ? 'solid' : 'outline'"
+							@click="setBarLocale('en-US')"
+						>
+							EN
+						</ms-button>
+					</view>
+				</view>
+				<view id="demo-section-basic" class="demo-sheet-margin-frame demo-gap-t">
+					<ms-cell-group theme="card">
+						<ms-cell id="probe-snack-default" :title="barLocale == 'en-US' ? 'Default snackbar' : '默认消息条'" arrow @click="openDefault" />
+						<ms-cell id="probe-snack-plain" :title="barLocale == 'en-US' ? 'Text only' : '纯文字消息'" arrow @click="openPlain" />
+						<ms-cell id="probe-snack-close" :title="barLocale == 'en-US' ? 'With close icon' : '带关闭按钮'" arrow @click="openClosable" />
+						<ms-cell id="probe-snack-action" :title="barLocale == 'en-US' ? 'With action button' : '带操作按钮'" arrow @click="openAction" />
+					</ms-cell-group>
+				</view>
+				<text id="probe-snackbar-status" class="demo-snack-status">{{ statusLine }}</text>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">{{ barLocale == 'en-US' ? 'Semantic Themes' : '语义主题' }}</text>
+				</view>
+				<view id="demo-section-theme" class="demo-sheet-margin-frame demo-gap-t">
+					<ms-cell-group theme="card">
+						<ms-cell :title="barLocale == 'en-US' ? 'Info notice' : '普通提示'" arrow @click="openTheme('info')" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Success notice' : '成功提示'" arrow @click="openTheme('success')" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Warning notice' : '警告提示'" arrow @click="openTheme('warning')" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Error notice' : '错误提示'" arrow @click="openTheme('error')" />
+					</ms-cell-group>
+				</view>
+			</view>
+
+			<view class="demo-part">
+				<view class="demo-part-head">
+					<text class="demo-part-title">{{ barLocale == 'en-US' ? 'Placement & Layout' : '位置与样式' }}</text>
+				</view>
+				<view id="demo-section-layout" class="demo-sheet-margin-frame demo-gap-t">
+					<ms-cell-group theme="card">
+						<ms-cell :title="barLocale == 'en-US' ? 'Top placement' : '顶部弹出'" arrow @click="openPlacement('top')" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Bottom placement' : '底部弹出'" arrow @click="openPlacement('bottom')" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Centered text' : '居中对齐'" arrow @click="openCenter" />
+						<ms-cell :title="barLocale == 'en-US' ? 'Full-width block' : '通栏铺满'" arrow @click="openBlock" />
+					</ms-cell-group>
+				</view>
+			</view>
+
+			<view class="demo-probe-footer demo-probe-footer--screen-reader">
+				<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			</view>
+					<ms-safe-area position="bottom" :min-height="16" />
+		</scroll-view>
+
+		<ms-config-provider :locale="barLocale">
+			<ms-snackbar
+				ref="defaultBarRef"
+				:visible="defaultVisible"
+				:content="barLocale == 'en-US' ? 'Default notification message' : '这是一条默认消息通知'"
+				@update:visible="onDefaultVisibleChange"
+			/>
+
+			<ms-snackbar
+				id="probe-snackbar"
+				ref="mainBarRef"
+				:visible="visible"
+				:content="content"
+				:theme="barTheme"
+				:show-icon="showIcon"
+				:close-btn="closeBtn"
+				:action-text="actionText"
+				:placement="placement"
+				:align="align"
+				:block="block"
+				:duration="duration"
+				@update:visible="onVisibleChange"
+				@action="onActionTap"
+				@close="onClosed"
+			/>
+		</ms-config-provider>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type BarTheme = 'info' | 'success' | 'warning' | 'error'
+	type BarPlacement = 'top' | 'bottom'
+	type BarAlign = 'left' | 'center'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const defaultBarRef = ref<any>(null)
+	const mainBarRef = ref<any>(null)
+	const visible = ref(false)
+	const defaultVisible = ref(false)
+	const content = ref('')
+	const barTheme = ref('info' as BarTheme)
+	const showIcon = ref(true)
+	const closeBtn = ref(false)
+	const actionText = ref('')
+	const placement = ref('top' as BarPlacement)
+	const align = ref('left' as BarAlign)
+	const block = ref(false)
+	const duration = ref(3000)
+	const barLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const lastClick = ref('none')
+
+	const statusLine = computed((): string => {
+		if (lastClick.value == 'none') {
+			return barLocale.value == 'en-US' ? 'Tap any row to preview snackbar' : '点击任一项预览悬浮消息条'
+		}
+		return (barLocale.value == 'en-US' ? 'Last event: ' : '最近事件：') + lastClick.value
+	})
+
+	function setBarLocale(loc: 'zh-CN' | 'en-US'): void {
+		barLocale.value = loc
+		lastClick.value = 'locale:' + loc
+	}
+
+	function trigger(
+		nextContent: string,
+		nextTheme: BarTheme,
+		nextShowIcon: boolean,
+		nextCloseBtn: boolean,
+		nextActionText: string,
+		nextPlacement: BarPlacement,
+		nextAlign: BarAlign,
+		nextBlock: boolean,
+		nextDuration: number,
+	): void {
+		// 互斥关闭另一组默认演示条，杜绝两条消息条在同位置重叠
+		if (defaultVisible.value) {
+			defaultVisible.value = false
+		}
+		content.value = nextContent
+		barTheme.value = nextTheme
+		showIcon.value = nextShowIcon
+		closeBtn.value = nextCloseBtn
+		actionText.value = nextActionText
+		placement.value = nextPlacement
+		align.value = nextAlign
+		block.value = nextBlock
+		duration.value = nextDuration
+		lastClick.value = nextContent
+		if (visible.value) {
+			mainBarRef.value?.resetTimer?.()
+		} else {
+			visible.value = true
+		}
+	}
+
+	function openDefault(): void {
+		if (visible.value) {
+			visible.value = false
+		}
+		lastClick.value = barLocale.value == 'en-US' ? 'Default notification' : '默认消息通知'
+		if (defaultVisible.value) {
+			defaultBarRef.value?.resetTimer?.()
+		} else {
+			defaultVisible.value = true
+		}
+	}
+
+	function onDefaultVisibleChange(val: boolean): void {
+		defaultVisible.value = val
+	}
+
+	function openPlain(): void {
+		const msg = barLocale.value == 'en-US' ? 'Plain text notification' : '这是一条纯文字消息通知'
+		trigger(msg, 'info', false, false, '', 'top', 'left', false, 3000)
+	}
+
+	function openClosable(): void {
+		const msg = barLocale.value == 'en-US' ? 'Tap close icon or press Esc to dismiss' : '点击右侧关闭图标收起'
+		trigger(msg, 'info', true, true, '', 'top', 'left', false, 0)
+	}
+
+	function openAction(): void {
+		const isEn = barLocale.value == 'en-US'
+		trigger(isEn ? 'New version v2.0 available' : '发现新版本 v2.0', 'info', true, true, isEn ? 'Update' : '立即更新', 'top', 'left', false, 0)
+	}
+
+	function openTheme(theme: BarTheme): void {
+		const isEn = barLocale.value == 'en-US'
+		let text = isEn ? 'General notification' : '普通消息通知'
+		if (theme == 'success') text = isEn ? 'Saved successfully' : '保存成功'
+		else if (theme == 'warning') text = isEn ? 'Please complete required fields' : '请先完善必填信息'
+		else if (theme == 'error') text = isEn ? 'Network error, please retry' : '网络异常，请稍后重试'
+		trigger(text, theme, true, false, '', 'top', 'left', false, 3000)
+	}
+
+	function openPlacement(pos: BarPlacement): void {
+		const isEn = barLocale.value == 'en-US'
+		const text =
+			pos == 'top'
+				? isEn ? 'Top floating snackbar' : '顶部悬浮消息条'
+				: isEn ? 'Bottom floating snackbar' : '底部悬浮消息条'
+		trigger(text, 'info', true, false, '', pos, 'left', false, 3000)
+	}
+
+	function openCenter(): void {
+		const msg = barLocale.value == 'en-US' ? 'Centered notification' : '居中对齐的消息通知'
+		trigger(msg, 'info', false, false, '', 'top', 'center', false, 3000)
+	}
+
+	function openBlock(): void {
+		const msg = barLocale.value == 'en-US' ? 'Full-width block snackbar' : '通栏铺满宽度的消息条'
+		trigger(msg, 'warning', true, true, '', 'top', 'left', true, 3000)
+	}
+
+	function onVisibleChange(val: boolean): void {
+		visible.value = val
+	}
+
+	function onActionTap(): void {
+		visible.value = false
+		lastClick.value = 'action'
+		showMsToast(barLocale.value == 'en-US' ? 'Action triggered' : '已触发操作')
+	}
+
+	function onClosed(): void {
+		lastClick.value = 'close'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			openPlain,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-snack-status {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

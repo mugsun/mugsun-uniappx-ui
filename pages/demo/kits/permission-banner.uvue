@@ -1,0 +1,174 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">权限用途浮层</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-permission-banner</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">系统授权弹窗出现时，顶部同步滑出权限用途说明，关闭后自动收起。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-permission-banner />
+				<text class="demo-result">默认挂载即在 Android 端自动监听全部系统权限弹窗。</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">模拟各权限用途浮层</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-perm-cam" size="sm" variant="solid" theme="primary" @click="showCamera">相机权限说明</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="showLocation">位置权限说明</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-perm-multi" size="sm" variant="outline" theme="primary" @click="showCombined">组合权限说明</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-perm-real" size="sm" variant="outline" @click="requestRealCamera">真机触发系统权限</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="hideBanner">收起浮层</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-perm-locale" size="sm" variant="outline" @click="toggleLocale">
+							{{ demoLocale == 'zh-CN' ? '切换 en-US' : '切回 zh-CN' }}
+						</ms-button>
+					</view>
+				</view>
+				<text id="demo-perm-status" class="demo-result">{{ statusText }}</text>
+				<ms-config-provider :locale="demoLocale">
+					<ms-permission-banner
+						ref="bannerRef"
+						:auto-listen="false"
+						:auto-hide-ms="8000"
+						@show="onShow"
+						@hide="onHide"
+						@setting="onSetting"
+					>
+						<template #action="{ openSetting }">
+							<ms-button id="probe-perm-setting" size="sm" variant="outline" theme="primary" @click="openSetting">前往系统设置</ms-button>
+						</template>
+					</ms-permission-banner>
+				</ms-config-provider>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">受控显隐与自定义说明</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-perm-custom" size="sm" variant="outline" theme="primary" @click="toggleCustomBanner">
+							{{ customVisible ? '关闭自定义浮层' : '打开蓝牙配对说明' }}
+						</ms-button>
+					</view>
+				</view>
+				<text id="demo-perm-custom-status" class="demo-result">
+					受控状态：{{ customVisible ? '展示中（按 Esc 或点右上角可关闭）' : '已隐藏' }}
+				</text>
+				<ms-permission-banner
+					v-model:visible="customVisible"
+					:auto-listen="false"
+					title="蓝牙配对权限使用说明"
+					desc="用于发现附近智能外设并完成一键配对连接，不会采集位置或通讯录隐私。"
+				/>
+			</ms-sheet>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const bannerRef = ref<any>(null)
+	const customVisible = ref(false)
+	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
+	const statusText = ref('点击上方按钮预览顶部用途浮层')
+
+	function toggleCustomBanner(): void {
+		customVisible.value = !customVisible.value
+	}
+
+	function toggleLocale(): void {
+		demoLocale.value = demoLocale.value == 'zh-CN' ? 'en-US' : 'zh-CN'
+	}
+
+	function showCamera(): void {
+		if (bannerRef.value != null && typeof bannerRef.value.showPermission == 'function') {
+			bannerRef.value.showPermission('android.permission.CAMERA')
+		}
+	}
+
+	function showLocation(): void {
+		if (bannerRef.value != null && typeof bannerRef.value.showPermission == 'function') {
+			bannerRef.value.showPermission('android.permission.ACCESS_FINE_LOCATION')
+		}
+	}
+
+	function showCombined(): void {
+		if (bannerRef.value != null && typeof bannerRef.value.showPermission == 'function') {
+			bannerRef.value.showPermission(['android.permission.CAMERA', 'android.permission.ACCESS_FINE_LOCATION'])
+		}
+	}
+
+	function onSetting(): void {
+		statusText.value = '已请求前往系统权限设置页'
+	}
+
+	function hideBanner(): void {
+		if (bannerRef.value != null && typeof bannerRef.value.hide == 'function') {
+			bannerRef.value.hide()
+		}
+	}
+
+	function requestRealCamera(): void {
+		statusText.value = '正在触发系统相机权限请求…'
+		uni.chooseImage({
+			count: 1,
+			sourceType: ['camera'],
+			success: () => {
+				statusText.value = '系统相机已调用完成'
+			},
+			fail: () => {
+				statusText.value = '系统权限/拍照已取消或未授权'
+			},
+		})
+	}
+
+	function onShow(info: { title: string }): void {
+		statusText.value = '已弹出：' + info.title
+	}
+
+	function onHide(): void {
+		statusText.value = '浮层已收起'
+	}
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+</style>

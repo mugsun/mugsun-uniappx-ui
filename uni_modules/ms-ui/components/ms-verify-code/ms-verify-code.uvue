@@ -1,0 +1,368 @@
+<script setup lang="ts">
+	/**
+	 * 验证码倒计时触发器：把「按钮 + 发送中加载态 + 60s 等宽数字倒计时 + 防重入 + 重试文案」收进一个零配置组件。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { useMsFormField } from '../../common/form-field'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsVerifyCode',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Variant = 'text' | 'outline' | 'filled'
+	type Size = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
+
+	type Props = {
+		/** 倒计时总秒数 */
+		seconds?: number
+		/** 初始文案 */
+		startText?: string
+		/** 倒计时文案模板（{s} 会替换为剩余秒数） */
+		countdownText?: string
+		/** 倒计时结束后的重试文案 */
+		retryText?: string
+		/** 发送中异步态 */
+		loading?: boolean
+		/** 点击后是否自动立即进入倒计时（需要等接口成功再计时可设为 false 后调 ref.start()） */
+		autoStart?: boolean
+		/** 外观形态 */
+		variant?: Variant
+		/** 尺寸阶梯 */
+		size?: Size
+		/** 是否禁用 */
+		disabled?: boolean
+		/** 触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		seconds: 60,
+		startText: '获取验证码',
+		countdownText: '{s}s 后重发',
+		retryText: '重新获取',
+		loading: false,
+		autoStart: true,
+		variant: 'outline',
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['send', 'change', 'finish'])
+	const msConfig = useMsConfig()
+	const _formField = useMsFormField()
+	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl']))
+
+	const _i18nStartText = computed((): string => msConfig.tDefault(props.startText, '获取验证码', 'sendCode'))
+	const _i18nRetryText = computed((): string => msConfig.tDefault(props.retryText, '重新获取', 'resendCode'))
+	const _i18nCountdownText = computed((): string => msConfig.tDefault(props.countdownText, '{s}s 后重发', 'resendCountdown'))
+
+	const remaining = ref(0)
+	const hasSent = ref(false)
+	const btnRef = ref<UniElement | null>(null)
+	let timer = -1
+	let endTime = 0
+	let destroyed = false
+
+	const counting = computed((): boolean => remaining.value > 0)
+
+	const isDisabled = computed((): boolean => {
+		return props.disabled || _formField.formDisabled.value || _formField.formReadonly.value || props.loading || counting.value
+	})
+
+	const label = computed((): string => {
+		if (props.loading) {
+			return msConfig.t('sending', '发送中...')
+		}
+		if (counting.value) {
+			return _i18nCountdownText.value.replace('{s}', remaining.value.toString())
+		}
+		return hasSent.value ? _i18nRetryText.value : _i18nStartText.value
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-verify-code',
+			'ms-verify-code--' + props.variant,
+			'ms-verify-code--' + effectiveSize.value,
+			'custom-class',
+		]
+		if (isDisabled.value) {
+			parts.push(props.variant == 'text' ? 'ms-verify-code--text-disabled' : 'ms-verify-code--disabled')
+		} else {
+			parts.push('ms-verify-code--interactive')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const textClass = computed((): string => {
+		const parts: string[] = ['ms-verify-code__text', 'ms-verify-code__text--' + effectiveSize.value]
+		if (props.variant == 'filled' && !isDisabled.value) {
+			parts.push('ms-verify-code__text--filled')
+		}
+		if (isDisabled.value) {
+			parts.push('ms-verify-code__text--disabled')
+		}
+		return parts.join(' ')
+	})
+
+	function clearTimer(): void {
+		if (timer != -1) {
+			clearInterval(timer)
+			timer = -1
+		}
+	}
+
+	function start(customSeconds?: number): void {
+		clearTimer()
+		const total = customSeconds != null && customSeconds > 0 ? customSeconds : props.seconds
+		const secs = total > 0 ? total : 60
+		// 使用绝对截止时间戳，切后台收短信返回后剩余秒数依然准确
+		endTime = Date.now() + secs * 1000
+		remaining.value = secs
+		hasSent.value = true
+		emit('change', remaining.value)
+		timer = setInterval(() => {
+			if (destroyed) {
+				clearTimer()
+				return
+			}
+			const left = Math.ceil((endTime - Date.now()) / 1000)
+			if (left <= 0) {
+				remaining.value = 0
+				clearTimer()
+				emit('change', 0)
+				emit('finish')
+				return
+			}
+			if (left != remaining.value) {
+				remaining.value = left
+				emit('change', left)
+			}
+		}, 250)
+	}
+
+	function reset(): void {
+		clearTimer()
+		remaining.value = 0
+		hasSent.value = false
+	}
+
+	function onTap(): void {
+		if (isDisabled.value) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('send')
+		if (props.autoStart) {
+			start()
+		}
+	}
+
+	function onKeydown(evt: any): void {
+		if (isDisabled.value) return
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		onTap()
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(btnRef.value, {
+			role: 'button',
+			'aria-disabled': isDisabled.value ? 'true' : 'false',
+			'aria-label': label.value,
+		})
+	}
+
+	watch(
+		(): string => isDisabled.value.toString() + '|' + label.value,
+		() => {
+			syncA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearTimer()
+	})
+
+	defineExpose({ start, reset })
+</script>
+
+<template>
+	<view
+		:ref="(el: any) => { btnRef = el; bindMsA11y(el, { role: 'button', tabindex: isDisabled ? -1 : 0, 'aria-disabled': isDisabled ? 'true' : 'false', 'aria-label': label }) }"
+		:class="rootClass"
+		:hover-class="isDisabled ? 'none' : 'ms-verify-code--pressed'"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onTap"
+		@keydown="onKeydown"
+	>
+		<ms-loading v-if="loading" class="ms-verify-code__spin" size="sm" tone="default" text="" />
+		<text :class="textClass" flatten>{{ label }}</text>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-verify-code {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		align-self: flex-start;
+		flex-shrink: 0;
+		min-width: 112px;
+		height: 40px;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-pill;
+		box-sizing: border-box;
+		transition-property: opacity, border-color;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-verify-code--interactive:hover {
+		opacity: 0.86;
+	}
+
+	.ms-verify-code--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-verify-code--disabled:focus-visible,
+	.ms-verify-code--text-disabled:focus-visible {
+		outline: none;
+	}
+	/* #endif */
+
+	.ms-verify-code__spin {
+		margin-right: $ms-space-1;
+	}
+
+	.ms-verify-code--text {
+		background-color: transparent;
+		align-self: center;
+		justify-content: center;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
+		min-width: 0;
+		height: 40px;
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-verify-code--outline {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-verify-code--filled {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-verify-code--xs {
+		height: 32px;
+		min-width: 92px;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-verify-code--sm {
+		height: 36px;
+		min-width: 100px;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-verify-code--lg {
+		height: 44px;
+		min-width: 124px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-verify-code--xl {
+		height: 48px;
+		min-width: 136px;
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+	}
+
+	.ms-verify-code--disabled {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-verify-code--text-disabled {
+		background-color: transparent;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-verify-code--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-verify-code__text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		white-space: nowrap;
+		/* #ifdef WEB || MP-WEIXIN */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.ms-verify-code__text--xs {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+	}
+
+	.ms-verify-code__text--lg,
+	.ms-verify-code__text--xl {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-verify-code__text--filled {
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-verify-code__text--disabled {
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

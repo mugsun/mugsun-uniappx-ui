@@ -1,0 +1,880 @@
+<script setup lang="ts">
+	/**
+	 * 官方 <web-view> 的受控封装：
+	 * - 平台架构隔离：App 蒸汽提供完整前进/后退/刷新/停止/evalJS + 原生 webview-styles 进度条；
+	 *   Web 隐藏无意义的哑炮后退/前进并内置加载超时兜底（防 X-Frame-Options 永久转圈）；
+	 *   微信小程序遵守官方全页 <web-view> 架构，不渲染会被盖死的无效工具条/状态栏，不卡死刷新态；
+	 * - 追踪跳转后真实 currentUrl（复制链接拿到最新地址），修复 IPv6/首尾空格校验，支持 #toolbar/#empty/#blocked/#error 插槽与静态 flatten。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { msPrimaryHex } from '../../../ms-ui/common/brand'
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
+	import { isUrlAllowed } from './url-allow'
+
+	defineOptions({
+		name: 'MsWebview',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	type Props = {
+		/** 资源地址（仅 http/https；须命中 allowHosts，除非 allowAnyHost） */
+		src?: string
+		/** 容器高度（px；传 0 时 flex: 1 撑满父容器） */
+		height?: number
+		/** 是否显示工具条（微信小程序全页 web-view 下自动隐藏无效工具条） */
+		showToolbar?: boolean
+		/** 是否在工具条显示复制链接按钮 */
+		showCopy?: boolean
+		/** 是否显示状态行 */
+		showStatus?: boolean
+		/** 加载中文案 */
+		loadingText?: string
+		/** Web 端 iframe 加载超时阈值（ms，0 关闭；防止 X-Frame-Options 拒载永久加载中） */
+		loadTimeout?: number
+		/** 原生顶部加载进度条颜色（App 端 webview-styles.progress.color） */
+		progressColor?: string
+		/** 允许的主机名白名单（小写比对；支持精确匹配、IPv6 或 ".example.com" 后缀） */
+		allowHosts?: string[]
+		/** 为 true 时跳过组件级主机白名单（默认 false） */
+		allowAnyHost?: boolean
+		/** 导航与复制链接时是否触发轻触觉 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		src: '',
+		height: 260,
+		showToolbar: true,
+		showCopy: false,
+		showStatus: true,
+		loadingText: '加载中…',
+		loadTimeout: 12000,
+		progressColor: '',
+		allowHosts: (): string[] => [] as string[],
+		allowAnyHost: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['load', 'error', 'message', 'navigate', 'blocked', 'copy'])
+	const msConfig = useMsConfig()
+
+	const _i18nLoadingText = computed((): string => {
+		return props.loadingText == '加载中…' ? msConfig.t('loading', '加载中…') : props.loadingText
+	})
+
+	const backLabel = computed((): string => msConfig.t('back', '后退'))
+	const forwardLabel = computed((): string => msConfig.t('forward', '前进'))
+	const refreshLabel = computed((): string => msConfig.t('refresh', '刷新'))
+	const copyLinkLabel = computed((): string => msConfig.t('copyLink', '复制链接'))
+	const reloadLabel = computed((): string => msConfig.t('reload', '重新加载'))
+	const webBlockedLabel = computed((): string => msConfig.t('webBlocked', '地址未在白名单，已拦截'))
+	const webNoUrlLabel = computed((): string => msConfig.t('webNoUrl', '未设置网页地址'))
+	const webLoadFailedLabel = computed((): string => msConfig.t('webLoadFailed', '网页加载失败'))
+	const webMpInlineTipLabel = computed((): string => msConfig.t('webviewMpInlineTip', '微信小程序仅支持全屏网页容器'))
+
+	// #ifdef MP-WEIXIN
+	const isMpInline = computed((): boolean => props.height > 0)
+	// #endif
+	// #ifndef MP-WEIXIN
+	const isMpInline = computed((): boolean => false)
+	// #endif
+
+	const instance = getCurrentInstance()
+	const statusRef = ref<UniElement | null>(null)
+	const frameId = 'ms-webview-' + Math.floor(Math.random() * 100000000).toString()
+	const reloadKey = ref(0)
+	const statusText = ref('')
+	const statusKind = ref('idle')
+	const currentUrl = ref('')
+	let loadTimeoutTimer = -1
+	let isDestroyed = false
+	// #ifdef APP-HARMONY
+	const hmFrameNudge = ref(false)
+	let hmFrameTimer = -1
+	function nudgeHmFrame(): void {
+		if (hmFrameTimer != -1) {
+			clearTimeout(hmFrameTimer)
+			hmFrameTimer = -1
+		}
+		hmFrameNudge.value = true
+		hmFrameTimer = setTimeout(() => {
+			hmFrameTimer = -1
+			if (!isDestroyed) hmFrameNudge.value = false
+		}, 32)
+	}
+	// #endif
+
+	const trimmedSrc = computed((): string => props.src.trim())
+
+	function isSrcAllowed(url: string): boolean {
+		return isUrlAllowed(url, props.allowHosts, props.allowAnyHost)
+	}
+
+	function clearLoadTimeout(): void {
+		if (loadTimeoutTimer != -1) {
+			clearTimeout(loadTimeoutTimer)
+			loadTimeoutTimer = -1
+		}
+	}
+
+	function armWebLoadTimeout(): void {
+		clearLoadTimeout()
+		// #ifdef WEB
+		if (props.loadTimeout > 0) {
+			loadTimeoutTimer = setTimeout(() => {
+				loadTimeoutTimer = -1
+				if (!isDestroyed && statusKind.value == 'loading') {
+					statusKind.value = 'error'
+					statusText.value = msConfig.t('webviewTimeout', '页面加载超时（可能受目标站点嵌入限制）')
+					emit('error', { errMsg: 'load timeout', url: safeSrc.value })
+				}
+			}, props.loadTimeout)
+		}
+		// #endif
+	}
+
+	// 同步推导初始状态，消除首帧闪烁
+	if (trimmedSrc.value.length > 0) {
+		if (isSrcAllowed(trimmedSrc.value)) {
+			statusKind.value = 'loading'
+			statusText.value = _i18nLoadingText.value
+			currentUrl.value = trimmedSrc.value
+		} else {
+			statusKind.value = 'blocked'
+			statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
+		}
+	}
+
+	const safeSrc = computed((): string => {
+		const u = trimmedSrc.value
+		if (u.length == 0) {
+			return ''
+		}
+		return isSrcAllowed(u) ? u : ''
+	})
+
+	const hasSrc = computed((): boolean => safeSrc.value.length > 0)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-webview', 'custom-class']
+		if (props.height <= 0) {
+			parts.push('ms-webview--fill')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const webviewStyles = computed((): Record<string, any> => {
+		return {
+			progress: {
+				color: props.progressColor.length > 0 ? props.progressColor : msPrimaryHex(msConfig.isDark.value),
+			},
+		} as Record<string, any>
+	})
+
+	const frameStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		if (props.height > 0) {
+			let h = props.height
+			// #ifdef APP-HARMONY
+			if (hmFrameNudge.value) h = h + 1
+			// #endif
+			style['height'] = h.toString() + 'px'
+		} else {
+			style['flex'] = '1'
+			// #ifdef APP-HARMONY
+			if (hmFrameNudge.value) style['paddingBottom'] = '1px'
+			// #endif
+		}
+		return style
+	})
+
+	const frameClass = computed((): string => {
+		return hasSrc.value && statusKind.value != 'error' && !isMpInline.value
+			? 'ms-webview__frame'
+			: 'ms-webview__frame ms-webview__frame--empty'
+	})
+
+	const navBtnClass = computed((): string => {
+		const parts: string[] = ['ms-webview__nav']
+		if (!hasSrc.value) {
+			parts.push('ms-webview__nav--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-webview__nav--static')
+		}
+		return parts.join(' ')
+	})
+
+	const navBtnLastClass = computed((): string => {
+		const parts: string[] = ['ms-webview__nav', 'ms-webview__nav--last']
+		if (!hasSrc.value) {
+			parts.push('ms-webview__nav--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-webview__nav--static')
+		}
+		return parts.join(' ')
+	})
+
+	const fallbackBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-webview__fallback-btn ms-webview__fallback-btn--static'
+			: 'ms-webview__fallback-btn'
+	})
+
+	const statusClass = computed((): string => {
+		if (statusKind.value == 'error' || statusKind.value == 'blocked') {
+			return 'ms-webview__status-text ms-webview__status-text--error'
+		}
+		return 'ms-webview__status-text'
+	})
+
+	function emitBlocked(url: string): void {
+		if (props.allowHosts.length == 0 && !props.allowAnyHost) {
+			console.warn('[ms-webview] 外链已被默认白名单拦截，请配置 allowHosts 或 allowAnyHost：', url)
+		}
+		const payload: Record<string, any> = { url: url, reason: 'allowHosts' }
+		emit('blocked', payload)
+		emit('error', payload)
+	}
+
+	function applySrcState(nextRaw: string): void {
+		const next = nextRaw.trim()
+		clearLoadTimeout()
+		// #ifdef APP-HARMONY
+		nudgeHmFrame()
+		// #endif
+		if (next.length == 0) {
+			statusKind.value = 'idle'
+			statusText.value = ''
+			currentUrl.value = ''
+			return
+		}
+		if (!isSrcAllowed(next)) {
+			statusKind.value = 'blocked'
+			statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
+			currentUrl.value = ''
+			emitBlocked(next)
+			return
+		}
+		currentUrl.value = next
+		statusKind.value = 'loading'
+		statusText.value = _i18nLoadingText.value
+		armWebLoadTimeout()
+	}
+
+	watch(
+		(): string => props.src,
+		(next: string) => {
+			applySrcState(next)
+		},
+	)
+
+	watch(
+		(): boolean => props.allowAnyHost,
+		() => {
+			applySrcState(props.src)
+		},
+	)
+
+	watch(
+		(): string => props.allowHosts.join(','),
+		() => {
+			applySrcState(props.src)
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (statusKind.value == 'loading') {
+				statusText.value = _i18nLoadingText.value
+			} else if (statusKind.value == 'loaded') {
+				statusText.value = msConfig.t('webviewLoaded', '已加载')
+			} else if (statusKind.value == 'blocked') {
+				statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
+			} else if (statusKind.value == 'error') {
+				statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
+			}
+		},
+	)
+
+	onMounted(() => {
+		// 仅在初始已判定拦截时补发一次 blocked/error，避免覆盖极速缓存 @load 状态
+		if (statusKind.value == 'blocked' && trimmedSrc.value.length > 0) {
+			emitBlocked(trimmedSrc.value)
+		} else if (statusKind.value == 'loading') {
+			armWebLoadTimeout()
+		}
+		nextTick(() => {
+			syncMsA11y(statusRef.value, { role: 'status', 'aria-live': 'polite' })
+		})
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearLoadTimeout()
+		// #ifdef APP-HARMONY
+		if (hmFrameTimer != -1) {
+			clearTimeout(hmFrameTimer)
+			hmFrameTimer = -1
+		}
+		// #endif
+	})
+
+	function onLoad(event: UniWebViewLoadEvent): void {
+		if (isDestroyed) {
+			return
+		}
+		clearLoadTimeout()
+		statusKind.value = 'loaded'
+		statusText.value = msConfig.t('webviewLoaded', '已加载')
+		const detailAny = event.detail as any
+		const rawUrl = detailAny != null ? (detailAny['url'] ?? detailAny['src']) : null
+		const loaded = typeof rawUrl == 'string' ? (rawUrl as string) : ''
+		if (loaded.length > 0) {
+			currentUrl.value = loaded
+		}
+		const payload: Record<string, any> = { url: loaded.length > 0 ? loaded : currentUrl.value }
+		emit('load', payload)
+	}
+
+	function onError(event: UniWebViewErrorEvent): void {
+		if (isDestroyed) {
+			return
+		}
+		clearLoadTimeout()
+		statusKind.value = 'error'
+		statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
+		const payload: Record<string, any> = { errMsg: event.detail.errMsg }
+		emit('error', payload)
+	}
+
+	function onMessage(event: UniWebViewMessageEvent): void {
+		if (isDestroyed) {
+			return
+		}
+		const payload: Record<string, any> = {
+			count: event.detail.data.length,
+			data: event.detail.data,
+		}
+		emit('message', payload)
+	}
+
+	function callNative(action: string): boolean {
+		// #ifdef APP
+		const proxy = instance != null ? instance.proxy : null
+		const ctx = proxy != null ? uni.createWebViewContext(frameId, proxy) : uni.createWebViewContext(frameId)
+		if (ctx != null) {
+			if (action == 'back') {
+				ctx.back()
+			} else if (action == 'forward') {
+				ctx.forward()
+			} else if (action == 'stop') {
+				ctx.stop()
+			} else {
+				ctx.reload()
+			}
+			return true
+		}
+		const el = uni.getElementById(frameId) as UniWebViewElement | null
+		if (el != null) {
+			if (action == 'back') {
+				el.back()
+			} else if (action == 'forward') {
+				el.forward()
+			} else if (action == 'stop') {
+				el.stop()
+			} else {
+				el.reload()
+			}
+			return true
+		}
+		return false
+		// #endif
+		// #ifdef WEB
+		if (action == 'reload') {
+			reloadKey.value = reloadKey.value + 1
+			return true
+		}
+		return false
+		// #endif
+		// #ifdef MP-WEIXIN
+		if (action == 'reload' && !isMpInline.value) {
+			reloadKey.value = reloadKey.value + 1
+			return true
+		}
+		return false
+		// #endif
+	}
+
+	function evalJS(js: string): void {
+		if (!hasSrc.value || js.length == 0) {
+			return
+		}
+		// #ifdef APP
+		const proxy = instance != null ? instance.proxy : null
+		const ctx = proxy != null ? uni.createWebViewContext(frameId, proxy) : uni.createWebViewContext(frameId)
+		if (ctx != null) {
+			ctx.evalJS(js)
+			return
+		}
+		const el = uni.getElementById(frameId) as UniWebViewElement | null
+		if (el != null) {
+			el.evalJS(js)
+		}
+		// #endif
+	}
+
+	function copyUrl(): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			const url = currentUrl.value.length > 0 ? currentUrl.value : safeSrc.value
+			if (url.length == 0) {
+				resolve(false)
+				return
+			}
+			uni.setClipboardData({
+				data: url,
+				success: () => {
+					if (isDestroyed) {
+						resolve(false)
+						return
+					}
+					if (props.haptic) {
+						msConfig.triggerHaptic('light')
+					}
+					emit('copy', url)
+					resolve(true)
+				},
+				fail: () => {
+					if (!isDestroyed && props.haptic) {
+						msConfig.triggerHaptic('medium')
+					}
+					resolve(false)
+				},
+			})
+		})
+	}
+
+	function nav(action: string): void {
+		if (!hasSrc.value) {
+			return
+		}
+		const handled = callNative(action)
+		if (!handled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (action == 'reload') {
+			statusKind.value = 'loading'
+			statusText.value = _i18nLoadingText.value
+			armWebLoadTimeout()
+		} else if (action == 'stop') {
+			clearLoadTimeout()
+			statusKind.value = 'idle'
+			statusText.value = msConfig.t('webviewStopped', '已停止加载')
+		}
+		emit('navigate', { action: action })
+	}
+
+	function reload(): void {
+		if (!hasSrc.value) {
+			return
+		}
+		if (statusKind.value == 'error') {
+			reloadKey.value = reloadKey.value + 1
+			statusKind.value = 'loading'
+			statusText.value = _i18nLoadingText.value
+			armWebLoadTimeout()
+			if (props.haptic) {
+				msConfig.triggerHaptic('light')
+			}
+			emit('navigate', { action: 'reload' })
+			return
+		}
+		nav('reload')
+	}
+
+	defineExpose({
+		back(): void {
+			nav('back')
+		},
+		forward(): void {
+			nav('forward')
+		},
+		reload,
+		stop(): void {
+			nav('stop')
+		},
+		evalJS,
+		copyUrl,
+		getCurrentUrl(): string {
+			return currentUrl.value.length > 0 ? currentUrl.value : safeSrc.value
+		},
+	})
+</script>
+
+<template>
+	<view :class="rootClass">
+		<!-- #ifndef MP-WEIXIN -->
+		<slot name="toolbar">
+			<view v-if="showToolbar" class="ms-webview__toolbar">
+				<!-- #ifdef APP -->
+				<view
+					:class="navBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': !hasSrc })"
+					:hover-class="hasSrc ? 'ms-webview__nav--hover' : 'none'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="nav('back')"
+				>
+					<ms-icon name="arrow-left-s-line" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-webview__nav-text">{{ backLabel }}</text>
+				</view>
+				<view
+					:class="navBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', 'aria-disabled': !hasSrc })"
+					:hover-class="hasSrc ? 'ms-webview__nav--hover' : 'none'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="nav('forward')"
+				>
+					<ms-icon name="arrow-right-s-line" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-webview__nav-text">{{ forwardLabel }}</text>
+				</view>
+				<!-- #endif -->
+				<view
+					:class="showCopy ? navBtnClass : navBtnLastClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: hasSrc ? 0 : -1, 'aria-disabled': !hasSrc })"
+					:hover-class="hasSrc ? 'ms-webview__nav--hover' : 'none'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="reload"
+					@keydown.enter.prevent="reload"
+					@keydown.space.prevent="reload"
+				>
+					<ms-icon name="refresh" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-webview__nav-text">{{ refreshLabel }}</text>
+				</view>
+				<view
+					v-if="showCopy"
+					:class="navBtnLastClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: hasSrc ? 0 : -1, 'aria-disabled': !hasSrc })"
+					:hover-class="hasSrc ? 'ms-webview__nav--hover' : 'none'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="copyUrl"
+					@keydown.enter.prevent="copyUrl"
+					@keydown.space.prevent="copyUrl"
+				>
+					<ms-icon name="links-line" size="xs" tone="secondary" :pressable="false" />
+					<text class="ms-webview__nav-text">{{ copyLinkLabel }}</text>
+				</view>
+			</view>
+		</slot>
+
+		<view v-if="showStatus && statusText.length > 0 && statusKind != 'error' && statusKind != 'blocked'" ref="statusRef" class="ms-webview__status">
+			<text :class="statusClass">{{ statusText }}</text>
+		</view>
+		<!-- #endif -->
+
+		<view :class="frameClass" :style="frameStyle">
+			<web-view
+				v-if="hasSrc && statusKind != 'error' && !isMpInline"
+				:key="reloadKey"
+				:id="frameId"
+				class="ms-webview__view"
+				:src="safeSrc"
+				:webview-styles="webviewStyles"
+				@load="onLoad"
+				@error="onError"
+				@message="onMessage"
+			></web-view>
+			<view v-else-if="hasSrc && statusKind != 'error' && isMpInline" class="ms-webview__fallback ms-webview__inline-card">
+				<IllustrationArt name="network" :width="84" :height="76" />
+				<text class="ms-webview__empty ms-webview__inline-tip">{{ webMpInlineTipLabel }}</text>
+				<text class="ms-webview__inline-url">{{ safeSrc }}</text>
+				<view
+					:class="fallbackBtnClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+					hover-class="ms-webview__nav--hover"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="copyUrl"
+				>
+					<text class="ms-webview__retry-text">{{ copyLinkLabel }}</text>
+				</view>
+			</view>
+			<slot v-else-if="statusKind == 'error'" name="error" :retry="reload" :url="currentUrl">
+				<view class="ms-webview__fallback">
+					<IllustrationArt name="network" :width="88" :height="78" />
+					<text class="ms-webview__empty">{{ statusText.length > 0 ? statusText : webLoadFailedLabel }}</text>
+					<view
+						:class="fallbackBtnClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0' })"
+						hover-class="ms-webview__nav--hover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="reload"
+						@keydown.enter.prevent="reload"
+						@keydown.space.prevent="reload"
+					>
+						<text class="ms-webview__retry-text">{{ reloadLabel }}</text>
+					</view>
+				</view>
+			</slot>
+			<slot v-else-if="statusKind == 'blocked'" name="blocked">
+				<view class="ms-webview__fallback">
+					<IllustrationArt name="permission" :width="84" :height="76" />
+					<text class="ms-webview__empty">{{ webBlockedLabel }}</text>
+				</view>
+			</slot>
+			<slot v-else name="empty">
+				<view class="ms-webview__fallback">
+					<IllustrationArt name="empty" :width="84" :height="76" />
+					<text class="ms-webview__empty">{{ webNoUrlLabel }}</text>
+				</view>
+			</slot>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens.scss';
+
+	.ms-webview {
+		width: 100%;
+		flex-direction: column;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-md;
+		overflow: hidden;
+	}
+
+	.ms-webview--fill {
+		flex: 1;
+	}
+
+	.ms-webview__toolbar {
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		padding: 6px 8px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		overflow: visible;
+	}
+
+	.ms-webview__nav {
+		height: 36px;
+		padding-left: 8px;
+		padding-right: 8px;
+		margin-top: 2px;
+		margin-bottom: 2px;
+		margin-right: 5px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		transition-property: background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-webview__nav:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-webview__nav:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-webview__nav--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-webview__nav--last {
+		margin-right: 0;
+	}
+
+	.ms-webview__nav--disabled {
+		opacity: $ms-opacity-disabled;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-webview__nav--disabled:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+	/* #endif */
+
+	.ms-webview__nav--hover {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-webview__nav-text {
+		margin-left: 4px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-webview__status {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 6px 12px;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-webview__status-text {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-sm, #{$ms-webview-fs});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-webview__status-text--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-webview__retry-text {
+		font-size: var(--ms-font-sm, #{$ms-webview-fs});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-webview__frame {
+		position: relative;
+		width: 100%;
+		min-width: 0;
+		flex-direction: column;
+		align-items: stretch;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+		box-sizing: border-box;
+	}
+
+	.ms-webview__frame--empty {
+		justify-content: center;
+		align-items: center;
+	}
+
+	.ms-webview__view {
+		position: relative;
+		flex: 1;
+		width: 100%;
+		height: 100%;
+		min-width: 0;
+		overflow: hidden;
+	}
+
+	.ms-webview__empty {
+		width: 100%;
+		box-sizing: border-box;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		font-size: var(--ms-font-sm, #{$ms-webview-fs});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+	}
+
+	.ms-webview__fallback {
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		overflow: visible;
+	}
+
+	.ms-webview__inline-card {
+		width: 100%;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		box-sizing: border-box;
+	}
+
+	.ms-webview__inline-tip {
+		margin-top: $ms-space-1;
+	}
+
+	.ms-webview__inline-url {
+		width: 100%;
+		margin-top: 2px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.4;
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		text-align: center;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-webview__fallback-btn {
+		margin-top: $ms-space-2;
+		min-height: 40px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-radius: $ms-radius-sm;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		align-items: center;
+		justify-content: center;
+		transition-property: background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-webview__fallback-btn:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-webview__fallback-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-webview__fallback-btn--static {
+		transition-duration: 0ms;
+	}
+</style>

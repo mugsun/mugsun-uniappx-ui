@@ -1,0 +1,534 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">下拉刷新</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-pull-refresh</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">下拉刷新列表并支持触底加载，可自定义各态提示文案与插槽。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础下拉</text>
+			</view>
+			<view id="demo-section-basic">
+				<view class="demo-pr-box">
+					<ms-pull-refresh
+						id="probe-pull-refresh"
+						v-model="baseRefreshing"
+						:height="352"
+						@refresh="onBaseRefresh"
+						@restore="onBaseRestore"
+					>
+						<view v-for="(row, idx) in baseRows" :key="row" :class="rowClass(idx, baseRows.length)">
+							<text class="demo-pr-text">{{ row }}</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+				<view class="demo-wrap demo-pr-actions">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="triggerRefresh">手动触发刷新</ms-button>
+					</view>
+					<view class="demo-wrap-cell demo-pr-status-cell">
+						<text class="demo-pr-status">当前：{{ statusLabel(baseStatus) }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义文案与插槽</text>
+			</view>
+			<view id="demo-section-custom">
+				<view class="demo-pr-box">
+					<ms-pull-refresh
+						v-model="textRefreshing"
+						:height="132"
+						:texts="customTexts"
+						:success-duration="800"
+						@refresh="onTextRefresh"
+					>
+						<view class="demo-pr-row">
+							<text class="demo-pr-text">自定义各态提示文案，完成态停留 0.8s</text>
+						</view>
+						<view class="demo-pr-row">
+							<text class="demo-pr-text">下拉体验自定义提示切换</text>
+						</view>
+						<view class="demo-pr-row demo-pr-row--last">
+							<text class="demo-pr-text">完成态展示绿勾与自定义成功文案</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+				<view class="demo-pr-box demo-pr-box--gap">
+					<ms-pull-refresh v-model="customRefreshing" :height="132" :threshold="80" @refresh="onCustomRefresh">
+						<template #refresher>
+							<text class="demo-pr-slot-text">自定义下拉刷新指示器</text>
+						</template>
+						<view v-for="(row, idx) in customRows" :key="row" :class="rowClass(idx, customRows.length)">
+							<text class="demo-pr-text">{{ row }}</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">程序滚动控制</text>
+			</view>
+			<view id="demo-section-scroll-control">
+				<view class="demo-pr-box">
+					<ms-pull-refresh
+						ref="scrollPull"
+						v-model="scrollRefreshing"
+						:height="180"
+						@refresh="onScrollRefresh"
+						@scroll="onCtrlScroll"
+					>
+						<view v-for="(row, idx) in scrollRows" :key="row" :class="rowClass(idx, scrollRows.length)">
+							<text class="demo-pr-text">{{ row }}</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+				<view class="demo-wrap demo-pr-actions">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="onJump240">滚至中部</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onTopAnimated">平滑回顶</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onTopInstant">立即回顶</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onTopDouble">重复回顶</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onJumpNegative">边界回顶</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">当前滚动 {{ ctrlScrollTop }}px · 状态：{{ statusLabel(ctrlStatusText) }}</text>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">禁用、滚动条与触底加载</text>
+			</view>
+			<view id="demo-section-state">
+				<view class="demo-pr-box">
+					<ms-pull-refresh :disabled="true" :height="96">
+						<view class="demo-pr-row">
+							<text class="demo-pr-text">禁用下拉刷新</text>
+						</view>
+						<view class="demo-pr-row demo-pr-row--last">
+							<text class="demo-pr-text">下拉手势不会触发刷新</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+				<view class="demo-pr-box demo-pr-box--gap">
+					<ms-pull-refresh
+						ref="ctrlPull"
+						v-model="bottomRefreshing"
+						:height="168"
+						:show-scrollbar="showScrollbar"
+						@refresh="onBottomRefresh"
+						@scrolltolower="onScrollToLower"
+					>
+						<view v-for="(row, idx) in bottomRows" :key="row" :class="rowClass(idx, bottomRows.length)">
+							<text class="demo-pr-text">{{ row }}</text>
+						</view>
+					</ms-pull-refresh>
+				</view>
+				<view class="demo-wrap demo-pr-actions">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" theme="primary" @click="onProgramStart">开始刷新</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onProgramStop">停止刷新</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="toggleScrollbar">滚动条：{{ showScrollbar ? '显示' : '隐藏' }}</ms-button>
+					</view>
+					<view class="demo-wrap-cell demo-pr-status-cell">
+						<text class="demo-pr-status">{{ bottomNote }}</text>
+					</view>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">长文案与暗色适配</text>
+			</view>
+			<view id="demo-section-depth" class="demo-pr-box">
+				<ms-pull-refresh :height="120" :show-scrollbar="false">
+					<view class="demo-pr-row">
+						<text class="demo-pr-text">长文案在窄屏下自动折行，保持清晰间距与暗色高对比度</text>
+					</view>
+					<view class="demo-pr-row">
+						<text class="demo-pr-text">嵌套固定高容器默认隐藏滚动条，避免出现双滚动条干扰</text>
+					</view>
+					<view class="demo-pr-row demo-pr-row--last">
+						<text class="demo-pr-text">刷新区透明底色自动承接浅色/暗色卡片背景</text>
+					</view>
+				</ms-pull-refresh>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref<string>('idle')
+	const baseRefreshing = ref<boolean>(false)
+	const textRefreshing = ref<boolean>(false)
+	const customRefreshing = ref<boolean>(false)
+	const scrollRefreshing = ref<boolean>(false)
+	const bottomRefreshing = ref<boolean>(false)
+	const showScrollbar = ref<boolean>(false)
+	const baseStatus = ref<string>('idle')
+	const ctrlScrollTop = ref<number>(0)
+	const ctrlStatusText = ref<string>('idle')
+	const bottomNote = ref<string>('滚动到底部触发加载')
+	const ctrlPull = ref<any>(null)
+	const scrollPull = ref<any>(null)
+	let baseTimer = -1
+	let textTimer = -1
+	let customTimer = -1
+	let bottomTimer = -1
+	let scrollTimer = -1
+	let demoDestroyed = false
+
+	function clearDemoTimers(): void {
+		if (baseTimer != -1) {
+			clearTimeout(baseTimer)
+			baseTimer = -1
+		}
+		if (textTimer != -1) {
+			clearTimeout(textTimer)
+			textTimer = -1
+		}
+		if (customTimer != -1) {
+			clearTimeout(customTimer)
+			customTimer = -1
+		}
+		if (bottomTimer != -1) {
+			clearTimeout(bottomTimer)
+			bottomTimer = -1
+		}
+		if (scrollTimer != -1) {
+			clearTimeout(scrollTimer)
+			scrollTimer = -1
+		}
+	}
+
+	const customTexts = [
+		{ status: 'idle', text: '继续下拉' } as Record<string, any>,
+		{ status: 'pulling', text: '再拉一点' } as Record<string, any>,
+		{ status: 'loosing', text: '松手即可' } as Record<string, any>,
+		{ status: 'refreshing', text: '正在更新…' } as Record<string, any>,
+		{ status: 'done', text: '更新完成' } as Record<string, any>,
+	] as Record<string, any>[]
+
+	const baseRows = [
+		'列表项 1',
+		'列表项 2',
+		'列表项 3',
+		'列表项 4',
+		'列表项 5',
+		'列表项 6',
+		'列表项 7',
+		'列表项 8',
+	]
+	const customRows = ['自定义插槽 A（阈值 80px）', '自定义插槽 B', '自定义插槽 C']
+	const scrollRows = [
+		'滚动定位项 01',
+		'滚动定位项 02',
+		'滚动定位项 03',
+		'滚动定位项 04',
+		'滚动定位项 05',
+		'滚动定位项 06',
+		'滚动定位项 07',
+		'滚动定位项 08',
+		'滚动定位项 09',
+		'滚动定位项 10',
+		'滚动定位项 11',
+		'滚动定位项 12',
+	]
+	const bottomRows = ['触底项 1', '触底项 2', '触底项 3', '触底项 4', '触底项 5', '触底项 6']
+
+	function rowClass(index: number, total: number): string {
+		return index == total - 1 ? 'demo-pr-row demo-pr-row--last' : 'demo-pr-row'
+	}
+
+	function statusLabel(code: string): string {
+		if (code == 'pulling') {
+			return '下拉中'
+		}
+		if (code == 'loosing') {
+			return '松手刷新'
+		}
+		if (code == 'refreshing') {
+			return '刷新中'
+		}
+		if (code == 'done') {
+			return '刷新完成'
+		}
+		return '空闲'
+	}
+
+	function onBaseRefresh(): void {
+		baseStatus.value = 'refreshing'
+		lastClick.value = 'ms-pull-refresh refresh'
+		if (baseTimer != -1) {
+			clearTimeout(baseTimer)
+		}
+		baseTimer = setTimeout(() => {
+			baseTimer = -1
+			if (demoDestroyed) {
+				return
+			}
+			baseRefreshing.value = false
+			baseStatus.value = 'done'
+		}, 600)
+	}
+
+	function onBaseRestore(): void {
+		baseStatus.value = 'idle'
+	}
+
+	function onTextRefresh(): void {
+		lastClick.value = 'ms-pull-refresh custom-text'
+		if (textTimer != -1) {
+			clearTimeout(textTimer)
+		}
+		textTimer = setTimeout(() => {
+			textTimer = -1
+			if (!demoDestroyed) {
+				textRefreshing.value = false
+			}
+		}, 600)
+	}
+
+	function onCustomRefresh(): void {
+		lastClick.value = 'ms-pull-refresh custom-refresh'
+		if (customTimer != -1) {
+			clearTimeout(customTimer)
+		}
+		customTimer = setTimeout(() => {
+			customTimer = -1
+			if (!demoDestroyed) {
+				customRefreshing.value = false
+			}
+		}, 600)
+	}
+
+	function onBottomRefresh(): void {
+		lastClick.value = 'ms-pull-refresh bottom-refresh'
+		if (bottomTimer != -1) {
+			clearTimeout(bottomTimer)
+		}
+		bottomTimer = setTimeout(() => {
+			bottomTimer = -1
+			if (!demoDestroyed) {
+				bottomRefreshing.value = false
+			}
+		}, 600)
+	}
+
+	function onScrollToLower(): void {
+		bottomNote.value = '已触发触底事件'
+		lastClick.value = 'ms-pull-refresh scrolltolower'
+	}
+
+	function onProgramStart(): void {
+		ctrlPull.value?.start()
+		lastClick.value = 'ms-pull-refresh program-start'
+	}
+
+	function onProgramStop(): void {
+		ctrlPull.value?.stop()
+		lastClick.value = 'ms-pull-refresh program-stop'
+	}
+
+	function onScrollRefresh(): void {
+		lastClick.value = 'ms-pull-refresh scroll-refresh'
+		if (scrollTimer != -1) {
+			clearTimeout(scrollTimer)
+		}
+		scrollTimer = setTimeout(() => {
+			scrollTimer = -1
+			if (!demoDestroyed) {
+				scrollRefreshing.value = false
+			}
+		}, 500)
+	}
+
+	function onCtrlScroll(top: number): void {
+		ctrlScrollTop.value = Math.round(top)
+		const inst = scrollPull.value
+		if (inst != null) {
+			ctrlStatusText.value = inst.getStatus() as string
+		}
+	}
+
+	function onJump240(): void {
+		scrollPull.value?.scrollTo(240, true)
+		lastClick.value = 'ms-pull-refresh scrollTo-240'
+	}
+
+	function onTopAnimated(): void {
+		scrollPull.value?.scrollToTop(true)
+		lastClick.value = 'ms-pull-refresh scrollToTop-animated'
+	}
+
+	function onTopInstant(): void {
+		scrollPull.value?.scrollToTop(false)
+		lastClick.value = 'ms-pull-refresh scrollToTop-instant'
+	}
+
+	function onTopDouble(): void {
+		scrollPull.value?.scrollToTop(false)
+		scrollPull.value?.scrollToTop(true)
+		lastClick.value = 'ms-pull-refresh scrollToTop-double'
+	}
+
+	function onJumpNegative(): void {
+		scrollPull.value?.scrollTo(-50, true)
+		lastClick.value = 'ms-pull-refresh scrollTo-negative'
+	}
+
+	function toggleScrollbar(): void {
+		showScrollbar.value = !showScrollbar.value
+		lastClick.value = 'ms-pull-refresh scrollbar ' + (showScrollbar.value ? 'on' : 'off')
+	}
+
+	function triggerRefresh(): void {
+		baseRefreshing.value = true
+		onBaseRefresh()
+	}
+
+	function pullRefreshStart(): void {
+		baseRefreshing.value = true
+		baseStatus.value = 'refreshing'
+		lastClick.value = 'ms-pull-refresh refresh'
+	}
+
+	function pullRefreshStop(): void {
+		baseRefreshing.value = false
+		baseStatus.value = 'idle'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			getPullRefreshStatus(): string {
+				return baseStatus.value
+			},
+			pullRefreshStart: pullRefreshStart,
+			pullRefreshStop: pullRefreshStop,
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onBeforeUnmount(() => {
+		demoDestroyed = true
+		clearDemoTimers()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-pr-box {
+		margin-top: $ms-space-2;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: hidden;
+	}
+
+	.demo-pr-box--gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-pr-row {
+		min-height: 44px;
+		justify-content: center;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		box-sizing: border-box;
+	}
+
+	.demo-pr-row--last {
+		border-bottom-width: 0;
+	}
+
+	.demo-pr-text {
+		width: 100%;
+		text-align: left;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.demo-pr-slot-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-pr-actions {
+		margin-top: $ms-space-3;
+		align-items: center;
+	}
+
+	.demo-pr-status-cell {
+		flex: 1;
+		min-height: 36px;
+		justify-content: center;
+	}
+
+	.demo-pr-status {
+		width: 100%;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

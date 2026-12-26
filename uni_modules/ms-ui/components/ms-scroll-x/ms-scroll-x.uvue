@@ -1,0 +1,543 @@
+<script setup lang="ts">
+	/**
+	 * 横向滚动容器：
+	 * - 移除 @scroll 回写 :scroll-left 回环（零回弹抽搐、零魔数延迟），滑块 120Hz 直写 thumbRef.style.transform（零过渡粘滞）；
+	 * - 内容不溢出时自动隐藏指示条，滑块宽度按视口/内容比自适应；
+	 * - 子项注册自动识别末项清零右边距，彻底消除 inset 与 last prop 契约冲突；
+	 * - 接入 useWindowSize() 全端响应折叠屏/横屏尺寸变化，支持 scrollToEnd / scrollIntoView / 触边轻触觉 / externalClasses。
+	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { msNextTick } from '../../common/next-tick'
+	import { useWindowSize } from '../../common/window'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsScrollX',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Gap = 'sm' | 'md' | 'lg'
+
+	type Props = {
+		/** 是否显示底部滚动进度指示条（内容不可滚时自动隐藏） */
+		indicator?: boolean
+		/** 子项间距档位：sm(8px) / md(12px) / lg(16px) */
+		gap?: Gap
+		/** 是否在首尾两侧保留 16px 对称留白 */
+		inset?: boolean
+		/** 是否显示原生滚动条 */
+		showScrollbar?: boolean
+		/** 命令式滚动是否带平滑动画 */
+		scrollWithAnimation?: boolean
+		/** 滚到左右边界时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		indicator: true,
+		gap: 'md',
+		inset: false,
+		showScrollbar: false,
+		scrollWithAnimation: false,
+		haptic: false,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['scroll', 'scrollend', 'scrolltoupper', 'scrolltolower'])
+	const msConfig = useMsConfig()
+
+	const TRACK_WIDTH = 60
+	const MIN_THUMB_WIDTH = 16
+	const EDGE_PULSE_MS = 180
+
+	const rootRef = ref<UniElement | null>(null)
+	const viewRef = ref<UniElement | null>(null)
+	const wrapRef = ref<UniElement | null>(null)
+	const thumbRef = ref<UniElement | null>(null)
+	const instance = getCurrentInstance()
+
+	const scrollLeftTarget = ref<number>(0)
+	const scrollIntoViewId = ref<string>('')
+	const canScroll = ref<boolean>(false)
+
+	let viewportWidth = 0
+	let contentWidth = 0
+	let currentScrollLeft = 0
+	let edgePulseTimer = -1
+	let pulseSeq = 0
+	let lastEdgeHapticAt = 0
+	let isDestroy = false
+	// #ifdef MP-WEIXIN
+	const thumbFadeJob = mpFadeJob()
+	// #endif
+
+	/** 子项显式 last 汇报：未传 last 时由父容器负边距抵消真正视觉末项右边距（免疫 v-if/prepend 挂载序变化），传 last 时零负边距互不打架 */
+	let nextChildId = 1
+	const explicitLastIds = ref<number[]>([])
+	const childCount = ref<number>(0)
+
+	function registerItem(hasExplicitLast: boolean): { id: number; setExplicitLast: (v: boolean) => void; unregister: () => void } {
+		const id = nextChildId++
+		childCount.value = childCount.value + 1
+		if (hasExplicitLast) {
+			explicitLastIds.value = explicitLastIds.value.concat([id])
+		}
+		return {
+			id,
+			setExplicitLast: (v: boolean) => {
+				const exists = explicitLastIds.value.indexOf(id) >= 0
+				if (v && !exists) explicitLastIds.value = explicitLastIds.value.concat([id])
+				else if (!v && exists) explicitLastIds.value = explicitLastIds.value.filter((x: number) => x != id)
+			},
+			unregister: () => {
+				childCount.value = childCount.value > 0 ? childCount.value - 1 : 0
+				if (explicitLastIds.value.indexOf(id) >= 0) {
+					explicitLastIds.value = explicitLastIds.value.filter((x: number) => x != id)
+				}
+			},
+		}
+	}
+
+	const hasExplicitLastChild = computed((): boolean => explicitLastIds.value.length > 0)
+
+	const safeGap = computed((): Gap => {
+		if (props.gap == 'sm' || props.gap == 'lg') return props.gap
+		return 'md'
+	})
+
+	provide('msScrollXGap', safeGap)
+	provide('msScrollXRegister', registerItem)
+
+	const winSize = useWindowSize()
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-scroll-x', 'custom-class']
+		parts.push(props.indicator ? 'ms-scroll-x--indicator' : 'ms-scroll-x--no-indicator')
+		if (props.inset) parts.push('ms-scroll-x--inset')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ')
+	})
+
+	const wrapClass = computed((): string => {
+		return props.inset ? 'ms-scroll-x__wrap ms-scroll-x__wrap--inset' : 'ms-scroll-x__wrap'
+	})
+
+	const rowClass = computed((): string => {
+		if (hasExplicitLastChild.value || childCount.value == 0) return 'ms-scroll-x__row'
+		return 'ms-scroll-x__row ms-scroll-x__row--cancel-' + safeGap.value
+	})
+
+	const showIndicator = computed((): boolean => {
+		return props.indicator && canScroll.value
+	})
+
+	const scrollAriaLabel = computed((): string => msConfig.t('a11yScrollX', '横向滚动列表'))
+	const effectiveScrollAnim = computed((): boolean => props.scrollWithAnimation && !msConfig.reducedMotion.value)
+
+	function syncThumbVisual(): void {
+		const movable = contentWidth - viewportWidth
+		const nextCan = viewportWidth > 0 && movable > 2
+		if (canScroll.value != nextCan) {
+			canScroll.value = nextCan
+		}
+		if (!nextCan) return
+		const el = thumbRef.value
+		if (el == null || el.style == null) return
+		const ratio = viewportWidth / contentWidth
+		const thumbW = Math.max(MIN_THUMB_WIDTH, Math.min(TRACK_WIDTH - 8, Math.round(TRACK_WIDTH * ratio)))
+		const range = TRACK_WIDTH - thumbW
+		let offset = range * (currentScrollLeft / movable)
+		if (offset < 0) offset = 0
+		if (offset > range) offset = range
+		const rounded = Math.round(offset * 10) / 10
+		try {
+			el.style.setProperty('width', thumbW.toString() + 'px')
+			el.style.setProperty('transform', 'translateX(' + rounded.toString() + 'px)')
+		} catch (_e) {}
+	}
+
+	function measureBounds(): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? instance.proxy : null
+		if (proxy != null) {
+			try {
+				const q = uni.createSelectorQuery().in(proxy)
+				q.select('.ms-scroll-x__view').boundingClientRect()
+				q.select('.ms-scroll-x__wrap').boundingClientRect()
+				q.exec((res: any) => {
+					if (isDestroy || !Array.isArray(res)) return
+					if (res[0] != null && typeof res[0].width == 'number') viewportWidth = res[0].width
+					if (res[1] != null && typeof res[1].width == 'number') contentWidth = res[1].width
+					syncThumbVisual()
+					msNextTick(() => {
+						if (!isDestroy) syncThumbVisual()
+					}, proxy)
+				})
+				return
+			} catch (_e) {}
+		}
+		// #endif
+		const vEl = viewRef.value
+		const wEl = wrapRef.value
+		if (vEl != null && typeof vEl.getBoundingClientRectAsync == 'function') {
+			vEl.getBoundingClientRectAsync()?.then((rect: DOMRect) => {
+				if (isDestroy) return
+				viewportWidth = rect.width
+				syncThumbVisual()
+				nextTick(() => {
+					if (!isDestroy) syncThumbVisual()
+				})
+			})
+		}
+		if (wEl != null && typeof wEl.getBoundingClientRectAsync == 'function') {
+			wEl.getBoundingClientRectAsync()?.then((rect: DOMRect) => {
+				if (isDestroy) return
+				contentWidth = rect.width
+				syncThumbVisual()
+				nextTick(() => {
+					if (!isDestroy) syncThumbVisual()
+				})
+			})
+		}
+	}
+
+	let thumbPulseAnim: UniAnimation | null = null
+
+	function clearEdgePulse(): void {
+		if (thumbPulseAnim != null) {
+			try {
+				thumbPulseAnim.cancel()
+			} catch (_e) {}
+			thumbPulseAnim = null
+		}
+		if (edgePulseTimer >= 0) {
+			clearTimeout(edgePulseTimer)
+			edgePulseTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(thumbFadeJob)
+		// #endif
+	}
+
+	function pulseThumb(): void {
+		clearEdgePulse()
+		if (isDestroy || !showIndicator.value || msConfig.reducedMotion.value) return
+		const el = thumbRef.value
+		if (el == null) return
+		pulseSeq = pulseSeq + 1
+		const seq = pulseSeq
+		// #ifdef MP-WEIXIN
+		mpFadePlay(thumbFadeJob, el, ['0.45', '1'], EDGE_PULSE_MS, 'ease-out', false, null)
+		return
+		// #endif
+		// #ifndef MP-WEIXIN
+		try {
+			if (el.style != null) el.style.setProperty('opacity', '1')
+			if (typeof el.animate == 'function') {
+				thumbPulseAnim = el.animate(
+					[
+						{ opacity: '0.45' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: EDGE_PULSE_MS,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+					} as UniAnimationOption,
+				)
+			}
+		} catch (_e) {}
+		edgePulseTimer = setTimeout(() => {
+			edgePulseTimer = -1
+			if (isDestroy || seq != pulseSeq) return
+			if (el.style != null) el.style.setProperty('opacity', '1')
+		}, EDGE_PULSE_MS + 16)
+		// #endif
+	}
+
+	function triggerEdgeHaptic(): void {
+		if (!props.haptic) return
+		const now = Date.now()
+		if (now - lastEdgeHapticAt < 350) return
+		lastEdgeHapticAt = now
+		msConfig.triggerHaptic('light')
+	}
+
+	function onScroll(evt: UniScrollEvent): void {
+		contentWidth = evt.detail.scrollWidth
+		currentScrollLeft = evt.detail.scrollLeft
+		if (viewportWidth <= 0) {
+			measureBounds()
+		}
+		// 直写滑块 transform，不回写 :scroll-left 也不触发 Vue 模板重渲染
+		syncThumbVisual()
+		emit('scroll', evt)
+	}
+
+	function onScrollEnd(evt: UniScrollEvent): void {
+		if (evt.detail != null) {
+			if (typeof evt.detail.scrollWidth == 'number' && evt.detail.scrollWidth > 0) {
+				contentWidth = evt.detail.scrollWidth
+			}
+			if (typeof evt.detail.scrollLeft == 'number' && Number.isFinite(evt.detail.scrollLeft)) {
+				currentScrollLeft = evt.detail.scrollLeft
+				syncThumbVisual()
+			}
+		}
+		emit('scrollend', evt)
+	}
+
+	function onScrollToUpper(evt: UniScrollToUpperEvent): void {
+		pulseThumb()
+		triggerEdgeHaptic()
+		emit('scrolltoupper', evt)
+	}
+
+	function onScrollToLower(evt: UniScrollToLowerEvent): void {
+		pulseThumb()
+		triggerEdgeHaptic()
+		emit('scrolltolower', evt)
+	}
+
+	function scrollTo(left: number): void {
+		const next = Number.isFinite(left) && left > 0 ? left : 0
+		scrollIntoViewId.value = ''
+		if (next == scrollLeftTarget.value) {
+			scrollLeftTarget.value = next + 0.01
+			nextTick(() => {
+				if (!isDestroy) scrollLeftTarget.value = next
+			})
+		} else {
+			scrollLeftTarget.value = next
+		}
+		if (!effectiveScrollAnim.value) {
+			const el = viewRef.value
+			if (el != null) {
+				try {
+					el.scrollLeft = next
+				} catch (_e) {}
+			}
+		}
+	}
+
+	function onScrollKeydown(e: any): void {
+		if (!canScroll.value) return
+		const key = e != null && e.key != null ? String(e.key) : ''
+		if (key == 'ArrowRight' || key == 'ArrowLeft' || key == 'Home' || key == 'End') {
+			if (e != null && typeof e.preventDefault == 'function') {
+				e.preventDefault()
+			}
+			if (key == 'Home') {
+				scrollToStart()
+				return
+			}
+			if (key == 'End') {
+				scrollToEnd()
+				return
+			}
+			const step = viewportWidth > 0 ? Math.max(80, Math.round(viewportWidth * 0.4)) : 120
+			const maxScroll = contentWidth > viewportWidth ? contentWidth - viewportWidth : 0
+			const next = key == 'ArrowRight' ? Math.min(maxScroll, currentScrollLeft + step) : Math.max(0, currentScrollLeft - step)
+			scrollTo(next)
+		}
+	}
+
+	function scrollToStart(): void {
+		scrollTo(0)
+	}
+
+	function scrollToEnd(): void {
+		const maxScroll = contentWidth > viewportWidth ? contentWidth - viewportWidth : 99999
+		scrollTo(maxScroll)
+	}
+
+	function scrollIntoView(id: string): void {
+		const clean = id.trim()
+		if (clean.length == 0) return
+		scrollIntoViewId.value = ''
+		nextTick(() => {
+			if (!isDestroy) scrollIntoViewId.value = clean
+		})
+	}
+
+	function getScrollLeft(): number {
+		return currentScrollLeft
+	}
+
+	defineExpose({
+		scrollTo,
+		scrollToStart,
+		scrollToEnd,
+		scrollIntoView,
+		getScrollLeft,
+		measure: measureBounds,
+	})
+
+	watch(
+		(): number => winSize.width.value,
+		() => {
+			measureBounds()
+		},
+	)
+
+	watch(
+		(): number => childCount.value,
+		() => {
+			nextTick(() => {
+				if (!isDestroy) measureBounds()
+			})
+		},
+	)
+
+	watch(showIndicator, (visible: boolean) => {
+		if (visible) {
+			nextTick(() => {
+				if (!isDestroy) syncThumbVisual()
+			})
+		}
+	})
+
+	function syncScrollA11y(): void {
+		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': scrollAriaLabel.value })
+	}
+
+	watch(
+		(): string => scrollAriaLabel.value,
+		() => {
+			syncScrollA11y()
+		},
+	)
+
+	onMounted(() => {
+		syncScrollA11y()
+		nextTick(() => {
+			if (!isDestroy) measureBounds()
+		})
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		clearEdgePulse()
+	})
+</script>
+
+<template>
+	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': scrollAriaLabel }) }" :class="rootClass">
+		<scroll-view
+			:ref="(el: any) => { viewRef = el; bindMsA11y(el, { tabindex: '0' }) }"
+			class="ms-scroll-x__view"
+			direction="horizontal"
+			:scroll-left="scrollLeftTarget"
+			:scroll-into-view="scrollIntoViewId"
+			:show-scrollbar="showScrollbar"
+			:scroll-with-animation="effectiveScrollAnim"
+			@keydown="onScrollKeydown"
+			@scroll="onScroll"
+			@scrollend="onScrollEnd"
+			@scrolltoupper="onScrollToUpper"
+			@scrolltolower="onScrollToLower"
+		>
+			<view ref="wrapRef" :class="wrapClass">
+				<view :class="rowClass" :ref="(el: any) => bindMsA11y(el, { role: 'list' })">
+					<slot />
+				</view>
+			</view>
+		</scroll-view>
+		<view v-if="showIndicator" class="ms-scroll-x__track">
+			<view class="ms-scroll-x__bar">
+				<view ref="thumbRef" class="ms-scroll-x__thumb" />
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-scroll-x {
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-scroll-x__view {
+		flex-direction: row;
+		width: 100%;
+		border-radius: $ms-radius-sm;
+	}
+
+	/* #ifdef WEB */
+	.ms-scroll-x__view:focus-visible {
+		outline-width: 2px;
+		outline-style: solid;
+		outline-color: var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-scroll-x__wrap {
+		flex-direction: row;
+		/* 缺省对齐时 iOS 会把溢出内容按末端摆放，首屏落在最右 */
+		justify-content: flex-start;
+		align-items: flex-start;
+		align-self: flex-start;
+		flex-wrap: nowrap;
+		flex-shrink: 0;
+	}
+
+	/* 末项右边距由内层负边距或子项显式 last 精准抵消，首尾对称留白恒为 16px，免疫 v-if/prepend 顺序变化 */
+	.ms-scroll-x__wrap--inset {
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+	}
+
+	.ms-scroll-x__row {
+		flex-direction: row;
+		flex-wrap: nowrap;
+		align-items: flex-start;
+		flex-shrink: 0;
+	}
+
+	.ms-scroll-x__row--cancel-sm {
+		margin-right: -$ms-space-2;
+	}
+
+	.ms-scroll-x__row--cancel-md {
+		margin-right: -$ms-space-3;
+	}
+
+	.ms-scroll-x__row--cancel-lg {
+		margin-right: -$ms-space-4;
+	}
+
+	.ms-scroll-x__track {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-scroll-x__bar {
+		width: $ms-scroll-x-bar-width;
+		height: $ms-scroll-x-bar-height;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	/* 滑块跟随手指 120Hz 直写 transform，移除 120ms transition 消除滞后粘滞 */
+	.ms-scroll-x__thumb {
+		position: relative;
+		width: $ms-scroll-x-thumb-width;
+		height: $ms-scroll-x-bar-height;
+		border-radius: $ms-radius-pill;
+		opacity: 1;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform: translateX(0px);
+	}
+</style>

@@ -1,0 +1,294 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">词云</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-text-cloud</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">按权重自动排布关键词，支持多色调色板、横竖混排与高密降字布局。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础词云与点击词条</text>
+			</view>
+			<ms-sheet id="demo-section-type" radius="lg" padding="md" class="demo-section">
+				<ms-text-cloud ref="baseCloudRef" :list="baseList" @complete="onComplete" @word-click="onWordClick" />
+				<view class="demo-wrap demo-ctrl-row">
+					<view class="demo-wrap-cell">
+						<ms-button id="probe-text-cloud" size="sm" variant="outline" @click="reload">
+							重新生成
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" variant="outline" @click="onRedraw">
+							重新绘制
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-result">{{ stateText }}</text>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">多色与字号跨度</text>
+			</view>
+			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
+				<ms-text-cloud :list="colorList" :height="190" :min-font-size="14" :max-font-size="36" :gap="4" @word-click="onWordClick" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">语义调色板</text>
+			</view>
+			<ms-sheet id="demo-section-palette" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="paletteName == 'multi' ? 'solid' : 'outline'" @click="setPalette('multi')">
+							多色
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="paletteName == 'brand' ? 'solid' : 'outline'" @click="setPalette('brand')">
+							品牌
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="paletteName == 'cool' ? 'solid' : 'outline'" @click="setPalette('cool')">
+							冷色
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="paletteName == 'warm' ? 'solid' : 'outline'" @click="setPalette('warm')">
+							暖色
+						</ms-button>
+					</view>
+				</view>
+				<text id="demo-tc-palette-label" class="demo-tc-hint">当前调色板：{{ paletteLabel }}</text>
+				<view class="demo-gap-t">
+					<ms-text-cloud :list="plainWords" :palette="paletteName" :height="180" />
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">横竖混排与高密词表</text>
+			</view>
+			<ms-sheet id="demo-section-rotate" radius="lg" padding="md" class="demo-section">
+				<view class="demo-wrap">
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="rotateMode == 'none' ? 'solid' : 'outline'" @click="setRotate('none')">
+							全横排
+						</ms-button>
+					</view>
+					<view class="demo-wrap-cell">
+						<ms-button size="sm" :variant="rotateMode == 'cross' ? 'solid' : 'outline'" @click="setRotate('cross')">
+							横竖混排
+						</ms-button>
+					</view>
+				</view>
+				<text class="demo-tc-hint">{{ denseStats }}</text>
+				<view class="demo-gap-t">
+					<ms-text-cloud
+						:list="denseList"
+						:height="180"
+						:min-font-size="11"
+						:max-font-size="28"
+						:gap="2"
+						palette="multi"
+						:rotate="rotateMode"
+						@complete="onDenseComplete"
+					/>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">空状态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<text class="demo-subtitle">默认空态</text>
+				<ms-text-cloud :list="[]" :height="90" />
+				<view class="demo-subsection">
+					<text class="demo-subtitle">自定义空态插槽</text>
+					<ms-text-cloud :list="[]" :height="90">
+						<template #empty>
+							<text class="demo-tc-hint">暂无热门搜索关键词</text>
+						</template>
+					</ms-text-cloud>
+				</view>
+			</ms-sheet>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+			<text id="demo-tc-dense" class="demo-probe-line">{{ denseStats }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	type DemoPalette = 'multi' | 'brand' | 'cool' | 'warm'
+	type DemoRotate = 'none' | 'cross'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('none')
+	const stateText = ref('待绘制')
+	const denseStats = ref('40 词高密词表待绘制')
+	const paletteName = ref<DemoPalette>('multi')
+	const paletteLabel = computed((): string => {
+		if (paletteName.value == 'brand') return '品牌色阶'
+		if (paletteName.value == 'cool') return '冷色系'
+		if (paletteName.value == 'warm') return '暖色系'
+		return '多色语义'
+	})
+	const rotateMode = ref<DemoRotate>('cross')
+	const baseCloudRef = ref<MsTextCloudComponentPublicInstance | null>(null)
+
+	const words = [
+		'组件库', '跨端适配', '布局', '主题', '深色', '表单', '列表', '手势',
+		'动效', '裁剪', '词云', '图表', '导航', '弹窗', '骨架屏', '虚拟列表',
+		'瀑布流', '树形', '选择器', '轮播', '进度', '标签', '徽标', '头像',
+	]
+
+	const denseWords = [
+		'设计系统', '交互', '令牌', '圆角', '暗黑', '性能', '渲染', '画布',
+		'动画', '手势', '按钮', '表单', '校验', '列表', '分页', '弹窗',
+		'抽屉', '气泡', '折叠', '步骤', '日历', '搜索', '滑块', '开关',
+		'签名', '裁剪', '轮播', '词云', '图表', '树形', '标签', '徽标',
+		'头像', '提示', '加载', '骨架', '吸顶', '刷新', '索引', '评分',
+	]
+
+	function build(seed: number, palette: string[]): Record<string, any>[] {
+		const rows: Record<string, any>[] = [] as Record<string, any>[]
+		for (let i = 0; i < words.length; i++) {
+			const row: Record<string, any> = {}
+			row['text'] = words[i]
+			row['weight'] = ((i * 7 + seed) % 20) + 1
+			if (palette.length > 0) {
+				row['color'] = palette[(i + seed) % palette.length]
+			}
+			rows.push(row)
+		}
+		return rows
+	}
+
+	function buildDense(): Record<string, any>[] {
+		const rows: Record<string, any>[] = [] as Record<string, any>[]
+		for (let i = 0; i < denseWords.length; i++) {
+			const row: Record<string, any> = {}
+			row['text'] = denseWords[i]
+			row['weight'] = 40 - i
+			rows.push(row)
+		}
+		return rows
+	}
+
+	const baseList = ref(build(3, [] as string[]))
+	const colorList = ref(build(8, ['#ef4444', '#14b8a6', '#f59e0b', '#38bdf8'] as string[]))
+	const plainWords = ref(build(5, [] as string[]))
+	const denseList = ref(buildDense())
+
+	function reload(): void {
+		const next = Math.floor(Math.random() * 20) + 1
+		baseList.value = build(next, [] as string[])
+		lastClick.value = 'ms-text-cloud reload'
+	}
+
+	function onRedraw(): void {
+		baseCloudRef.value?.redraw()
+		lastClick.value = 'ms-text-cloud redraw'
+	}
+
+	function setPalette(p: DemoPalette): void {
+		paletteName.value = p
+		lastClick.value = 'ms-text-cloud palette ' + p
+	}
+
+	function setRotate(r: DemoRotate): void {
+		rotateMode.value = r
+		lastClick.value = 'ms-text-cloud rotate ' + r
+	}
+
+	function onWordClick(payload: Record<string, any>): void {
+		const t = payload['text'] == null ? '' : (payload['text'] as string)
+		stateText.value = '已点击词条：「' + t + '」'
+		lastClick.value = 'word:' + t
+	}
+
+	function onComplete(payload: Record<string, any>): void {
+		const placed = payload['placed']
+		const total = payload['total']
+		stateText.value =
+			'已排布 ' +
+			(placed == null ? '0' : (placed as number).toString()) +
+			'/' +
+			(total == null ? '0' : (total as number).toString()) +
+			' · 点击词云内任意词条可响应'
+	}
+
+	function onDenseComplete(payload: Record<string, any>): void {
+		const placed = payload['placed'] as number | null
+		const total = payload['total'] as number | null
+		const p = placed == null ? 0 : placed
+		const t = total == null ? 0 : total
+		const pct = t > 0 ? Math.round((p / t) * 100) : 0
+		denseStats.value =
+			(rotateMode.value == 'cross' ? '横竖混排' : '全横排') +
+			' · 已放置 ' +
+			p.toString() +
+			'/' +
+			t.toString() +
+			'（' +
+			pct.toString() +
+			'%）'
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick(): string {
+				return lastClick.value
+			},
+			textCloudTap(): void {
+				reload()
+			},
+		}
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-tc-hint {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.45;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

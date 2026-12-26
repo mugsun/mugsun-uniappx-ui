@@ -1,0 +1,731 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { msT } from '../../common/i18n'
+	import { normalizeMsTone } from '../../common/semantic'
+	import { syncMsA11y } from '../../common/a11y'
+	import { useWindowSize } from '../../common/window'
+
+	defineOptions({
+		name: 'MsActionSheet',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Theme = 'list' | 'grid'
+	type Align = 'center' | 'left'
+
+	/** 归一化后的菜单项（模板只读这一份，避免在模板里做动态键取值） */
+	type SheetItem = {
+		label: string
+		description: string
+		icon: string
+		tone: string
+		disabled: boolean
+		index: number
+		raw: any
+	}
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 每项支持字符串简写，或对象 { label, description?, icon?, tone?, disabled? } */
+		items?: any[]
+		/** 主题色 */
+		theme?: Theme
+		/** 对齐方式 */
+		align?: Align
+		/** 顶部主标题 */
+		title?: string
+		/** 描述文案 */
+		description?: string
+		/** description 别名：描述文案 */
+		desc?: string
+		/** 是否显示取消按钮 */
+		showCancel?: boolean
+		/** 取消按钮文案 */
+		cancelText?: string
+		/** 点击遮罩是否关闭 */
+		closeOnOverlayClick?: boolean
+		/** closeOnOverlayClick 别名：点击遮罩是否关闭 */
+		closeOnClickOverlay?: boolean | null
+		/** 点击选项后是否自动关闭 */
+		closeOnSelect?: boolean
+		/** 关闭前同步/异步拦截钩子 */
+		beforeClose?: (() => Promise<boolean> | boolean) | null
+		/** 是否启用原生轻触觉反馈 */
+		haptic?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: false,
+		modelValue: null,
+		items: (): any[] => [] as any[],
+		theme: 'list',
+		align: 'center',
+		title: '',
+		description: '',
+		desc: '',
+		showCancel: true,
+		cancelText: '',
+		closeOnOverlayClick: true,
+		closeOnClickOverlay: null,
+		closeOnSelect: true,
+		beforeClose: null,
+		haptic: true,
+		zIndex: 0,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'select', 'cancel', 'close'])
+	const msConfig = useMsConfig()
+
+	const { height: winHeight } = useWindowSize()
+	const sheetRef = ref<UniElement | null>(null)
+
+	const isOpen = computed((): boolean => {
+		return props.modelValue != null ? props.modelValue! : props.visible
+	})
+	const resolvedDesc = computed((): string => (props.description.length > 0 ? props.description : props.desc))
+	const effectiveOverlayClose = computed((): boolean => {
+		return props.closeOnClickOverlay != null ? props.closeOnClickOverlay! : props.closeOnOverlayClick
+	})
+
+	const resolvedCancelText = computed((): string => {
+		return props.cancelText.length > 0 ? props.cancelText : msT('cancel', '取消')
+	})
+
+	const popupRef = ref<MsPopupComponentPublicInstance | null>(null)
+
+	function readString(row: Record<string, any>, key: string): string {
+		const value = row[key]
+		return value == null ? '' : (value as string)
+	}
+
+	const normalized = computed((): SheetItem[] => {
+		const list: SheetItem[] = []
+		for (let i = 0; i < props.items.length; i++) {
+			const raw = props.items[i]
+			if (typeof raw == 'string') {
+				list.push({
+					label: raw as string,
+					description: '',
+					icon: '',
+					tone: 'default',
+					disabled: false,
+					index: i,
+					raw,
+				} as SheetItem)
+				continue
+			}
+			const row = raw as Record<string, any>
+			const disabled = row['disabled']
+			const tone = readString(row, 'tone')
+			const normTone = tone.length > 0 ? normalizeMsTone(tone, 'default') : 'default'
+			list.push({
+				label: readString(row, 'label'),
+				description: readString(row, 'description') || readString(row, 'desc'),
+				icon: readString(row, 'icon'),
+				tone: normTone,
+				disabled: disabled == null ? false : (disabled as boolean),
+				index: i,
+				raw,
+			} as SheetItem)
+		}
+		return list
+	})
+
+	const maxScrollH = computed((): number => {
+		const cap = Math.round(winHeight.value * 0.52)
+		return cap < 336 ? Math.max(180, cap) : 336
+	})
+
+	const useListScroll = computed((): boolean => {
+		if (props.theme == 'grid') {
+			return normalized.value.length > 8
+		}
+		let estHeight = 0
+		for (let i = 0; i < normalized.value.length; i++) {
+			estHeight = estHeight + (normalized.value[i].description.length > 0 ? 64 : 52)
+		}
+		return estHeight > maxScrollH.value
+	})
+
+	const scrollStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['height'] = maxScrollH.value.toString() + 'px'
+		return style
+	})
+
+	const sheetClass = computed((): string => {
+		return props.customClass.length > 0
+			? 'ms-action-sheet custom-class ' + props.customClass
+			: 'ms-action-sheet custom-class'
+	})
+
+	const listClass = computed((): string => {
+		return props.theme == 'grid' ? 'ms-action-sheet__grid' : 'ms-action-sheet__list'
+	})
+
+	function itemClass(item: SheetItem): string {
+		const parts: string[] = []
+		if (props.theme == 'grid') {
+			parts.push('ms-action-sheet__tile')
+		} else {
+			parts.push('ms-action-sheet__item')
+			parts.push('ms-action-sheet__item--' + props.align)
+			if (item.description.length > 0) {
+				parts.push('ms-action-sheet__item--tall')
+			}
+			if (item.index == normalized.value.length - 1) {
+				parts.push('ms-action-sheet__item--last')
+			}
+		}
+		if (item.disabled) {
+			parts.push('ms-action-sheet__item--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push(props.theme == 'grid' ? 'ms-action-sheet__tile--static' : 'ms-action-sheet__item--static')
+		}
+		return parts.join(' ')
+	}
+
+	function rowHoverClass(item: SheetItem): string {
+		if (item.disabled) {
+			return 'none'
+		}
+		return 'ms-action-sheet__item--pressed'
+	}
+
+	function tileHoverClass(item: SheetItem): string {
+		if (item.disabled) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-action-sheet__tile--pressed-static' : 'ms-action-sheet__tile--pressed'
+	}
+
+	const cancelClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-action-sheet__cancel ms-action-sheet__cancel--static'
+			: 'ms-action-sheet__cancel'
+	})
+
+	/** 标签与副文案上下叠放，按对齐方式收边；无图标列表行铺满行宽，规避鸿蒙 ArkUI 紧包裹子像素误省略 */
+	function textClass(item: SheetItem): string {
+		const mod = props.theme == 'grid' ? 'tile' : props.align
+		const parts: string[] = ['ms-action-sheet__text', 'ms-action-sheet__text--' + mod]
+		if (props.theme != 'grid') {
+			if (item.icon.length > 0) {
+				parts.push('ms-action-sheet__text--with-icon')
+			} else {
+				parts.push('ms-action-sheet__text--full')
+			}
+		}
+		return parts.join(' ')
+	}
+
+	/** 禁用只淡化内容：整行 opacity 会透出列表灰底，行看起来像灰块 */
+	function dimClass(item: SheetItem): string {
+		return item.disabled ? 'ms-action-sheet__dim' : ''
+	}
+
+	function labelClass(item: SheetItem): string {
+		const parts: string[] = ['ms-action-sheet__label', 'ms-action-sheet__label--' + item.tone]
+		if (props.theme == 'grid') {
+			parts.push('ms-action-sheet__label--tile')
+		} else if (props.align == 'center' && item.icon.length == 0) {
+			parts.push('ms-action-sheet__label--center')
+		}
+		if (item.disabled) {
+			parts.push('ms-action-sheet__dim')
+		}
+		return parts.join(' ')
+	}
+
+	function iconTone(item: SheetItem): string {
+		if (item.tone == 'primary' || item.tone == 'danger' || item.tone == 'success' || item.tone == 'warning') {
+			return item.tone
+		}
+		return 'secondary'
+	}
+
+	function close(): void {
+		if (popupRef.value != null) {
+			popupRef.value!.close()
+			return
+		}
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function onSelect(item: SheetItem): void {
+		if (item.disabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic(item.tone == 'danger' ? 'medium' : 'light')
+		}
+		emit('select', item.index, item.raw)
+		if (props.closeOnSelect) {
+			close()
+		}
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(sheetRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-label': props.title.length > 0 ? props.title : msT('a11yActionSheet', '动作面板'),
+		})
+	}
+
+	watch(
+		(): string => isOpen.value.toString() + '|' + props.title,
+		() => {
+			if (isOpen.value) {
+				nextTick(() => {
+					syncA11y()
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		if (isOpen.value) {
+			syncA11y()
+		}
+	})
+
+	function onCancel(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('cancel')
+		close()
+	}
+
+	function onPopupVisible(value: boolean): void {
+		emit('update:visible', value)
+		emit('update:modelValue', value)
+		if (!value) {
+			emit('close')
+		}
+	}
+</script>
+
+<template>
+	<ms-popup
+		ref="popupRef"
+		:visible="isOpen"
+		placement="bottom"
+		:show-handle="true"
+		:body-padding="false"
+		:body-swipe-to-close="!useListScroll"
+		:close-on-overlay-click="effectiveOverlayClose"
+		:before-close="beforeClose"
+		:haptic="haptic"
+		:z-index="zIndex"
+		@update:visible="onPopupVisible"
+	>
+		<view ref="sheetRef" :class="sheetClass">
+			<view v-if="title.length > 0 || resolvedDesc.length > 0" class="ms-action-sheet__desc-box">
+				<text v-if="title.length > 0" class="ms-action-sheet__title" :max-lines="2">{{ title }}</text>
+				<text v-if="resolvedDesc.length > 0" class="ms-action-sheet__desc" :max-lines="2">{{ resolvedDesc }}</text>
+			</view>
+			<scroll-view v-if="useListScroll && theme == 'list'" class="ms-action-sheet__scroll" :style="scrollStyle" direction="vertical" :show-scrollbar="false">
+				<view :class="listClass">
+					<view
+						v-for="item in normalized"
+						:key="item.index"
+						:class="itemClass(item)"
+						:hover-class="rowHoverClass(item)"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onSelect(item)"
+					>
+						<view v-if="item.icon.length > 0" :class="dimClass(item)">
+							<ms-icon :name="item.icon" size="md" :tone="iconTone(item)" :pressable="false" />
+						</view>
+						<view :class="textClass(item)">
+							<text :class="labelClass(item)">{{ item.label }}</text>
+							<text
+								v-if="item.description.length > 0"
+								:class="['ms-action-sheet__item-desc', dimClass(item)]"
+							>
+								{{ item.description }}
+							</text>
+						</view>
+					</view>
+				</view>
+			</scroll-view>
+			<scroll-view v-else-if="useListScroll && theme == 'grid'" class="ms-action-sheet__scroll" :style="scrollStyle" direction="vertical" :show-scrollbar="false">
+				<view :class="listClass">
+					<view
+						v-for="item in normalized"
+						:key="item.index"
+						:class="itemClass(item)"
+						:hover-class="tileHoverClass(item)"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onSelect(item)"
+					>
+						<view
+							v-if="item.icon.length > 0"
+							:class="'ms-action-sheet__tile-icon ' + dimClass(item)"
+						>
+							<ms-icon :name="item.icon" size="md" :tone="iconTone(item)" :pressable="false" />
+						</view>
+						<view :class="textClass(item)">
+							<text :class="labelClass(item)">{{ item.label }}</text>
+						</view>
+					</view>
+				</view>
+			</scroll-view>
+			<view v-else-if="theme == 'list'" :class="listClass">
+				<view
+					v-for="item in normalized"
+					:key="item.index"
+					:class="itemClass(item)"
+					:hover-class="rowHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSelect(item)"
+				>
+					<view v-if="item.icon.length > 0" :class="dimClass(item)">
+						<ms-icon :name="item.icon" size="md" :tone="iconTone(item)" :pressable="false" />
+					</view>
+					<view :class="textClass(item)">
+						<text :class="labelClass(item)">{{ item.label }}</text>
+						<text
+							v-if="item.description.length > 0"
+							:class="['ms-action-sheet__item-desc', dimClass(item)]"
+						>
+							{{ item.description }}
+						</text>
+					</view>
+				</view>
+			</view>
+			<view v-else :class="listClass">
+				<view
+					v-for="item in normalized"
+					:key="item.index"
+					:class="itemClass(item)"
+					:hover-class="tileHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onSelect(item)"
+				>
+					<view
+						v-if="item.icon.length > 0"
+						:class="'ms-action-sheet__tile-icon ' + dimClass(item)"
+					>
+						<ms-icon :name="item.icon" size="md" :tone="iconTone(item)" :pressable="false" />
+					</view>
+					<view :class="textClass(item)">
+						<text :class="labelClass(item)">{{ item.label }}</text>
+					</view>
+				</view>
+			</view>
+			<view v-if="showCancel" class="ms-action-sheet__gap"></view>
+			<view
+				v-if="showCancel"
+				:class="cancelClass"
+				hover-class="ms-action-sheet__cancel--pressed"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onCancel"
+			>
+				<text class="ms-action-sheet__cancel-text" flatten>{{ resolvedCancelText }}</text>
+			</view>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-action-sheet {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-action-sheet__desc-box {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		flex-direction: column;
+		justify-content: center;
+		align-items: stretch;
+	}
+
+	.ms-action-sheet__title {
+		width: 100%;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+		margin-bottom: 2px;
+		white-space: normal;
+		overflow: hidden;
+		/* #ifndef APP-HARMONY */
+		text-overflow: ellipsis;
+		/* #endif */
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		/* #endif */
+	}
+
+	.ms-action-sheet__desc {
+		width: 100%;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		text-align: center;
+		white-space: normal;
+		overflow: hidden;
+		/* #ifndef APP-HARMONY */
+		text-overflow: ellipsis;
+		/* #endif */
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		/* #endif */
+	}
+
+	/* Android 蒸汽 scroll-view 仅写 max-height 不会裁切溢出内容，超过 6 项切入固定高度滚动容器 */
+	.ms-action-sheet__scroll {
+		height: 336px;
+		width: 100%;
+		overflow: hidden;
+	}
+
+	.ms-action-sheet__list {
+		width: 100%;
+		flex-direction: column;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-action-sheet__grid {
+		width: 100%;
+		flex-direction: row;
+		flex-wrap: wrap;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-action-sheet__item {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 14px;
+		padding-bottom: 14px;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		margin-bottom: 1px;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		transition-property: background-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-action-sheet__item--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-action-sheet__item--disabled {
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-action-sheet__item--center {
+		justify-content: center;
+	}
+
+	.ms-action-sheet__item--left {
+		justify-content: flex-start;
+	}
+
+	.ms-action-sheet__item--tall {
+		min-height: $ms-action-sheet-item-tall;
+	}
+
+	.ms-action-sheet__text {
+		flex-direction: column;
+		flex-shrink: 1;
+		min-width: 0;
+	}
+
+	.ms-action-sheet__text--full {
+		flex: 1;
+		width: 100%;
+	}
+
+	.ms-action-sheet__text--with-icon {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-action-sheet__text--center,
+	.ms-action-sheet__text--tile {
+		align-items: center;
+	}
+
+	.ms-action-sheet__text--left {
+		flex: 1;
+		align-items: flex-start;
+	}
+
+	.ms-action-sheet__item--last {
+		margin-bottom: 0;
+	}
+
+	.ms-action-sheet__dim {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-action-sheet__item--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-action-sheet__tile {
+		width: 25%;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		border-radius: $ms-radius-md;
+		transform: scale(1);
+		transition-property: opacity, transform;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-action-sheet__tile--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-action-sheet__tile--pressed {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.96);
+	}
+
+	.ms-action-sheet__tile--pressed-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-action-sheet__tile-icon {
+		width: 44px;
+		height: 44px;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-1;
+	}
+
+	.ms-action-sheet__label {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 24px;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.ms-action-sheet__label--center {
+		width: 100%;
+		text-align: center;
+	}
+
+	.ms-action-sheet__label--default {
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-action-sheet__label--primary {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-action-sheet__label--danger {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-action-sheet__label--success {
+		color: var(--ms-color-success, #{$ms-color-success});
+	}
+
+	.ms-action-sheet__label--warning {
+		color: var(--ms-color-warning, #{$ms-color-warning});
+	}
+
+	.ms-action-sheet__label--tile {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		padding-top: $ms-space-1;
+		text-align: center;
+	}
+
+	.ms-action-sheet__item-desc {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		padding-top: 2px;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	/* 取消前通栏 8px 隔离带：ms-popup 已开启 :body-padding="false"，原生通栏 0px 贴边无需负边距 */
+	.ms-action-sheet__gap {
+		width: 100%;
+		height: $ms-space-2;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.ms-action-sheet__cancel {
+		width: 100%;
+		height: $ms-action-sheet-item;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		transition-property: background-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.ms-action-sheet__cancel--static {
+		transition-duration: 0ms;
+	}
+
+	.ms-action-sheet__cancel--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-action-sheet__cancel-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+</style>

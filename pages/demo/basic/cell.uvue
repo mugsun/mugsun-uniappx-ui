@@ -1,0 +1,223 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">单元格</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-cell</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">用于列表展示、设置项与页面入口。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<view id="demo-section-basic" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="card">
+					<ms-cell title="账户与安全" />
+					<ms-cell title="消息通知" note="已开启" arrow @click="onTap('消息通知')" />
+					<ms-cell title="版本信息" description="包含近期更新与安全补丁" note="v1.0.0" arrow @click="onTap('版本信息')" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">图标与图片</text>
+			</view>
+			<view id="demo-section-icon" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="card" divider-align="title">
+					<ms-cell icon="wifi" icon-theme="primary" title="无线网络" note="Mugsun-5G" arrow @click="onTap('无线网络')" />
+					<ms-cell icon="shield" icon-theme="success" title="隐私与安全" note="高" arrow @click="onTap('隐私与安全')" />
+					<ms-cell icon="time" icon-theme="warning" title="使用时间" arrow @click="onTap('使用时间')" />
+					<ms-cell icon="notifications" icon-theme="danger" title="通知提醒" arrow @click="onTap('通知提醒')" />
+				</ms-cell-group>
+				<ms-cell-group class="demo-group-gap" theme="card">
+					<ms-cell icon="settings" title="通用设置" arrow @click="onTap('通用设置')" />
+					<ms-cell :image="coverImg" title="图文列表" description="左侧支持缩略图展示" note="详情" arrow @click="onTap('图文列表')" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">状态与对齐</text>
+			</view>
+			<view id="demo-section-state" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="card">
+					<ms-cell id="probe-url-cell" title="页面跳转" note="按钮页" arrow url="/pages/demo/basic/button" />
+					<ms-cell id="probe-click-cell" title="可点击行" note="无箭头" clickable @click="onTap('已点击')" />
+					<ms-cell title="必填项" required note="请输入" arrow />
+					<ms-cell title="禁用项" note="不可点" arrow disabled @click="onTap('不应触发')" />
+					<ms-cell align="top" title="顶部对齐" description="右侧内容与第一行标题平齐" note="顶部" arrow />
+					<ms-cell align="bottom" title="底部对齐" description="右侧备注与箭头紧贴最后一行基线" note="底部" arrow />
+					<ms-cell title="订阅自动续费与账单电子发票推送偏好设置" note="默认发送至常用邮箱并自动归档" arrow @click="onTap('订阅偏好')" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">自定义内容与通栏</text>
+			</view>
+			<view id="demo-section-slot" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group theme="default" title="通栏分组" footer="分组底部说明文字">
+					<ms-cell title="自定义行首" description="支持在行首展示头像或自定义图形" arrow>
+						<template #icon>
+							<ms-avatar :src="avatarImg" size="md" shape="circle" />
+						</template>
+					</ms-cell>
+					<ms-cell note="去续费" arrow @click="onTap('会员权益')">
+						<template #title>
+							<view class="demo-title-slot">
+								<text class="demo-title-slot-text">会员权益</text>
+								<ms-tag size="sm" theme="warning" variant="light">PRO</ms-tag>
+							</view>
+						</template>
+						<template #description>
+							<text class="demo-desc-slot">2026-12-31 到期，享全站极速通道</text>
+						</template>
+					</ms-cell>
+					<ms-cell title="接收通知">
+						<template #note>
+							<ms-switch id="probe-notify-switch" v-model="notifyOn" />
+						</template>
+					</ms-cell>
+					<ms-cell title="未读消息" arrow>
+						<template #note>
+							<ms-badge :count="12" />
+						</template>
+					</ms-cell>
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">分组边框与自定义头尾</text>
+			</view>
+			<view id="demo-section-group-card" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group id="probe-cell-group-bordered" theme="card" bordered>
+					<template #title>
+						<view class="demo-group-title-slot">
+							<text class="demo-group-title-text">安全偏好（带外框线）</text>
+							<ms-tag size="sm" theme="primary" variant="light">推荐</ms-tag>
+						</view>
+					</template>
+					<ms-cell title="生物识别解锁" note="面容 ID" arrow @click="onTap('生物识别解锁')" />
+					<ms-cell title="登录设备管理" note="2 台设备" arrow :bordered="false" @click="onTap('登录设备管理')" />
+					<template #footer>
+						<view class="demo-group-footer-slot">
+							<ms-icon name="shield-checkmark" size="xs" tone="secondary" :pressable="false" />
+							<text class="demo-group-footer-text">敏感操作将自动校验设备可信状态</text>
+						</view>
+					</template>
+				</ms-cell-group>
+			</view>
+			<view id="demo-section-group-default" class="demo-sheet-margin-frame demo-gap-t">
+				<ms-cell-group id="probe-cell-group-default" theme="default" bordered title="通栏上下细线" footer="通栏分组仅保留上下细线，贴合页面边缘">
+					<ms-cell title="清理缓存" note="24.6 MB" arrow @click="onTap('清理缓存')" />
+					<ms-cell title="关于我们" note="Build 5.39" arrow :bordered="false" @click="onTap('关于我们')" />
+				</ms-cell-group>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const coverImg = '/static/demo-cover-coast.jpg'
+	const avatarImg = '/static/demo-avatar-1.jpg'
+	const notifyOn = ref(true)
+	const lastClick = ref('none')
+
+	function onTap(label: string): void {
+		lastClick.value = label
+		showMsToast(label)
+	}
+
+	function installDemoProbe(): void {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			getNotifyOn: (): boolean => notifyOn.value,
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	}
+
+	onMounted(() => {
+		installDemoProbe()
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-title-slot {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-title-slot-text {
+		font-size: var(--ms-font-lg, #{$ms-cell-title-size});
+		line-height: 1.32;
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-right: $ms-space-2;
+	}
+
+	.demo-desc-slot {
+		flex: 1;
+		min-width: 0;
+		font-size: var(--ms-font-sm, #{$ms-cell-desc-size});
+		line-height: 1.38;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.demo-group-title-slot {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.demo-group-title-text {
+		font-size: var(--ms-font-sm, #{$ms-cell-desc-size});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.demo-group-footer-slot {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.demo-group-footer-text {
+		margin-left: $ms-space-1;
+		font-size: var(--ms-font-sm, #{$ms-cell-desc-size});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+	}
+</style>

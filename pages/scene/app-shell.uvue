@@ -1,0 +1,1236 @@
+<template>
+	<view :class="pageClass">
+		<!-- 光晕背景：固定在页面顶部，不跟着内容滚动，三个页签共用 -->
+		<view class="wb-backdrop" :style="backdropStyle">
+			<view class="wb-glow"></view>
+		</view>
+
+		<!-- 顶栏：吃自家 ms-navbar 狗粮，滚动后自动切换实底与底线 -->
+		<ms-navbar
+			id="wb-navbar"
+			:title="barTitle"
+			:left-arrow="true"
+			:auto-back="true"
+			:fixed="false"
+			:transparent="!scrolled"
+			:border="scrolled"
+		/>
+
+		<!-- 工作台（保活切换，保留各自滚动位置） -->
+		<scroll-view v-show="tab == 0" class="wb-scroll" direction="vertical" :bounces="false" @scroll="onTabScroll(0, $event)" :show-scrollbar="false">
+			<view class="wb-pane">
+				<view class="wb-user">
+					<view class="wb-avatar-ring">
+						<ms-avatar text="M" size="md" tone="primary" />
+					</view>
+					<view class="wb-user-text">
+						<text class="wb-hello">{{ greeting }}，Mugsun</text>
+						<text class="wb-sub">华东销售部 · 今天有 {{ todos.length }} 项待办</text>
+					</view>
+					<view
+						id="wb-bell"
+						class="wb-bell"
+						hover-class="wb-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onTabChange(1)"
+					>
+						<ms-badge :count="unreadTotal">
+							<ms-icon name="notification-line" size="lg" :pressable="false" />
+						</ms-badge>
+					</view>
+				</view>
+
+				<view class="wb-search-wrap">
+					<view
+						id="wb-search"
+						class="wb-search"
+						hover-class="wb-press"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="go('/pages/scene/nav-search-header')"
+					>
+						<ms-icon name="search-line" size="md" tone="secondary" :pressable="false" />
+						<text class="wb-search-text">搜索应用、客户、审批单</text>
+					</view>
+				</view>
+
+				<view class="wb-kpi-wrap">
+					<view id="wb-kpi" class="wb-kpi">
+						<view class="wb-kpi-head">
+							<text class="wb-kpi-label">本月销售额（元）</text>
+							<view class="wb-kpi-trend">
+								<ms-icon name="arrow-up-s-line" size="sm" tone="inverse" :pressable="false" />
+								<text class="wb-kpi-trend-text">环比 12.5%</text>
+							</view>
+						</view>
+						<view class="wb-kpi-value">
+							<ms-config-provider :theme-vars="kpiInk">
+								<ms-rolling-number id="wb-kpi-number" :value="SALES_TOTAL" :decimals="2" :grouping="true" :duration="900" size="lg" />
+							</ms-config-provider>
+						</view>
+						<view class="wb-kpi-goal">
+							<text class="wb-kpi-cap">本月目标 156,000.00</text>
+							<text class="wb-kpi-cap">已完成 {{ GOAL_PERCENT }}%</text>
+						</view>
+						<view class="wb-kpi-track">
+							<view class="wb-kpi-track-bg"></view>
+							<view id="wb-kpi-fill" class="wb-kpi-track-fill" :style="fillStyle"></view>
+						</view>
+						<view class="wb-kpi-row">
+							<view v-for="stat in stats" :key="stat.label" class="wb-kpi-cell">
+								<text class="wb-kpi-num">{{ stat.value }}</text>
+								<text class="wb-kpi-cap">{{ stat.label }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="wb-block">
+					<view class="wb-card">
+						<view class="wb-card-head">
+							<text class="wb-card-title">常用应用</text>
+						</view>
+						<view class="wb-apps">
+							<view
+								v-for="app in apps"
+								:id="'wb-app-' + app.key"
+								:key="app.key"
+								class="wb-app"
+								hover-class="wb-app--press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="onOpenApp(app)"
+							>
+								<view :class="tileClass(app.tone)">
+									<ms-icon :name="app.icon" size="24" tone="inverse" :pressable="false" />
+								</view>
+								<text class="wb-app-text">{{ app.text }}</text>
+							</view>
+						</view>
+					</view>
+				</view>
+
+				<view class="wb-block">
+					<view class="wb-notice">
+						<ms-notice-bar scrollable content="系统将于本周六 02:00 至 04:00 升级维护，期间审批与报表暂停使用。" />
+					</view>
+				</view>
+				<view class="wb-block">
+					<view id="wb-todos" class="wb-card">
+						<view class="wb-card-head">
+							<text class="wb-card-title">待办事项</text>
+							<view
+								id="wb-todo-all"
+								class="wb-card-more"
+								hover-class="wb-press"
+								:hover-start-time="0"
+								:hover-stay-time="70"
+								@click="go('/pages/scene/feed-list')"
+							>
+								<text class="wb-card-more-text">全部</text>
+								<ms-icon name="chevron-forward" size="lg" tone="secondary" :pressable="false" />
+							</view>
+						</view>
+						<view
+							v-for="(todo, todoIndex) in todos"
+							:key="todo.title"
+							class="wb-row"
+							hover-class="wb-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onTapTodo(todoIndex)"
+						>
+							<view :class="dotClass(todo.tone)">
+								<ms-icon :name="todo.icon" size="20" tone="inverse" :pressable="false" />
+							</view>
+							<view :class="restClass(todoIndex, todos.length)">
+								<view class="wb-row-main">
+									<text class="wb-row-title">{{ todo.title }}</text>
+									<text class="wb-row-meta">{{ todo.meta }}</text>
+								</view>
+								<ms-tag :theme="todo.theme" size="sm">{{ todo.state }}</ms-tag>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<!-- 消息 -->
+		<scroll-view v-show="tab == 1" class="wb-scroll" direction="vertical" :bounces="false" @scroll="onTabScroll(1, $event)" :show-scrollbar="false">
+			<view class="wb-pane">
+				<view class="wb-headline">
+					<text class="wb-page-title">消息</text>
+					<text class="wb-sub">{{ unreadTotal > 0 ? unreadTotal.toString() + ' 条未读' : '全部已读' }}</text>
+				</view>
+				<view class="wb-block">
+					<view id="wb-chats" class="wb-card">
+						<view
+							v-for="(chat, chatIndex) in chats"
+							:key="chat.name"
+							class="wb-row"
+							hover-class="wb-press"
+							:hover-start-time="0"
+							:hover-stay-time="70"
+							@click="onTapChat(chatIndex)"
+						>
+							<view class="wb-chat-avatar">
+								<ms-avatar
+									:text="chat.avatarText"
+									:icon="chat.avatarIcon"
+									size="md"
+									:tone="chat.avatarTone"
+								/>
+							</view>
+							<view :class="restClass(chatIndex, chats.length)">
+								<view class="wb-row-main">
+									<view class="wb-chat-line">
+										<text class="wb-row-title wb-row-title--grow">{{ chat.name }}</text>
+										<text class="wb-chat-time">{{ chat.time }}</text>
+									</view>
+									<view class="wb-chat-line">
+										<text class="wb-row-meta wb-row-meta--grow">{{ chat.last }}</text>
+										<ms-badge v-if="chat.unread > 0" :count="chat.unread" standalone />
+									</view>
+								</view>
+							</view>
+						</view>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<!-- 我的 -->
+		<scroll-view v-show="tab == 2" class="wb-scroll" direction="vertical" :bounces="false" @scroll="onTabScroll(2, $event)" :show-scrollbar="false">
+			<view class="wb-pane">
+				<view class="wb-user wb-user--mine">
+					<view class="wb-avatar-ring">
+						<ms-avatar text="M" size="lg" tone="primary" />
+					</view>
+					<view class="wb-user-text wb-user-text--lg">
+						<text class="wb-page-title">Mugsun</text>
+						<text class="wb-sub">华东销售部 · 客户经理</text>
+					</view>
+				</view>
+				<view class="wb-block">
+					<view id="wb-figures" class="wb-card wb-figures">
+						<view v-for="(figure, figureIndex) in figures" :key="figure.label" :class="figureClass(figureIndex)">
+							<ms-rolling-number :value="figure.value" :duration="700" />
+							<text class="wb-figure-cap">{{ figure.label }}</text>
+						</view>
+					</view>
+				</view>
+				<view class="wb-block">
+					<view class="wb-card">
+						<ms-cell title="个人资料" arrow @click="go('/pages/scene/form-create')">
+							<template #icon>
+								<view class="wb-chip wb-tint--blue">
+									<ms-icon name="user-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="账号与安全" arrow @click="go('/pages/scene/settings')">
+							<template #icon>
+								<view class="wb-chip wb-tint--green">
+									<ms-icon name="shield-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="消息通知" note="已开启" arrow :bordered="false" @click="go('/pages/scene/settings')">
+							<template #icon>
+								<view class="wb-chip wb-tint--orange">
+									<ms-icon name="notification-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+					</view>
+				</view>
+				<view class="wb-block">
+					<view class="wb-card">
+						<ms-cell id="wb-cell-settings" title="通用设置" arrow @click="go('/pages/scene/settings')">
+							<template #icon>
+								<view class="wb-chip wb-tint--indigo">
+									<ms-icon name="settings-3-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="帮助与反馈" arrow @click="go('/pages/demo/media/chat')">
+							<template #icon>
+								<view class="wb-chip wb-tint--teal">
+									<ms-icon name="question-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+						<ms-cell title="关于" note="2.0.0" arrow :bordered="false" @click="onAbout">
+							<template #icon>
+								<view class="wb-chip wb-tint--violet">
+									<ms-icon name="information-line" size="md" tone="inverse" :pressable="false" />
+								</view>
+							</template>
+						</ms-cell>
+					</view>
+				</view>
+			</view>
+		</scroll-view>
+
+		<ms-tabbar id="wb-tabbar" :items="tabItems" :value="tab" :fixed="false" @change="onTabChange" />
+
+		<ms-modal
+			v-model:visible="todoModalOpen"
+			:title="activeTodoTitle"
+			:content="activeTodoContent"
+			confirm-text="标记已完成"
+			cancel-text="稍后处理"
+			show-cancel
+			@confirm="onCompleteTodo"
+		/>
+	</view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { getMsSafeArea, msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+	type WorkStat = {
+		label: string
+		value: string
+	}
+
+	type WorkFigure = {
+		label: string
+		value: number
+	}
+
+	type WorkApp = {
+		key: string
+		text: string
+		icon: string
+		/** 图标块的颜色，取值见样式里的 wb-tint--* */
+		tone: string
+		/** 空字符串表示这个入口只是占位，点了给个提示 */
+		url: string
+	}
+
+	type WorkTodo = {
+		title: string
+		meta: string
+		state: string
+		theme: string
+		icon: string
+		tone: string
+	}
+
+	type WorkChat = {
+		name: string
+		avatarText: string
+		avatarIcon: string
+		avatarTone: 'primary' | 'success' | 'warning' | 'danger' | 'neutral'
+		last: string
+		time: string
+		unread: number
+	}
+
+	const BAR_H = 44
+	/** 光晕背景在顶栏以下还要铺多高：要盖住两个装饰圆，不然圆会被切出一条直边 */
+	const BACKDROP_SPAN = 250
+	/** 内容滚过这么多以后，顶栏垫上底色 */
+	const SOLID_AFTER = 6
+	/** 首次进场的总时长：过了这段时间，切换页签再回来时各块不再错开等待 */
+	const INTRO_SPAN = 900
+	const STEP_GAP = 80
+	const SALES_TOTAL = 128400
+	const GOAL_PERCENT = 82
+	/** 进度条等业绩卡进场得差不多了再开始长 */
+	const FILL_WAIT = 420
+
+	const tab = ref(0)
+	const topInset = ref(getMsSafeArea().capsuleTopForBar)
+	const introDone = ref(false)
+	/** 分别记录三个页签的滚动距离，切回时顶栏实底状态无缝还原 */
+	const tabScrollTops = ref<number[]>([0, 0, 0])
+	/** 进度条当前画到百分之几：先是 0，进场后改成目标值，宽度的过渡动画把它拉长 */
+	const fillPercent = ref(0)
+	const todoModalOpen = ref(false)
+	const activeTodoIdx = ref(-1)
+
+	let introTimer = 0
+	let fillTimer = 0
+
+	/** 业绩卡是深色底，里面的滚动数字要用白字：用全局配置组件只改这一块的文字颜色变量 */
+	const kpiInk: Record<string, any> = { '--ms-color-text': '#ffffff' }
+
+	const stats: WorkStat[] = [
+		{ label: '新增客户', value: '36' } as WorkStat,
+		{ label: '在谈商机', value: '12' } as WorkStat,
+		{ label: '本周拜访', value: '9' } as WorkStat,
+	]
+
+	const figures: WorkFigure[] = [
+		{ label: '待办', value: 3 } as WorkFigure,
+		{ label: '本月审批', value: 12 } as WorkFigure,
+		{ label: '我的客户', value: 36 } as WorkFigure,
+	]
+
+	const apps: WorkApp[] = [
+		{ key: 'approve', text: '审批', icon: 'check-double-line', tone: 'blue', url: '/pages/scene/feed-list' } as WorkApp,
+		{ key: 'attend', text: '考勤', icon: 'calendar-line', tone: 'green', url: '/pages/demo/form/calendar' } as WorkApp,
+		{ key: 'form', text: '登记', icon: 'create-outline', tone: 'orange', url: '/pages/scene/form-create' } as WorkApp,
+		{ key: 'notice', text: '公告', icon: 'megaphone-line', tone: 'pink', url: '/pages/demo/feedback/notice-bar' } as WorkApp,
+		{ key: 'ticket', text: '工单', icon: 'clipboard-outline', tone: 'indigo', url: '/pages/scene/drawer-panel' } as WorkApp,
+		{ key: 'report', text: '报表', icon: 'bar-chart-line', tone: 'violet', url: '/pages/demo/media/chart' } as WorkApp,
+		{ key: 'file', text: '文件', icon: 'folder-line', tone: 'amber', url: '/pages/demo/feedback/upload' } as WorkApp,
+		{ key: 'all', text: '全部', icon: 'apps-line', tone: 'teal', url: '/pages/scene/content-waterfall' } as WorkApp,
+	]
+
+	const todos = ref<WorkTodo[]>([
+		{
+			title: '差旅报销单待你审批',
+			meta: '周明 · 产品部 · 10 分钟前',
+			state: '待审批',
+			theme: 'warning',
+			icon: 'check-double-line',
+			tone: 'orange',
+		} as WorkTodo,
+		{
+			title: '补全星海科技客户资料',
+			meta: '今天 18:00 截止',
+			state: '进行中',
+			theme: 'primary',
+			icon: 'edit-line',
+			tone: 'blue',
+		} as WorkTodo,
+		{
+			title: '第二季度销售复盘会',
+			meta: '明天 14:00 · 3 号会议室',
+			state: '已排期',
+			theme: 'default',
+			icon: 'calendar-line',
+			tone: 'violet',
+		} as WorkTodo,
+	])
+
+	const chats = ref<WorkChat[]>([
+		{
+			name: '审批助手',
+			avatarText: '',
+			avatarIcon: 'check-double-line',
+			avatarTone: 'primary',
+			last: '你提交的差旅报销已通过审批',
+			time: '09:41',
+			unread: 2,
+		} as WorkChat,
+		{
+			name: '周明',
+			avatarText: '周',
+			avatarIcon: '',
+			avatarTone: 'warning',
+			last: '下午三点的评审别忘了',
+			time: '昨天',
+			unread: 1,
+		} as WorkChat,
+		{
+			name: '华东销售部',
+			avatarText: '华',
+			avatarIcon: '',
+			avatarTone: 'success',
+			last: '王倩：本周周报已经上传到群文件',
+			time: '昨天',
+			unread: 0,
+		} as WorkChat,
+		{
+			name: '系统通知',
+			avatarText: '',
+			avatarIcon: 'megaphone-line',
+			avatarTone: 'danger',
+			last: '本周六凌晨 2 点到 4 点系统升级维护',
+			time: '周一',
+			unread: 0,
+		} as WorkChat,
+	])
+
+	const unreadTotal = computed((): number => {
+		let total = 0
+		const list = chats.value
+		for (let index = 0; index < list.length; index++) {
+			total = total + list[index].unread
+		}
+		return total
+	})
+
+	const tabItems = computed((): Record<string, any>[] => [
+		{ label: '工作台', icon: 'home-3-line' } as Record<string, any>,
+		{ label: '消息', icon: 'chat-3-line', count: unreadTotal.value } as Record<string, any>,
+		{ label: '我的', icon: 'user-line' } as Record<string, any>,
+	])
+
+	const scrolled = computed((): boolean => {
+		return tabScrollTops.value[tab.value] > SOLID_AFTER
+	})
+
+	const activeTodoTitle = computed((): string => {
+		const i = activeTodoIdx.value
+		return i >= 0 && i < todos.value.length ? todos.value[i].title : '待办详情'
+	})
+
+	const activeTodoContent = computed((): string => {
+		const i = activeTodoIdx.value
+		return i >= 0 && i < todos.value.length ? todos.value[i].meta + ' · 当前状态：' + todos.value[i].state : ''
+	})
+
+	const pageClass = computed((): string => {
+		return msThemeClass('wb-page')
+	})
+
+	const backdropStyle = computed((): Record<string, any> => {
+		const style: Record<string, any> = {}
+		style['height'] = (topInset.value + BAR_H + BACKDROP_SPAN).toString() + 'px'
+		return style
+	})
+
+	const fillStyle = computed((): Record<string, any> => {
+		const ratio = Math.max(0, Math.min(1, fillPercent.value / 100))
+		const style: Record<string, any> = {}
+		style['transform'] = 'scaleX(' + ratio.toFixed(4) + ')'
+		return style
+	})
+
+	const barTitle = computed((): string => {
+		if (tab.value == 1) {
+			return '消息'
+		}
+		if (tab.value == 2) {
+			return '我的'
+		}
+		return '工作台'
+	})
+
+	const greeting = computed((): string => {
+		const hour = new Date().getHours()
+		if (hour < 12) {
+			return '上午好'
+		}
+		if (hour < 18) {
+			return '下午好'
+		}
+		return '晚上好'
+	})
+
+	/** 第几块内容晚多久进场：首次进页面时一块接一块，之后切换页签回来不再等 */
+	function delayOf(step: number): number {
+		return introDone.value ? 0 : step * STEP_GAP
+	}
+
+	function tileClass(tone: string): string {
+		return 'wb-tile wb-tint--' + tone + ' wb-lift--' + tone
+	}
+
+	function dotClass(tone: string): string {
+		return 'wb-dot wb-tint--' + tone
+	}
+
+	function restClass(index: number, length: number): string {
+		return index == length - 1 ? 'wb-rest wb-rest--last' : 'wb-rest'
+	}
+
+	function figureClass(index: number): string {
+		return index == 0 ? 'wb-figure' : 'wb-figure wb-figure--split'
+	}
+
+	function onTabChange(index: number): void {
+		tab.value = index
+	}
+
+	function onTabScroll(index: number, event: UniScrollEvent): void {
+		const top = event.detail.scrollTop
+		const prevSolid = tabScrollTops.value[index] > SOLID_AFTER
+		const nextSolid = top > SOLID_AFTER
+		if (prevSolid != nextSolid) {
+			const next = tabScrollTops.value.slice()
+			next[index] = top
+			tabScrollTops.value = next
+		}
+	}
+
+	function go(url: string): void {
+		uni.navigateTo({ url })
+	}
+
+	function onOpenApp(app: WorkApp): void {
+		if (app.url.length > 0) {
+			go(app.url)
+		}
+	}
+
+	function onTapTodo(index: number): void {
+		activeTodoIdx.value = index
+		todoModalOpen.value = true
+	}
+
+	function onCompleteTodo(): void {
+		const i = activeTodoIdx.value
+		if (i >= 0 && i < todos.value.length) {
+			const next = todos.value.slice()
+			const cur = next[i]
+			next[i] = {
+				title: cur.title,
+				meta: cur.meta,
+				state: '已完成',
+				theme: 'success',
+				icon: cur.icon,
+				tone: cur.tone,
+			} as WorkTodo
+			todos.value = next
+			showMsToast('已标记「' + cur.title + '」为完成')
+		}
+	}
+
+	function onTapChat(index: number): void {
+		const list = chats.value
+		if (index >= 0 && index < list.length) {
+			const cur = list[index]
+			if (cur.unread > 0) {
+				const next = list.slice()
+				next[index] = {
+					name: cur.name,
+					avatarText: cur.avatarText,
+					avatarIcon: cur.avatarIcon,
+					avatarTone: cur.avatarTone,
+					last: cur.last,
+					time: cur.time,
+					unread: 0,
+				} as WorkChat
+				chats.value = next
+				showMsToast('已读「' + cur.name + '」的 ' + cur.unread.toString() + ' 条消息')
+			} else {
+				showMsToast('查看与「' + cur.name + '」的会话')
+			}
+		}
+	}
+
+	function onAbout(): void {
+		showMsToast('ms-ui Vapor 2.0 · 5 端原生蒸汽组件库')
+	}
+
+	// 链接带 ?tab=1 或 ?tab=2 时直接打开「消息」或「我的」，比如从消息推送点进来
+	onLoad((options: OnLoadOptions) => {
+		const raw = options['tab']
+		const wanted = raw == null ? '' : '' + raw!
+		if (wanted == '1') {
+			tab.value = 1
+		} else if (wanted == '2') {
+			tab.value = 2
+		}
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onReady(() => {
+		introTimer = setTimeout(() => {
+			introTimer = 0
+			introDone.value = true
+		}, INTRO_SPAN)
+		fillTimer = setTimeout(() => {
+			fillTimer = 0
+			fillPercent.value = GOAL_PERCENT
+		}, FILL_WAIT)
+	})
+
+	onUnload(() => {
+		if (introTimer != 0) {
+			clearTimeout(introTimer)
+			introTimer = 0
+		}
+		if (fillTimer != 0) {
+			clearTimeout(fillTimer)
+			fillTimer = 0
+		}
+	})
+
+	onBackPress((): boolean => {
+		return handleMsBackPress()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../uni_modules/ms-ui/styles/tokens.scss';
+
+	$wb-gutter: $ms-space-4;
+
+	/* 投影用固定颜色，亮暗两套主题下都用这一组 */
+	$wb-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+	$wb-search-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
+	$wb-kpi-shadow: 0 8px 18px rgba(37, 99, 235, 0.3);
+
+	/*
+	 * 业绩卡、图标块、头像的颜色是装饰色，写死在这里，亮暗两套主题下相同，不跟主题变量走。
+	 * 上面放的都是白色内容：图标块（-a 到 -b）上只放图标，对比度不低于 3；
+	 * 头像和业绩卡（-b 到 -c）上要放文字，颜色更深，对比度不低于 4.5。
+	 */
+	$wb-on-tint: #ffffff;
+	$wb-kpi-chip: rgba(255, 255, 255, 0.18);
+
+	$wb-blue-a: #60a5fa;
+	$wb-blue-b: #2563eb;
+	$wb-blue-c: #1e3a8a;
+	$wb-blue-lift: 0 4px 8px rgba(37, 99, 235, 0.3);
+	$wb-indigo-a: #818cf8;
+	$wb-indigo-b: #4f46e5;
+	$wb-indigo-c: #3730a3;
+	$wb-indigo-lift: 0 4px 8px rgba(79, 70, 229, 0.3);
+	$wb-violet-a: #a78bfa;
+	$wb-violet-b: #7c3aed;
+	$wb-violet-lift: 0 4px 8px rgba(124, 58, 237, 0.3);
+	$wb-pink-a: #f472b6;
+	$wb-pink-b: #db2777;
+	$wb-pink-c: #9d174d;
+	$wb-pink-lift: 0 4px 8px rgba(219, 39, 119, 0.28);
+	$wb-orange-a: #f97316;
+	$wb-orange-b: #c2410c;
+	$wb-orange-c: #9a3412;
+	$wb-orange-lift: 0 4px 8px rgba(194, 65, 12, 0.28);
+	$wb-amber-a: #f59e0b;
+	$wb-amber-b: #b45309;
+	$wb-amber-lift: 0 4px 8px rgba(180, 83, 9, 0.28);
+	$wb-green-a: #10b981;
+	$wb-green-b: #047857;
+	$wb-green-lift: 0 4px 8px rgba(4, 120, 87, 0.28);
+	$wb-teal-a: #14b8a6;
+	$wb-teal-b: #0f766e;
+	$wb-teal-lift: 0 4px 8px rgba(15, 118, 110, 0.28);
+
+	.wb-page {
+		position: relative;
+		flex: 1;
+		height: 100%;
+		overflow: hidden;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
+	}
+
+	.wb-press {
+		opacity: 0.6;
+	}
+
+	/* —— 光晕背景：主色从顶部往下渐渐融进页面底色，高度由脚本按状态栏高度算 —— */
+	.wb-backdrop {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		overflow: hidden;
+	}
+
+	.wb-glow {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-image: linear-gradient(
+			to bottom,
+			var(--ms-color-primary-light, #{$ms-color-primary-light}),
+			var(--ms-color-bg-page, #{$ms-color-bg-page})
+		);
+	}
+
+	.wb-scroll {
+		position: relative;
+		flex: 1;
+	}
+
+	.wb-pane {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-3;
+	}
+
+	/* —— 问候区 —— */
+	.wb-user {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $wb-gutter;
+		padding-right: $wb-gutter;
+	}
+
+	.wb-user--mine {
+		padding-bottom: $ms-space-3;
+	}
+
+	/* 头像外面一圈和卡片同色的边，把头像从光晕背景上托出来 */
+	.wb-avatar-ring {
+		padding: 3px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	/* 聊天行头像外边距 */
+	.wb-chat-avatar {
+		margin-right: $ms-space-3;
+		flex-shrink: 0;
+	}
+
+	.wb-user-text {
+		flex: 1;
+		margin-left: $ms-space-3;
+	}
+
+	.wb-user-text--lg {
+		margin-left: $ms-space-4;
+	}
+
+	.wb-hello {
+		font-size: 18px;
+		line-height: 26px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.wb-headline {
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+		padding-bottom: $ms-space-3;
+	}
+
+	.wb-page-title {
+		font-size: 22px;
+		line-height: 30px;
+		font-weight: 700;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.wb-sub {
+		margin-top: 2px;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 角标会冒出图标的右上角，不能裁切 */
+	.wb-bell {
+		width: 40px;
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		overflow: visible;
+	}
+
+	/* 带投影的节点要在父节点里留出位置，不然投影会被父节点的边缘裁掉：这一层的留白就是给搜索条的投影留的 */
+	.wb-search-wrap {
+		padding: 14px $wb-gutter $ms-space-3;
+	}
+
+	.wb-search {
+		flex-direction: row;
+		align-items: center;
+		height: 42px;
+		padding-left: 14px;
+		padding-right: 14px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $wb-search-shadow;
+	}
+
+	.wb-search-text {
+		margin-left: $ms-space-2;
+		font-size: $ms-font-md;
+		line-height: 20px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* 每张卡片外面包一层，四周的留白给卡片的投影用 */
+	.wb-block {
+		padding: 6px $wb-gutter 10px;
+	}
+
+	/* —— 业绩卡：渐变底，白字 —— */
+	.wb-kpi-wrap {
+		padding: 6px $wb-gutter 22px;
+	}
+
+	.wb-kpi {
+		position: relative;
+		padding: 18px $ms-space-4 $ms-space-4;
+		border-radius: 16px;
+		background-image: linear-gradient(to bottom right, $wb-blue-b, $wb-blue-c);
+		box-shadow: $wb-kpi-shadow;
+		overflow: hidden;
+	}
+
+	.wb-kpi-head {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.wb-kpi-label {
+		font-size: 13px;
+		line-height: 18px;
+		color: $wb-on-tint;
+		opacity: 0.85;
+	}
+
+	.wb-kpi-trend {
+		flex-direction: row;
+		align-items: center;
+		height: 22px;
+		padding-left: 6px;
+		padding-right: $ms-space-2;
+		border-radius: $ms-radius-pill;
+		background-color: $wb-kpi-chip;
+	}
+
+	.wb-kpi-trend-text {
+		margin-left: 2px;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: $wb-on-tint;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	.wb-kpi-value {
+		position: relative;
+		margin-top: 6px;
+	}
+
+	.wb-kpi-goal {
+		position: relative;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		margin-top: $ms-space-2;
+	}
+
+	.wb-kpi-cap {
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: $wb-on-tint;
+		opacity: 0.85;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* 进度条：底轨单独一层，透明度只作用在底轨上，不带着填充条一起变淡 */
+	.wb-kpi-track {
+		position: relative;
+		height: 6px;
+		margin-top: 6px;
+		border-radius: 3px;
+		overflow: hidden;
+	}
+
+	.wb-kpi-track-bg {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-color: $wb-on-tint;
+		opacity: 0.24;
+	}
+
+	/* 进度采用纯 GPU scaleX 缩放，避免 width 重排 */
+	.wb-kpi-track-fill {
+		position: relative;
+		width: 100%;
+		height: 6px;
+		border-radius: 3px;
+		background-color: $wb-on-tint;
+		transform-origin: left center;
+		transition-property: transform;
+		transition-duration: var(--ms-motion-duration-slow, #{$ms-motion-duration-slow});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.wb-kpi-row {
+		position: relative;
+		flex-direction: row;
+		margin-top: 14px;
+	}
+
+	.wb-kpi-cell {
+		flex: 1;
+	}
+
+	.wb-kpi-num {
+		font-size: 20px;
+		line-height: 26px;
+		font-weight: $ms-font-weight-semibold;
+		color: $wb-on-tint;
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* —— 卡片 —— */
+	.wb-card {
+		border-radius: 16px;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		box-shadow: $wb-card-shadow;
+		overflow: hidden;
+	}
+
+	.wb-card-head {
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 14px $ms-space-4 6px;
+	}
+
+	.wb-card-title {
+		font-size: $ms-font-lg;
+		line-height: 24px;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.wb-card-more {
+		flex-direction: row;
+		align-items: center;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.wb-card-more-text {
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* —— 应用入口：一行四个，彩色图标块配白色图标 —— */
+	.wb-apps {
+		flex-direction: row;
+		flex-wrap: wrap;
+		padding: 2px $ms-space-2 10px;
+	}
+
+	/* 图标块带投影，每一格上下左右的留白就是给投影留的 */
+	.wb-app {
+		width: 25%;
+		align-items: center;
+		padding-top: 10px;
+		padding-bottom: $ms-space-2;
+		transition-property: transform, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.wb-app--press {
+		transform: scale(0.92);
+		opacity: 0.85;
+	}
+
+	.wb-app-text {
+		margin-top: $ms-space-2;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	/* 图标块三种大小：应用入口、待办行首、单元格行首 */
+	.wb-tile {
+		width: 48px;
+		height: 48px;
+		align-items: center;
+		justify-content: center;
+		border-radius: 14px;
+	}
+
+	.wb-dot {
+		width: 36px;
+		height: 36px;
+		margin-right: $ms-space-3;
+		align-items: center;
+		justify-content: center;
+		border-radius: 10px;
+	}
+
+	.wb-chip {
+		width: 28px;
+		height: 28px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-md;
+	}
+
+	.wb-tint--blue {
+		background-image: linear-gradient(to bottom right, $wb-blue-a, $wb-blue-b);
+	}
+
+	.wb-tint--indigo {
+		background-image: linear-gradient(to bottom right, $wb-indigo-a, $wb-indigo-b);
+	}
+
+	.wb-tint--violet {
+		background-image: linear-gradient(to bottom right, $wb-violet-a, $wb-violet-b);
+	}
+
+	.wb-tint--pink {
+		background-image: linear-gradient(to bottom right, $wb-pink-a, $wb-pink-b);
+	}
+
+	.wb-tint--orange {
+		background-image: linear-gradient(to bottom right, $wb-orange-a, $wb-orange-b);
+	}
+
+	.wb-tint--amber {
+		background-image: linear-gradient(to bottom right, $wb-amber-a, $wb-amber-b);
+	}
+
+	.wb-tint--green {
+		background-image: linear-gradient(to bottom right, $wb-green-a, $wb-green-b);
+	}
+
+	.wb-tint--teal {
+		background-image: linear-gradient(to bottom right, $wb-teal-a, $wb-teal-b);
+	}
+
+	.wb-lift--blue {
+		box-shadow: $wb-blue-lift;
+	}
+
+	.wb-lift--indigo {
+		box-shadow: $wb-indigo-lift;
+	}
+
+	.wb-lift--violet {
+		box-shadow: $wb-violet-lift;
+	}
+
+	.wb-lift--pink {
+		box-shadow: $wb-pink-lift;
+	}
+
+	.wb-lift--orange {
+		box-shadow: $wb-orange-lift;
+	}
+
+	.wb-lift--amber {
+		box-shadow: $wb-amber-lift;
+	}
+
+	.wb-lift--green {
+		box-shadow: $wb-green-lift;
+	}
+
+	.wb-lift--teal {
+		box-shadow: $wb-teal-lift;
+	}
+
+	.wb-notice {
+		border-radius: $ms-radius-lg;
+		overflow: hidden;
+	}
+
+	/* —— 列表行：待办和消息共用。分隔线画在右半边，从文字开始，不从图标开始 —— */
+	.wb-row {
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-4;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.wb-rest {
+		flex: 1;
+		flex-direction: row;
+		align-items: center;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-right: $ms-space-4;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.wb-rest--last {
+		border-bottom-width: 0;
+	}
+
+	.wb-row-main {
+		flex: 1;
+		padding-right: $ms-space-3;
+	}
+
+	.wb-row-title {
+		font-size: 15px;
+		line-height: 22px;
+		color: var(--ms-color-text, #{$ms-color-text});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.wb-row-meta {
+		margin-top: 2px;
+		font-size: 13px;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+
+	.wb-row-title--grow,
+	.wb-row-meta--grow {
+		flex: 1;
+	}
+
+	.wb-chat-line {
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.wb-chat-time {
+		margin-left: $ms-space-2;
+		font-size: $ms-font-sm;
+		line-height: 16px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		/* #ifndef APP */
+		font-variant-numeric: tabular-nums;
+		/* #endif */
+	}
+
+	/* —— 我的：三个数字 —— */
+	.wb-figures {
+		flex-direction: row;
+		padding-top: 14px;
+		padding-bottom: 14px;
+	}
+
+	.wb-figure {
+		flex: 1;
+		align-items: center;
+	}
+
+	.wb-figure--split {
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.wb-figure-cap {
+		margin-top: 2px;
+		font-size: $ms-font-sm;
+		line-height: 18px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

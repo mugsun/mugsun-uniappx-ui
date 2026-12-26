@@ -1,0 +1,407 @@
+<script setup lang="ts">
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+
+	/**
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	defineOptions({
+		name: 'MsSheet',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Variant = 'default' | 'subtle' | 'muted' | 'primary'
+	type Radius = 'none' | 'sm' | 'md' | 'lg' | 'xl'
+	type Padding = 'none' | 'sm' | 'md' | 'lg'
+	type Margin = 'none' | 'page'
+
+	type Props = {
+		/** 样式变体 */
+		variant?: Variant
+		/** 圆角档位 */
+		radius?: Radius
+		/** 内边距档位 */
+		padding?: Padding
+		/** 外边距：none / page */
+		margin?: Margin
+		/** 是否显示边框 */
+		bordered?: boolean
+		/** 是否投影 */
+		shadow?: boolean
+		/** 是否加载中 */
+		loading?: boolean
+		/** 加载遮罩文案（传空串仅显示加载环） */
+		loadingText?: string
+		/** 跳转地址 */
+		url?: string
+		/** 跳转方式：navigateTo / redirectTo / switchTab / reLaunch */
+		linkType?: string
+		/** 是否禁用交互 */
+		disabled?: boolean
+		/**
+		 * 可点按压反馈；有 url 时默认视为可点
+		 */
+		pressable?: boolean
+		/** 可点击容器按压时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		variant: 'default',
+		radius: 'lg',
+		padding: 'md',
+		margin: 'none',
+		bordered: false,
+		shadow: false,
+		loading: false,
+		loadingText: '加载中…',
+		url: '',
+		linkType: 'navigateTo',
+		disabled: false,
+		pressable: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['click'])
+	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+
+	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
+
+	const isClickable = computed((): boolean => {
+		return !props.disabled && (props.url.length > 0 || props.pressable)
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = [
+			'ms-sheet',
+			'ms-sheet--' + props.variant,
+			'ms-sheet--radius-' + props.radius,
+			'ms-sheet--padding-' + props.padding,
+			'custom-class',
+		]
+		if (props.padding == 'none' && props.radius != 'none') {
+			parts.push('ms-sheet--clip')
+		}
+		if (props.margin == 'page') {
+			parts.push('ms-sheet--margin-page')
+		}
+		if (props.bordered) {
+			parts.push('ms-sheet--bordered')
+		}
+		if (props.shadow) {
+			parts.push(msConfig.allowHeavyShadow.value ? 'ms-sheet--shadow' : 'ms-sheet--shadow-flat')
+		}
+		if (props.disabled) {
+			parts.push('ms-sheet--disabled')
+		}
+		if (isClickable.value) {
+			parts.push('ms-sheet--clickable')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-sheet--no-motion')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const hoverClass = computed((): string => {
+		if (props.loading || !isClickable.value) {
+			return 'none'
+		}
+		return msConfig.reducedMotion.value ? 'ms-sheet--hover-static' : 'ms-sheet--hover'
+	})
+
+	function onKeyActivate(): void {
+		if (!isClickable.value || props.loading) {
+			return
+		}
+		onClick()
+	}
+
+	function syncA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: isClickable.value ? 'button' : null,
+			tabindex: isClickable.value && !props.loading ? '0' : null,
+			'aria-disabled': props.disabled ? 'true' : null,
+			'aria-busy': props.loading ? 'true' : null,
+		})
+	}
+
+	watch(
+		(): string => (isClickable.value ? '1' : '0') + '|' + (props.disabled ? '1' : '0') + '|' + (props.loading ? '1' : '0'),
+		() => {
+			syncA11y()
+		},
+		{ flush: 'post' },
+	)
+
+	onMounted(() => {
+		syncA11y()
+	})
+
+	function onClick(): void {
+		if (props.loading || props.disabled) {
+			return
+		}
+		if (props.haptic && isClickable.value) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('click')
+		if (props.url.length > 0) {
+			if (props.linkType == 'redirectTo') {
+				uni.redirectTo({ url: props.url, fail: () => {} })
+			} else if (props.linkType == 'switchTab') {
+				uni.switchTab({ url: props.url, fail: () => {} })
+			} else if (props.linkType == 'reLaunch') {
+				uni.reLaunch({ url: props.url, fail: () => {} })
+			} else {
+				uni.navigateTo({
+					url: props.url,
+					fail: () => {
+						uni.switchTab({
+							url: props.url,
+							fail: () => {},
+						})
+					},
+				})
+			}
+		}
+	}
+</script>
+
+<template>
+	<view
+		ref="rootRef"
+		:class="rootClass"
+		:hover-class="hoverClass"
+		:hover-start-time="0"
+		:hover-stay-time="70"
+		@click="onClick"
+		@keydown.enter.prevent="onKeyActivate"
+		@keydown.space.prevent="onKeyActivate"
+	>
+		<view v-if="loading" :class="'ms-sheet__loading ms-sheet--radius-' + radius" @click.stop="">
+			<view :class="'ms-sheet__loading-bg ms-sheet--radius-' + radius" />
+			<view class="ms-sheet__loading-inner">
+				<!-- #ifndef MP -->
+				<loading class="ms-sheet__spinner" bold />
+				<!-- #endif -->
+				<!-- #ifdef MP -->
+				<view class="ms-sheet__spinner ms-sheet__mp-ring" />
+				<!-- #endif -->
+				<text v-if="loadingText.length > 0" class="ms-sheet__loading-text">{{ _i18nLoadingText }}</text>
+			</view>
+		</view>
+		<slot />
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-sheet {
+		position: relative;
+		flex-direction: column;
+		/* #ifndef APP */
+		box-sizing: border-box;
+		/* #endif */
+		width: 100%;
+		/* 保持 visible：既不裁 popover 也不裁自身阴影 */
+		overflow: visible;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-sheet--clip {
+		overflow: hidden;
+	}
+
+	.ms-sheet--margin-page {
+		margin-left: $ms-space-4;
+		margin-right: $ms-space-4;
+		width: auto;
+	}
+
+	.ms-sheet--subtle {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-sheet--muted {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-sheet--primary {
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-sheet--radius-none {
+		border-radius: 0;
+	}
+
+	.ms-sheet--radius-sm {
+		border-radius: $ms-radius-sm;
+	}
+
+	.ms-sheet--radius-md {
+		border-radius: $ms-radius-md;
+	}
+
+	.ms-sheet--radius-lg {
+		border-radius: $ms-radius-lg;
+	}
+
+	.ms-sheet--radius-xl {
+		border-radius: $ms-radius-sheet;
+	}
+
+	.ms-sheet--padding-none {
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-sheet--padding-sm {
+		padding: $ms-space-3;
+	}
+
+	.ms-sheet--padding-md {
+		padding: $ms-sheet-padding-md;
+	}
+
+	.ms-sheet--padding-lg {
+		padding: $ms-sheet-padding-lg;
+	}
+
+	.ms-sheet--shadow {
+		box-shadow: $ms-sheet-shadow;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-sheet--shadow-flat {
+		box-shadow: none;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-sheet--bordered {
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-sheet--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-sheet--clickable {
+		transform: scale(1);
+		transition-property: opacity, transform, border-color;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		outline: none;
+		/* #endif */
+	}
+
+	.ms-sheet--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-sheet--clickable:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		opacity: 0.92;
+	}
+
+	.ms-sheet--clickable:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-sheet--hover {
+		opacity: $ms-opacity-pressed;
+		transform: scale(0.985);
+	}
+
+	.ms-sheet--hover-static {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-sheet__loading {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		z-index: 2;
+	}
+
+	.ms-sheet__loading-bg {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		opacity: 1;
+	}
+
+	.ms-sheet__loading-inner {
+		position: relative;
+		z-index: 1;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* loading 仅认 width/height/border-color；实测（iOS、Android、Web、微信小程序）可跟随 CSS 变量 */
+	.ms-sheet__spinner {
+		width: 20px;
+		height: 20px;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-sheet__loading-text {
+		margin-left: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	/* #ifdef MP */
+	.ms-sheet__mp-ring {
+		border-width: 2px;
+		border-style: solid;
+		border-top-color: transparent;
+		border-radius: 999px;
+		box-sizing: border-box;
+		animation: ms-sheet-mp-spin 0.8s linear infinite;
+	}
+
+	@keyframes ms-sheet-mp-spin {
+		0% {
+			transform: rotate(0deg);
+		}
+		100% {
+			transform: rotate(360deg);
+		}
+	}
+	/* #endif */
+</style>

@@ -1,0 +1,208 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">卡片</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-card</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">结构化内容卡片，含封面图、标题、正文与底部操作区。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">基础用法</text>
+			</view>
+			<view class="demo-stage">
+				<ms-card
+					image="/static/demo-cover-coast.jpg"
+					image-height="sm"
+					title="图文卡片"
+					subtitle="副标题说明文字"
+					content="头图、标题、副标题与正文按固定层次排布，支持描边与投影。"
+					bordered
+				/>
+				<view class="demo-card-gap">
+					<ms-card
+						title="纯文字卡片"
+						subtitle="无头图时不占位"
+						content="卡片高度跟随正文自然延展，适合资讯与任务摘要。"
+						bordered
+					/>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">可点击与状态图标</text>
+			</view>
+			<view class="demo-stage">
+				<ms-card
+					id="demo-card-interactive"
+					title="可点击卡片"
+					subtitle="点卡片与点右上角图标分别响应，互不冒泡"
+					status-icon="more-line"
+					bordered
+					clickable
+					@click="onCardClick"
+					@status="onStatus"
+				/>
+				<text id="demo-card-feedback" class="demo-result">{{ feedback.length > 0 ? feedback : '点击上方卡片或右上角更多图标体验独立响应' }}</text>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">插槽与操作</text>
+			</view>
+			<view class="demo-stage">
+				<ms-card id="demo-card-slot" title="内容与底部插槽" subtitle="正文区和底部区均可自由组合" bordered>
+					<template #status>
+						<ms-tag theme="success" size="sm">进行中</ms-tag>
+					</template>
+					<view class="demo-slot-row">
+						<view class="demo-slot-item">
+							<ms-tag theme="primary">推荐</ms-tag>
+						</view>
+						<view class="demo-slot-item">
+							<ms-tag theme="success">已上线</ms-tag>
+						</view>
+					</view>
+					<template #footer>
+						<view class="demo-footer-row">
+							<view class="demo-slot-item">
+								<ms-button size="sm" variant="outline" theme="default" @click="onFooter('取消')">取消</ms-button>
+							</view>
+							<ms-button size="sm" theme="primary" @click="onFooter('查看详情')">查看详情</ms-button>
+						</view>
+					</template>
+				</ms-card>
+				<view class="demo-card-gap">
+					<ms-card title="自定义头图" subtitle="通过封面插槽替换顶部视觉区" bordered>
+						<template #image>
+							<view class="demo-cover-slot">
+								<text class="demo-cover-slot-text">自定义头图插槽</text>
+							</view>
+						</template>
+					</ms-card>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">外观与尺寸</text>
+			</view>
+			<view class="demo-stage">
+				<ms-card title="投影卡片" subtitle="轻投影抬升层次" shadow />
+				<view class="demo-card-gap">
+					<ms-card
+						image="/static/demo-cover-coast.jpg"
+						image-height="lg"
+						radius="md"
+						title="大图封面 · 中圆角"
+						subtitle="高封面视觉与紧凑圆角搭配"
+						bordered
+						shadow
+					/>
+				</view>
+			</view>
+		</view>
+
+		<view class="demo-probe-footer demo-probe-footer--screen-reader">
+			<view id="probe-card">
+				<ms-card title="探针卡片" @click="onCardClick" />
+			</view>
+			<text id="demo-last-click" class="demo-probe-line">{{ lastClick }}</text>
+		</view>
+			<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+
+	const pageClass = computed((): string => {
+		return msThemeClass('demo-page')
+	})
+
+	const lastClick = ref('')
+	const feedback = ref('')
+
+	function onCardClick(): void {
+		lastClick.value = 'ms-card click'
+		feedback.value = '已点击卡片主体'
+	}
+
+	function onFooter(action: string): void {
+		lastClick.value = 'ms-card footer ' + action
+		feedback.value = '已点击底部操作：' + action
+		showMsToast(action)
+	}
+
+	function onStatus(): void {
+		lastClick.value = 'ms-card status'
+		feedback.value = '已点击右上角状态图标'
+		showMsToast('更多操作')
+	}
+
+	onMounted(() => {
+		const api = {
+			getLastClick: (): string => lastClick.value,
+			cardTap: (): void => onCardClick(),
+		}
+		// #ifdef WEB
+		;(globalThis as any).__MS_DEMO_PROBE__ = api
+		// #endif
+		// #ifdef MP-WEIXIN
+		const app = getApp({ allowDefault: true })
+		if (app.globalData == null) {
+			app.globalData = {}
+		}
+		;(app.globalData as Record<string, any>)['__MS_DEMO_PROBE__'] = api
+		// #endif
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-card-gap {
+		margin-top: $ms-space-3;
+	}
+
+	.demo-slot-row {
+		flex-direction: row;
+		flex-wrap: wrap;
+		margin-top: $ms-space-3;
+	}
+
+	.demo-slot-item {
+		margin-right: $ms-space-2;
+	}
+
+	.demo-footer-row {
+		flex-direction: row;
+		justify-content: flex-end;
+		padding-top: $ms-space-3;
+	}
+
+	.demo-cover-slot {
+		height: 88px;
+		align-items: center;
+		justify-content: center;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.demo-cover-slot-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

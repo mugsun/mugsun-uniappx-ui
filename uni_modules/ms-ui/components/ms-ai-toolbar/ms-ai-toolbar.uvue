@@ -1,0 +1,563 @@
+<script setup lang="ts">
+	/**
+	 * AI 快捷工具条：重写 / 翻译 / 润色 / 总结等高频 AI 动作横向胶囊条，支持 string[] 极简入参、双向选中态与单项加载态。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsAiToolbar',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	export type AiToolbarItem = {
+		key: string
+		label: string
+		icon?: string
+		disabled?: boolean
+	}
+
+	type ToolbarViewItem = {
+		raw: AiToolbarItem
+		anchorId: string
+		isActive: boolean
+		isLoading: boolean
+		isDisabled: boolean
+		hasIcon: boolean
+		itemClass: string
+		labelClass: string
+		displayLabel: string
+		iconTone: string
+	}
+
+	type Props = {
+		/** 工具项列表；不传（null）时使用内置默认项，显式传空数组 [] 则隐藏 */
+		items?: (string | AiToolbarItem)[] | null
+		/** 当前选中项 key（支持 v-model:activeKey） */
+		activeKey?: string
+		/** 当前正在执行中的项 key（显示旋转加载态） */
+		loadingKey?: string
+		/** 加载中文案覆盖；不传时中文拼「…中」、英文拼「…」 */
+		loadingText?: string
+		/** 尺寸档位 */
+		size?: 'sm' | 'md'
+		/** 是否启用横向滚动容器（设为 false 时自动换行排列） */
+		scrollable?: boolean
+		/** 当某一项加载中时是否锁定其余项防止并发点击 */
+		loadingLock?: boolean
+		/** 是否禁用整条 */
+		disabled?: boolean
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: null,
+		activeKey: '',
+		loadingKey: '',
+		loadingText: '',
+		scrollable: true,
+		loadingLock: false,
+		disabled: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['select', 'update:activeKey'])
+	const msConfig = useMsConfig()
+	const defaultItems = computed((): AiToolbarItem[] => [
+		{ key: 'rewrite', label: msConfig.t('aiRewrite', '重写'), icon: 'color-wand' },
+		{ key: 'translate', label: msConfig.t('aiTranslate', '翻译'), icon: 'chatbubble' },
+		{ key: 'polish', label: msConfig.t('aiPolish', '润色'), icon: 'create' },
+		{ key: 'summarize', label: msConfig.t('aiSummarize', '总结'), icon: 'sparkles-fill' },
+	])
+	const effectiveSize = computed((): 'sm' | 'md' => msConfig.resolveSize(props.size, 'md', ['sm', 'md']))
+	const slots = useSlots()
+
+	const rootRef = ref<UniElement | null>(null)
+	const scrollRef = ref<UniElement | null>(null)
+	const scrollIntoId = ref('')
+	const idPrefix = 'msaitb-' + Math.floor(Math.random() * 100000000).toString()
+	// #ifdef WEB
+	let attachedScrollDom: HTMLElement | null = null
+	// #endif
+
+	const hasSuffixSlot = computed((): boolean => slots['suffix'] != null)
+
+	const resolvedItems = computed((): AiToolbarItem[] => {
+		if (props.items == null) {
+			return defaultItems.value
+		}
+		if (props.items.length == 0) {
+			return [] as AiToolbarItem[]
+		}
+		const out: AiToolbarItem[] = [] as AiToolbarItem[]
+		for (let i = 0; i < props.items.length; i++) {
+			const raw = props.items[i]
+			if (typeof raw == 'string') {
+				out.push({ key: raw, label: raw, icon: '', disabled: false } as AiToolbarItem)
+			} else {
+				out.push({
+					key: raw.key,
+					label: raw.label,
+					icon: raw.icon != null ? raw.icon : '',
+					disabled: raw.disabled == true,
+				} as AiToolbarItem)
+			}
+		}
+		return out
+	})
+
+	function formatLoadingLabel(label: string): string {
+		if (props.loadingText.length > 0) {
+			return props.loadingText
+		}
+		// 纯 ASCII 英文标签使用省略号，其余走词典模板以支持任意第三语言
+		const isAscii = /^[\x00-\x7F]+$/.test(label)
+		return isAscii ? label + '…' : msConfig.tf('aiRunningSuffix', { label: label }, label + '中')
+	}
+
+	function sanitizeId(key: string, idx: number): string {
+		return idPrefix + '-' + idx.toString() + '-' + key.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12)
+	}
+
+	const viewItems = computed((): ToolbarViewItem[] => {
+		const src = resolvedItems.value
+		const total = src.length
+		const anyLoading = props.loadingLock && props.loadingKey.length > 0
+		const out: ToolbarViewItem[] = []
+		for (let i = 0; i < total; i++) {
+			const item = src[i]
+			const isActive = props.activeKey == item.key
+			const isLoading = props.loadingKey == item.key
+			const isDisabled = props.disabled || item.disabled == true || isLoading || (anyLoading && !isLoading)
+			const hasIcon = isLoading || (item.icon != null && item.icon.length > 0)
+
+			const itemParts: string[] = ['ms-ai-toolbar__item']
+			if (effectiveSize.value == 'sm') {
+				itemParts.push('ms-ai-toolbar__item--sm')
+			}
+			if (!props.scrollable) {
+				itemParts.push('ms-ai-toolbar__item--wrap')
+			} else if (i == total - 1) {
+				itemParts.push('ms-ai-toolbar__item--last')
+			}
+			if (isActive) itemParts.push('ms-ai-toolbar__item--active')
+			if (isLoading) itemParts.push('ms-ai-toolbar__item--loading')
+			if (props.disabled || item.disabled == true || (anyLoading && !isLoading)) {
+				itemParts.push('ms-ai-toolbar__item--disabled')
+			} else if (!isActive && !isLoading) {
+				itemParts.push('ms-ai-toolbar__item--idle')
+			}
+
+			const labelParts: string[] = ['ms-ai-toolbar__label']
+			if (hasIcon) labelParts.push('ms-ai-toolbar__label--with-icon')
+			if (isActive || isLoading) labelParts.push('ms-ai-toolbar__label--active')
+
+			out.push({
+				raw: item,
+				anchorId: sanitizeId(item.key, i),
+				isActive,
+				isLoading,
+				isDisabled,
+				hasIcon,
+				itemClass: itemParts.join(' '),
+				labelClass: labelParts.join(' '),
+				displayLabel: isLoading ? formatLoadingLabel(item.label) : item.label,
+				iconTone: isActive || isLoading ? 'primary' : 'secondary',
+			})
+		}
+		return out
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-ai-toolbar', 'custom-class']
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ') + ' '
+	})
+
+	function syncScrollTarget(): void {
+		if (!props.scrollable) return
+		const targetKey = props.loadingKey.length > 0 ? props.loadingKey : props.activeKey
+		if (targetKey.length == 0) return
+		const list = viewItems.value
+		for (let i = 0; i < list.length; i++) {
+			if (list[i].raw.key == targetKey) {
+				// Avoid left-edge clipping when the active pill is already in the first visible group
+				if (i <= 2) {
+					if (scrollIntoId.value.length > 0 && list.length > 0) {
+						scrollIntoId.value = list[0].anchorId
+					}
+					return
+				}
+				scrollIntoId.value = list[i - 1].anchorId
+				return
+			}
+		}
+	}
+
+	function onTap(vm: ToolbarViewItem): void {
+		if (vm.isDisabled) {
+			return
+		}
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		emit('update:activeKey', vm.raw.key)
+		emit('select', vm.raw)
+	}
+
+	function onKeydown(evt: any, vm: ToolbarViewItem): void {
+		if (vm.isDisabled) return
+		const key = evt?.key ?? ''
+		if (key == 'Enter' || key == ' ' || key == 'Spacebar') {
+			if (typeof evt?.preventDefault == 'function') evt.preventDefault()
+			onTap(vm)
+		}
+	}
+
+	// #ifdef WEB
+	function onWheel(evt: WheelEvent): void {
+		if (attachedScrollDom == null) return
+		if (Math.abs(evt.deltaY) > Math.abs(evt.deltaX) && attachedScrollDom.scrollWidth > attachedScrollDom.clientWidth) {
+			attachedScrollDom.scrollLeft = attachedScrollDom.scrollLeft + evt.deltaY
+			evt.preventDefault()
+		}
+	}
+	// #endif
+
+	// #ifdef WEB
+	function detachWheel(): void {
+		if (attachedScrollDom != null) {
+			attachedScrollDom.removeEventListener('wheel', onWheel)
+			attachedScrollDom = null
+		}
+	}
+
+	function attachWheel(): void {
+		detachWheel()
+		const raw = scrollRef.value as any
+		const dom = raw != null && raw.$el != null ? raw.$el : raw
+		if (dom instanceof HTMLElement) {
+			attachedScrollDom = dom
+			attachedScrollDom.addEventListener('wheel', onWheel, { passive: false })
+		}
+	}
+	// #endif
+
+	watch(
+		(): string => props.activeKey + ':' + props.loadingKey,
+		() => {
+			syncScrollTarget()
+		},
+	)
+
+	watch(
+		(): string => (viewItems.value.length > 0 ? '1' : '0') + ':' + (props.scrollable ? '1' : '0') + ':' + msConfig.locale.value,
+		() => {
+			nextTick(() => {
+				syncMsA11y(rootRef.value, { role: 'toolbar', 'aria-label': msConfig.t('a11yAiToolbar', 'AI 快捷操作') })
+				// #ifdef WEB
+				attachWheel()
+				// #endif
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'toolbar', 'aria-label': msConfig.t('a11yAiToolbar', 'AI 快捷操作') })
+		syncScrollTarget()
+		// #ifdef WEB
+		attachWheel()
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		detachWheel()
+		// #endif
+	})
+</script>
+
+<template>
+	<view v-if="viewItems.length > 0" ref="rootRef" :class="rootClass">
+		<view v-if="scrollable" class="ms-ai-toolbar__scroll-wrap">
+			<scroll-view
+				ref="scrollRef"
+				:class="hasSuffixSlot ? 'ms-ai-toolbar__scroll ms-ai-toolbar__scroll--fade' : 'ms-ai-toolbar__scroll'"
+				direction="horizontal"
+				:show-scrollbar="false"
+				:scroll-into-view="scrollIntoId"
+			>
+				<view class="ms-ai-toolbar__row">
+					<view
+						v-for="vm in viewItems"
+						:id="vm.anchorId"
+						:key="vm.raw.key"
+						:class="vm.itemClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: vm.isDisabled ? -1 : 0, 'aria-pressed': vm.isActive ? 'true' : 'false', 'aria-busy': vm.isLoading ? 'true' : undefined, 'aria-disabled': vm.isDisabled ? 'true' : 'false' })"
+						:hover-class="vm.isDisabled ? 'none' : 'ms-ai-toolbar__item--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onTap(vm)"
+						@keydown="(e: any) => onKeydown(e, vm)"
+					>
+						<ms-icon
+							v-if="vm.isLoading"
+							name="refresh"
+							size="xs"
+							tone="primary"
+							:spin="!msConfig.reducedMotion.value"
+							:pressable="false"
+						/>
+						<ms-icon
+							v-else-if="vm.raw.icon != null && vm.raw.icon.length > 0"
+							:name="vm.raw.icon"
+							size="xs"
+							:tone="vm.iconTone"
+							:pressable="false"
+						/>
+						<text :class="vm.labelClass" flatten>{{ vm.displayLabel }}</text>
+					</view>
+				</view>
+			</scroll-view>
+			<!-- #ifndef WEB -->
+			<view class="ms-ai-toolbar__fade">
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s1" flatten />
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s2" flatten />
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s3" flatten />
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s4" flatten />
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s5" flatten />
+				<view class="ms-ai-toolbar__fade-step ms-ai-toolbar__fade-step--s6" flatten />
+			</view>
+			<!-- #endif -->
+		</view>
+		<view v-else class="ms-ai-toolbar__wrap">
+			<view
+				v-for="vm in viewItems"
+				:key="vm.raw.key"
+				:class="vm.itemClass"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: vm.isDisabled ? -1 : 0, 'aria-pressed': vm.isActive ? 'true' : 'false', 'aria-busy': vm.isLoading ? 'true' : undefined, 'aria-disabled': vm.isDisabled ? 'true' : 'false' })"
+				:hover-class="vm.isDisabled ? 'none' : 'ms-ai-toolbar__item--pressed'"
+				:hover-start-time="0"
+				:hover-stay-time="70"
+				@click="onTap(vm)"
+				@keydown="(e: any) => onKeydown(e, vm)"
+			>
+				<ms-icon
+					v-if="vm.isLoading"
+					name="refresh"
+					size="xs"
+					tone="primary"
+					:spin="!msConfig.reducedMotion.value"
+					:pressable="false"
+				/>
+				<ms-icon
+					v-else-if="vm.raw.icon != null && vm.raw.icon.length > 0"
+					:name="vm.raw.icon"
+					size="xs"
+					:tone="vm.iconTone"
+					:pressable="false"
+				/>
+				<text :class="vm.labelClass" flatten>{{ vm.displayLabel }}</text>
+			</view>
+		</view>
+		<view v-if="hasSuffixSlot" class="ms-ai-toolbar__suffix">
+			<slot name="suffix" />
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-ai-toolbar {
+		width: 100%;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-ai-toolbar__scroll-wrap {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-ai-toolbar__scroll {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+	}
+
+	/* #ifndef WEB */
+	.ms-ai-toolbar__fade {
+		position: absolute;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		width: 24px;
+		flex-direction: row;
+		pointer-events: none;
+	}
+
+	.ms-ai-toolbar__fade-step {
+		flex: 1;
+		height: 100%;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-ai-toolbar__fade-step--s1 {
+		opacity: 0.08;
+	}
+
+	.ms-ai-toolbar__fade-step--s2 {
+		opacity: 0.2;
+	}
+
+	.ms-ai-toolbar__fade-step--s3 {
+		opacity: 0.38;
+	}
+
+	.ms-ai-toolbar__fade-step--s4 {
+		opacity: 0.6;
+	}
+
+	.ms-ai-toolbar__fade-step--s5 {
+		opacity: 0.84;
+	}
+
+	.ms-ai-toolbar__fade-step--s6 {
+		opacity: 1;
+	}
+	/* #endif */
+
+	/* #ifdef WEB */
+	.ms-ai-toolbar__scroll--fade {
+		mask-image: linear-gradient(to right, #000000 0%, #000000 calc(100% - 16px), transparent 100%);
+		-webkit-mask-image: linear-gradient(to right, #000000 0%, #000000 calc(100% - 16px), transparent 100%);
+	}
+	/* #endif */
+
+	.ms-ai-toolbar__row {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 2px;
+		padding-bottom: 2px;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-ai-toolbar__wrap {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+		margin-bottom: -$ms-space-2;
+	}
+
+	.ms-ai-toolbar__suffix {
+		flex-shrink: 0;
+		margin-left: $ms-space-2;
+		padding-left: $ms-space-2;
+		border-left-width: 1px;
+		border-left-style: solid;
+		border-left-color: var(--ms-color-border, #{$ms-color-border});
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.ms-ai-toolbar__item {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		height: 40px;
+		box-sizing: border-box;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: 10px;
+		padding-right: 10px;
+		margin-right: 6px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: background-color, border-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-ai-toolbar__item--idle:hover {
+		background-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-ai-toolbar__item:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-ai-toolbar__item--sm {
+		height: 36px;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+	}
+
+	.ms-ai-toolbar__item--wrap {
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-ai-toolbar__item--last {
+		margin-right: 0;
+	}
+
+	.ms-ai-toolbar__item--active,
+	.ms-ai-toolbar__item--loading {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-ai-toolbar__item--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-ai-toolbar__item--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-ai-toolbar__label {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+	}
+
+	.ms-ai-toolbar__label--with-icon {
+		margin-left: $ms-space-1;
+	}
+
+	.ms-ai-toolbar__label--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+</style>

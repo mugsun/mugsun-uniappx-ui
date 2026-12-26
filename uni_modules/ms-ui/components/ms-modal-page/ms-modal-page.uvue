@@ -1,0 +1,725 @@
+<script setup lang="ts">
+	/**
+	 * 整页模态：fixed 全屏/平板居中面板，支持进退场滑入淡出动效、微信小程序右上角胶囊自动避让、
+	 * 灵动岛与底部安全区全场景兜底、beforeClose 异步拦截、destroyOnClose 保活、scrollable 开关与 Web Esc 关闭。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useSafeArea } from '../../common/safe-area'
+	import { useMsBackStack } from '../../common/back-stack'
+	import { useWindowSize } from '../../common/window'
+	import { useMsZIndex, useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+
+	defineOptions({
+		name: 'MsModalPage',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 是否显示（兼容 v-model:visible） */
+		visible?: boolean | null
+		/** 是否显示（兼容默认 v-model） */
+		modelValue?: boolean | null
+		/** 标题 */
+		title?: string
+		/** 是否显示关闭按钮 */
+		showClose?: boolean
+		/** 点击遮罩是否关闭 */
+		closeOnOverlayClick?: boolean
+		/** closeOnOverlayClick 别名：点击遮罩是否关闭 */
+		closeOnClickOverlay?: boolean | null
+		/** 关闭前拦截钩子，返回 false 阻止关闭 */
+		beforeClose?: (() => Promise<boolean> | boolean) | null
+		/** 关闭后是否销毁内部节点（false 可保活复杂表单状态） */
+		destroyOnClose?: boolean
+		/** 内容区是否内置 scroll-view（放原生 list-view 时传 false 避免嵌套滚动） */
+		scrollable?: boolean
+		/** 层级 z-index */
+		zIndex?: number
+		/** 自定义导航栏页面下是否追加顶部状态栏安全区与微信胶囊避让 */
+		safeTop?: boolean
+		/** 是否在底部追加安全区留白（无论是否传入 #footer 均生效） */
+		safeBottom?: boolean
+		/** 关闭时是否触发轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: null,
+		modelValue: null,
+		title: '',
+		showClose: true,
+		closeOnOverlayClick: false,
+		closeOnClickOverlay: null,
+		beforeClose: null,
+		destroyOnClose: true,
+		scrollable: true,
+		zIndex: 0,
+		safeTop: false,
+		safeBottom: true,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'close', 'closed', 'open'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const { metrics: safeMetrics, refresh: refreshSafeArea } = useSafeArea()
+	const winSize = useWindowSize()
+
+	const FADE_MS = 220
+	let idSeq = 0
+	idSeq = (Date.now() % 100000) + Math.floor(Math.random() * 100000)
+	const rootDomId = 'ms-mp-' + idSeq.toString()
+	const innerVisible = ref<boolean>(
+		props.modelValue != null ? props.modelValue! : props.visible != null ? props.visible! : false,
+	)
+
+	const isOpen = computed((): boolean => {
+		if (props.modelValue != null) {
+			return props.modelValue!
+		}
+		if (props.visible != null) {
+			return props.visible!
+		}
+		return innerVisible.value
+	})
+	const effectiveOverlayClose = computed((): boolean => {
+		return props.closeOnClickOverlay != null ? props.closeOnClickOverlay! : props.closeOnOverlayClick
+	})
+
+	const rendered = ref<boolean>(isOpen.value)
+	const shown = ref<boolean>(isOpen.value)
+	const effectiveZIndex = useMsZIndex(
+		(): number => props.zIndex,
+		(): boolean => isOpen.value,
+	)
+
+	useMsBackStack(isOpen, () => {
+		close()
+	})
+	let animTimer = -1
+	let animSeq = 0
+	let closingGuard = false
+	let isDestroy = false
+	const rootRef = ref<UniElement | null>(null)
+	const panelRef = ref<UniElement | null>(null)
+	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
+	// #ifdef MP-WEIXIN
+	const fadeJob = mpFadeJob()
+	// #endif
+
+	const isWideScreen = computed((): boolean => winSize.width.value >= 700)
+
+	const mpCapsuleRightInset = computed((): number => {
+		let inset = 0
+		// #ifdef MP-WEIXIN
+		if (props.safeTop && !effectiveOverlayClose.value) {
+			try {
+				const rect = uni.getMenuButtonBoundingClientRect()
+				const w = winSize.width.value > 0 ? winSize.width.value : uni.getWindowInfo().windowWidth
+				if (rect != null && rect.left > 0 && w > rect.left) {
+					inset = Math.ceil(w - rect.left) + 8
+				}
+			} catch (_e) {
+				inset = 0
+			}
+		}
+		// #endif
+		return inset
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-modal-page']
+		if (shown.value) {
+			parts.push('ms-modal-page--shown')
+		}
+		if (isWideScreen.value) {
+			parts.push('ms-modal-page--wide')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-modal-page--no-motion')
+		}
+		parts.push('custom-class')
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const panelClass = computed((): string => {
+		const parts: string[] = ['ms-modal-page__panel']
+		if (isWideScreen.value) {
+			parts.push('ms-modal-page__panel--wide')
+		} else if (effectiveOverlayClose.value) {
+			parts.push('ms-modal-page__panel--inset')
+		}
+		if (shown.value) {
+			parts.push('ms-modal-page__panel--shown')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-modal-page__panel--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
+
+	const panelStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (!isWideScreen.value && effectiveOverlayClose.value) {
+			let baseTop = safeMetrics.value.top
+			// #ifdef WEB
+			const wt = uni.getWindowInfo().windowTop ?? 0
+			if (wt > baseTop) baseTop = wt
+			// #endif
+			const topInset = Math.max(72, baseTop + 48)
+			style['top'] = topInset.toString() + 'px'
+		}
+		return style
+	})
+
+	const hostClass = computed((): string => {
+		return rendered.value ? 'ms-modal-page-host ms-modal-page-host--open' : 'ms-modal-page-host ms-modal-page-host--closed'
+	})
+
+	const hostStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		// #ifdef APP-HARMONY || APP-ANDROID
+		if (rendered.value) {
+			style['z-index'] = effectiveZIndex.value.toString()
+		}
+		// #endif
+		return style
+	})
+
+	const mountRoot = computed((): boolean => {
+		// #ifdef APP-HARMONY
+		return true
+		// #endif
+		// #ifndef APP-HARMONY
+		return !props.destroyOnClose || rendered.value
+		// #endif
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['z-index'] = effectiveZIndex.value.toString()
+		if (!rendered.value) {
+			style['display'] = 'none'
+		}
+		return style
+	})
+
+	const showNav = computed((): boolean => {
+		return props.title.length > 0 || props.showClose || slots['nav-left'] != null || slots['nav-right'] != null
+	})
+
+	const navStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const topPad =
+			!isWideScreen.value && props.safeTop && !effectiveOverlayClose.value && safeMetrics.value.top > 0
+				? safeMetrics.value.top
+				: 0
+		style['padding-top'] = topPad.toString() + 'px'
+		style['height'] = (50 + topPad).toString() + 'px'
+		if (mpCapsuleRightInset.value > 0) {
+			style['padding-right'] = mpCapsuleRightInset.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const bodyStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const topPad =
+			!isWideScreen.value && props.safeTop && !effectiveOverlayClose.value && !showNav.value && safeMetrics.value.top > 0
+				? safeMetrics.value.top
+				: 0
+		const basePad = props.scrollable ? 16 : 0
+		if (basePad + topPad > 0) {
+			style['padding-top'] = (basePad + topPad).toString() + 'px'
+		}
+		if (!hasFooterSlot.value) {
+			const botPad = !isWideScreen.value && props.safeBottom && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
+			if (basePad + botPad > 0) {
+				style['padding-bottom'] = (basePad + botPad).toString() + 'px'
+			}
+		}
+		return style
+	})
+
+	const footerStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		const botPad = !isWideScreen.value && props.safeBottom && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
+		style['padding-bottom'] = (16 + botPad).toString() + 'px'
+		return style
+	})
+
+	function clearAnimTimer(): void {
+		if (animTimer != -1) {
+			clearTimeout(animTimer)
+			animTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(fadeJob)
+		// #endif
+	}
+
+	const instance = getCurrentInstance()
+
+	function afterRender(fn: () => void): void {
+		// #ifdef MP-WEIXIN
+		const proxy = instance != null ? (instance.proxy as any) : null
+		if (proxy != null && typeof proxy.$nextTick == 'function') {
+			proxy.$nextTick(fn)
+			return
+		}
+		// #endif
+		nextTick(fn)
+	}
+
+	function resolvedFadeMs(): number {
+		return msConfig.motionDuration(FADE_MS)
+	}
+
+	function playEnter(): void {
+		clearAnimTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		const dur = resolvedFadeMs()
+		rendered.value = true
+		const commitEnter = (): void => {
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			shown.value = true
+			syncMsA11y(panelRef.value, {
+				role: 'dialog',
+				'aria-modal': 'true',
+				'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yModalPage', '整页模态'),
+			})
+			// #ifdef MP-WEIXIN
+			const el = rootRef.value ?? uni.getElementById(rootDomId)
+			if (el != null) {
+				mpFadePlay(fadeJob, el, ['0', '1'], dur, 'ease-out', true, null)
+			}
+			// #endif
+		}
+		// #ifdef APP-ANDROID
+		animTimer = setTimeout(() => {
+			animTimer = -1
+			commitEnter()
+		}, 16)
+		// #endif
+		// #ifndef APP-ANDROID
+		afterRender(commitEnter)
+		// #endif
+	}
+
+	function playLeave(): void {
+		clearAnimTimer()
+		animSeq = animSeq + 1
+		const seq = animSeq
+		const dur = resolvedFadeMs()
+		shown.value = false
+		const finishUnmount = (): void => {
+			animTimer = -1
+			if (isDestroy || seq != animSeq) {
+				return
+			}
+			rendered.value = false
+			emit('closed')
+		}
+		// #ifdef MP-WEIXIN
+		const el = rootRef.value ?? uni.getElementById(rootDomId)
+		if (el != null) {
+			mpFadePlay(fadeJob, el, ['1', '0'], dur, 'ease-out', true, finishUnmount)
+			return
+		}
+		finishUnmount()
+		// #endif
+		// #ifndef MP-WEIXIN
+		if (dur <= 0) {
+			finishUnmount()
+		} else {
+			animTimer = setTimeout(finishUnmount, dur + 20)
+		}
+		// #endif
+	}
+
+	function finishClose(): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		innerVisible.value = false
+		emit('update:visible', false)
+		emit('update:modelValue', false)
+		emit('close')
+	}
+
+	function close(): void {
+		if (!isOpen.value || closingGuard) {
+			return
+		}
+		if (props.beforeClose != null) {
+			closingGuard = true
+			Promise.resolve(props.beforeClose())
+				.then((allow: boolean) => {
+					closingGuard = false
+					if (!isDestroy && allow != false) {
+						finishClose()
+					}
+				})
+				.catch(() => {
+					closingGuard = false
+				})
+			return
+		}
+		finishClose()
+	}
+
+	function open(): void {
+		innerVisible.value = true
+		emit('update:visible', true)
+		emit('update:modelValue', true)
+	}
+
+	function onMaskTap(): void {
+		if (effectiveOverlayClose.value) {
+			close()
+		}
+	}
+
+	// #ifdef WEB
+	function onWebKeyDown(e: KeyboardEvent): void {
+		if (e.key == 'Escape' && isOpen.value) {
+			close()
+		}
+	}
+	// #endif
+
+	watch(
+		(): boolean => isOpen.value,
+		(v: boolean) => {
+			if (v) {
+				refreshSafeArea()
+				emit('open')
+				playEnter()
+			} else {
+				playLeave()
+			}
+		},
+	)
+
+	watch(
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		() => {
+			refreshSafeArea()
+		},
+	)
+
+	watch(
+		() => [props.title, msConfig.locale.value],
+		() => {
+			if (isOpen.value && rendered.value) {
+				syncMsA11y(panelRef.value, {
+					role: 'dialog',
+					'aria-modal': 'true',
+					'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yModalPage', '整页模态'),
+				})
+			}
+		},
+	)
+
+	onMounted(() => {
+		if (isOpen.value) {
+			emit('open')
+			playEnter()
+		}
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.addEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		isDestroy = true
+		animSeq = animSeq + 1
+		clearAnimTimer()
+		// #ifdef WEB
+		if (typeof window != 'undefined') {
+			window.removeEventListener('keydown', onWebKeyDown)
+		}
+		// #endif
+	})
+
+	defineExpose({
+		open,
+		close,
+	})
+</script>
+
+<template>
+	<view :class="hostClass" :style="hostStyle">
+		<view
+			v-if="mountRoot"
+			ref="rootRef"
+			:id="rootDomId"
+			:class="rootClass"
+			:style="rootStyle"
+		>
+			<view class="ms-modal-page__mask" @click="onMaskTap" @touchmove.stop.prevent="" />
+			<view ref="panelRef" :class="panelClass" :style="panelStyle">
+				<view v-if="showNav" class="ms-modal-page__nav" :style="navStyle">
+					<slot name="nav-left" />
+					<text class="ms-modal-page__title" flatten>{{ title }}</text>
+					<slot name="nav-right" />
+					<view
+						v-if="showClose"
+						class="ms-modal-page__close"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': closeAriaLabel })"
+						hover-class="ms-modal-page__close--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="close"
+						@keydown.enter.prevent="close"
+						@keydown.space.prevent="close"
+					>
+						<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+					</view>
+				</view>
+				<scroll-view v-if="scrollable" class="ms-modal-page__body" :style="bodyStyle" direction="vertical" :show-scrollbar="false">
+					<slot />
+				</scroll-view>
+				<view v-else class="ms-modal-page__body-plain" :style="bodyStyle">
+					<slot />
+				</view>
+				<view v-if="hasFooterSlot" class="ms-modal-page__footer" :style="footerStyle">
+					<slot name="footer" />
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	.ms-modal-page-host {
+		flex-shrink: 0;
+		overflow: visible;
+		/* #ifndef APP-HARMONY || APP-ANDROID */
+		width: 0;
+		height: 0;
+		/* #endif */
+		/* #ifdef APP-HARMONY || APP-ANDROID */
+		position: fixed;
+		left: 0;
+		top: 0;
+		pointer-events: none;
+		/* #endif */
+	}
+
+	/* #ifdef APP-ANDROID */
+	.ms-modal-page-host--closed {
+		width: 0;
+		height: 0;
+	}
+
+	.ms-modal-page-host--open {
+		right: 0;
+		bottom: 0;
+		pointer-events: auto;
+	}
+	/* #endif */
+
+	/* #ifdef APP-HARMONY */
+	.ms-modal-page-host--closed {
+		right: 0;
+		bottom: 0;
+		pointer-events: none;
+	}
+
+	.ms-modal-page-host--open {
+		right: 0;
+		bottom: 0;
+		pointer-events: auto;
+	}
+	/* #endif */
+
+	.ms-modal-page {
+		position: fixed;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		/* #ifdef APP-HARMONY || APP-ANDROID */
+		position: absolute;
+		pointer-events: auto;
+		/* #endif */
+		flex-direction: column;
+		opacity: 0;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-modal-page--shown {
+		opacity: 1;
+	}
+
+	.ms-modal-page--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-modal-page--wide {
+		align-items: center;
+		justify-content: center;
+		padding: $ms-space-5;
+	}
+
+	.ms-modal-page__mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
+	}
+
+	.ms-modal-page__panel {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		transform: translateY(36px);
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-base;
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-modal-page__panel--shown {
+		transform: translateY(0px);
+	}
+
+	.ms-modal-page__panel--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-modal-page__panel--inset {
+		top: $ms-modal-page-inset;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-top-left-radius: $ms-radius-sheet;
+		border-top-right-radius: $ms-radius-sheet;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		overflow: hidden;
+	}
+
+	.ms-modal-page__panel--wide {
+		position: relative;
+		width: 100%;
+		max-width: 560px;
+		height: 82%;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-radius: $ms-radius-sheet;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		overflow: hidden;
+	}
+
+	.ms-modal-page__nav {
+		width: 100%;
+		height: $ms-modal-page-nav-h;
+		flex-direction: row;
+		align-items: center;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-2;
+		box-sizing: border-box;
+		border-bottom-width: 1px;
+		border-bottom-style: solid;
+		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-modal-page__title {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--ms-color-text, #{$ms-color-text});
+		font-size: var(--ms-font-xl, #{$ms-modal-page-fs-title});
+		font-weight: $ms-font-weight-semibold;
+	}
+
+	.ms-modal-page__close {
+		width: 44px;
+		height: 44px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		opacity: 1;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: $ms-motion-duration-fast;
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-modal-page__close:hover {
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+	}
+
+	.ms-modal-page__close:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-modal-page__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-modal-page__body {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
+		padding: $ms-space-4;
+		box-sizing: border-box;
+	}
+
+	.ms-modal-page__body-plain {
+		flex: 1;
+		width: 100%;
+		min-height: 0;
+		flex-direction: column;
+		box-sizing: border-box;
+	}
+
+	.ms-modal-page__footer {
+		width: 100%;
+		padding-top: $ms-space-3;
+		padding-left: $ms-space-4;
+		padding-right: $ms-space-4;
+		padding-bottom: $ms-space-4;
+		box-sizing: border-box;
+		border-top-width: 1px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+</style>

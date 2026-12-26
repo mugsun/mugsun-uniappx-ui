@@ -1,0 +1,675 @@
+<script setup lang="ts">
+	/**
+	 * 多模态附件预览条：承接 AI 对话或表单中的图片缩略图与文档卡片，内置点击大图预览、上传遮罩进度、失败重试、可选自动选图/开文档与一键移除。
+	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
+	 */
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+
+	defineOptions({
+		name: 'MsAttachmentBar',
+		styleIsolation: 'isolated',
+		// #ifdef MP-WEIXIN
+		externalClasses: ['custom-class'],
+		// #endif
+	})
+
+	export type AttachmentItem = {
+		id: string
+		type?: 'image' | 'file'
+		name: string
+		url?: string
+		sizeText?: string
+		status?: 'ready' | 'uploading' | 'error'
+		progress?: number
+	}
+
+	type Props = {
+		/** 附件列表（默认空数组，支持 v-model:items） */
+		items?: AttachmentItem[]
+		/** 是否允许移除 */
+		removable?: boolean
+		/** 是否显示尾部添加按钮 */
+		showAdd?: boolean
+		/** 最多允许添加的附件数（达到后隐藏添加按钮） */
+		maxCount?: number
+		/** 禁用态（屏蔽添加/删除/预览交互） */
+		disabled?: boolean
+		/** 只读态（仅允许预览，隐藏添加与删除） */
+		readonly?: boolean
+		/** 点击 + 时自动调用 uni.chooseImage 选择图片并自动追加（同时仍会派发 add 事件） */
+		autoChoose?: boolean
+		/** 点击非图片文档时在 App/小程序端自动调用 uni.openDocument 预览 */
+		openDocument?: boolean
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		items: (): AttachmentItem[] => [] as AttachmentItem[],
+		removable: true,
+		showAdd: true,
+		maxCount: 9,
+		disabled: false,
+		readonly: false,
+		autoChoose: false,
+		openDocument: false,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:items', 'remove', 'add', 'preview', 'retry'])
+	const msConfig = useMsConfig()
+
+	const rootRef = ref<UniElement | null>(null)
+	const scrollRef = ref<UniElement | null>(null)
+	const failedImageIds = ref<Record<string, boolean>>({} as Record<string, boolean>)
+	let autoSeq = 1
+	// #ifdef WEB
+	let attachedScrollDom: HTMLElement | null = null
+	// #endif
+
+	const list = computed((): AttachmentItem[] => props.items)
+
+	const canRemove = computed((): boolean => props.removable && !props.disabled && !props.readonly)
+
+	const canAdd = computed((): boolean => {
+		return props.showAdd && !props.disabled && !props.readonly && list.value.length < props.maxCount
+	})
+
+	const hasContent = computed((): boolean => list.value.length > 0 || canAdd.value)
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-attach', 'custom-class']
+		if (props.disabled) parts.push('ms-attach--disabled')
+		if (props.customClass.length > 0) parts.push(props.customClass)
+		return parts.join(' ') + ' '
+	})
+
+	function isRenderableImage(item: AttachmentItem): boolean {
+		return (
+			item.type == 'image' &&
+			item.url != null &&
+			item.url.length > 0 &&
+			failedImageIds.value[item.id] != true
+		)
+	}
+
+	function safeProgress(item: AttachmentItem): number {
+		const raw = item.progress != null ? item.progress : 0
+		if (!Number.isFinite(raw) || raw <= 0) return 0
+		if (raw >= 100) return 100
+		return Math.round(raw)
+	}
+
+	function progressScale(item: AttachmentItem): Record<string, any> {
+		const p = safeProgress(item)
+		const r = p / 100
+		return {
+			transform: 'scaleX(' + r.toFixed(4) + ')',
+		}
+	}
+
+	function iconForFile(name: string): string {
+		const dot = name.lastIndexOf('.')
+		const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
+		if (ext == 'pdf' || ext == 'doc' || ext == 'docx' || ext == 'txt' || ext == 'md') return 'document-text'
+		if (ext == 'xls' || ext == 'xlsx' || ext == 'csv') return 'bar-chart'
+		if (ext == 'zip' || ext == 'rar' || ext == '7z' || ext == 'tar' || ext == 'gz') return 'archive'
+		if (ext == 'ts' || ext == 'js' || ext == 'json' || ext == 'py' || ext == 'uvue' || ext == 'html' || ext == 'css') {
+			return 'code-slash'
+		}
+		if (ext == 'mp3' || ext == 'wav' || ext == 'aac' || ext == 'flac' || ext == 'm4a') return 'musical-notes'
+		if (ext == 'mp4' || ext == 'mov' || ext == 'avi' || ext == 'mkv') return 'videocam'
+		if (ext == 'png' || ext == 'jpg' || ext == 'jpeg' || ext == 'webp' || ext == 'gif') return 'image'
+		return 'document'
+	}
+
+	function cardClass(item: AttachmentItem): string {
+		const parts: string[] = ['ms-attach__card']
+		if (isRenderableImage(item)) {
+			parts.push('ms-attach__card--img')
+		} else {
+			parts.push('ms-attach__card--file')
+		}
+		if (item.status == 'error') {
+			parts.push('ms-attach__card--error')
+		}
+		if (!props.disabled && item.status != 'uploading') {
+			parts.push('ms-attach__card--interactive')
+		}
+		return parts.join(' ')
+	}
+
+	function onKeyAction(evt: any, fn: () => void): void {
+		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
+		if (key != 'Enter' && key != ' ' && key != 'Spacebar') return
+		if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
+		fn()
+	}
+
+	function onThumbError(item: AttachmentItem): void {
+		const next: Record<string, boolean> = {}
+		const keys = Object.keys(failedImageIds.value)
+		for (let i = 0; i < keys.length; i++) {
+			next[keys[i]] = failedImageIds.value[keys[i]]
+		}
+		next[item.id] = true
+		failedImageIds.value = next
+	}
+
+	function onItemTap(item: AttachmentItem, idx: number): void {
+		if (props.disabled) return
+		if (item.status == 'uploading') return
+		if (item.status == 'error') {
+			if (props.readonly) return
+			if (props.haptic) msConfig.triggerHaptic('light')
+			emit('retry', item, idx)
+			return
+		}
+		if (isRenderableImage(item) && item.url != null) {
+			const urls: string[] = [] as string[]
+			for (let i = 0; i < list.value.length; i++) {
+				const it = list.value[i]
+				if (isRenderableImage(it) && it.status != 'uploading' && it.status != 'error' && it.url != null) {
+					urls.push(it.url)
+				}
+			}
+			if (urls.length > 0) {
+				uni.previewImage({ current: item.url, urls })
+			}
+		} else if (props.openDocument && item.url != null && item.url.length > 0) {
+			// #ifndef WEB
+			try {
+				uni.openDocument({ filePath: item.url })
+			} catch (_) {}
+			// #endif
+		}
+		emit('preview', item, idx)
+	}
+
+	function onRemove(item: AttachmentItem, idx: number): void {
+		if (!canRemove.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		const next = list.value.slice(0)
+		next.splice(idx, 1)
+		emit('update:items', next)
+		emit('remove', item, idx)
+	}
+
+	function onAdd(): void {
+		if (!canAdd.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.autoChoose) {
+			const remain = Math.max(1, props.maxCount - list.value.length)
+			uni.chooseImage({
+				count: remain,
+				success: (res) => {
+					const paths = res.tempFilePaths
+					if (paths != null && paths.length > 0) {
+						const next = list.value.slice(0)
+						for (let i = 0; i < paths.length; i++) {
+							const p = paths[i]
+							const seg = p.split('/')
+							const fname =
+								seg.length > 0 && seg[seg.length - 1].length > 0
+									? seg[seg.length - 1]
+									: msConfig.t('imageFilePrefix', '图片_') + autoSeq.toString() + '.png'
+							next.push({
+								id: 'att-' + Date.now().toString() + '-' + (autoSeq++).toString(),
+								type: 'image',
+								name: fname,
+								url: p,
+								status: 'ready',
+							})
+						}
+						emit('update:items', next)
+					}
+				},
+			})
+		}
+		emit('add')
+	}
+
+	// #ifdef WEB
+	function onWheel(evt: WheelEvent): void {
+		if (attachedScrollDom == null) return
+		if (Math.abs(evt.deltaY) > Math.abs(evt.deltaX) && attachedScrollDom.scrollWidth > attachedScrollDom.clientWidth) {
+			attachedScrollDom.scrollLeft = attachedScrollDom.scrollLeft + evt.deltaY
+			evt.preventDefault()
+		}
+	}
+	// #endif
+
+	// #ifdef WEB
+	function detachWheel(): void {
+		if (attachedScrollDom != null) {
+			attachedScrollDom.removeEventListener('wheel', onWheel)
+			attachedScrollDom = null
+		}
+	}
+
+	function attachWheel(): void {
+		detachWheel()
+		const raw = scrollRef.value as any
+		const dom = raw != null && raw.$el != null ? raw.$el : raw
+		if (dom instanceof HTMLElement) {
+			attachedScrollDom = dom
+			attachedScrollDom.addEventListener('wheel', onWheel, { passive: false })
+		}
+	}
+	// #endif
+
+	watch(
+		(): string => (hasContent.value ? '1' : '0') + '|' + msConfig.locale.value,
+		() => {
+			if (hasContent.value) {
+				nextTick(() => {
+					syncMsA11y(rootRef.value, { role: 'list', 'aria-label': msConfig.t('a11yAttachmentBar', '附件列表') })
+					// #ifdef WEB
+					attachWheel()
+					// #endif
+				})
+			} else {
+				// #ifdef WEB
+				detachWheel()
+				// #endif
+			}
+		},
+	)
+
+	onMounted(() => {
+		syncMsA11y(rootRef.value, { role: 'list', 'aria-label': msConfig.t('a11yAttachmentBar', '附件列表') })
+		// #ifdef WEB
+		attachWheel()
+		// #endif
+	})
+
+	onBeforeUnmount(() => {
+		// #ifdef WEB
+		detachWheel()
+		// #endif
+	})
+</script>
+
+<template>
+	<view v-if="hasContent" :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'list', 'aria-label': msConfig.t('a11yAttachmentBar', '附件列表') }) }" :class="rootClass">
+		<scroll-view ref="scrollRef" class="ms-attach__scroll" direction="horizontal" :show-scrollbar="false">
+			<view class="ms-attach__row">
+				<view
+					v-for="(item, idx) in list"
+					:key="item.id"
+					:class="idx == list.length - 1 && !canAdd ? 'ms-attach__item ms-attach__item--last' : 'ms-attach__item'"
+				>
+					<view
+						:class="cardClass(item)"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled || item.status == 'uploading' ? -1 : 0, 'aria-label': item.name, 'aria-disabled': disabled || item.status == 'uploading' ? 'true' : 'false' })"
+						:hover-class="disabled || item.status == 'uploading' ? 'none' : 'ms-attach__card--pressed'"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onItemTap(item, idx)"
+						@keydown="(e: any) => onKeyAction(e, () => onItemTap(item, idx))"
+					>
+					<image
+						v-if="isRenderableImage(item)"
+						class="ms-attach__thumb"
+						:src="item.url"
+						mode="aspectFill"
+						@error="onThumbError(item)"
+					/>
+					<view v-else class="ms-attach__file-body">
+						<view
+							:class="item.status == 'error' ? 'ms-attach__file-icon ms-attach__file-icon--error' : 'ms-attach__file-icon'"
+						>
+							<ms-icon
+								:name="iconForFile(item.name)"
+								size="sm"
+								:tone="item.status == 'error' ? 'danger' : 'primary'"
+								:pressable="false"
+							/>
+						</view>
+						<view class="ms-attach__file-meta" flatten>
+							<text class="ms-attach__file-name" flatten>{{ item.name }}</text>
+							<text
+								:class="item.status == 'error' ? 'ms-attach__file-sub ms-attach__file-sub--error' : 'ms-attach__file-sub'"
+								flatten
+							>
+								{{
+									item.status == 'error'
+										? msConfig.t('uploadFailedRetry', '失败 · 点击重试')
+										: item.status == 'uploading'
+											? msConfig.t('uploading', '上传中') + ' ' + safeProgress(item).toString() + '%'
+											: (item.sizeText ?? msConfig.t('file', '文件'))
+								}}
+							</text>
+						</view>
+					</view>
+
+					<!-- 图片卡片上传中遮罩与百分比 -->
+					<view v-if="isRenderableImage(item) && item.status == 'uploading'" class="ms-attach__img-mask">
+						<text class="ms-attach__img-mask-text" flatten>{{ safeProgress(item) }}%</text>
+					</view>
+
+					<!-- 图片卡片失败遮罩与重试 -->
+					<view v-if="isRenderableImage(item) && item.status == 'error'" class="ms-attach__img-mask ms-attach__img-mask--err">
+						<ms-icon name="refresh" size="xs" tone="inverse" :pressable="false" />
+						<text class="ms-attach__img-mask-text" flatten>{{ msConfig.t('retry', '重试') }}</text>
+					</view>
+
+					<!-- 底部上传进度条（progress > 0 才渲染填充，杜绝 scaleX(0) 原生残影） -->
+					<view v-if="item.status == 'uploading'" class="ms-attach__prog-track">
+						<view v-if="safeProgress(item) > 0" class="ms-attach__prog-fill" :style="progressScale(item)" />
+					</view>
+					</view>
+
+					<view
+						v-if="canRemove"
+						class="ms-attach__close-hit"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('delete', '删除') })"
+						hover-class="ms-attach__close--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="onRemove(item, idx)"
+						@keydown.stop="(e: any) => onKeyAction(e, () => onRemove(item, idx))"
+					>
+						<view class="ms-attach__close">
+							<text class="ms-attach__close-x" flatten>×</text>
+						</view>
+					</view>
+				</view>
+
+				<view
+					v-if="canAdd"
+					class="ms-attach__add"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': msConfig.t('add', '添加') })"
+					hover-class="ms-attach__add--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onAdd"
+					@keydown="(e: any) => onKeyAction(e, onAdd)"
+				>
+					<ms-icon name="add" size="md" tone="secondary" :pressable="false" />
+				</view>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens-core.scss';
+
+	.ms-attach {
+		width: 100%;
+		flex-direction: row;
+	}
+
+	.ms-attach--disabled {
+		opacity: $ms-opacity-disabled;
+	}
+
+	.ms-attach__scroll {
+		width: 100%;
+		flex-direction: row;
+	}
+
+	.ms-attach__row {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 16px;
+		padding-right: 16px;
+		padding-bottom: 6px;
+		padding-left: 2px;
+	}
+
+	.ms-attach__item {
+		position: relative;
+		flex-shrink: 0;
+		margin-right: $ms-space-4;
+		overflow: visible;
+	}
+
+	.ms-attach__item--last {
+		margin-right: 0;
+	}
+
+	.ms-attach__card {
+		position: relative;
+		flex-shrink: 0;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+		box-sizing: border-box;
+		transition-property: border-color, background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+	}
+
+	/* #ifdef WEB */
+	.ms-attach__card--interactive {
+		cursor: pointer;
+	}
+
+	.ms-attach__card--interactive:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-attach__card--interactive:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-attach__card--error {
+		border-color: var(--ms-color-danger, #{$ms-color-danger});
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+	}
+
+	.ms-attach__card--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-attach__card--img {
+		width: 64px;
+		height: 64px;
+	}
+
+	.ms-attach__card--file {
+		min-width: 132px;
+		max-width: 196px;
+		width: auto;
+		min-height: 64px;
+		height: auto;
+		padding: 8px 10px 11px 10px;
+		justify-content: center;
+		box-sizing: border-box;
+	}
+
+	.ms-attach__thumb {
+		width: 100%;
+		height: 100%;
+		border-radius: 0;
+	}
+
+	.ms-attach__img-mask {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		border-radius: 0;
+		background-color: var(--ms-color-scrim-medium, #{$ms-color-scrim-medium});
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-attach__img-mask--err {
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+	}
+
+	.ms-attach__img-mask-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-attach__file-body {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+	}
+
+	.ms-attach__file-icon {
+		width: 32px;
+		height: 32px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-attach__file-icon--error {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-attach__file-meta {
+		flex: 1;
+		min-width: 0;
+		margin-left: $ms-space-2;
+		flex-direction: column;
+	}
+
+	.ms-attach__file-name {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-text, #{$ms-color-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-attach__file-sub {
+		margin-top: 2px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-attach__file-sub--error {
+		color: var(--ms-color-danger, #{$ms-color-danger});
+	}
+
+	.ms-attach__prog-track {
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		bottom: 5px;
+		height: 3px;
+		border-radius: 2px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		overflow: hidden;
+	}
+
+	.ms-attach__prog-fill {
+		width: 100%;
+		height: 100%;
+		transform-origin: left center;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transition-property: transform;
+		transition-duration: $ms-motion-duration-fast;
+	}
+
+	.ms-attach__close-hit {
+		position: absolute;
+		top: -13px;
+		right: -13px;
+		width: 36px;
+		height: 36px;
+		border-radius: $ms-radius-pill;
+		align-items: center;
+		justify-content: center;
+		z-index: 2;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-attach__close-hit:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+
+	.ms-attach__close-hit:hover {
+		opacity: 0.85;
+	}
+	/* #endif */
+
+	.ms-attach__close {
+		width: 18px;
+		height: 18px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-overlay-bg-heavy, #{$ms-overlay-bg-heavy});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		align-items: center;
+		justify-content: center;
+		overflow: hidden;
+	}
+
+	.ms-attach__close-x {
+		width: 16px;
+		height: 16px;
+		font-size: 12px;
+		line-height: 15px;
+		text-align: center;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
+	}
+
+	.ms-attach__close--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-attach__add {
+		width: 64px;
+		height: 64px;
+		flex-shrink: 0;
+		border-radius: $ms-radius-md;
+		border-width: 1px;
+		border-style: dashed;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		transition-property: border-color, background-color, opacity;
+		transition-duration: $ms-motion-duration-fast;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-attach__add:hover {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-attach__add:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-attach__add--pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

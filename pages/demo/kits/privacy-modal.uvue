@@ -1,0 +1,174 @@
+<template>
+	<scroll-view :class="pageClass" direction="vertical" :show-scrollbar="false" :bounces="false">
+		<view class="demo-head">
+			<view class="demo-head-row">
+				<text class="demo-head-title">隐私合规弹窗</text>
+				<view class="demo-head-tag">
+					<text class="demo-head-tag-text">ms-privacy-modal</text>
+				</view>
+			</view>
+			<text class="demo-head-desc">集成微信原生隐私授权回执、协议版本校验重弹、长正文限高滚动与拒绝仅浏览降级。</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">默认态</text>
+			</view>
+			<ms-sheet radius="lg" padding="md" class="demo-section">
+				<ms-button id="demo-privacy-default-btn" variant="solid" theme="primary" block @click="openDefault">打开默认合规弹窗</ms-button>
+				<ms-privacy-modal ref="defaultModalRef" />
+			</ms-sheet>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">完整授权与浏览降级</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-cell id="probe-privacy-btn" title="唤起完整隐私授权弹窗" note="附权限清单" arrow @click="visible = true" />
+					<ms-cell id="demo-privacy-force-btn" title="强制同意模式" note="无拒绝项" arrow :bordered="false" @click="forceVisible = true" />
+				</ms-cell-group>
+			</ms-sheet>
+			<text id="probe-privacy-status" class="demo-result demo-privacy-status">{{ statusText }}</text>
+		</view>
+
+		<view class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">协议版本号校验与重置</text>
+			</view>
+			<ms-sheet radius="lg" padding="none" class="demo-section">
+				<ms-cell-group>
+					<ms-cell id="demo-privacy-check-btn" title="检查本地授权状态" :note="versionNote" arrow @click="runVersionCheck" />
+					<ms-cell id="demo-privacy-reset-btn" title="清除已同意记录" note="模拟新版本重弹" arrow :bordered="false" @click="resetAgreedRecord" />
+				</ms-cell-group>
+			</ms-sheet>
+		</view>
+
+		<ms-privacy-modal
+			id="probe-privacy-modal"
+			ref="versionModalRef"
+			v-model:visible="visible"
+			title="欢迎使用本应用"
+			version="2.0"
+			storage-key="ms-demo-privacy-agreed"
+			@agree="onAgree"
+			@reject="onReject"
+			@link="onLink"
+		>
+			<text class="demo-sdk-note">
+				1. 设备与网络信息：用于保障账号登录安全与故障排查。\n2. 相册与相机权限：仅在您主动拍照或上传图片时按需申请。\n3. 您可随时在系统设置中撤回任意授权，不影响基础内容浏览。
+			</text>
+		</ms-privacy-modal>
+
+		<ms-privacy-modal
+			id="demo-privacy-force-modal"
+			v-model:visible="forceVisible"
+			title="核心服务授权说明"
+			summary="当前金融/实名业务需先确认服务协议与隐私保护指引后方可继续办理。"
+			:show-reject="false"
+			@agree="onForceAgree"
+			@link="onLink"
+		/>
+
+		<ms-safe-area position="bottom" :min-height="16" />
+	</scroll-view>
+</template>
+
+<script setup lang="ts">
+	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
+	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
+
+	const STORAGE_KEY = 'ms-demo-privacy-agreed'
+	const pageClass = computed((): string => msThemeClass('demo-page'))
+	const defaultModalRef = ref<any>(null)
+	const versionModalRef = ref<any>(null)
+	const visible = ref(false)
+	const forceVisible = ref(false)
+	const agreedCurrent = ref(false)
+	const statusText = ref('等待用户选择')
+
+	const versionNote = computed((): string => {
+		return agreedCurrent.value ? '已同意 v2.0' : '未同意'
+	})
+
+	function syncVersionFlag(): void {
+		if (versionModalRef.value != null && typeof versionModalRef.value.hasAgreedCurrentVersion == 'function') {
+			agreedCurrent.value = versionModalRef.value.hasAgreedCurrentVersion()
+		}
+	}
+
+	function openDefault(): void {
+		if (defaultModalRef.value != null && typeof defaultModalRef.value.open == 'function') {
+			defaultModalRef.value.open()
+		}
+	}
+
+	function runVersionCheck(): void {
+		if (versionModalRef.value != null && typeof versionModalRef.value.checkAndOpen == 'function') {
+			const opened = versionModalRef.value.checkAndOpen()
+			if (!opened) {
+				statusText.value = '本地已确认 v2.0，无需重复弹窗'
+				showMsToast('当前版本已同意')
+			}
+		}
+		syncVersionFlag()
+	}
+
+	function resetAgreedRecord(): void {
+		try {
+			uni.removeStorageSync(STORAGE_KEY)
+		} catch (_e) {
+			/* ignore */
+		}
+		agreedCurrent.value = false
+		statusText.value = '已清除本地授权记录，下次检查将重新弹窗'
+		showMsToast('已清除授权记录')
+	}
+
+	function onAgree(payload?: { version?: string }): void {
+		const ver = payload != null && payload.version != null ? payload.version : '2.0'
+		agreedCurrent.value = true
+		statusText.value = '用户已同意服务协议与隐私政策（v' + ver + '）'
+	}
+
+	function onForceAgree(): void {
+		statusText.value = '已确认核心服务授权协议'
+	}
+
+	function onReject(): void {
+		statusText.value = '用户选择暂不同意，已降级进入仅浏览模式'
+	}
+
+	function onLink(item: { label: string }): void {
+		statusText.value = '正在查看协议：' + item.label
+	}
+
+	onMounted(() => {
+		nextTick(() => {
+			syncVersionFlag()
+		})
+	})
+
+	onPageShow(() => {
+		syncMsNavBar()
+	})
+
+	onBackPress((): boolean => handleMsBackPress())
+</script>
+
+<style lang="scss">
+	@import '../../../styles/demo-common.scss';
+
+	.demo-privacy-status {
+		margin-top: $ms-space-2;
+	}
+
+	.demo-sdk-note {
+		margin-top: $ms-space-2;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.55;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+</style>

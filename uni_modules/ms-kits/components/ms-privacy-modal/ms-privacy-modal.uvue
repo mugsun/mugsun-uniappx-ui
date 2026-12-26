@@ -1,0 +1,693 @@
+<script setup lang="ts">
+	/**
+	 * App 上架 & 微信小程序隐私合规授权弹窗：
+	 * - 微信小程序端同意按钮原生绑定 open-type="agreePrivacyAuthorization"，自动对接 wx.onNeedPrivacyAuthorization 回执与 wx.openPrivacyContract；
+	 * - 支持协议 version 版本号持久化校验（版本更新自动重弹）、autoCheckOnMount 自动检查、长正文限高滚动与防 Esc/遮罩绕过。
+	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
+	 */
+	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { useWindowSize } from '../../../ms-ui/common/window'
+	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
+	// #ifdef MP-WEIXIN
+	import { registerMpPrivacyHandler } from './mp-privacy-bridge'
+	// #endif
+
+	defineOptions({
+		name: 'MsPrivacyModal',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	export type PrivacyLink = {
+		key: string
+		label: string
+		/** 微信小程序下点击该协议是否直接调起 wx.openPrivacyContract() 官方隐私协议页 */
+		mpContract?: boolean
+	}
+
+	type Props = {
+		/** 是否显示弹窗（支持 v-model:visible） */
+		visible?: boolean | null
+		/** 兼容默认 v-model */
+		modelValue?: boolean | null
+		/** 标题 */
+		title?: string
+		/** 应用名称 */
+		appName?: string
+		/** 正文摘要 */
+		summary?: string
+		/** 可点击协议列表 */
+		links?: PrivacyLink[]
+		/** 同意按钮文案 */
+		agreeText?: string
+		/** 拒绝/仅浏览按钮文案 */
+		rejectText?: string
+		/** 是否显示拒绝/仅浏览按钮 */
+		showReject?: boolean
+		/** 自动持久化已同意标记的本地存储 key（空串表示不自动持久化） */
+		storageKey?: string
+		/** 协议版本号（配合 storageKey：版本变更后自动重新弹窗征得同意） */
+		version?: string
+		/** 挂载时若未同意当前版本则自动弹出 */
+		autoCheckOnMount?: boolean
+		/** 微信小程序下是否自动注册 wx.onNeedPrivacyAuthorization 监听并在点击同意/拒绝时回执 */
+		autoListenMpPrivacy?: boolean
+		/** 弹层层级 */
+		zIndex?: number
+		/** 轻触觉反馈 */
+		haptic?: boolean
+		/** 外部自定义样式类 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		visible: null,
+		modelValue: null,
+		title: '服务协议与隐私政策',
+		appName: '本应用',
+		summary: '',
+		links: (): PrivacyLink[] => [
+			{ key: 'terms', label: '《用户服务协议》' },
+			{ key: 'privacy', label: '《隐私保护指引》', mpContract: true },
+		],
+		agreeText: '同意并继续',
+		rejectText: '暂不同意（仅浏览）',
+		showReject: true,
+		storageKey: '',
+		version: '1.0',
+		autoCheckOnMount: false,
+		autoListenMpPrivacy: true,
+		zIndex: 0,
+		haptic: true,
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'agree', 'reject', 'link'])
+	const msConfig = useMsConfig()
+	const slots = useSlots()
+	const winSize = useWindowSize()
+
+	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '服务协议与隐私政策', 'privacyTitle'))
+	const _i18nAgreeText = computed((): string => msConfig.tDefault(props.agreeText, '同意并继续', 'agree'))
+	const _i18nAppName = computed((): string => msConfig.tDefault(props.appName, '本应用', 'thisApp'))
+	const _i18nRejectText = computed((): string => msConfig.tDefault(props.rejectText, '暂不同意（仅浏览）', 'disagreeBrowseOnly'))
+
+	function localizeLinkLabel(label: string): string {
+		if (label == '《用户服务协议》') {
+			return msConfig.t('privacyUserAgreement', '《用户服务协议》')
+		}
+		if (label == '《隐私保护指引》') {
+			return msConfig.t('privacyPolicyGuide', '《隐私保护指引》')
+		}
+		return label
+	}
+
+	const dialogRef = ref<UniElement | null>(null)
+	const rejectRef = ref<UniElement | null>(null)
+	const agreeBtnId = 'ms_privacy_agree_' + Math.random().toString(36).slice(2, 8)
+	const innerShown = ref<boolean>(
+		props.modelValue != null ? props.modelValue! : props.visible != null ? props.visible! : false,
+	)
+
+	const mpPrivacyForced = ref<boolean>(false)
+	const shown = computed((): boolean => {
+		if (mpPrivacyForced.value) {
+			return true
+		}
+		if (props.modelValue != null) {
+			return props.modelValue!
+		}
+		if (props.visible != null) {
+			return props.visible!
+		}
+		return innerShown.value
+	})
+
+	let allowDismiss = false
+	let agreeHandledSeq = 0
+	let lastAgreeAt = 0
+	let lastRejectAt = 0
+	let destroyed = false
+	// #ifdef MP-WEIXIN
+	let mpPrivacyResolve: ((payload: Record<string, any>) => void) | null = null
+	let unregisterMpPrivacy: (() => void) | null = null
+	// #endif
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-privacy', 'custom-class']
+		if (props.showReject) {
+			parts.push('ms-privacy--has-reject')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const resolvedSummary = computed((): string => {
+		if (props.summary.length > 0) {
+			return props.summary
+		}
+		return msConfig.t(
+			'privacyDefaultSummary',
+			'感谢使用{app}。为了向您提供更安全的基础服务，我们会在您使用对应功能时申请必要权限并保护您的个人信息。请仔细阅读并同意以下条款：',
+		).replace('{app}', _i18nAppName.value)
+	})
+
+	const useScrollBody = computed((): boolean => {
+		return resolvedSummary.value.length > 100 || slots['default'] != null
+	})
+
+	const bodyContentRef = ref<UniElement | null>(null)
+	const measuredBodyH = ref<number>(0)
+	let measureTimer = -1
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	function measureAndroidBody(): void {
+		// #ifdef APP-ANDROID
+		const el = bodyContentRef.value
+		if (el == null) {
+			return
+		}
+		el.getBoundingClientRectAsync()
+			.then((rect: DOMRect) => {
+				if (destroyed || !shown.value) {
+					return
+				}
+				if (rect != null && rect.height > 0) {
+					measuredBodyH.value = Math.ceil(rect.height)
+				}
+			})
+			.catch(() => {})
+		// #endif
+	}
+
+	const bodyScrollStyle = computed((): Record<string, any> => {
+		const cap = Math.max(120, Math.min(240, Math.round(winSize.height.value * 0.3)))
+		// #ifdef APP-ANDROID
+		// Android 蒸汽 scroll-view 需显式 height 严格裁切；实测正文高度后按 min(内容高, cap) 贴合，消除短内容死白洞
+		const resolved = measuredBodyH.value > 0 ? Math.min(cap, measuredBodyH.value) : cap
+		return { height: resolved.toString() + 'px' } as Record<string, any>
+		// #endif
+		// #ifndef APP-ANDROID
+		// Web / 小程序 / iOS / 鸿蒙采用 max-height 自适应内容高度，避免短插槽砸出内部死白洞
+		return { 'max-height': cap.toString() + 'px' } as Record<string, any>
+		// #endif
+	})
+
+	function resolvedVersion(): string {
+		return props.version.length > 0 ? props.version : '1.0'
+	}
+
+	function expectedStorageVal(): string {
+		return 'agreed:' + resolvedVersion()
+	}
+
+	function syncVisible(next: boolean): void {
+		if (!next) {
+			allowDismiss = true
+			mpPrivacyForced.value = false
+		}
+		innerShown.value = next
+		emit('update:visible', next)
+		emit('update:modelValue', next)
+		if (!next) {
+			nextTick(() => {
+				allowDismiss = false
+			})
+		}
+	}
+
+	function blockBypassDismiss(): boolean {
+		return allowDismiss
+	}
+
+	function commitAgree(): void {
+		if (!shown.value) {
+			return
+		}
+		const now = Date.now()
+		if (now - lastAgreeAt < 300) {
+			return
+		}
+		lastAgreeAt = now
+		const seq = ++agreeHandledSeq
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		if (props.storageKey.length > 0) {
+			try {
+				uni.setStorageSync(props.storageKey, expectedStorageVal())
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #ifdef MP-WEIXIN
+		if (mpPrivacyResolve != null) {
+			const fn = mpPrivacyResolve
+			mpPrivacyResolve = null
+			try {
+				fn({ buttonId: agreeBtnId, event: 'agree' })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+		if (seq == agreeHandledSeq) {
+			syncVisible(false)
+			emit('agree', { version: resolvedVersion() })
+		}
+	}
+
+	function onAgreeClick(): void {
+		commitAgree()
+	}
+
+	function onMpAgreePrivacy(): void {
+		commitAgree()
+	}
+
+	/** 微信小程序端手动 open() 打开（非 onNeedPrivacyAuthorization 触发）时 @agreeprivacyauthorization 可能不派发，由 @click 安全兜底 */
+	function onMpAgreeTap(): void {
+		// #ifdef MP-WEIXIN
+		if (mpPrivacyResolve == null) {
+			commitAgree()
+		}
+		// #endif
+	}
+
+	function onReject(): void {
+		if (!shown.value) {
+			return
+		}
+		const now = Date.now()
+		if (now - lastRejectAt < 300) {
+			return
+		}
+		lastRejectAt = now
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		// #ifdef MP-WEIXIN
+		if (mpPrivacyResolve != null) {
+			const fn = mpPrivacyResolve
+			mpPrivacyResolve = null
+			try {
+				fn({ event: 'disagree' })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+		syncVisible(false)
+		emit('reject')
+	}
+
+	function onLinkTap(link: PrivacyLink): void {
+		if (props.haptic) {
+			msConfig.triggerHaptic('light')
+		}
+		// #ifdef MP-WEIXIN
+		if (link.mpContract == true && typeof wx != 'undefined' && typeof (wx as any).openPrivacyContract == 'function') {
+			try {
+				;(wx as any).openPrivacyContract({ fail: () => {} })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+		emit('link', link)
+	}
+
+	function open(): void {
+		syncVisible(true)
+	}
+
+	function close(): void {
+		syncVisible(false)
+	}
+
+	function hasAgreedCurrentVersion(): boolean {
+		if (props.storageKey.length == 0) {
+			return false
+		}
+		try {
+			const saved = uni.getStorageSync(props.storageKey)
+			return saved == expectedStorageVal()
+		} catch (_e) {
+			return false
+		}
+	}
+
+	function checkAndOpen(): boolean {
+		if (hasAgreedCurrentVersion()) {
+			return false
+		}
+		syncVisible(true)
+		return true
+	}
+
+	watch(
+		(): string => (shown.value ? '1' : '0') + '|' + _i18nTitle.value + '|' + _i18nRejectText.value,
+		() => {
+			if (shown.value) {
+				nextTick(() => {
+					syncMsA11y(dialogRef.value, {
+						role: 'dialog',
+						'aria-modal': 'true',
+						'aria-label': _i18nTitle.value,
+					})
+					syncMsA11y(rejectRef.value, {
+						role: 'button',
+						'aria-label': _i18nRejectText.value,
+					})
+					// #ifdef APP-ANDROID
+					clearMeasureTimer()
+					measureTimer = setTimeout(() => {
+						measureTimer = -1
+						if (!destroyed && shown.value) {
+							measureAndroidBody()
+						}
+					}, 36)
+					// #endif
+				})
+			} else {
+				clearMeasureTimer()
+				measuredBodyH.value = 0
+			}
+		},
+		{ immediate: true },
+	)
+
+	watch(
+		(): string => props.version + '|' + props.storageKey,
+		() => {
+			if (props.autoCheckOnMount && !destroyed) {
+				checkAndOpen()
+			}
+		},
+	)
+
+	onMounted(() => {
+		// #ifdef MP-WEIXIN
+		if (props.autoListenMpPrivacy) {
+			unregisterMpPrivacy = registerMpPrivacyHandler((resolve: (payload: Record<string, any>) => void) => {
+				if (destroyed) {
+					try {
+						resolve({ event: 'disagree' })
+					} catch (_e) {
+						/* ignore */
+					}
+					return
+				}
+				// 若前一个挂起回执尚未结束，先安全结案再承接新回调
+				if (mpPrivacyResolve != null) {
+					const prev = mpPrivacyResolve
+					mpPrivacyResolve = null
+					try {
+						prev({ event: 'disagree' })
+					} catch (_e) {
+						/* ignore */
+					}
+				}
+				mpPrivacyResolve = resolve
+				mpPrivacyForced.value = true
+				syncVisible(true)
+			})
+		}
+		// #endif
+		if (props.autoCheckOnMount) {
+			checkAndOpen()
+		}
+	})
+
+	onBeforeUnmount(() => {
+		destroyed = true
+		clearMeasureTimer()
+		// #ifdef MP-WEIXIN
+		if (unregisterMpPrivacy != null) {
+			unregisterMpPrivacy()
+			unregisterMpPrivacy = null
+		}
+		if (mpPrivacyResolve != null) {
+			const fn = mpPrivacyResolve
+			mpPrivacyResolve = null
+			try {
+				fn({ event: 'disagree' })
+			} catch (_e) {
+				/* ignore */
+			}
+		}
+		// #endif
+	})
+
+	defineExpose({ open, close, checkAndOpen, hasAgreedCurrentVersion })
+</script>
+
+<template>
+	<ms-popup
+		:visible="shown"
+		placement="center"
+		:body-padding="false"
+		:round="true"
+		:z-index="zIndex"
+		:close-on-overlay-click="false"
+		:close-on-back="false"
+		:before-close="blockBypassDismiss"
+		@open="measureAndroidBody"
+	>
+		<view ref="dialogRef" :class="rootClass">
+			<view class="ms-privacy__badge">
+				<IllustrationArt name="privacy" :width="74" :height="66" />
+			</view>
+			<text class="ms-privacy__title">{{ _i18nTitle }}</text>
+			<scroll-view v-if="useScrollBody" class="ms-privacy__body" direction="vertical" :show-scrollbar="false" :bounces="false" :style="bodyScrollStyle">
+				<view ref="bodyContentRef" class="ms-privacy__body-inner">
+					<text class="ms-privacy__summary">{{ resolvedSummary }}</text>
+					<slot />
+				</view>
+			</scroll-view>
+			<view v-else class="ms-privacy__body">
+				<text class="ms-privacy__summary">{{ resolvedSummary }}</text>
+			</view>
+			<view v-if="links.length > 0" class="ms-privacy__links">
+				<view
+					v-for="item in links"
+					:key="item.key"
+					:class="msConfig.reducedMotion.value ? 'ms-privacy__link-chip ms-privacy__link-chip--no-motion' : 'ms-privacy__link-chip'"
+					:ref="(el: any) => bindMsA11y(el, { role: 'link', tabindex: '0' })"
+					hover-class="ms-privacy__pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onLinkTap(item)"
+					@keydown.enter.prevent="onLinkTap(item)"
+					@keydown.space.prevent="onLinkTap(item)"
+				>
+					<text class="ms-privacy__link-text">{{ localizeLinkLabel(item.label) }}</text>
+				</view>
+			</view>
+			<view class="ms-privacy__actions">
+				<!-- #ifdef MP-WEIXIN -->
+				<button
+					:id="agreeBtnId"
+					class="ms-privacy__mp-agree"
+					open-type="agreePrivacyAuthorization"
+					hover-class="ms-privacy__pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@agreeprivacyauthorization="onMpAgreePrivacy"
+					@click="onMpAgreeTap"
+				>
+					<text class="ms-privacy__mp-agree-text">{{ _i18nAgreeText }}</text>
+				</button>
+				<!-- #endif -->
+				<!-- #ifndef MP-WEIXIN -->
+				<ms-button variant="solid" theme="primary" :block="true" @click="onAgreeClick">{{ _i18nAgreeText }}</ms-button>
+				<!-- #endif -->
+				<view
+					v-if="showReject"
+					:ref="(el: any) => { rejectRef = el; bindMsA11y(el, { role: 'button', tabindex: '0' }) }"
+					:class="msConfig.reducedMotion.value ? 'ms-privacy__reject ms-privacy__reject--no-motion' : 'ms-privacy__reject'"
+					hover-class="ms-privacy__pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onReject"
+					@keydown.enter.prevent="onReject"
+					@keydown.space.prevent="onReject"
+				>
+					<text class="ms-privacy__reject-text">{{ _i18nRejectText }}</text>
+				</view>
+			</view>
+		</view>
+	</ms-popup>
+</template>
+
+<style lang="scss">
+	@import '../../../ms-ui/styles/tokens-core.scss';
+
+	.ms-privacy {
+		width: 100%;
+		box-sizing: border-box;
+		padding-top: 24px;
+		padding-right: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		padding-left: $ms-space-5;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.ms-privacy--has-reject {
+		padding-bottom: $ms-space-3;
+	}
+
+	.ms-privacy__badge {
+		align-items: center;
+		justify-content: center;
+		margin-bottom: $ms-space-2;
+	}
+
+	.ms-privacy__title {
+		width: 100%;
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+		text-align: center;
+	}
+
+	.ms-privacy__body {
+		width: 100%;
+		margin-top: $ms-space-3;
+	}
+
+	.ms-privacy__body-inner {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	.ms-privacy__summary {
+		width: 100%;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 22px;
+		padding-bottom: 2px;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-privacy__links {
+		width: 100%;
+		margin-top: $ms-space-1;
+		flex-direction: row;
+		flex-wrap: wrap;
+		align-items: center;
+	}
+
+	.ms-privacy__link-chip {
+		height: 40px;
+		align-items: center;
+		justify-content: center;
+		margin-right: $ms-space-2;
+		padding-top: 0;
+		padding-bottom: 0;
+		border-radius: $ms-radius-sm;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		/* #endif */
+	}
+
+	.ms-privacy__link-chip--no-motion {
+		transition-duration: 0ms;
+	}
+
+	/* #ifdef WEB */
+	.ms-privacy__link-chip:hover,
+	.ms-privacy__reject:hover {
+		opacity: 0.78;
+	}
+
+	.ms-privacy__link-chip:focus-visible,
+	.ms-privacy__reject:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: 2px;
+	}
+	/* #endif */
+
+	.ms-privacy__link-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-privacy__actions {
+		width: 100%;
+		margin-top: $ms-space-2;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-privacy__mp-agree {
+		display: flex;
+		width: 100%;
+		height: 44px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		align-items: center;
+		justify-content: center;
+		border-width: 0;
+		padding: 0;
+		margin: 0;
+		line-height: normal;
+	}
+
+	.ms-privacy__mp-agree::after {
+		border-width: 0;
+	}
+
+	.ms-privacy__mp-agree-text {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+	/* #endif */
+
+	.ms-privacy__reject {
+		width: 100%;
+		margin-top: $ms-space-2;
+		min-height: 44px;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		border-radius: $ms-radius-md;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		/* #endif */
+	}
+
+	.ms-privacy__reject--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-privacy__reject-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-privacy__pressed {
+		opacity: $ms-opacity-pressed;
+	}
+</style>

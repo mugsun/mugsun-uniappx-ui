@@ -1,0 +1,617 @@
+<script setup lang="ts">
+	// #ifdef MP-WEIXIN
+	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
+	// #endif
+	import { msT } from '../../common/i18n'
+	import { useMsConfig } from '../../common/config-context'
+	import { syncMsA11y } from '../../common/a11y'
+
+	/**
+	 * 下拉刷新：原生 refresher 力学；指示器态切用模板 ref + UniElement.animate opacity。
+	 * cite: scroll-view.md · unielement.md#animate
+	 */
+	defineOptions({
+		name: 'MsPullRefresh',
+		styleIsolation: 'isolated',
+		externalClasses: ['custom-class'],
+	})
+
+	type Props = {
+		/** 刷新中；业务处理完置 false 收起 */
+		modelValue?: boolean
+		/** 禁用下拉 */
+		disabled?: boolean
+		/** 触发阈值 px，同时作 refresher 槽固定高 */
+		threshold?: number
+		/** 容器固定高 px（蒸汽禁百分比高）；fill 为真时不起作用 */
+		height?: number
+		/** 撑满父容器剩下的高度，整页列表用。父容器要纵向排列并且自己有确定的高度 */
+		fill?: boolean
+		/** 覆盖四态文案：{ status, text } */
+		texts?: Record<string, any>[]
+		/** 「刷新完成」停留 ms */
+		successDuration?: number
+		/** 是否显示内部滚动条（透传给 scroll-view） */
+		showScrollbar?: boolean
+		/** 越过松手阈值、触发刷新与完成态时是否触发轻触觉 */
+		haptic?: boolean
+		/** 距底部多远时触发 scrolltolower（px） */
+		lowerThreshold?: number
+		/** 直传下拉中文案（优先于默认文案） */
+		pullingText?: string
+		/** 直传松手刷新文案 */
+		loosingText?: string
+		/** 直传刷新中文案 */
+		refreshingText?: string
+		/** 直传刷新完成文案 */
+		successText?: string
+		/** 自定义根节点类名 */
+		customClass?: string
+	}
+
+	const props = withDefaults(defineProps<Props>(), {
+		modelValue: false,
+		disabled: false,
+		threshold: 60,
+		height: 360,
+		fill: false,
+		texts: (): Record<string, any>[] => [] as Record<string, any>[],
+		successDuration: 500,
+		showScrollbar: false,
+		haptic: true,
+		lowerThreshold: 50,
+		pullingText: '',
+		loosingText: '',
+		refreshingText: '',
+		successText: '',
+		customClass: '',
+	})
+
+	const emit = defineEmits(['update:modelValue', 'refresh', 'pulling', 'restore', 'scroll', 'scrolltolower'])
+	const msConfig = useMsConfig()
+
+	const slots = useSlots()
+	const hasRefresherSlot = computed((): boolean => slots['refresher'] != null)
+	const rootRef = ref<UniElement | null>(null)
+	const tipRef = ref<UniElement | null>(null)
+
+	const TIP_FADE_MS = 160
+	/**
+	 * 给刷新区收起动画留的时长：Web 运行时写死 0.3s，iOS 实测 300～315ms 后才发 refresherrestore，再留一点余量。
+	 * iOS 在收起途中把 refresher-triggered 置真不生效（刷新区会一直收着），所以这段时间里又开始的一轮要等它过完再撑开
+	 */
+	const COLLAPSE_MS = 400
+	const status = ref<string>('idle')
+	const triggered = ref<boolean>(false)
+	const pullDistance = ref<number>(0)
+	/** 程序滚动目标位置与动画开关 */
+	const innerScrollTop = ref<number>(0)
+	const scrollAnimated = ref<boolean>(true)
+	let scrollSeq = 0
+	let tipAnimSeq = 0
+	let isDestroyed = false
+	let tipFadeTimer = -1
+	// #ifdef MP-WEIXIN
+	const tipFadeJob = mpFadeJob()
+	// #endif
+	/** 「刷新完成」停留的定时器 */
+	let doneTimer = -1
+	/** 刷新区收起动画的定时器，不是 -1 表示正在收起 */
+	let collapseTimer = -1
+	/** 上一次 refresherpulling 的位移，用来看位移是在变大还是变小 */
+	let lastDy = 0
+
+	const defaultTexts = computed((): Record<string, string> => ({
+		idle: msT('pullRefresh', '下拉刷新'),
+		pulling: msT('pullRefresh', '下拉刷新'),
+		loosing: msT('releaseRefresh', '释放刷新'),
+		refreshing: msT('refreshing', '正在刷新…'),
+		done: msT('refreshSuccess', '刷新完成'),
+	}))
+
+	const tipText = computed((): string => {
+		if ((status.value == 'idle' || status.value == 'pulling') && props.pullingText.length > 0) {
+			return props.pullingText
+		}
+		if (status.value == 'loosing' && props.loosingText.length > 0) {
+			return props.loosingText
+		}
+		if (status.value == 'refreshing' && props.refreshingText.length > 0) {
+			return props.refreshingText
+		}
+		if (status.value == 'done' && props.successText.length > 0) {
+			return props.successText
+		}
+		for (let i = 0; i < props.texts.length; i++) {
+			const row = props.texts[i]
+			const key = row['status']
+			if (key != null && (key as string) == status.value) {
+				const text = row['text']
+				if (text != null) {
+					return text as string
+				}
+			}
+		}
+		const fallback = defaultTexts.value[status.value]
+		return fallback == null ? '' : (fallback as string)
+	})
+
+	const statusIcon = computed((): string => {
+		if (status.value == 'loosing') {
+			return 'arrow-up-line'
+		}
+		if (status.value == 'done') {
+			return 'check-line'
+		}
+		return 'arrow-down-line'
+	})
+
+	const rootClass = computed((): string => {
+		const parts: string[] = ['ms-pull-refresh']
+		if (props.fill) {
+			parts.push('ms-pull-refresh--fill')
+		}
+		if (props.customClass.length > 0) {
+			parts.push(props.customClass)
+		}
+		parts.push('custom-class')
+		return parts.join(' ')
+	})
+
+	const rootStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		if (!props.fill) {
+			style['height'] = props.height.toString() + 'px'
+		}
+		return style
+	})
+
+	const tipStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
+		style['width'] = '100%'
+		style['height'] = props.threshold.toString() + 'px'
+		return style
+	})
+
+	const tipClass = computed((): string => {
+		return 'ms-pull-refresh__tip ms-pull-refresh__tip--' + status.value
+	})
+
+	const tipTextClass = computed((): string => {
+		return status.value == 'done'
+			? 'ms-pull-refresh__tip-text ms-pull-refresh__tip-text--done'
+			: 'ms-pull-refresh__tip-text'
+	})
+
+	function syncRootA11y(): void {
+		syncMsA11y(rootRef.value, {
+			role: 'region',
+			'aria-label': msT('pullRefresh', '下拉刷新'),
+			'aria-busy': isRefreshing.value ? 'true' : 'false',
+		})
+	}
+
+	const isRefreshing = computed((): boolean => {
+		return status.value == 'refreshing'
+	})
+
+	let tipAnim: UniAnimation | null = null
+
+	function clearTipFade(): void {
+		if (tipAnim != null) {
+			try {
+				tipAnim.cancel()
+			} catch (_e) {}
+			tipAnim = null
+		}
+		if (tipFadeTimer != -1) {
+			clearTimeout(tipFadeTimer)
+			tipFadeTimer = -1
+		}
+		// #ifdef MP-WEIXIN
+		mpFadeStop(tipFadeJob)
+		// #endif
+	}
+
+	function clearDoneTimer(): void {
+		if (doneTimer != -1) {
+			clearTimeout(doneTimer)
+			doneTimer = -1
+		}
+	}
+
+	function clearCollapseTimer(): void {
+		if (collapseTimer != -1) {
+			clearTimeout(collapseTimer)
+			collapseTimer = -1
+		}
+	}
+
+	/** cite: unielement.md#animate —— 指示器态切 opacity */
+	function pulseTip(): void {
+		clearTipFade()
+		if (msConfig.reducedMotion.value) {
+			return
+		}
+		tipAnimSeq = tipAnimSeq + 1
+		const seq = tipAnimSeq
+		nextTick(() => {
+			if (isDestroyed || seq != tipAnimSeq) {
+				return
+			}
+			const el = tipRef.value
+			if (el == null) {
+				return
+			}
+			// #ifdef MP-WEIXIN
+			mpFadePlay(tipFadeJob, el, ['0.55', '1'], TIP_FADE_MS, 'ease-out', false, null)
+			// #endif
+			// #ifndef MP-WEIXIN
+			clearTipFade()
+			try {
+				tipAnim = el.animate(
+					[
+						{ opacity: '0.55' } as UniAnimationKeyframe,
+						{ opacity: '1' } as UniAnimationKeyframe,
+					] as UniAnimationKeyframe[],
+					{
+						duration: TIP_FADE_MS,
+						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
+						// #ifdef APP
+						fill: 'forwards',
+						// #endif
+					} as UniAnimationOption,
+				)
+			} catch (e) {
+				/* ignore */
+			}
+			tipFadeTimer = setTimeout(() => {
+				tipFadeTimer = -1
+				if (isDestroyed || seq != tipAnimSeq) {
+					return
+				}
+				const style = el.style
+				if (style != null) {
+					style.setProperty('opacity', '1')
+				}
+			}, TIP_FADE_MS + 24) as number
+			// #endif
+		})
+	}
+
+	function setStatus(next: string): void {
+		if (status.value == next) {
+			return
+		}
+		const prev = status.value
+		// 离开「刷新完成」（又开始了一轮刷新）时，停留定时器作废
+		if (prev == 'done') {
+			clearDoneTimer()
+		}
+		status.value = next
+		if (props.haptic) {
+			if (next == 'loosing' && prev != 'loosing') {
+				msConfig.triggerHaptic('light')
+			} else if (next == 'refreshing' && prev != 'loosing') {
+				msConfig.triggerHaptic('light')
+			} else if (next == 'done') {
+				msConfig.triggerHaptic('light')
+			}
+		}
+		pulseTip()
+	}
+
+	function onPulling(event: UniRefresherEvent): void {
+		const dy = event.detail.dy
+		const rising = dy > lastDy
+		lastDy = dy
+		// 刷新中、「刷新完成」期间刷新区由组件撑开或正在收起，这时的位移不改状态
+		if (props.disabled || isRefreshing.value || status.value == 'done') {
+			return
+		}
+		if (hasRefresherSlot.value) {
+			pullDistance.value = dy
+		}
+		if (dy < 1) {
+			setStatus('idle')
+		} else if (rising || status.value != 'idle') {
+			// 没到阈值就松手后，Android 在刷新区弹回去的途中还会接着发 refresherpulling（位移一路变小到 0）。
+			// idle 下位移变大才算又开始下拉，弹回途中的不算
+			setStatus(dy >= props.threshold ? 'loosing' : 'pulling')
+		}
+		emit('pulling', dy)
+	}
+
+	let lastProgrammaticExpandAt = 0
+	let lastProgrammaticFinishAt = 0
+
+	function onRefresh(): void {
+		if (props.disabled) {
+			return
+		}
+		// 程序把 refresher-triggered 置真后，scroll-view 会补发一次 refresherrefresh
+		// （实测 Web 立刻、iOS 约 10ms、小程序约 0.4s、Android 约 0.6s 后到）。
+		// 无论本轮仍在刷新还是已快刷收尾，窗口内到达的合成回声均应吞掉，避免幻影二次刷新。
+		const now = Date.now()
+		const isDelayedSyntheticEcho =
+			lastProgrammaticExpandAt > 0 &&
+			now - lastProgrammaticExpandAt < 750 &&
+			(status.value == 'done' || lastProgrammaticFinishAt >= lastProgrammaticExpandAt)
+		if (triggered.value || isRefreshing.value || isDelayedSyntheticEcho) {
+			return
+		}
+		triggered.value = true
+		setStatus('refreshing')
+		emit('update:modelValue', true)
+		emit('refresh')
+	}
+
+	/**
+	 * 刷新区回到收起：refresherrestore（一轮刷新收完）和 refresherabort（没到阈值就松手）都走这里。
+	 * 刷新中、「刷新完成」期间 triggered 和状态由组件自己收尾：这时到的事件属于上一轮
+	 * （iOS 收起约 300ms，这期间又开始新一轮就会碰上），不能把这一轮的刷新区收掉
+	 */
+	function onRestore(): void {
+		pullDistance.value = 0
+		if (!isRefreshing.value && status.value != 'done') {
+			triggered.value = false
+			setStatus('idle')
+		}
+		emit('restore')
+	}
+
+	function onScroll(event: UniScrollEvent): void {
+		emit('scroll', event.detail.scrollTop)
+	}
+
+	function onScrollToLower(): void {
+		emit('scrolltolower')
+	}
+
+	/** 撑开刷新区。正在收起就先不动，收起放完时由 collapse 里的定时器撑开 */
+	function expand(): void {
+		lastProgrammaticExpandAt = Date.now()
+		if (collapseTimer == -1) {
+			triggered.value = true
+		}
+	}
+
+	/** 收起刷新区，动画放完后「刷新完成」回到 idle；这期间又开始了一轮刷新，就在放完时重新撑开 */
+	function collapse(): void {
+		triggered.value = false
+		clearCollapseTimer()
+		collapseTimer = setTimeout(() => {
+			collapseTimer = -1
+			if (isDestroyed) {
+				return
+			}
+			if (isRefreshing.value) {
+				lastProgrammaticExpandAt = Date.now()
+				triggered.value = true
+			} else if (status.value == 'done' && doneTimer == -1) {
+				setStatus('idle')
+			}
+		}, COLLAPSE_MS)
+	}
+
+	/** 「刷新完成」在展开着的刷新区里停满 successDuration，到点才收起 */
+	function finish(): void {
+		lastProgrammaticFinishAt = Date.now()
+		setStatus('done')
+		clearDoneTimer()
+		doneTimer = setTimeout(() => {
+			doneTimer = -1
+			if (isDestroyed) {
+				return
+			}
+			collapse()
+		}, props.successDuration)
+	}
+
+	/** 程序触发一轮刷新，和手势触发一样发一次 update:modelValue、一次 refresh */
+	function start(): void {
+		if (props.disabled || isRefreshing.value) {
+			return
+		}
+		expand()
+		setStatus('refreshing')
+		emit('update:modelValue', true)
+		emit('refresh')
+	}
+
+	function stop(): void {
+		if (!isRefreshing.value) {
+			return
+		}
+		emit('update:modelValue', false)
+		finish()
+	}
+
+	function getStatus(): string {
+		return status.value
+	}
+
+	/** 程序滚动到目标纵坐标（负数钳位至 0）；同值调用走微扰 + nextTick 保证重滚，序号守卫防并发覆盖 */
+	function scrollTo(top: number, animated: boolean = true): void {
+		if (isDestroyed) {
+			return
+		}
+		const target = top < 0 ? 0 : top
+		scrollSeq = scrollSeq + 1
+		const seq = scrollSeq
+		scrollAnimated.value = animated
+		if (innerScrollTop.value == target) {
+			innerScrollTop.value = target == 0 ? 0.01 : target - 0.01
+			nextTick(() => {
+				if (isDestroyed || seq != scrollSeq) {
+					return
+				}
+				innerScrollTop.value = target
+			})
+			return
+		}
+		innerScrollTop.value = target
+	}
+
+	/** 快捷回顶 */
+	function scrollToTop(animated: boolean = true): void {
+		scrollTo(0, animated)
+	}
+
+	defineExpose({ start, stop, getStatus, scrollTo, scrollToTop })
+
+	watch(
+		(): boolean => props.modelValue,
+		(next: boolean) => {
+			if (next) {
+				if (!isRefreshing.value) {
+					expand()
+					setStatus('refreshing')
+				}
+				return
+			}
+			if (isRefreshing.value) {
+				finish()
+			}
+		},
+	)
+
+	watch(
+		(): boolean => props.disabled,
+		(off: boolean) => {
+			if (off && (isRefreshing.value || triggered.value || status.value == 'done')) {
+				clearDoneTimer()
+				clearCollapseTimer()
+				triggered.value = false
+				status.value = 'idle'
+				emit('update:modelValue', false)
+			}
+		},
+	)
+
+	watch(isRefreshing, () => {
+		syncRootA11y()
+	})
+
+	onMounted(() => {
+		syncRootA11y()
+		syncMsA11y(tipRef.value, { role: 'status', 'aria-live': 'polite' })
+		if (props.modelValue) {
+			expand()
+			setStatus('refreshing')
+		}
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		scrollSeq = scrollSeq + 1
+		tipAnimSeq = tipAnimSeq + 1
+		clearTipFade()
+		clearDoneTimer()
+		clearCollapseTimer()
+	})
+</script>
+
+<template>
+	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<scroll-view
+			class="ms-pull-refresh__scroller"
+			direction="vertical"
+			:show-scrollbar="showScrollbar"
+			:scroll-top="innerScrollTop"
+			:scroll-with-animation="scrollAnimated"
+			:refresher-enabled="!disabled"
+			:refresher-threshold="threshold"
+			refresher-default-style="none"
+			refresher-background="transparent"
+			:refresher-triggered="triggered"
+			:upper-threshold="0"
+			:lower-threshold="lowerThreshold"
+			@refresherpulling="onPulling"
+			@refresherrefresh="onRefresh"
+			@refresherrestore="onRestore"
+			@refresherabort="onRestore"
+			@scroll="onScroll"
+			@scrolltolower="onScrollToLower"
+		>
+			<view class="ms-pull-refresh__body">
+				<slot />
+			</view>
+			<!-- 官方要求：自定义 refresher 必须带 slot="refresher" 且显式宽高，且不可置于首个子元素 -->
+			<!-- 鸿蒙 ArkUI Refresh 自定义槽内动态 v-if 新挂子组件不触发重排，保持双向常驻并用 v-show 切换可见性 -->
+			<view ref="tipRef" slot="refresher" :class="tipClass" :style="tipStyle">
+				<slot name="refresher" :status="status" :dy="pullDistance">
+					<view v-show="isRefreshing" class="ms-pull-refresh__tip-row">
+						<ms-loading
+							:text="tipText"
+							:paused="!isRefreshing"
+							layout="horizontal"
+							size="sm"
+							tone="default"
+						/>
+					</view>
+					<view v-show="!isRefreshing" class="ms-pull-refresh__tip-row">
+						<ms-icon :name="statusIcon" size="xs" :tone="status == 'done' ? 'success' : 'secondary'" :pressable="false" />
+						<text :class="tipTextClass">{{ tipText }}</text>
+					</view>
+				</slot>
+			</view>
+		</scroll-view>
+	</view>
+</template>
+
+<style lang="scss">
+	@import '../../styles/tokens.scss';
+
+	/* 纯滚动容器，不画卡片外观：描边/圆角/底色交给宿主，整页列表才能贴合页面背景 */
+	.ms-pull-refresh {
+		width: 100%;
+		flex-direction: column;
+		overflow: hidden;
+	}
+
+	/* 高度不写死，跟着父容器剩下的空间走；scroll-view 用 flex: 1 撑满是官方文档写明的做法 */
+	.ms-pull-refresh--fill {
+		flex: 1;
+	}
+
+	.ms-pull-refresh__scroller {
+		flex: 1;
+		width: 100%;
+		height: 100%;
+	}
+
+	.ms-pull-refresh__body {
+		width: 100%;
+		flex-direction: column;
+	}
+
+	/* 刷新区不画底色，透出宿主的背景；四种状态靠文字和转圈区分 */
+	.ms-pull-refresh__tip {
+		width: 100%;
+		height: $ms-pull-refresh-bar-height;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-pull-refresh__tip-row {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-pull-refresh__tip-text {
+		font-size: var(--ms-font-sm, #{$ms-pull-refresh-tip-font});
+		line-height: 1.4;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		margin-left: 6px;
+		padding-left: 0;
+		padding-right: 0;
+	}
+
+	.ms-pull-refresh__tip-text--done {
+		color: var(--ms-color-success, #{$ms-color-success});
+		font-weight: $ms-font-weight-medium;
+	}
+</style>
