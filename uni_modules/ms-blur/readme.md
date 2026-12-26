@@ -1,17 +1,20 @@
 # Mugsun UI 扩展：磨砂与液态玻璃（ms-blur）
 
-本插件是 [Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 的官方磨砂玻璃容器组件，适用于图片说明条、悬浮胶囊、底部操作栏与半透明遮罩等场景。在 **iOS 26+** 原生支持 `<glass-effect-view>` 液态玻璃交互光泽，其余端自动无感降级为毛玻璃或半透明磨砂材质。
+一行属性开启 **iOS 26 原生液态玻璃** 实时折射与触摸光泽，其余平台自动平滑降级为真实毛玻璃或高可读磨砂底，轻松打造图片说明条、悬浮胶囊与质感操作栏。
 
-> **核心库**：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
-> **组件文档**：https://docs.mugsun.com/uniappx/components/blur
-> **在线演示**：https://docs.mugsun.com/demo/
-> **GitHub 源码**：https://github.com/mugsun/mugsun-uniappx-ui
+[![GitHub Stars](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui)
 
----
+属于 [Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 官方扩展 · [组件文档](https://docs.mugsun.com/uniappx/components/blur) · [在线演示](https://docs.mugsun.com/demo/) · [GitHub 源码](https://github.com/mugsun/mugsun-uniappx-ui)
+
+## 核心优势
+
+- **抢先支持 iOS 26 液态玻璃**：开启 glass 属性直接渲染系统原生材质，支持 regular / clear 通透档位、可选着色与触摸交互光泽（推荐 HBuilderX ≥ 5.39）。
+- **五端无感降级稳帧**：自动按系统能力逐档匹配效果，中低端机避免过度模糊掉帧，视觉与流畅度兼得。
+- **自适应明暗主题**：tint 默认 auto 跟随全局明暗切换，无需手写两套透明度与边框色。
 
 ## 快速上手
 
-点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 `ms-ui`；体验 iOS 26 原生液态玻璃推荐 HBuilderX ≥ 5.39）：
+点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 ms-ui），页面直接使用：
 
 ```vue
 <template>
@@ -20,43 +23,38 @@
     <text>覆盖在图片上的说明文字</text>
   </ms-blur>
 
-  <!-- iOS 26 原生液态玻璃（其余端自动降级） -->
-  <ms-blur glass glass-style="regular" interactive :radius="16">
+  <!-- iOS 26 原生液态玻璃 -->
+  <ms-blur
+    glass
+    glass-style="regular"
+    interactive
+    :radius="16"
+  >
     <text>液态玻璃悬浮胶囊</text>
   </ms-blur>
 </template>
 ```
 
----
-
-## 常用属性
-
-| 属性 | 类型 | 默认值 | 说明 |
-| --- | --- | --- | --- |
-| `blur` | `number` | `12` | 模糊半径（px，Web 与小程序生效） |
-| `tint` | `'auto' \| 'light' \| 'dark'` | `'auto'` | 磨砂底色倾向，`auto` 跟随明暗主题 |
-| `opacity` | `number` | — | `light` / `dark` 模式下自定义不透明度 |
-| `radius` | `number` | `0` | 容器圆角（px） |
-| `glass` | `boolean` | `false` | 开启 iOS 原生 `<glass-effect-view>` 材质 |
-| `glass-style` | `'regular' \| 'clear'` | `'regular'` | 液态玻璃通透档位 |
-| `interactive` | `boolean` | `false` | 开启 iOS 26 触摸交互光泽 |
-| `tint-color` | `string` | `''` | 液态玻璃可选着色 |
-
----
-
-## 各平台表现
+## 平台表现
 
 | 平台 | 渲染表现 |
 | --- | --- |
-| iOS 26+ | 开启 `glass` 时渲染系统原生 `<glass-effect-view>` 液态玻璃（支持实时折射与触摸光泽） |
-| iOS 15–25 | 开启 `glass` 时自动降级为系统毛玻璃材质 |
-| Web / 微信小程序 | 通过 `backdrop-filter: blur()` 实现真实背景模糊 |
-| Android / HarmonyOS / 低配机 | 自动降级为高可读半透明磨砂底与微描边，保障流畅帧率 |
+| **iOS 26+** | 开启 glass 渲染原生液态玻璃，支持实时折射与触摸光泽 |
+| **iOS 15–25** | 开启 glass 自动降级为系统毛玻璃材质 |
+| **Web / 微信小程序** | 使用背景模糊滤镜呈现真实毛玻璃效果 |
+| **Android / HarmonyOS** | 自动降级为高可读半透明磨砂底与微描边，保流畅帧率 |
 
----
+## 常用属性
 
-## 相关官方插件
+| 属性 | 说明 |
+| --- | --- |
+| **blur / radius** | 模糊半径（默认 12px，Web/小程序）与容器圆角（px） |
+| **tint / opacity** | 底色倾向 auto、light、dark 与自定义不透明度 |
+| **glass / glass-style** | 开启 iOS 液态玻璃与通透档位 regular、clear |
+| **interactive / tint-color** | 开启 iOS 26 触摸交互光泽与液态玻璃着色 |
 
-- 核心库：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
+## 相关扩展
 
-MIT 开源许可 · 问题反馈：[GitHub Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)
+- 核心库：[Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui)（137 个核心组件，全量 MIT 开源）
+
+> 觉得好用？欢迎去 [GitHub 给 Mugsun UI 点个 Star ⭐](https://github.com/mugsun/mugsun-uniappx-ui) 支持持续维护，有问题随时提 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)。

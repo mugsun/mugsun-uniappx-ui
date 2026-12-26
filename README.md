@@ -1,8 +1,9 @@
 <div align="center">
-  <img src="./docs/assets/brand/avatar-144.png" width="76" height="76" alt="ms-ui" />
+  <img src="./docs/assets/brand/avatar-144.png" width="76" height="76" alt="Mugsun UI" />
   <h1>mugsun-uniappx-ui</h1>
-  <p>面向 uni-app x 蒸汽模式的 UI 组件库，基于标准 TypeScript 与样式隔离 2.0，共 151 个组件。</p>
+  <p>原生为 uni-app x 蒸汽模式打造的五端 UI 组件库：151 个组件、9 套整页场景模板，标准 TypeScript，100% MIT 开源。</p>
   <p>
+    <a href="https://github.com/mugsun/mugsun-uniappx-ui"><img src="https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star" alt="GitHub Stars" /></a>
     <a href="./CHANGELOG.md"><img src="https://img.shields.io/badge/version-v1.0.0-006ee6" alt="Version" /></a>
     <a href="https://www.dcloud.io/hbuilderx.html"><img src="https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883" alt="HBuilderX" /></a>
     <a href="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml"><img src="https://github.com/mugsun/mugsun-uniappx-ui/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
@@ -18,38 +19,39 @@
   </p>
 </div>
 
-![ms-ui 演示工程预览](https://docs.mugsun.com/readme/uniappx-demo.png)
+![Mugsun UI 五端界面预览](./docs/assets/showcase/preview.png)
 
-<p align="center"><sub>演示工程示例：首页（暗色模式）、按钮、图表与设置页，可在 <a href="https://docs.mugsun.com/demo/">在线演示</a> 中直接体验全部组件。</sub></p>
+<p align="center"><sub>实拍预览：亮色首页、暗色首页、iOS 26 原生液态玻璃（ms-blur）与交互折线图（ms-chart）。打开 <a href="https://docs.mugsun.com/demo/">在线演示</a> 直接体验全部组件。</sub></p>
 
-## 特性
+> ⭐ **151 个组件与 9 套场景模板全部 MIT 开源免费，无加密、无收费墙。** 如果 Mugsun UI 帮你的 uni-app x 项目省下了时间，欢迎点一下右上角的 **Star** 支持持续维护，也欢迎在 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues) 提需求。
 
-- 基于 uni-app x 蒸汽模式、标准 TypeScript（`<script setup lang="ts">`）和样式隔离 2.0 编写，组件标签以 `ms-` 开头。
-- 同一份组件源码覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端，核心库 `ms-ui` 不引入敏感系统权限。
-- 涵盖基础交互、表单、导航、数据展示、反馈与 AI 对话等常见场景；图表、Markdown、关系图、相机等重型能力拆为独立可选包，按需复制。
-- 通过 CSS 变量驱动亮暗双色主题，内置 4 套品牌预设（`default`、`obsidian`、`wechat`、`indigo`）、大字号模式（`.ms-scale-lg`）与中英双语。
-- 图标字体取自 Remix Icon 4.6.0，随库内置 `ttf`、`woff2` 与微信小程序内嵌样式，不依赖外部 CDN。
-- 随包提供 TypeScript 类型声明、`web-types.json` 与 `llms.txt` 索引，方便 IDE 提示与 AI 辅助开发。
+## 为什么选择 Mugsun UI
+
+- **从零原生蒸汽 + 标准 TypeScript**：不是旧版 H5 样式搬运。全部组件基于 uni-app x 蒸汽模式编写，一套源码直接跑通 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端。
+- **151 个组件 + 9 套可整页复制场景模板**：涵盖基础交互、表单、导航、展示、反馈与 **AI 对话套件**（流式消息、深度思考、提示词、语音输入、原生 Markdown），并附带工作台、登录、消息列表、信息填写、瀑布流与筛选等 9 套生产模板。
+- **旗舰级原生质感与自适应稳帧**：内置亮/暗三层表面层次、4 套品牌主题、大字号模式与中英双语；`ms-blur` 在 iOS 26+ 支持原生液态玻璃（`<glass-effect-view>`），低端设备自动降级保流畅。
+- **上架过审更省心**：核心库 `ms-ui` 零敏感系统权限，相机、图表、网页容器与国内业务合规组件拆为 9 个按需扩展包；内置隐私授权前置阻断网关，应用商店与小程序审核不踩雷。
+- **开箱即用，对 IDE 与 AI 友好**：内置 388 个离线图标（零外链依赖），随包提供完整 TypeScript 类型、`web-types.json` 与 `llms.txt`，个人与商业项目均可自由使用。
 
 ## 平台与环境要求
 
-需要 [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38 或更高版本**，推荐 **5.39+**（支持 iOS 26 原生 `<glass-effect-view>`、`caret-color`、`picker-view` `indicator-class` 等特性）。
+需要 [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38 或更高版本**，推荐 **5.39+**（支持 iOS 26 原生液态玻璃、`caret-color` 等最新蒸汽特性）。
 
 | 平台 | 最低要求 | 说明 |
 | --- | --- | --- |
-| Web | 现代桌面 / 移动浏览器 | 采用 VDOM 渲染，共用同一份组件源码 |
-| 微信小程序 | 支持 uni-app x 的基础库 | 采用 VDOM 渲染，图标字体通过内嵌 `@font-face` 加载 |
 | Android | Android 6.0+ | 蒸汽模式原生渲染 |
-| iOS | iOS 15.0+ | 蒸汽模式原生渲染；`ms-blur` 在 iOS 26+ 支持 `<glass-effect-view>` |
+| iOS | iOS 15.0+ | 蒸汽模式原生渲染；iOS 26+ 支持原生 `<glass-effect-view>` 液态玻璃 |
 | HarmonyOS | HarmonyOS 6.0+ | 蒸汽模式原生渲染 |
+| 微信小程序 | 支持 uni-app x 的基础库 | 共用同一份组件源码，主包轻量 |
+| Web | 现代桌面 / 移动浏览器 | 共用同一份组件源码，`ms-chart` 支持完整 ECharts 6 配置 |
 
 ## 快速开始
 
-### 1. 安装组件目录
+### 1. 安装组件
 
-推荐通过 [DCloud 插件市场](https://ext.dcloud.net.cn/plugin?name=ms-ui) 在 HBuilderX 中一键导入 `ms-ui`（其余可选扩展包均已同步上架，导入时会自动解析依赖），也可直接将本仓库的 `uni_modules/ms-ui` 复制到你工程的 `uni_modules/` 目录。
+推荐通过 [DCloud 插件市场](https://ext.dcloud.net.cn/plugin?name=ms-ui) 在 HBuilderX 中一键导入 `ms-ui`（9 个可选扩展包均已同步上架并自动解析依赖），也可以直接复制本仓库 `uni_modules/ms-ui` 到你的项目。
 
-确认工程根目录 `manifest.json` 已开启蒸汽模式、样式隔离 2.0 与标准 TypeScript：
+确认根目录 `manifest.json` 已开启蒸汽模式与标准 TypeScript：
 
 ```json
 {
@@ -70,7 +72,7 @@
 @import './uni_modules/ms-ui/styles/index.scss';
 ```
 
-如需配置主题模式、品牌预设、字号缩放或默认语言，可在 `App.uvue` 的 `onLaunch` 中调用 `setupMsUI()`（可选）：
+如需统一配置主题模式、品牌预设、字号缩放、语言或隐私前置门禁，可在 `App.uvue` 的 `onLaunch` 中调用 `setupMsUI()`（可选）：
 
 ```ts
 // App.uvue <script setup lang="ts">
@@ -86,11 +88,9 @@ onLaunch(() => {
 })
 ```
 
-内置图标字体会自动按端加载（App 读 `ttf`，Web 读 `woff2`，微信小程序通过上方样式表内嵌加载）；即便不调用 `setupMsUI()`，首次使用 `<ms-icon>` 时也会自动加载字体。
+### 3. 直接在页面中使用
 
-### 3. 在页面中使用
-
-`uni_modules` 下的组件由 easycom 自动按需注册，在页面模板中直接书写标签即可：
+`uni_modules` 下的组件由 easycom 自动按需注册，无需手动 import：
 
 ```vue
 <template>
@@ -107,40 +107,38 @@ function save(): void {
 
 ## 组件与扩展包
 
-| 分组 | 数量 | 代表组件 |
+演示工程首页收录 **140 个主推组件**与 **9 套生产场景页**（`pages/scene/`），连同表单/单元格等配套子组件在内全库共 **151 个组件**。完整属性、事件与交互示例见 [在线文档](https://docs.mugsun.com/uniappx/) 与 [在线演示](https://docs.mugsun.com/demo/)。
+
+| 分组 | 数量 | 覆盖能力与代表组件 |
 | --- | --- | --- |
-| 基础 | 19 | `ms-button`、`ms-icon`、`ms-cell`、`ms-safe-area`、`ms-space`、`ms-copy` |
-| 表单 | 27 | `ms-input`、`ms-form`、`ms-picker`、`ms-calendar`、`ms-between-time`、`ms-otp-input` |
-| 导航 | 17 | `ms-navbar`、`ms-tabbar`、`ms-page`、`ms-footer-bar`、`ms-action-bar` |
-| 展示 | 31 | `ms-table`、`ms-list-page`、`ms-virtual-list`、`ms-html`、`ms-timeline`、`ms-descriptions` |
-| 反馈 | 16 | `ms-toast`、`ms-modal`、`ms-popup`、`ms-drawer`、`ms-floating-panel` |
-| AI 与媒体 | 18 | `ms-chat`、`ms-chat-composer`、`ms-thinking`、`ms-prompts`、`ms-audio`、`ms-voice-input` |
-| 进阶与可视化 | 6 | `ms-chart`、`ms-graph`、`ms-editor`、`ms-tree-flat`、`ms-text-cloud`、`ms-devtool` |
-| 业务套件（`ms-kits`） | 6 | `ms-privacy-modal`、`ms-permission-banner`、`ms-china-input`、`ms-pay-sheet`、`ms-auth-bar`、`ms-share-sheet` |
+| 基础 | 19 | 按钮、图标、单元格、安全区、间距、一键复制、过渡动效（ms-button、ms-icon、ms-cell、ms-safe-area） |
+| 表单 | 27 | 输入框、表单校验、滚轮与省市区选择器、日历、时段选择、验证码、上传（ms-input、ms-form、ms-picker、ms-calendar） |
+| 导航 | 17 | 导航栏、底部栏、吸底操作栏、选项卡、索引栏、步骤条（ms-navbar、ms-tabbar、ms-page、ms-action-bar） |
+| 展示 | 31 | 表格、虚拟列表、下拉分页列表、瀑布流、富文本、时间轴、二维码（ms-table、ms-virtual-list、ms-list-page、ms-waterfall） |
+| 反馈 | 16 | 轻提示、模态弹窗、弹层、抽屉、浮动面板、下拉菜单、滑动操作（ms-toast、ms-modal、ms-popup、ms-floating-panel） |
+| AI 与媒体 | 18 | AI 对话流、输入栏、深度思考折叠、快捷提示词、引用角标、语音输入、图片裁剪（ms-chat、ms-thinking、ms-prompts、ms-voice-input） |
+| 进阶与可视化 | 6 | 跨端图表、关系图画布、Markdown 编辑器、扁平树、词云与调试面板（ms-chart、ms-graph、ms-editor、ms-tree-flat） |
+| 业务合规套件 | 6 | 隐私合规弹窗、Android 权限用途浮层、国内证件/车牌输入、收银台、登录协议栏、分享海报（ms-kits） |
 
-上表为演示首页收录的 140 个主推组件；加上 3 个向后兼容入口（`ms-code-input`、`ms-more`、`ms-swiper-fx`）与 8 个配套子组件（如 `ms-form-item`、`ms-cell-group`、`ms-feedback-host`），全库共 **151 个组件**（`ms-ui` 137 个 + `ms-kits` 6 个 + 8 个独立扩展包各 1 个）。仓库的 `pages/scene/` 目录另含 9 个完整场景页。完整属性、事件与在线示例见 [组件文档](https://docs.mugsun.com/uniappx/)。
+### 9 个独立可选扩展包
 
-### 可选扩展包
+除核心包 [`ms-ui`](./uni_modules/ms-ui/README.md)（137 个组件）外，以下 9 个重型与业务合规包均可按需导入，所有扩展包自动依赖 `ms-ui`（`ms-editor` 预览另依赖 `ms-markdown`；`ms-chart` 编译 Web 端需安装 `echarts`）：
 
-除核心库 [`ms-ui`](./uni_modules/ms-ui/README.md) 外，以下 9 个包均为 `uni_modules/` 下的独立目录，按需复制即可。所有可选包均依赖 `ms-ui`；其中 `ms-editor` 的预览额外依赖 `ms-markdown`，`ms-chart` 编译到 Web 端时需在项目根目录安装 `echarts`。
-
-| 包 | 说明 |
+| 扩展包 | 说明 |
 | --- | --- |
-| [`ms-kits`](./uni_modules/ms-kits/readme.md) | 隐私合规弹窗、Android 权限用途浮层、国内证件与车牌输入、收银台、登录合规栏与分享海报 |
-| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 8 种常用图表简写（App 与小程序使用原生 2D `<canvas>`，Web 端基于 Apache ECharts 6 并支持标准 `:option`） |
-| [`ms-graph`](./uni_modules/ms-graph/readme.md) | 原生 `<canvas>` 关系图，支持树状、力导向与分层布局 |
-| [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 原生渲染 Markdown，不依赖 `<web-view>` |
-| [`ms-editor`](./uni_modules/ms-editor/readme.md) | 带工具条与实时预览的 Markdown 源码编辑器 |
-| [`ms-camera`](./uni_modules/ms-camera/readme.md) | 封装原生 `<camera>` 的取景、拍照与扫码容器 |
-| [`ms-webview`](./uni_modules/ms-webview/readme.md) | 带导航栏与主机白名单校验的 `<web-view>` 容器 |
-| [`ms-svg`](./uni_modules/ms-svg/readme.md) | SVG 渲染组件，支持文件路径与内联源码着色 |
-| [`ms-blur`](./uni_modules/ms-blur/readme.md) | 磨砂遮罩层（iOS 26+ 原生 `<glass-effect-view>`，Web 与小程序走 `backdrop-filter`，其余端自动降级） |
+| [`ms-kits`](./uni_modules/ms-kits/readme.md) | 隐私合规弹窗、Android 权限用途浮层、国内证件与车牌输入、收银台、登录协议栏与分享海报 |
+| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 8 种常用图表简写（App 与小程序走原生 2D Canvas，Web 端支持 Apache ECharts 6 完整 `:option`） |
+| [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 免 `<web-view>` 原生渲染 Markdown，支持 AI 流式光标、代码复制与长文档快速模式 |
+| [`ms-editor`](./uni_modules/ms-editor/readme.md) | 带格式化工具条与实时预览的 Markdown 编辑器 |
+| [`ms-graph`](./uni_modules/ms-graph/readme.md) | 原生 2D Canvas 关系图画布，支持树状、力导向与分层 DAG 布局 |
+| [`ms-blur`](./uni_modules/ms-blur/readme.md) | 磨砂与液态玻璃遮罩（iOS 26+ 原生 `<glass-effect-view>`，Web 与小程序走 `backdrop-filter`，其余端自动降级） |
+| [`ms-camera`](./uni_modules/ms-camera/readme.md) | 封装原生 `<camera>` 的取景、拍照、录像与实时扫码容器 |
+| [`ms-svg`](./uni_modules/ms-svg/readme.md) | SVG 矢量图组件，支持本地路径与内联源码动态着色 |
+| [`ms-webview`](./uni_modules/ms-webview/readme.md) | 带导航工具条与主机白名单校验的安全 `<web-view>` 容器 |
 
-## 主题与暗色模式
+## 主题定制与暗色模式
 
-组件通过 CSS 变量读取配色并自带默认值。页面根节点添加 `ms-theme-dark` 类即可切换暗色主题，也可以结合 `msThemeClass()` 与 `syncMsNavBar()` 实现系统外观跟随、手动切换与原生导航栏联动。
-
-在全局样式中覆盖变量即可定制主色（App 端不支持 `:root`，需写在 `page` 选择器上，且避免变量之间互相引用）：
+页面根节点添加 `ms-theme-dark` 类即可切换暗色主题，配合 `msThemeClass()` 与 `syncMsNavBar()` 可实现跟随系统、手动切换与原生导航栏同步。覆盖品牌主色只需几行全局样式：
 
 ```scss
 page {
@@ -152,23 +150,19 @@ page {
 }
 ```
 
-如果只需要跟随系统外观、不需要手动切换，可按需引入 `styles/theme-auto.scss` 替代 `theme.scss`（见 [只跟随系统](./uni_modules/ms-ui/README.md#只跟随系统)）；完整的三层背景色变量与手动切换用法见 [ms-ui 文档](./uni_modules/ms-ui/README.md#跟随系统和手动切换)。
+完整主题 API、4 套预设配色与局部 `<ms-config-provider>` 用法，请查看 [`ms-ui` 说明](./uni_modules/ms-ui/README.md) 与 [在线文档](https://docs.mugsun.com/uniappx/)。
 
 ## 本地运行与参与贡献
 
-使用 HBuilderX 5.38+ 打开本仓库根目录（不要只打开 `uni_modules/ms-ui`），即可将演示工程运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。根目录 `package.json` 仅用于本地校验脚本与演示工程依赖，组件库本身通过 `uni_modules/` 目录分发。
-
-改动代码后请在根目录运行本地检查，确认全部通过后再提交 PR：
+使用 HBuilderX 5.38+ 打开本仓库根目录，即可将演示工程运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请在根目录运行全量校验：
 
 ```bash
 npm install
 npm run verify -- --ci
 ```
 
-协作流程与提交规范见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [COMMIT_CONVENTION.md](./.github/COMMIT_CONVENTION.md)，安全漏洞请按 [SECURITY.md](./SECURITY.md) 私密上报。
+协作规范见 [CONTRIBUTING.md](./CONTRIBUTING.md) 与 [COMMIT_CONVENTION.md](./.github/COMMIT_CONVENTION.md)，安全问题请按 [SECURITY.md](./SECURITY.md) 私密上报。
 
 ## 开源许可
 
-本仓库采用 [MIT](./LICENSE) 许可开源。
-
-内置图标取自 [Remix Icon](https://remixicon.com/) 4.6.0（Apache-2.0 许可），字体子集说明与版权信息见 [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md)。
+本仓库采用 [MIT](./LICENSE) 许可开源。内置图标取自 [Remix Icon](https://remixicon.com/) 4.6.0（Apache-2.0），详见 [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md)。

@@ -1,38 +1,30 @@
 # Mugsun UI 扩展：跨端图表组件（ms-chart）
 
-本插件是 [Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 的官方图表扩展组件。提供简洁的 `:type` / `:list` 语法绘制 **8 种常用图表**：App 与微信小程序采用原生 2D `<canvas>` 绘制（零第三方包体积负担），Web 端基于 Apache ECharts 6 支持完整 `:option` 透传，全端自动适配亮暗主题与品牌色。
+一套简洁数据配置画齐 **8 种常用图表**：App 与微信小程序采用原生 2D Canvas 零三方包体积负担，Web 端直连 Apache ECharts 6 支持完整原生配置，五端自动跟随亮暗与品牌色换肤。
 
-> **核心库**：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
-> **组件文档**：https://docs.mugsun.com/uniappx/components/chart
-> **在线演示**：https://docs.mugsun.com/demo/
-> **GitHub 源码**：https://github.com/mugsun/mugsun-uniappx-ui
+[![GitHub Stars](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui)
 
----
+属于 [Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 官方扩展 · [组件文档](https://docs.mugsun.com/uniappx/components/chart) · [在线演示](https://docs.mugsun.com/demo/) · [GitHub 源码](https://github.com/mugsun/mugsun-uniappx-ui)
 
-## 核心特性
+## 核心优势
 
-- **8 种开箱图表**：`line`（折线）、`area`（面积）、`bar`（柱状）、`pie`（饼图）、`ring`（环形）、`radar`（雷达）、`scatter`（散点）、`funnel`（漏斗）。
-- **对比与交互**：折线、面积与柱状图支持 `compare-list` 双系列对比、`stack` 堆叠模式、`show-legend` 图例显隐切换、`show-tip` 数据提示与 `item-click` 点击选中。
-- **双引擎跨端**：App（Android / iOS / HarmonyOS）与微信小程序使用轻量原生 2D `<canvas>` 渲染；Web 端直接接入 ECharts 6，支持任意原生 `:option` 配置。
-- **亮暗自动换肤**：自动读取 Mugsun UI 主题变量，切换暗色或品牌色时无需重配调色板。
-
----
+- **8 种高频图表开箱即用**：折线、面积、柱状、饼图、环形、雷达、散点、漏斗，传数组即出图。
+- **双引擎兼顾包体与扩展性**：App（含 HarmonyOS 6.0+）与小程序原生绘制零额外依赖；Web 端支持原生 ECharts 6 全量 option 透传。
+- **对比交互与自动换肤**：支持双系列对比、堆叠、图例显隐切换、点击提示与导出图片，切换暗色或品牌主色无需重配调色板。
 
 ## 快速上手
 
-### 1. 导入插件
-
-点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 `ms-ui`）。若需编译到 **Web 端**，在项目根目录执行：
-
-```bash
-npm i echarts
-```
-
-### 2. 在页面中使用
+点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 ms-ui）；仅编译到 **Web 端** 时需在项目根目录执行 `npm i echarts`。
 
 ```vue
 <template>
-  <ms-chart type="line" :list="sales" :height="260" show-tip show-legend />
+  <ms-chart
+    type="line"
+    :list="sales"
+    :height="240"
+    show-tip
+    show-legend
+  />
 </template>
 
 <script setup lang="ts">
@@ -45,26 +37,21 @@ const sales: Record<string, any>[] = [
 </script>
 ```
 
----
+## 常用配置与方法
 
-## 常用属性与方法
+| 配置 / 方法 | 说明 |
+| --- | --- |
+| **type** | 图表类型：line、area、bar、pie、ring、radar、scatter、funnel |
+| **list / compare-list** | 主数据数组及可选双系列对比数据（折线/面积/柱状） |
+| **height** | 画布高度（px） |
+| **stack / show-legend / show-tip** | 堆叠展示、图例切换与点击数据提示 |
+| **option** | Web 端透传原生 Apache ECharts 6 配置对象 |
+| **@item-click** | 点击数据项时触发，返回选中项信息 |
+| **实例方法** | redraw、select、clearSelection、exportFile（Web 另含 setOption、getChart） |
 
-| 名称 | 类型 | 说明 |
-| --- | --- | --- |
-| `type` | `string` | 图表类型：`line` / `area` / `bar` / `pie` / `ring` / `radar` / `scatter` / `funnel` |
-| `list` | `Record<string, any>[]` | 主数据数组（含 `label`、`value` 等字段） |
-| `compare-list` | `Record<string, any>[]` | 可选第二组对比数据（折线/面积/柱状） |
-| `height` | `number` | 画布高度（px） |
-| `stack` / `show-legend` / `show-tip` | `boolean` | 堆叠、图例交互切换与点击提示 |
-| `option` | `Record<string, any>` | Web 端透传原生 ECharts 6 配置 |
-| `@item-click` | 事件 | 点击数据项时触发 |
-| `redraw()` / `select(index)` / `clearSelection()` / `exportFile()` | 方法 | 重绘、选中、清除选中与导出图片（Web 端另暴露 `setOption()`、`getChart()`） |
+## 相关扩展
 
----
+- 核心库：[Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui)（137 个核心组件，全量 MIT 开源）
+- 拓扑与关系图：[原生 Canvas 关系图 (ms-graph)](https://ext.dcloud.net.cn/plugin?name=ms-graph)
 
-## 相关官方插件
-
-- 核心库：[Mugsun UI (`ms-ui`)](https://ext.dcloud.net.cn/plugin?name=ms-ui)
-- 关系图画布：[Mugsun UI 扩展：原生 Canvas 关系图 (`ms-graph`)](https://ext.dcloud.net.cn/plugin?name=ms-graph)
-
-MIT 开源许可 · 问题反馈：[GitHub Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)
+> 觉得好用？欢迎去 [GitHub 给 Mugsun UI 点个 Star ⭐](https://github.com/mugsun/mugsun-uniappx-ui) 支持持续维护，有问题随时提 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues)。
