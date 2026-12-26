@@ -578,10 +578,26 @@ const registry = {
 fs.writeFileSync(path.join(OUT_BASE, 'registry.json'), JSON.stringify(registry, null, 2) + '\n')
 
 // 5. uni_modules/ms-ui/types/components.d.ts
+function toEventPropKey(ev) {
+	if (ev.includes(':')) {
+		const idx = ev.indexOf(':')
+		const head = ev.slice(0, idx)
+		const tail = ev.slice(idx + 1)
+		const h = head.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())
+		return `'on${h.charAt(0).toUpperCase()}${h.slice(1)}:${tail}'`
+	}
+	const camel = ev.replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())
+	return `on${camel.charAt(0).toUpperCase()}${camel.slice(1)}`
+}
+
+function toKebabCase(name) {
+	return name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+}
+
 const dtsLines = [
 	'/**',
 	' * ms-ui 全局组件类型声明（由 scripts/gen-ai-assets.mjs 从 AST 自动生成，严禁手改）。',
-	` * 覆盖全部 ${all.length} 个组件（ms-ui 及可选 ms-* 套件），含完整 props 与 defineExpose 实例方法。`,
+	` * 覆盖全部 ${all.length} 个组件（ms-ui 及可选 ms-* 套件），含完整 props、emits、slots 与 defineExpose 实例方法。`,
 	' */',
 	"import type { DefineComponent } from 'vue'",
 	'',
@@ -589,11 +605,17 @@ const dtsLines = [
 	'  export interface GlobalComponents {',
 ]
 for (const c of all) {
-	const propsStr = c.props.map((p) => `${p.name}?: ${p.type}`).join('; ')
-	const propsObj = propsStr ? `{ ${propsStr} }` : '{}'
-	if (c.expose.length > 0) {
-		const expStr = c.expose.map((m) => `${m}: (...args: any[]) => any`).join('; ')
-		dtsLines.push(`    ${c.pascal}: DefineComponent<${propsObj}, { ${expStr} }>`)
+	const propMembers = c.props.map((p) => `${p.name}?: ${p.type}`)
+	const eventMembers = c.events.map((ev) => `${toEventPropKey(ev)}?: (...args: any[]) => any`)
+	const allProps = [...propMembers, ...eventMembers].join('; ')
+	const propsObj = allProps ? `{ ${allProps} }` : '{}'
+	const instMembers = c.expose.map((m) => `${m}: (...args: any[]) => any`)
+	if (c.slots.length > 0) {
+		const slotMap = c.slots.map((s) => `'${s}'?: (props?: any) => any`).join('; ')
+		instMembers.push(`$slots?: { ${slotMap} }`)
+	}
+	if (instMembers.length > 0) {
+		dtsLines.push(`    ${c.pascal}: DefineComponent<${propsObj}, { ${instMembers.join('; ')} }>`)
 	} else {
 		dtsLines.push(`    ${c.pascal}: DefineComponent<${propsObj}>`)
 	}
@@ -612,20 +634,46 @@ const webTypes = {
 	'description-markup': 'markdown',
 	contributions: {
 		html: {
-			elements: all.map((c) => ({
-				name: c.name,
-				description: c.description,
-				source: { module: c.module, symbol: c.pascal },
-				attributes: c.props.map((p) => ({
-					name: p.name,
-					description: p.desc || '',
-					value: { kind: 'expression', type: p.type },
-				})),
-				js: {
-					events: c.events.map((ev) => ({ name: ev })),
-				},
-				slots: c.slots.map((sl) => ({ name: sl })),
-			})),
+			elements: all.map((c) => {
+				const extTag = c.module !== 'ms-ui' ? `[扩展包 ${c.module}，需单独安装] ` : ''
+				const attrs = []
+				const seenAttr = new Set()
+				for (const p of c.props) {
+					const kebab = toKebabCase(p.name)
+					if (!seenAttr.has(kebab)) {
+						seenAttr.add(kebab)
+						attrs.push({
+							name: kebab,
+							description: p.desc || '',
+							value: { kind: 'expression', type: p.type },
+						})
+					}
+					if (p.name !== kebab && !seenAttr.has(p.name)) {
+						seenAttr.add(p.name)
+						attrs.push({
+							name: p.name,
+							description: p.desc || '',
+							value: { kind: 'expression', type: p.type },
+						})
+					}
+				}
+				return {
+					name: c.name,
+					description: `${extTag}${c.description}`,
+					source: { module: c.module, symbol: c.pascal },
+					attributes: attrs,
+					js: {
+						events: c.events.map((ev) => ({
+							name: ev,
+							description: `事件 @${ev}`,
+						})),
+					},
+					slots: c.slots.map((sl) => ({
+						name: sl,
+						description: sl === 'default' ? '默认插槽' : `具名插槽 #${sl}`,
+					})),
+				}
+			}),
 		},
 	},
 }

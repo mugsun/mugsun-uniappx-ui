@@ -148,6 +148,19 @@ if (!fs.existsSync(manifestPath)) {
 			)
 		}
 
+		const styleIso = uax['styleIsolationVersion']
+		if (String(styleIso ?? '') === '2') {
+			add('PASS', 'manifest-style-isolation', '已开启样式隔离 2.0', 'uni-app-x.styleIsolationVersion: "2"')
+		} else {
+			add(
+				'WARN',
+				'manifest-style-isolation',
+				'建议配置 styleIsolationVersion: "2"',
+				`当前值: ${String(styleIso ?? '未设置')}`,
+				'在 manifest.json 的 "uni-app-x" 下添加 "styleIsolationVersion": "2"',
+			)
+		}
+
 		const mp = manifest['mp-weixin'] ?? {}
 		if (mp['lazyCodeLoading'] === 'requiredComponents') {
 			add('PASS', 'manifest-mp-lazy', '微信小程序已启用按需注入', 'lazyCodeLoading: "requiredComponents"')
@@ -160,15 +173,44 @@ if (!fs.existsSync(manifestPath)) {
 				'在 manifest.json 的 "mp-weixin" 下添加 "lazyCodeLoading": "requiredComponents"',
 			)
 		}
+
+		const themeLoc = String(mp['themeLocation'] ?? 'theme.json')
+		if (mp['darkmode'] === true && fs.existsSync(path.join(ROOT, themeLoc))) {
+			add('PASS', 'manifest-mp-darkmode', '微信小程序暗黑导航配置就绪', `darkmode: true，${themeLoc} 已存在`)
+		} else {
+			add(
+				'WARN',
+				'manifest-mp-darkmode',
+				'微信小程序未完整配置 darkmode + theme.json',
+				'缺少 darkmode / theme.json 时，小程序原生导航栏无法随暗色主题同步',
+				'在 manifest.json 的 "mp-weixin" 下配置 "darkmode": true、"themeLocation": "theme.json"，并在工程根目录创建 theme.json',
+			)
+		}
 	}
 }
 
 // 3. Check pages.json (ms-feedback-dialog registration)
 const pagesPath = path.join(ROOT, 'pages.json')
-if (fs.existsSync(pagesPath)) {
-	const pagesSrc = fs.readFileSync(pagesPath, 'utf8')
-	if (pagesSrc.includes('uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog')) {
-		add('PASS', 'pages-feedback-dialog', '已注册全局顶层弹窗页 ms-feedback-dialog', 'showMsToast / showMsModal 可覆盖原生导航栏与 tabBar')
+const srcPagesPath = path.join(ROOT, 'src/pages.json')
+const resolvedPagesPath = fs.existsSync(pagesPath) ? pagesPath : fs.existsSync(srcPagesPath) ? srcPagesPath : ''
+if (resolvedPagesPath) {
+	const pagesObj = readJsonLoose(resolvedPagesPath)
+	const pagesList = Array.isArray(pagesObj?.pages) ? pagesObj.pages : []
+	const dialogEntry = pagesList.find(
+		(p) => p && typeof p.path === 'string' && p.path.includes('uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog'),
+	)
+	if (dialogEntry) {
+		if (dialogEntry.style?.disableScroll === true) {
+			add('PASS', 'pages-feedback-dialog', '已注册全局顶层弹窗页 ms-feedback-dialog', 'showMsToast / showMsModal 可覆盖原生导航栏与 tabBar（disableScroll: true）')
+		} else {
+			add(
+				'WARN',
+				'pages-feedback-dialog-scroll',
+				'ms-feedback-dialog 缺少 disableScroll: true',
+				'未禁用滚动时，弹出顶层提示在部分移动端可能引发底层弹性拖动',
+				'在 pages.json 的 ms-feedback-dialog style 中补充 "disableScroll": true',
+			)
+		}
 	} else {
 		add(
 			'WARN',
@@ -181,8 +223,12 @@ if (fs.existsSync(pagesPath)) {
 }
 
 // 4. Check App.uvue (index.scss + setupMsUI)
-const appUvuePath = path.join(ROOT, 'App.uvue')
-if (fs.existsSync(appUvuePath)) {
+const appUvuePath = fs.existsSync(path.join(ROOT, 'App.uvue'))
+	? path.join(ROOT, 'App.uvue')
+	: fs.existsSync(path.join(ROOT, 'src/App.uvue'))
+		? path.join(ROOT, 'src/App.uvue')
+		: ''
+if (appUvuePath) {
 	const appSrc = fs.readFileSync(appUvuePath, 'utf8')
 	const hasIndexScss =
 		appSrc.includes('uni_modules/ms-ui/styles/index.scss') ||
@@ -199,8 +245,12 @@ if (fs.existsSync(appUvuePath)) {
 		)
 	}
 
-	const mainTsPath = path.join(ROOT, 'main.ts')
-	const mainSrc = fs.existsSync(mainTsPath) ? fs.readFileSync(mainTsPath, 'utf8') : ''
+	const mainTsPath = fs.existsSync(path.join(ROOT, 'main.ts'))
+		? path.join(ROOT, 'main.ts')
+		: fs.existsSync(path.join(ROOT, 'src/main.ts'))
+			? path.join(ROOT, 'src/main.ts')
+			: ''
+	const mainSrc = mainTsPath ? fs.readFileSync(mainTsPath, 'utf8') : ''
 	const hasSetup = appSrc.includes('setupMsUI') || mainSrc.includes('setupMsUI')
 	if (hasSetup) {
 		add('PASS', 'app-setup', '已检测到 setupMsUI() 初始化调用', '全局主题、预设、语言与触觉已接管')
@@ -215,8 +265,8 @@ if (fs.existsSync(appUvuePath)) {
 	}
 }
 
-// 5. Scan consumer pages/ & components/ for common Vapor & ms-ui pitfalls
-const scanDirs = ['pages', 'components']
+// 5. Scan consumer pages/ & components/ (plus CLI src/pages & src/components) for common Vapor & ms-ui pitfalls
+const scanDirs = ['pages', 'components', 'src/pages', 'src/components']
 const consumerFiles = []
 for (const d of scanDirs) {
 	walkFiles(path.join(ROOT, d), ['.uvue', '.scss'], consumerFiles)

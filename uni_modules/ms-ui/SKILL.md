@@ -45,7 +45,7 @@ Register `ms-feedback-dialog` in `pages.json` to enable `uni.openDialogPage` ove
 ```json
 {
 	"path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog",
-	"style": { "navigationStyle": "custom" }
+	"style": { "navigationStyle": "custom", "disableScroll": true }
 }
 ```
 

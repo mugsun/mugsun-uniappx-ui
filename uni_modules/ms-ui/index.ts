@@ -1,3 +1,4 @@
+/// <reference path="./types/components.d.ts" />
 /**
  * ms-ui 统一入口：一行按需引入全部运行时能力。
  * 组件本身通过 uni-app x easycom 自动按需扫描，无需在此注册组件。

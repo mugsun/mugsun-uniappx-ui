@@ -1,3 +1,9 @@
+## 1.0.4 (2026-12-27)
+
+- 补齐 `a11yBarrage` 与 `chartTotal` 国际化键，消除 `en-US` 中文残留
+- 增强 `components.d.ts`（事件/插槽类型并在 `index.ts` 自动挂接）与 `web-types.json` 模板补全
+- 升级 `ms-ui-doctor.mjs` 体检规则并修复插件市场徽章显示问题
+
 ## 1.0.3 (2026-12-27)
 - 完善 ms-ui-doctor.mjs 顶层弹窗页注册建议（补齐 disableScroll: true）并同步全部 IDE/AI 类型索引至 1.0.3。
 ## 1.0.2 (2026-12-27)

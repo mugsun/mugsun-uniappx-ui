@@ -1,3 +1,8 @@
+## 1.0.4 (2026-12-27)
+
+- 同步 `MS_KITS_VERSION` 至 `1.0.4` 并补充 `types` 类型声明入口
+- 修复插件市场徽章显示，补充首次安装蒸汽配置与示例项目入口
+
 ## 1.0.3 (2026-12-27)
 - 为 ms-china-input 新增 type 兼容别名（映射 mode），支持 phone / idcard / plate 两种写法。
 - 同步导出常量 MS_KITS_VERSION 至 1.0.3。

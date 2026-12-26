@@ -564,6 +564,8 @@ const zhMessages: Map<string, string> = new Map([
 	['add', '添加'],
 	['a11yAvatar', '头像'],
 	['a11yGestureArea', '手势交互区'],
+	['chartTotal', '总计'],
+	['a11yBarrage', '弹幕层'],
 ])
 
 const enMessages: Map<string, string> = new Map([
@@ -1121,6 +1123,8 @@ const enMessages: Map<string, string> = new Map([
 	['noRegionDataDesc', 'No region options available'],
 	['uploadPending', 'Pending'],
 	['uploadRetryShort', 'Retry'],
+	['chartTotal', 'Total'],
+	['a11yBarrage', 'Danmaku layer'],
 ])
 
 const customMessages: Map<string, Map<string, string>> = new Map()

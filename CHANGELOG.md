@@ -4,6 +4,23 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.0.4] - 2026-12-27
+
+### 修复与体验优化
+
+- **零依赖图表与国际化修复**
+  - 修复 `ms-chart` 内置 2D Canvas 引擎非堆叠对比柱状图漏绘、堆叠柱状图
+    重复绘制、折线/面积图对比序列缺失及通用 `:option` 降级空白问题
+  - 补齐 `chartTotal` 与 `a11yBarrage` 国际化键，消除 `en-US` 中文残留
+- **IDE 补全、诊断工具与插件市场治理**
+  - `components.d.ts` 新增事件与插槽类型并在 `ms-ui/index.ts` 自动挂接；
+    `web-types.json` 补齐 kebab-case 模板属性与扩展包来源提示
+  - 升级 `ms-ui-doctor.mjs` 体检规则（样式隔离 2.0、`disableScroll`、
+    小程序 `darkmode/theme.json` 与 CLI `src/` 目录扫描）并补齐 `SKILL.md`
+  - 修复 DCloud 市场全部 10 个插件页面徽章被清洗破坏问题，补充 9 个扩展包
+    蒸汽前置配置、中文搜索标签、`i18n` 平台标志与生态互链
+  - 补齐 4 项永久回归门禁并把 `echarts` 移至开发依赖、更新文档站与示例工程
+
 ## [1.0.3] - 2026-12-27
 
 ### 修复与体验优化

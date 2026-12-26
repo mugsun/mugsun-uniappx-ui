@@ -144,6 +144,52 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 			drawGaugeOption(ctx, cw, ch, option, tokens)
 			return hit
 		}
+		if (seriesArr.length > 0 && list.length == 0) {
+			const s0 = seriesArr[0]
+			const optTypeRaw = String(s0['type'] ?? type)
+			const xAxisRaw = option['xAxis']
+			const xAxisObj = Array.isArray(xAxisRaw) ? (xAxisRaw[0] as Record<string, any>) : (xAxisRaw as Record<string, any>)
+			const xLabels = Array.isArray(xAxisObj?.['data']) ? (xAxisObj['data'] as any[]) : []
+			const s0Data = Array.isArray(s0['data']) ? (s0['data'] as any[]) : []
+			const mapped0: Record<string, any>[] = []
+			for (let i = 0; i < s0Data.length; i++) {
+				const d = s0Data[i]
+				if (d != null && typeof d == 'object') {
+					mapped0.push({
+						label: String(d['name'] ?? d['label'] ?? xLabels[i] ?? (i + 1).toString()),
+						value: toNum(d['value']),
+					})
+				} else {
+					mapped0.push({
+						label: String(xLabels[i] ?? (i + 1).toString()),
+						value: toNum(d),
+					})
+				}
+			}
+			const mapped1: Record<string, any>[] = []
+			if (seriesArr.length > 1 && Array.isArray(seriesArr[1]?.['data'])) {
+				const s1Data = seriesArr[1]['data'] as any[]
+				for (let i = 0; i < s1Data.length; i++) {
+					const d = s1Data[i]
+					mapped1.push({
+						label: String(xLabels[i] ?? (i + 1).toString()),
+						value: d != null && typeof d == 'object' ? toNum(d['value']) : toNum(d),
+					})
+				}
+			}
+			if (mapped0.length > 0) {
+				let mappedType = optTypeRaw
+				if (optTypeRaw == 'pie' && Array.isArray(s0['radius'])) mappedType = 'ring'
+				else if (optTypeRaw == 'line' && s0['areaStyle'] != null) mappedType = 'area'
+				return paintMpCanvasChart({
+					...input,
+					type: mappedType,
+					option: null,
+					list: mapped0,
+					compareList: mapped1,
+				})
+			}
+		}
 	}
 
 	const n = list.length
@@ -449,23 +495,25 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 
 	const slot = plotW / n
 	if (type == 'bar') {
-		const barW = Math.min(24, slot * (hasCmp && !isStack ? 0.32 : 0.5))
+		const showBoth = hasCmp && !isStack
+		const barW = Math.min(24, slot * (showBoth ? 0.32 : 0.5))
+		const gap = showBoth ? Math.max(3, Math.min(6, barW * 0.25)) : 0
+		const groupW = showBoth ? barW * 2 + gap : barW
 		for (let i = 0; i < n; i++) {
 			const v0 = input.showSeries0 ? Math.max(0, rowVal(list[i])) : 0
 			const v1 = hasCmp && input.showSeries1 && i < compareList.length ? Math.max(0, rowVal(compareList[i])) : 0
-			const x = padL + slot * i + (slot - barW) / 2
+			const x = padL + slot * i + (slot - groupW) / 2
 			const h0 = (v0 / topVal) * plotH
 			const h1 = (v1 / topVal) * plotH
 			if (isStack) {
 				if (v0 > 0) {
-					if (v1 > 0) ctx.fillRect(x, padT + plotH - h0, barW, h0)
-					else {
+					ctx.fillStyle = c0
+					if (v1 > 0) {
+						ctx.fillRect(x, padT + plotH - h0, barW, h0)
+					} else {
 						roundRectTop(ctx, x, padT + plotH - h0, barW, h0, 5)
-						ctx.fillStyle = c0
 						ctx.fill()
 					}
-					ctx.fillStyle = c0
-					if (v1 > 0) ctx.fillRect(x, padT + plotH - h0, barW, h0)
 				}
 				if (v1 > 0) {
 					roundRectTop(ctx, x, padT + plotH - h0 - h1, barW, h1, 5)
@@ -478,18 +526,29 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 				hit.hitH.push(Math.max(8, h0 + h1))
 				hit.hitIndex.push(i)
 			} else {
-				const grad = ctx.createLinearGradient(0, padT + plotH - h0, 0, padT + plotH)
-				grad.addColorStop(0, c0)
-				grad.addColorStop(1, hexToRgba(c0, 0.78))
+				const x0 = x
+				const x1 = x + barW + gap
 				if (v0 > 0) {
-					roundRectTop(ctx, x, padT + plotH - h0, barW, h0, 5)
-					ctx.fillStyle = grad
+					const grad0 = ctx.createLinearGradient(0, padT + plotH - h0, 0, padT + plotH)
+					grad0.addColorStop(0, c0)
+					grad0.addColorStop(1, hexToRgba(c0, 0.78))
+					roundRectTop(ctx, x0, padT + plotH - h0, barW, h0, 5)
+					ctx.fillStyle = grad0
 					ctx.fill()
 				}
-				hit.hitX.push(x)
-				hit.hitY.push(padT + plotH - h0)
-				hit.hitW.push(barW)
-				hit.hitH.push(Math.max(8, h0))
+				if (showBoth && v1 > 0) {
+					const grad1 = ctx.createLinearGradient(0, padT + plotH - h1, 0, padT + plotH)
+					grad1.addColorStop(0, c1)
+					grad1.addColorStop(1, hexToRgba(c1, 0.78))
+					roundRectTop(ctx, x1, padT + plotH - h1, barW, h1, 5)
+					ctx.fillStyle = grad1
+					ctx.fill()
+				}
+				const maxH = Math.max(h0, showBoth ? h1 : 0)
+				hit.hitX.push(x0)
+				hit.hitY.push(padT + plotH - maxH)
+				hit.hitW.push(groupW)
+				hit.hitH.push(Math.max(8, maxH))
 				hit.hitIndex.push(i)
 			}
 		}
@@ -549,6 +608,61 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 					ctx.fillStyle = tokens.textSecondary
 					ctx.textAlign = 'center'
 					ctx.fillText(formatChartValue(rowVal(list[i])), px[i], py[i] - 11)
+				}
+			}
+		}
+		if (hasCmp && input.showSeries1) {
+			const n1 = Math.min(n, compareList.length)
+			const py1: number[] = []
+			for (let i = 0; i < n1; i++) {
+				const base = isStack && input.showSeries0 ? rowVal(list[i]) : 0
+				py1.push(yOf(base + rowVal(compareList[i])))
+			}
+			if (n1 > 1) {
+				if (type == 'area') {
+					const grad1 = ctx.createLinearGradient(0, padT, 0, padT + plotH)
+					grad1.addColorStop(0, hexToRgba(c1, 0.22))
+					grad1.addColorStop(1, hexToRgba(c1, 0.01))
+					ctx.beginPath()
+					ctx.moveTo(px[0], padT + plotH)
+					for (let i = 0; i < n1; i++) {
+						if (input.smooth && i > 0) {
+							const mx = (px[i - 1] + px[i]) / 2
+							ctx.bezierCurveTo(mx, py1[i - 1], mx, py1[i], px[i], py1[i])
+						} else ctx.lineTo(px[i], py1[i])
+					}
+					ctx.lineTo(px[n1 - 1], padT + plotH)
+					ctx.closePath()
+					ctx.fillStyle = grad1
+					ctx.fill()
+				}
+				ctx.beginPath()
+				for (let i = 0; i < n1; i++) {
+					if (i == 0) ctx.moveTo(px[i], py1[i])
+					else if (input.smooth) {
+						const mx = (px[i - 1] + px[i]) / 2
+						ctx.bezierCurveTo(mx, py1[i - 1], mx, py1[i], px[i], py1[i])
+					} else ctx.lineTo(px[i], py1[i])
+				}
+				ctx.strokeStyle = c1
+				ctx.lineWidth = 2.2
+				ctx.stroke()
+
+				for (let i = 0; i < n1; i++) {
+					ctx.beginPath()
+					ctx.arc(px[i], py1[i], 3, 0, Math.PI * 2)
+					ctx.fillStyle = c1
+					ctx.fill()
+					ctx.strokeStyle = tokens.surfaceBg
+					ctx.lineWidth = 1.6
+					ctx.stroke()
+					if (!input.showSeries0) {
+						hit.hitX.push(px[i] - slot / 2)
+						hit.hitY.push(padT)
+						hit.hitW.push(slot)
+						hit.hitH.push(plotH)
+						hit.hitIndex.push(i)
+					}
 				}
 			}
 		}

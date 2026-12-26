@@ -60,6 +60,7 @@ export function onUnmounted() {}
 		code = preprocessIfdef(code, pset)
 		code = code.replace(/from 'vue'/g, "from './vue-stub.mjs'")
 		code = code.replace(/from '\.\/([a-z0-9-]+)'/g, "from './$1.ts'")
+		code = code.replace(/from '\.\.\/\.\.\/ms-ui\/common\/([a-z0-9-]+)'/g, "from './$1.ts'")
 		fs.writeFileSync(path.join(tmp, base), code)
 	}
 	return {
@@ -667,6 +668,205 @@ await test('[consumer-ergonomics] MS_KITS_VERSION sync, ms-markdown/ms-china-inp
 
 	const docSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), 'utf8')
 	assert(/"disableScroll"\s*:\s*true/.test(docSrc), 'ms-ui-doctor must include "disableScroll": true for ms-feedback-dialog')
+})
+
+// 15. ms-chart zero-dep Canvas 2D renderer executes & renders comparison bar, stacked bar, comparison line, and generic :option
+await test('[ms-chart-canvas2d] paintMpCanvasChart renders compare bars, stacked bars, compare lines & generic option', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [
+		'uni_modules/ms-ui/common/color.ts',
+		'uni_modules/ms-chart/common/chart-options.ts',
+		'uni_modules/ms-chart/common/mp-canvas-chart.ts',
+	])
+	try {
+		const mod = await env.importMod('mp-canvas-chart.ts')
+	const createMockCtx = () => {
+		const ops = []
+		const ctx = {
+			fillStyle: '',
+			strokeStyle: '',
+			lineWidth: 1,
+			font: '',
+			textAlign: 'left',
+			textBaseline: 'alphabetic',
+			setLineDash() {},
+			createLinearGradient() {
+				const stops = []
+				return {
+					stops,
+					addColorStop(o, c) {
+						stops.push([o, c])
+					},
+				}
+			},
+			measureText(t) {
+				return { width: String(t).length * 7 }
+			},
+			beginPath() {},
+			closePath() {},
+			moveTo() {},
+			lineTo() {},
+			arc() {},
+			arcTo() {},
+			save() {},
+			restore() {},
+			quadraticCurveTo() {},
+			bezierCurveTo() {},
+			fill() {
+				ops.push({ op: 'fill', fillStyle: ctx.fillStyle })
+			},
+			stroke() {
+				ops.push({ op: 'stroke', strokeStyle: ctx.strokeStyle })
+			},
+			fillRect(x, y, w, h) {
+				ops.push({ op: 'fillRect', fillStyle: ctx.fillStyle, x, y, w, h })
+			},
+			fillText() {},
+		}
+		return { ctx, ops }
+	}
+	const tokens = {
+		palette: ['#006ee6', '#10b981', '#f59e0b'],
+		surfaceBg: '#ffffff',
+		textPrimary: '#111827',
+		textSecondary: '#4b5563',
+		textMuted: '#9ca3af',
+		axisLine: '#e5e7eb',
+		gridLine: '#f3f4f6',
+		largeScale: false,
+	}
+	const base = {
+		cw: 320,
+		ch: 220,
+		option: null,
+		list: [
+			{ label: 'Q1', value: 100 },
+			{ label: 'Q2', value: 160 },
+		],
+		compareList: [
+			{ label: 'Q1', value: 80 },
+			{ label: 'Q2', value: 120 },
+		],
+		stack: false,
+		smooth: false,
+		showGrid: true,
+		showLabel: false,
+		showLegend: false,
+		showSeries0: true,
+		showSeries1: true,
+		seriesName: 'A',
+		compareName: 'B',
+		totalLabel: 'Total',
+		tokens,
+	}
+
+	// Non-stacked comparison bar must draw BOTH c0 and c1 bars (2 points * 2 series = 4 fills)
+	const barMock = createMockCtx()
+	mod.paintMpCanvasChart({ ...base, ctx: barMock.ctx, type: 'bar', stack: false })
+	const barFills = barMock.ops.filter((o) => o.op === 'fill')
+	assert(barFills.length === 4, `expected 4 comparison bar fills (2 series x 2 items), got ${barFills.length}`)
+	const barColors = new Set(barFills.map((o) => o.fillStyle?.stops?.[0]?.[1]))
+	assert(barColors.has('#006ee6') && barColors.has('#10b981'), `comparison bars must use both c0 and c1, got ${[...barColors]}`)
+
+	// Stacked bar must NOT call fillRect before fillStyle is set to c0 (only 1 fillRect per stacked base + 1 background rect)
+	const stackMock = createMockCtx()
+	mod.paintMpCanvasChart({ ...base, ctx: stackMock.ctx, type: 'bar', stack: true })
+	const baseRects = stackMock.ops.filter((o) => o.op === 'fillRect' && o.fillStyle === '#006ee6')
+	assert(baseRects.length === 2, `expected exactly 2 stacked base fillRects in c0, got ${baseRects.length}`)
+	const wrongBgRects = stackMock.ops.filter((o) => o.op === 'fillRect' && o.fillStyle !== '#ffffff' && o.fillStyle !== '#006ee6')
+	assert(wrongBgRects.length === 0, `unexpected fillRect with stale fillStyle: ${JSON.stringify(wrongBgRects)}`)
+
+	// Comparison line must stroke BOTH c0 and c1 series
+	const lineMock = createMockCtx()
+	mod.paintMpCanvasChart({ ...base, ctx: lineMock.ctx, type: 'line', stack: false })
+	const strokeCols = new Set(lineMock.ops.filter((o) => o.op === 'stroke').map((o) => o.strokeStyle))
+	assert(strokeCols.has('#006ee6') && strokeCols.has('#10b981'), `comparison line must stroke both c0 and c1, got ${[...strokeCols]}`)
+
+	// Generic :option (bar) must translate and draw without returning blank
+	const optMock = createMockCtx()
+	const optHit = mod.paintMpCanvasChart({
+		...base,
+		ctx: optMock.ctx,
+		type: 'line',
+		list: [],
+		compareList: [],
+		option: {
+			xAxis: { data: ['Mon', 'Tue'] },
+			series: [{ type: 'bar', data: [42, 88] }],
+		},
+	})
+	assert(optHit.hitIndex.length === 2, `generic :option bar must render 2 hit regions, got ${optHit.hitIndex.length}`)
+	} finally {
+		env.cleanup()
+	}
+})
+
+// 16. i18n completeness: every msConfig.t / msT key referenced across uni_modules exists in BOTH zhMessages and enMessages
+await test('[i18n-completeness] all referenced i18n keys exist in both zhMessages & enMessages with full parity', async () => {
+	const i18nSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/common/i18n.ts'), 'utf8')
+	const zhBlock = i18nSrc.slice(i18nSrc.indexOf('const zhMessages'), i18nSrc.indexOf('const enMessages'))
+	const enBlock = i18nSrc.slice(i18nSrc.indexOf('const enMessages'), i18nSrc.indexOf('const customMessages'))
+	const extractKeys = (blk) => {
+		const s = new Set()
+		for (const m of blk.matchAll(/\[\s*'([^']+)'\s*,/g)) s.add(m[1])
+		return s
+	}
+	const zhKeys = extractKeys(zhBlock)
+	const enKeys = extractKeys(enBlock)
+	const missingZh = [...enKeys].filter((k) => !zhKeys.has(k))
+	const missingEn = [...zhKeys].filter((k) => !enKeys.has(k))
+	assert(missingZh.length === 0, `zhMessages missing keys present in enMessages: ${missingZh.join(', ')}`)
+	assert(missingEn.length === 0, `enMessages missing keys present in zhMessages: ${missingEn.join(', ')}`)
+
+	const walk = (dir, out = []) => {
+		for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, e.name)
+			if (e.isDirectory()) walk(full, out)
+			else if (e.name.endsWith('.uvue') || e.name.endsWith('.ts')) out.push(full)
+		}
+		return out
+	}
+	const undefKeys = []
+	for (const f of walk(path.resolve(REPO, 'uni_modules'))) {
+		const txt = fs.readFileSync(f, 'utf8')
+		for (const m of txt.matchAll(/(?:msConfig\.t|msT|msTF)\(\s*'([a-zA-Z0-9_.-]+)'/g)) {
+			const k = m[1]
+			if (!zhKeys.has(k) || !enKeys.has(k)) undefKeys.push(`${path.relative(REPO, f)}:${k}`)
+		}
+	}
+	assert(undefKeys.length === 0, `undefined i18n keys referenced in uni_modules: ${undefKeys.join(', ')}`)
+})
+
+// 17. DCloud badge XSS sanitizer guard: no shields.io URL in uni_modules READMEs may include style=
+await test('[dcloud-badge-sanitizer] zero style= params in uni_modules README shields.io URLs', async () => {
+	const bad = []
+	for (const d of fs.readdirSync(path.resolve(REPO, 'uni_modules')).filter((x) => x.startsWith('ms-'))) {
+		for (const fn of ['README.md', 'readme.md']) {
+			const fp = path.resolve(REPO, 'uni_modules', d, fn)
+			if (!fs.existsSync(fp)) continue
+			const txt = fs.readFileSync(fp, 'utf8')
+			for (const m of txt.matchAll(/https:\/\/img\.shields\.io\/[^\s)"']+/g)) {
+				if (/[?&]style=/.test(m[0])) bad.push(`${d}/${fn}: ${m[0]}`)
+			}
+		}
+	}
+	assert(bad.length === 0, `DCloud XSS sanitizer breaks shields.io URLs with style=: ${bad.join('; ')}`)
+})
+
+// 18. ms-ui-doctor self-check passes with 0 ERROR / 0 WARN and TS types are wired
+await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS global component types are wired', async () => {
+	const { execFileSync } = await import('node:child_process')
+	const out = execFileSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), REPO, '--json'], {
+		encoding: 'utf8',
+	})
+	const report = JSON.parse(out)
+	const bad = (report.results || []).filter((r) => r.level === 'ERROR' || r.level === 'WARN')
+	assert(bad.length === 0, `ms-ui-doctor reported issues on repo: ${JSON.stringify(bad)}`)
+	const idx = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/index.ts'), 'utf8')
+	assert(idx.includes('/// <reference path="./types/components.d.ts" />'), 'ms-ui/index.ts must reference ./types/components.d.ts')
+	for (const pkg of ['ms-chart', 'ms-kits']) {
+		const pj = JSON.parse(fs.readFileSync(path.resolve(REPO, 'uni_modules', pkg, 'package.json'), 'utf8'))
+		assert(pj.types === './index.ts', `${pkg}/package.json must declare "types": "./index.ts"`)
+	}
 })
 
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)
