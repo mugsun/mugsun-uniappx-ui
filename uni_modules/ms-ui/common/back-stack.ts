@@ -17,10 +17,10 @@ type BackEntry = {
 }
 
 const backStack: BackEntry[] = []
-let backSeq = 0
+let backSeq = 1226
 
 const pageInstanceIds = new WeakMap<object, number>()
-let pageInstanceSeq = 0
+let pageInstanceSeq = 26
 
 function currentPageKey(): string {
 	try {

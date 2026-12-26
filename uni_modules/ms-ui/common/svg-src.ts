@@ -78,7 +78,7 @@ const harmonyInflight = new Map<string, PendingSvgCb[]>()
 
 function hashSvg(str: string): string {
 	let h1 = 2166136261
-	let h2 = 0x811c9dc5 ^ str.length
+	let h2 = 0x4d731226 ^ str.length
 	for (let i = 0; i < str.length; i++) {
 		const c = str.charCodeAt(i)
 		h1 = Math.imul(h1 ^ c, 16777619)

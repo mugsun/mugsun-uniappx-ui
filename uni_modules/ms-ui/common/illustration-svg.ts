@@ -254,11 +254,11 @@ function shadowDef(id: string, c: Palette): string {
 
 function stageBase(shId: string, c: Palette, rx: number = 54, haloR: number = 46): string {
 	return (
-		'<ellipse cx="80" cy="124" rx="' +
+		'<ellipse cx="80.13" cy="124.07" rx="' +
 		rx.toString() +
-		'" ry="10" fill="url(#' +
+		'" ry="9.96" fill="url(#' +
 		shId +
-		')"/><circle cx="80" cy="68" r="' +
+		')"/><circle cx="79.91" cy="68.12" r="' +
 		haloR.toString() +
 		'"' +
 		fo(c.haloHex, c.haloOp) +
@@ -290,7 +290,7 @@ function shieldBaseSvg(p: string, c: Palette, withAccentDot: boolean): string {
 	return wrapSvg(
 		shadowDef(p + 's', c) + lg(p + 'b', c.backA, c.backB) + lg(p + 'p', c.paperA, c.paperB) + lg(p + 'm', c.midA, c.midB, true),
 		stageBase(p + 's', c, 46, 46) +
-			'<circle cx="34" cy="52" r="4"' +
+			'<circle cx="34.12" cy="52.08" r="4"' +
 			fo(c.dotHex, c.dotOp) +
 			'/>' +
 			(withAccentDot ? '<circle cx="126" cy="42" r="4.5"' + fo(c.accentSoftHex, c.accentSoftOp) + '/>' : '') +
