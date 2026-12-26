@@ -17,6 +17,12 @@
 - **上架审核更省心**：核心包零敏感权限（相机、网页容器、合规与重型能力全部独立拆包），内置隐私授权前置网关，用户同意前不读取设备信息。
 - **100% MIT 永久开源免费**：无加密代码、无收费墙，内置 388 个离线图标（零外部 CDN 依赖），自带完整 TS 类型与 AI 编码索引。
 
+## 五端真机与核心能力实拍
+
+![五端真机与模拟器实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、HarmonyOS 与微信小程序](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/showcase-platforms.png)
+
+![核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/showcase-features.png)
+
 ## 支持平台与环境
 
 需 **HBuilderX 5.38+**（推荐 **5.39+**，解锁 iOS 26 原生液态玻璃等最新蒸汽特性）。

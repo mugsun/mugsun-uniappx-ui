@@ -33,6 +33,16 @@
 - **上架过审更省心**：核心库 `ms-ui` 零敏感系统权限，相机、图表、网页容器与国内业务合规组件拆为 9 个按需扩展包；内置隐私授权前置阻断网关，应用商店与小程序审核不踩雷。
 - **开箱即用，对 IDE 与 AI 友好**：内置 388 个离线图标（零外链依赖），随包提供完整 TypeScript 类型、`web-types.json` 与 `llms.txt`，个人与商业项目均可自由使用。
 
+## 五端真机与核心能力实拍
+
+![五端真机与模拟器实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、HarmonyOS 与微信小程序](./docs/assets/showcase/showcase-platforms.png)
+
+<p align="center"><sub>五端同源实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、鸿蒙 HarmonyOS 原生直出与微信小程序。</sub></p>
+
+![核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级](./docs/assets/showcase/showcase-features.png)
+
+<p align="center"><sub>核心差异化能力：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级。</sub></p>
+
 ## 平台与环境要求
 
 需要 [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38 或更高版本**，推荐 **5.39+**（支持 iOS 26 原生液态玻璃、`caret-color` 等最新蒸汽特性）。

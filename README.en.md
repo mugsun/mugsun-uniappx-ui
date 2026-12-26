@@ -33,6 +33,16 @@
 - **Store-review friendly architecture**: Core `ms-ui` requests zero sensitive permissions, keeping camera, charts, webview, and compliance flows in 9 opt-in packages. A built-in pre-consent gate holds device reads until users accept your privacy policy.
 - **Ready for your IDE and AI tools**: Ships with 388 bundled offline icons (no external CDN), full TypeScript definitions, `web-types.json`, and `llms.txt` under a clean MIT license for personal and commercial use.
 
+## Multi-Platform & Feature Showcase
+
+![Real multi-platform captures: iOS 26 native Liquid Glass, Android Vapor device, HarmonyOS, and WeChat Mini Program](./docs/assets/showcase/showcase-platforms.png)
+
+<p align="center"><sub>Real five-platform captures: iOS 26 native Liquid Glass, Android Vapor device, HarmonyOS native output, and WeChat Mini Program.</sub></p>
+
+![Core feature showcase: 9 production scene templates, AI streaming chat with reasoning, native graph layouts, and 60 FPS adaptive performance tiers](./docs/assets/showcase/showcase-features.png)
+
+<p align="center"><sub>Core differentiators: 9 production scene templates, AI streaming chat & reasoning panels, native graph layouts, and 60 FPS adaptive performance tiers.</sub></p>
+
 ## Platform Support
 
 Requires [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38 or later**, with **5.39+ recommended** (unlocks iOS 26 native Liquid Glass, `caret-color`, and newer Vapor capabilities).
