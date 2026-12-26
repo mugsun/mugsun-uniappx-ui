@@ -1,6 +1,6 @@
 /**
- * 微信小程序端零包体负担旗舰 Canvas 2D 渲染器（仅在 #ifdef MP-WEIXIN 生效，守住 2MB 主包红线）。
- * 与 Web / Android / iOS / HarmonyOS 端的 Apache ECharts 6 保持统一视觉设计语言：
+ * 全端零包体负担旗舰 Canvas 2D 渲染器（App、微信小程序默认使用，Web 未注册 ECharts 时同样零依赖直出）。
+ * 与可选的 Apache ECharts 6 引擎保持统一视觉设计语言：
  * 同套协调色板、无硬轴框虚线网格、垂直多段渐变、圆角柱帽、环形中心总计、平滑贝塞尔曲线与仪表盘支持。
  */
 import { formatChartValue, hexToRgba, type MsChartThemeTokens } from './chart-options'

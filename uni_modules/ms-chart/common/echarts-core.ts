@@ -21,6 +21,7 @@ import {
 	MarkLineComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import { registerMsChartEngine } from './engine-registry'
 
 let registered = false
 
@@ -46,6 +47,13 @@ export function ensureMsECharts(): typeof echarts {
 		registered = true
 	}
 	return echarts
+}
+
+/** 安装 echarts 后在 Web 启动处调用一次即可让全部 <ms-chart> 切换至 Apache ECharts 6 引擎 */
+export function enableMsChartECharts(): typeof echarts {
+	const ec = ensureMsECharts()
+	registerMsChartEngine(ec)
+	return ec
 }
 
 export { echarts }

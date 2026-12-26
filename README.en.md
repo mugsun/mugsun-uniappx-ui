@@ -176,7 +176,7 @@ The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 
 | --- | ---: | --- |
 | [`ms-ui`](./uni_modules/ms-ui/README.md) | 137 | **Core library**: controls, forms, navigation, display, feedback, AI chat & media; zero sensitive permissions, 388 offline icons |
 | [`ms-kits`](./uni_modules/ms-kits/readme.md) | 6 | **Business & compliance kits**: privacy consent modal, Android permission banner, Chinese ID/plate input, checkout sheet, auth bar, share poster (depends on `ms-ui`) |
-| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **Cross-platform charts**: 8 shorthand types; native 2D Canvas on App/MP, full Apache ECharts 6 `:option` on Web (requires `echarts` for Web) |
+| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **Cross-platform charts**: 8 shorthand types; zero-dep native 2D Canvas on all 5 platforms with optional Apache ECharts 6 opt-in on Web (depends on `ms-ui`) |
 | [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 1 | **Native Markdown**: renders without `<web-view>`, streaming AI cursor, code copy & long-doc `fastMode` (depends on `ms-ui`) |
 | [`ms-editor`](./uni_modules/ms-editor/readme.md) | 1 | **Markdown editor**: formatting toolbar, image callback, word counter & live preview (depends on `ms-ui`, `ms-markdown`) |
 | [`ms-graph`](./uni_modules/ms-graph/readme.md) | 1 | **Graph canvas**: native 2D Canvas renderer with tree, force-directed & layered DAG layouts (depends on `ms-ui`) |

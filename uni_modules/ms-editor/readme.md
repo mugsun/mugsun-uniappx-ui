@@ -14,7 +14,7 @@
 
 ## 快速上手
 
-点击右上角 **「使用 HBuilderX 导入插件」**（自动拉取依赖的 ms-ui 与 ms-markdown），页面直接使用：
+点击右上角 **「下载插件并导入HBuilder」**（自动拉取依赖的 ms-ui 与 ms-markdown），页面直接使用：
 
 ```vue
 <template>

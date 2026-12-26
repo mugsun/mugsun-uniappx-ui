@@ -4,6 +4,19 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.0.2] - 2026-12-27
+
+### 修复与体验优化
+
+- **DCloud 插件市场空白工程导入实测修复**
+  - 修复 `ms-chart` 在未安装 `echarts` 的空白工程编译 Web 时静态引入报错，
+    改为五端默认零依赖 2D Canvas 直出，Web 端保留可选 `enableMsChartECharts()`
+    接入 Apache ECharts 6
+  - 修复 `ms-feedback-host` 因无 `z-index` 的 `position: fixed` 创建层叠
+    上下文，导致命令式弹窗遮罩被 `ms-navbar` 反压的问题
+  - 为 `ms-tag` 补齐 `variant="soft"` 兼容别名与未知变体安全回退，避免样式丢失
+  - 校准全部 10 个插件 README 中的 DCloud 网页导入按钮文案并补齐回归测试
+
 ## [1.0.1] - 2026-12-26
 
 ### 优化与维护

@@ -525,6 +525,75 @@ await test('[config-context & i18n] scoped zIndex isolation, finite integer zInd
 	}
 })
 
+// 10. ms-chart zero-dependency out-of-the-box contract (blank HBuilderX projects without npm i echarts must never fail Rollup)
+await test('[ms-chart] zero bare npm imports across all uni_modules .uvue & optional Web engine registry', async () => {
+	const uniDir = path.resolve(REPO, 'uni_modules')
+	const bareHits = []
+	function walk(dir) {
+		for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+			const full = path.join(dir, ent.name)
+			if (ent.isDirectory()) {
+				walk(full)
+			} else if (ent.name.endsWith('.uvue')) {
+				const src = fs.readFileSync(full, 'utf8')
+				const re = /^\s*import\s+[\s\S]*?\s+from\s+['"]([^./@][^'"]*)['"]/gm
+				let m
+				while ((m = re.exec(src)) !== null) {
+					if (m[1] !== 'vue') {
+						bareHits.push(`${path.relative(REPO, full)} -> ${m[1]}`)
+					}
+				}
+			}
+		}
+	}
+	walk(uniDir)
+	assert(bareHits.length === 0, `bare npm imports in .uvue break blank HBuilderX projects: ${bareHits.join(', ')}`)
+
+	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-chart/common/engine-registry.ts'])
+	try {
+		globalThis.window = {}
+		const reg = await env.importMod('engine-registry.ts')
+		assert(reg.getMsChartEngine() === null, 'default chart engine must be null when echarts is absent')
+		const globalStub = { init: () => null }
+		globalThis.window.echarts = globalStub
+		assert(reg.getMsChartEngine() === globalStub, 'must auto-detect window.echarts fallback on Web')
+		const explicitStub = { init: () => ({ id: 'explicit' }) }
+		reg.registerMsChartEngine(explicitStub)
+		assert(reg.getMsChartEngine() === explicitStub, 'explicit registerMsChartEngine must take precedence')
+		reg.registerMsChartEngine(null)
+		delete globalThis.window.echarts
+		assert(reg.getMsChartEngine() === null, 'unregistering chart engine must restore null fallback')
+	} finally {
+		env.cleanup()
+	}
+})
+
+// 11. ms-feedback-host must not create a z-index:auto fixed stacking context that traps modals under ms-navbar
+await test('[ms-feedback-host] host root avoids position:fixed without z-index stacking trap', async () => {
+	const src = fs.readFileSync(
+		path.resolve(REPO, 'uni_modules/ms-ui/components/ms-feedback-host/ms-feedback-host.uvue'),
+		'utf8',
+	)
+	const block = src.match(/\.ms-feedback-host\s*\{([^}]*)\}/)
+	assert(block != null, '.ms-feedback-host CSS block not found')
+	const css = block[1]
+	const isFixed = /position\s*:\s*fixed\b/.test(css)
+	const hasZ = /z-index\s*:/.test(css)
+	assert(!(isFixed && !hasZ), '.ms-feedback-host must not use position:fixed without z-index (traps modals under ms-navbar)')
+})
+
+// 12. ms-tag supports variant="soft" alias and safely normalizes unknown variants via resolvedVariant
+await test('[ms-tag] variant="soft" alias & safe fallback via resolvedVariant', async () => {
+	const src = fs.readFileSync(
+		path.resolve(REPO, 'uni_modules/ms-ui/components/ms-tag/ms-tag.uvue'),
+		'utf8',
+	)
+	assert(/'soft'/.test(src), 'ms-tag Variant type must accept soft alias')
+	assert(/const\s+resolvedVariant\s*=/.test(src), 'ms-tag must normalize variant via resolvedVariant')
+	assert(!/'ms-tag__body--'\s*\+\s*props\.variant/.test(src), 'ms-tag bodyClass must use resolvedVariant, not raw props.variant')
+	assert(!/props\.variant\s*\+\s*'-'\s*\+\s*t/.test(src), 'ms-tag labelClass must use resolvedVariant, not raw props.variant')
+})
+
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)
 if (failed > 0) {
 	process.exit(1)

@@ -1,6 +1,6 @@
 # Mugsun UI 扩展：跨端图表组件（ms-chart）
 
-一套简洁数据配置画齐 **8 种常用图表**：App 与微信小程序采用原生 2D Canvas 零三方包体积负担，Web 端直连 Apache ECharts 6 支持完整原生配置，五端自动跟随亮暗与品牌色换肤。
+一套简洁数据配置画齐 **8 种常用图表**：五端默认采用内置 2D Canvas 引擎零依赖开箱即用，Web 端也可按需接入 Apache ECharts 6 支持完整原生配置，五端自动跟随亮暗与品牌色换肤。
 
 [![GitHub Stars](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui)
 
@@ -9,12 +9,12 @@
 ## 核心优势
 
 - **8 种高频图表开箱即用**：折线、面积、柱状、饼图、环形、雷达、散点、漏斗，传数组即出图。
-- **双引擎兼顾包体与扩展性**：App（含 HarmonyOS 6.0+）与小程序原生绘制零额外依赖；Web 端支持原生 ECharts 6 全量 option 透传。
+- **五端零依赖开箱 + Web 可选 ECharts 6**：App（含 HarmonyOS 6.0+）、微信小程序与 Web 默认均由原生 2D Canvas 直出，导入即跑无需 npm 安装；Web 进阶场景可一行开启 ECharts 6 全量 option 透传。
 - **对比交互与自动换肤**：支持双系列对比、堆叠、图例显隐切换、点击提示与导出图片，切换暗色或品牌主色无需重配调色板。
 
 ## 快速上手
 
-点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 ms-ui）；仅编译到 **Web 端** 时需在项目根目录执行 `npm i echarts`。
+点击右上角 **「下载插件并导入HBuilder」**（自动安装依赖的 ms-ui），五端直接写标签即可渲染，无需安装额外依赖：
 
 ```vue
 <template>
@@ -45,9 +45,21 @@ const sales: Record<string, any>[] = [
 | **list / compare-list** | 主数据数组及可选双系列对比数据（折线/面积/柱状） |
 | **height** | 画布高度（px） |
 | **stack / show-legend / show-tip** | 堆叠展示、图例切换与点击数据提示 |
-| **option** | Web 端透传原生 Apache ECharts 6 配置对象 |
+| **option** | 原生配置对象（默认内置仪表盘等解析，Web 启用 ECharts 后支持全量透传） |
 | **@item-click** | 点击数据项时触发，返回选中项信息 |
-| **实例方法** | redraw、select、clearSelection、exportFile（Web 另含 setOption、getChart） |
+| **实例方法** | redraw、select、clearSelection、exportFile、setOption、getChart |
+
+### Web 端可选启用 Apache ECharts 6
+
+如需在 Web 端使用完整 ECharts 交互与全量 option，安装 `echarts` 后在 `App.uvue` 启动处调用一次即可：
+
+```ts
+// #ifdef WEB
+import { enableMsChartECharts } from
+  '@/uni_modules/ms-chart/common/echarts-core'
+enableMsChartECharts()
+// #endif
+```
 
 ## 相关扩展
 

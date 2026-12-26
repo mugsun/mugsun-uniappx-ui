@@ -2,7 +2,7 @@
 
 为 **uni-app x 蒸汽模式** 从零打造的跨端 UI 组件库：**151 个组件 + 9 套整页生产模板**，一套标准 TypeScript 源码覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端，100% MIT 开源免费。
 
-[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.0.1-334155?style=flat)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883?style=flat)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280?style=flat)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
+[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?style=flat&logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.0.2-334155?style=flat)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883?style=flat)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280?style=flat)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
 
 **[在线文档](https://docs.mugsun.com/uniappx/)** · **[在线演示](https://docs.mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
 
@@ -39,7 +39,7 @@
 
 ### 1. 导入插件并开启蒸汽模式
 
-点击右上角 **「使用 HBuilderX 导入插件」**，确认 `manifest.json` 已开启蒸汽模式与标准 TS：
+点击右上角 **「下载插件并导入HBuilder」**，确认 `manifest.json` 已开启蒸汽模式与标准 TS：
 
 ```json
 {
@@ -103,7 +103,7 @@ onLaunch(() => {
 | 官方扩展包 | 核心能力 |
 | --- | --- |
 | [业务合规套件 (ms-kits)](https://ext.dcloud.net.cn/plugin?name=ms-kits) | 隐私合规弹窗、Android 权限用途浮层、国内证件与车牌输入、收银台、登录协议栏、海报分享 |
-| [跨端图表 (ms-chart)](https://ext.dcloud.net.cn/plugin?name=ms-chart) | 8 种常用图表，App/小程序原生 2D Canvas，Web 支持 Apache ECharts 6 |
+| [跨端图表 (ms-chart)](https://ext.dcloud.net.cn/plugin?name=ms-chart) | 8 种常用图表，五端内置 2D Canvas 零依赖直出，Web 可选接入 Apache ECharts 6 |
 | [原生 Markdown (ms-markdown)](https://ext.dcloud.net.cn/plugin?name=ms-markdown) | 免网页容器原生渲染，支持 AI 流式光标、代码复制与长文档加速 |
 | [Markdown 编辑器 (ms-editor)](https://ext.dcloud.net.cn/plugin?name=ms-editor) | 格式化工具条、插图回调、字数统计与实时预览 |
 | [关系图画布 (ms-graph)](https://ext.dcloud.net.cn/plugin?name=ms-graph) | 原生 2D Canvas 树状、力导向与分层 DAG 布局 |

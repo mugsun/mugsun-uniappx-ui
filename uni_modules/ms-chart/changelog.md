@@ -1,3 +1,7 @@
+## 1.0.2 (2026-12-27)
+- Web 端默认改为零依赖内置 2D Canvas 引擎直出，空白 HBuilderX 工程无需安装 echarts 即可编译运行。
+- 新增 index.ts 导出 registerMsChartEngine / getMsChartEngine，并保留 enableMsChartECharts() 供 Web 端可选开启 Apache ECharts 6。
+- 校准插件市场快速上手文案与配置说明。
 ## 1.0.1 (2026-12-26)
 - 更新开源许可协议版权署名并优化插件市场文档排版。
 ## 1.0.0（2026-12-26）

@@ -4,7 +4,7 @@
 
 ## props
 
-theme, variant (solid|light|outline|light-outline|dashed), size (sm|md|lg), shape (square|round|mark), closable, disabled, icon, checkable, checked, maxWidth（px，0 不限制）, url（非空时点击自动 navigateTo）, haptic（默认 true，可选/跳转/关闭触发轻触觉）
+theme, variant (solid|light|soft|outline|light-outline|dashed，soft 为 light 别名，未知变体回退 light), size (sm|md|lg), shape (square|round|mark), closable, disabled, icon, checkable, checked, maxWidth（px，0 不限制）, url（非空时点击自动 navigateTo）, haptic（默认 true，可选/跳转/关闭触发轻触觉）
 
 ## emits
 

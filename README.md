@@ -176,7 +176,7 @@ flowchart LR
 | --- | ---: | --- |
 | [`ms-ui`](./uni_modules/ms-ui/README.md) | 137 | **核心包**：基础、表单、导航、展示、反馈、AI 对话与媒体组件，零敏感权限，内置 388 个离线图标 |
 | [`ms-kits`](./uni_modules/ms-kits/readme.md) | 6 | **业务合规套件**：隐私授权弹窗、Android 权限用途浮层、证件/车牌输入、收银台、登录协议栏、分享海报（依赖 `ms-ui`） |
-| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **跨端图表**：8 种常用图表简写；App 与小程序走原生 2D Canvas，Web 端支持完整 Apache ECharts 6（Web 需安装 `echarts`） |
+| [`ms-chart`](./uni_modules/ms-chart/readme.md) | 1 | **跨端图表**：8 种常用图表简写；五端内置 2D Canvas 零依赖直出，Web 端可选按需接入 Apache ECharts 6（依赖 `ms-ui`） |
 | [`ms-markdown`](./uni_modules/ms-markdown/readme.md) | 1 | **原生 Markdown**：免 `<web-view>` 原生渲染，支持 AI 流式光标、代码复制与长文档 `fastMode`（依赖 `ms-ui`） |
 | [`ms-editor`](./uni_modules/ms-editor/readme.md) | 1 | **Markdown 编辑器**：带格式化工具条、插图回调、字数统计与实时预览（依赖 `ms-ui`、`ms-markdown`） |
 | [`ms-graph`](./uni_modules/ms-graph/readme.md) | 1 | **关系图画布**：原生 2D Canvas 树状、力导向与分层 DAG 布局（依赖 `ms-ui`） |

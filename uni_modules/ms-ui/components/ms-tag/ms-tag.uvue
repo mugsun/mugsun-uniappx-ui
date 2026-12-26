@@ -10,7 +10,7 @@
 	})
 
 	type Theme = 'default' | 'primary' | 'brand' | 'danger' | 'error' | 'success' | 'warning'
-	type Variant = 'solid' | 'light' | 'outline' | 'light-outline' | 'dashed'
+	type Variant = 'solid' | 'light' | 'soft' | 'outline' | 'light-outline' | 'dashed'
 	type Size = 'sm' | 'md' | 'lg'
 	type Shape = 'square' | 'round' | 'mark'
 
@@ -90,6 +90,15 @@
 		return normalizeMsTone(props.theme, 'default')
 	})
 
+	/** 兼容 ms-button 的 variant="soft"（映射为 light），并对未知变体安全回退为 light，避免无样式隐身 */
+	const resolvedVariant = computed((): 'solid' | 'light' | 'outline' | 'light-outline' | 'dashed' => {
+		const v = props.variant
+		if (v == 'solid' || v == 'light' || v == 'outline' || v == 'light-outline' || v == 'dashed') {
+			return v
+		}
+		return 'light'
+	})
+
 	const instance = getCurrentInstance()
 	const hasClickListener = computed((): boolean => {
 		const vp = instance?.vnode?.props
@@ -118,7 +127,7 @@
 		if (useSolid) {
 			parts.push('ms-tag__body--solid-' + t)
 		} else {
-			parts.push('ms-tag__body--' + props.variant + '-' + t)
+			parts.push('ms-tag__body--' + resolvedVariant.value + '-' + t)
 		}
 		if (props.disabled) {
 			parts.push('ms-tag__body--disabled')
@@ -170,7 +179,7 @@
 
 	const iconTone = computed((): string => {
 		const t = resolvedTheme.value
-		const solid = props.variant == 'solid' || isChecked.value
+		const solid = resolvedVariant.value == 'solid' || isChecked.value
 		if (solid) {
 			if (t == 'default') {
 				return 'secondary'
@@ -183,7 +192,7 @@
 	const labelClass = computed((): string => {
 		const t = resolvedTheme.value
 		const solid = isChecked.value
-		const skin = solid ? 'solid-' + t : props.variant + '-' + t
+		const skin = solid ? 'solid-' + t : resolvedVariant.value + '-' + t
 		const parts = [
 			'ms-tag__label',
 			'ms-tag__label--' + effectiveSize.value,
@@ -197,7 +206,7 @@
 
 	const closeTone = computed((): string => {
 		const t = resolvedTheme.value
-		const solid = props.variant == 'solid' || isChecked.value
+		const solid = resolvedVariant.value == 'solid' || isChecked.value
 		if (solid && t != 'default') {
 			return 'on-' + t
 		}

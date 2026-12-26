@@ -15,16 +15,14 @@
 	// #ifdef MP-WEIXIN
 	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
 	// #endif
-	// #ifndef WEB
 	import { paintMpCanvasChart, type MpHitState } from '../../common/mp-canvas-chart'
-	// #endif
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { msActiveFontScaleLg, msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../../ms-ui/common/brand'
 	import { useWindowSize } from '../../../ms-ui/common/window'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
 	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
 	// #ifdef WEB
-	import { ensureMsECharts } from '../../common/echarts-core'
+	import { getMsChartEngine } from '../../common/engine-registry'
 	import {
 		buildMsChartOption,
 		normalizeCustomOption,
@@ -112,10 +110,14 @@
 
 	let chartInst: any = null
 	const imperativeOption = ref<Record<string, any> | null>(null)
-	// #ifndef WEB
-	let mpCtx: CanvasRenderingContext2D | null = null
 	let mpHit: MpHitState | null = null
 	let mpSelectedIndex = -1
+	// #ifndef WEB
+	let mpCtx: CanvasRenderingContext2D | null = null
+	// #endif
+	// #ifdef WEB
+	let webCanvasEl: HTMLCanvasElement | null = null
+	let webClickHandler: ((evt: MouseEvent) => void) | null = null
 	// #endif
 	let boardEl: UniCanvasElement | null = null
 	let boardGen = 0
@@ -300,7 +302,110 @@
 		emit('item-click', payload)
 	}
 
+	function applyCanvasHit(lx: number, ly: number): void {
+		const h = mpHit
+		if (h == null) return
+		if (h.isPie) {
+			const ddx = lx - h.pieCx
+			const ddy = ly - h.pieCy
+			if (Math.sqrt(ddx * ddx + ddy * ddy) > h.pieR + 8) return
+			let a = Math.atan2(ddy, ddx)
+			if (a < -Math.PI / 2) a += Math.PI * 2
+			for (let i = 0; i < h.pieStart.length; i++) {
+				if (a >= h.pieStart[i] && a < h.pieEnd[i]) {
+					mpSelectedIndex = i
+					scheduleDraw(0)
+					emitItem(i)
+					return
+				}
+			}
+			return
+		}
+		for (let i = 0; i < h.hitX.length; i++) {
+			if (lx >= h.hitX[i] && lx <= h.hitX[i] + h.hitW[i] && ly >= h.hitY[i] && ly <= h.hitY[i] + h.hitH[i]) {
+				const idx = h.hitIndex[i]
+				mpSelectedIndex = idx
+				scheduleDraw(0)
+				emitItem(idx)
+				return
+			}
+		}
+	}
+
 	// #ifdef WEB
+	function detachWebCanvas(): void {
+		if (webCanvasEl != null) {
+			if (webClickHandler != null) {
+				webCanvasEl.removeEventListener('click', webClickHandler)
+				webClickHandler = null
+			}
+			if (webCanvasEl.parentNode != null) {
+				webCanvasEl.parentNode.removeChild(webCanvasEl)
+			}
+			webCanvasEl = null
+		}
+	}
+
+	function paintWebCanvas(domEl: HTMLElement): void {
+		if (typeof document == 'undefined') return
+		const cw = domEl.clientWidth > 0 ? domEl.clientWidth : Math.max(240, winWidth.value - 48)
+		const ch = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+		if (webCanvasEl == null || webCanvasEl.parentNode != domEl) {
+			detachWebCanvas()
+			const cv = document.createElement('canvas')
+			cv.style.width = '100%'
+			cv.style.height = '100%'
+			cv.style.display = 'block'
+			cv.style.cursor = 'pointer'
+			const onCanvasClick = (evt: MouseEvent): void => {
+				if (gone || webCanvasEl == null) return
+				const rect = webCanvasEl.getBoundingClientRect()
+				applyCanvasHit(evt.clientX - rect.left, evt.clientY - rect.top)
+			}
+			cv.addEventListener('click', onCanvasClick)
+			domEl.appendChild(cv)
+			webCanvasEl = cv
+			webClickHandler = onCanvasClick
+		}
+		const dprRaw = typeof window != 'undefined' && typeof window.devicePixelRatio == 'number' ? window.devicePixelRatio : 2
+		const dpr = dprRaw > 0 ? dprRaw : 2
+		const bufW = Math.floor(cw * dpr)
+		const bufH = Math.floor(ch * dpr)
+		if (webCanvasEl.width != bufW) webCanvasEl.width = bufW
+		if (webCanvasEl.height != bufH) webCanvasEl.height = bufH
+		const ctx = webCanvasEl.getContext('2d') as any
+		if (ctx == null) return
+		ctx.save()
+		ctx.setTransform(1, 0, 0, 1, 0, 0)
+		ctx.scale(dpr, dpr)
+		mpHit = paintMpCanvasChart({
+			ctx,
+			cw,
+			ch,
+			type: props.type,
+			option: effectiveOption.value,
+			list: props.list,
+			compareList: props.compareList,
+			showGrid: props.showGrid,
+			showLabel: props.showLabel,
+			showLegend: props.showLegend,
+			smooth: props.smooth,
+			stack: props.stack,
+			showSeries0: showSeries0.value,
+			showSeries1: showSeries1.value,
+			selectedIndex: mpSelectedIndex,
+			totalLabel: _i18nTotalLabel.value,
+			tokens: currentTokens(),
+		})
+		ctx.restore()
+		if (!readyEmitted) {
+			readyEmitted = true
+			const payload: Record<string, any> = {}
+			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			emit('ready', payload)
+		}
+	}
+
 	function computeOption(): Record<string, any> {
 		const tokens = currentTokens()
 		if (hasCustomOption.value && effectiveOption.value != null) {
@@ -409,11 +514,12 @@
 			}
 			chartInst = null
 		}
+		detachWebCanvas()
 		// #endif
 		// #ifndef WEB
 		mpCtx = null
-		mpHit = null
 		// #endif
+		mpHit = null
 		boardEl = null
 		readyEmitted = false
 		boardGen++
@@ -466,7 +572,6 @@
 		// #endif
 
 		// #ifdef WEB
-		const ec = ensureMsECharts()
 		const rawStage = stageRef.value as any
 		const domEl: HTMLElement | null =
 			rawStage != null && rawStage.$el != null
@@ -478,6 +583,20 @@
 			scheduleDraw(60)
 			return
 		}
+		const ec = getMsChartEngine()
+		if (ec == null) {
+			if (chartInst != null) {
+				try {
+					chartInst.dispose()
+				} catch (_e) {
+					/* ignore */
+				}
+				chartInst = null
+			}
+			paintWebCanvas(domEl)
+			return
+		}
+		detachWebCanvas()
 		if (chartInst != null) {
 			try {
 				const cw = domEl.clientWidth
@@ -557,6 +676,9 @@
 			} catch (_e) {
 				/* ignore */
 			}
+		} else {
+			mpSelectedIndex = index
+			scheduleDraw(0)
 		}
 		// #endif
 		// #ifndef WEB
@@ -577,6 +699,9 @@
 			} catch (_e) {
 				/* ignore */
 			}
+		} else {
+			mpSelectedIndex = -1
+			scheduleDraw(0)
 		}
 		// #endif
 		// #ifndef WEB
@@ -614,6 +739,13 @@
 						pixelRatio: 2,
 						backgroundColor: currentTokens().surfaceBg,
 					}) as string
+					if (dataUrl != null && dataUrl.length > 0) {
+						emit('export', { path: dataUrl } as Record<string, any>)
+						resolve(dataUrl)
+						return
+					}
+				} else if (webCanvasEl != null && typeof webCanvasEl.toDataURL == 'function') {
+					const dataUrl = webCanvasEl.toDataURL('image/png')
 					if (dataUrl != null && dataUrl.length > 0) {
 						emit('export', { path: dataUrl } as Record<string, any>)
 						resolve(dataUrl)
@@ -703,33 +835,7 @@
 		pressed = false
 		if (isTap && mpHit != null) {
 			queryCanvasLocal(t.clientX, t.clientY, (lx: number, ly: number) => {
-				const h = mpHit
-				if (h == null) return
-				if (h.isPie) {
-					const ddx = lx - h.pieCx
-					const ddy = ly - h.pieCy
-					if (Math.sqrt(ddx * ddx + ddy * ddy) > h.pieR + 8) return
-					let a = Math.atan2(ddy, ddx)
-					if (a < -Math.PI / 2) a += Math.PI * 2
-					for (let i = 0; i < h.pieStart.length; i++) {
-						if (a >= h.pieStart[i] && a < h.pieEnd[i]) {
-							mpSelectedIndex = i
-							scheduleDraw(0)
-							emitItem(i)
-							return
-						}
-					}
-					return
-				}
-				for (let i = 0; i < h.hitX.length; i++) {
-					if (lx >= h.hitX[i] && lx <= h.hitX[i] + h.hitW[i] && ly >= h.hitY[i] && ly <= h.hitY[i] + h.hitH[i]) {
-						const idx = h.hitIndex[i]
-						mpSelectedIndex = idx
-						scheduleDraw(0)
-						emitItem(idx)
-						return
-					}
-				}
+				applyCanvasHit(lx, ly)
 			})
 		}
 	}

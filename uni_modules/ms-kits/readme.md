@@ -19,7 +19,7 @@
 
 ## 快速上手
 
-点击右上角 **「使用 HBuilderX 导入插件」**（自动安装依赖的 ms-ui，需 HBuilderX ≥ 5.38，Android 自动权限监听需 ≥ 5.39），模板直接写标签即可：
+点击右上角 **「下载插件并导入HBuilder」**（自动安装依赖的 ms-ui，需 HBuilderX ≥ 5.38，Android 自动权限监听需 ≥ 5.39），模板直接写标签即可：
 
 ```vue
 <template>
