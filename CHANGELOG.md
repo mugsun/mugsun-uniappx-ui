@@ -4,6 +4,14 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 变更
+
+- 补齐五端全套品牌图标与鸿蒙分层启动图标（`unpackage/res/icons/`、
+  `harmony-configs/`、`static/logo.png`、`static/favicon.png` 与
+  `docs/assets/brand/`），并在 `manifest.json` 与 `.gitignore` 登记保留
+
 ## [1.0.4] - 2026-12-27
 
 ### 修复与体验优化
