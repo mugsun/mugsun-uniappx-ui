@@ -6,8 +6,6 @@
 
 **[在线文档](https://docs.mugsun.com/uniappx/)** · **[在线演示](https://docs.mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
 
-![Mugsun UI 五端界面预览](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/preview.png)
-
 ## 为什么选择 Mugsun UI
 
 - **真·原生蒸汽 + 标准 TS**：从零按 uni-app x 蒸汽模式规范编写，非旧版 H5 样式搬运，一套源码原生跑通五端，无历史包袱。
@@ -17,15 +15,11 @@
 - **上架审核更省心**：核心包零敏感权限（相机、网页容器、合规与重型能力全部独立拆包），内置隐私授权前置网关，用户同意前不读取设备信息。
 - **100% MIT 永久开源免费**：无加密代码、无收费墙，内置 388 个离线图标（零外部 CDN 依赖），自带完整 TS 类型与 AI 编码索引。
 
-## 五端真机与核心能力实拍
+## 旗舰特性一览
 
-![五端真机与模拟器实拍：iOS 26 原生液态玻璃、Android 蒸汽真机、HarmonyOS 与微信小程序](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/showcase-platforms.png)
+![Mugsun UI 旗舰特性：iOS 26 原生液态玻璃、暗黑换肤与 4 套品牌气质、零依赖 2D Canvas 图表、原生关系图画布](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/dcloud-showcase-v1.png)
 
-![核心能力实拍：9 套生产级场景模板、AI 流式对话与思考链、原生关系图与 60 FPS 自适应性能分级](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/showcase-features.png)
-
-![实时暗黑切换与 4 套品牌气质动态演示](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/demo-theme-studio.gif)
-
-![零依赖 2D Canvas 图表与 AI 深度思考/对话动态演示](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/demo-chart-ai.gif)
+> 一套源码五端原生渲染（Web · 微信小程序 · Android · iOS · HarmonyOS 6.0+）；页面预览图另含首页亮暗、工作台、AI 对话与性能压测实拍，完整 151 组件与动效交互可直接在 [在线演示](https://docs.mugsun.com/demo/) 中体验。
 
 ## 支持平台与环境
 
