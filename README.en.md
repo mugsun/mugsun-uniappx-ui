@@ -279,7 +279,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.0.0` | Vue 3.5 + Vite 7 + Element Plus admin console with dynamic permissions and light/dark themes |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central foundation (BOM + zero-Spring core tool + 16 Spring Boot 4 starters) |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | Self-hosted browser analytics SDK (`@mugsun/track-web`: events, Web Vitals, errors & replay) |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.4`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.0`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | Bilingual documentation site [docs.mugsun.com](https://docs.mugsun.com/en/) & `llms.txt` source |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 Agent Skills for AI coding workflows (including `mugsun-ui` Vapor UI, planning, SQL migrations, TDD, patrol & review) |
 
@@ -289,3 +289,4 @@ npm run doctor
 
 - Please read the [Contributing Guide](./CONTRIBUTING.md) and [Commit Convention](./.github/COMMIT_CONVENTION.md) before opening a PR. Report security vulnerabilities privately via [SECURITY.md](./SECURITY.md) (or the org policy [SECURITY.md](https://github.com/mugsun/.github/blob/main/SECURITY.md)).
 - Released under the [MIT License](./LICENSE). Bundled icons are derived from [Remix Icon](https://remixicon.com/) 4.6.0 (Apache-2.0); see [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md) for subset details and attribution.
+- Community thanks: Thanks to the [LINUX DO](https://linux.do/) community for technical exchange and support.

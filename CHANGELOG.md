@@ -4,7 +4,7 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-28
 
 ### 变更
 

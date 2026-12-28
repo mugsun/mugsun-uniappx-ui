@@ -63,6 +63,13 @@ If omitted, `showMsToast` / `showMsModal` / `showMsActionSheet` / `showMsLoading
 
 - **Unified `v-model` & Aliases**: Interactive controls accept both `v-model` (`modelValue`) and `:value`; overlays accept `v-model` and `v-model:visible`. Compatible prop aliases: `border`↔`bordered`, `position`↔`placement`, `danger`↔`error`, `primary`↔`brand`, `closeOnClickOverlay`↔`closeOnOverlayClick`, `desc`↔`description`.
 - **Contrast Rule**: On dark scrims/overlays/inverse icons, always use `var(--ms-color-on-overlay, #{$ms-color-on-overlay})` (`#ffffff`), NEVER `--ms-color-on-primary` (which flips dark in Obsidian Dark). Elevated overlays use `var(--ms-color-bg-elevated, #{$ms-color-bg-elevated})`.
+- **v1.1.0 Tokens & Optical Hairlines**: Use dedicated `--ms-color-control-border` (unselected control borders), `--ms-color-placeholder` (placeholder text), and high-contrast semantic text tokens `--ms-color-danger-text` / `--ms-color-success-text` / `--ms-color-warning-text`; dividers and separators use `0.5px` optical hairlines (`scaleY(0.5)` / `scaleX(0.5)`).
+- **v1.1.0 Defaults & New Props**:
+  - `ms-button`: default `shape="rectangle"` (`8px` radius; pass `shape="round"` for pill).
+  - `ms-modal`: default `buttonLayout="flush"` (full-bleed `0.5px` hairline action bar; `inset` / `vertical` supported).
+  - `ms-divider`: default `hairline=true`; `ms-overlay`: default `fullScreen=true` (covers Web 44px navbar; pass `:full-screen="false"` to leave navbar uncovered).
+  - `ms-form` / `ms-form-item`: new `errorIcon` (default `false`) and `errorAlign` (`'auto' | 'left' | 'right'`) with context inheritance.
+  - `ms-card`: new `headerBorder` (default `false`); `ms-title`: new `tone="tertiary"`; `ms-permission-banner` (`ms-kits`): new `tone` (`'default' | 'primary' | 'warning' | 'danger'`).
 - **Custom 3rd-Language i18n**: Call `registerMsMessages('ja-JP', { ... })` + `setMsLocale('ja-JP')`; un-overridden keys automatically fall back to `en-US` (never leaking Chinese).
 - **Motion Sensitivity**: Control globally via `setMsReducedMotion(true)` or locally via `<ms-config-provider :reduced-motion="true">`. NEVER write `@media (prefers-reduced-motion)` in Vapor `.uvue`/`.scss`.
 

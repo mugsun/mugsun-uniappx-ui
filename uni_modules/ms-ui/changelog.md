@@ -1,3 +1,10 @@
+## 1.1.0 (2026-12-28)
+
+- 重构亮/暗四阶文本灰阶与语义色板，新增 `--ms-color-control-border`、`--ms-color-placeholder` 与 `--ms-color-danger/success/warning-text` 高对比令牌
+- 全库推广 `0.5px` 光学发丝线（`ms-divider` 默认 `hairline=true`）并校准圆角与 `14px` 表单比例
+- 优化 `ms-button`（默认 `shape="rectangle"`）、`ms-modal`（默认 `buttonLayout="flush"`）、`ms-overlay`（默认 `fullScreen=true`）、`ms-form`（新增 `errorIcon`/`errorAlign`）、`ms-card`（新增 `headerBorder`）与 `ms-title`（新增 `tone="tertiary"`）
+- 修复 Web 端弹层遮罩漏出顶栏、跑马灯首字裁切与时间轴断线，同步更新全部 IDE/AI 索引与 `SKILL.md`
+
 ## 1.0.4 (2026-12-27)
 
 - 补齐 `a11yBarrage` 与 `chartTotal` 国际化键，消除 `en-US` 中文残留

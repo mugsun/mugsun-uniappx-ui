@@ -1,3 +1,9 @@
+## 1.1.0 (2026-12-28)
+
+- `ms-permission-banner` 新增向后兼容 `tone` 语义色调属性并优化浮层细节
+- 全部 6 个套件组件同步 `0.5px` 发丝线、`28px` 关闭热区与 `--ms-color-placeholder`/`--ms-color-control-border` 新令牌
+- 同步 `MS_KITS_VERSION` 与套件版本至 `1.1.0`
+
 ## 1.0.4 (2026-12-27)
 
 - 同步 `MS_KITS_VERSION` 至 `1.0.4` 并补充 `types` 类型声明入口

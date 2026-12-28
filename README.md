@@ -279,7 +279,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.0.0` | Vue 3.5 + Vite 7 + Element Plus 管理后台，动态菜单权限与亮暗双主题 |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central 公共基座（BOM + 零 Spring 工具包 + 16 个 Spring Boot 4 Starter） |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | 自托管浏览器埋点 SDK（`@mugsun/track-web`，行为、Web Vitals、错误与会话回放） |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.0.4`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.0`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | 双语文档站 [docs.mugsun.com](https://docs.mugsun.com/) 与 `llms.txt` 源码 |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、规划、多库迁移、TDD、巡检与审查） |
 
@@ -289,3 +289,4 @@ npm run doctor
 
 - 提交前请阅读[贡献指南](./CONTRIBUTING.md)与[提交规范](./.github/COMMIT_CONVENTION.md)；安全漏洞请按 [SECURITY.md](./SECURITY.md)（或组织安全策略 [SECURITY.md](https://github.com/mugsun/.github/blob/main/SECURITY.md)）私下报告，切勿开启公开 Issue。
 - 本项目采用 [MIT](./LICENSE) 协议开源。内置图标取自 [Remix Icon](https://remixicon.com/) 4.6.0（Apache-2.0），详见 [FONT-SUBSET.md](./uni_modules/ms-ui/styles/FONT-SUBSET.md)。
+- 社区致谢：感谢 [LINUX DO](https://linux.do/) 社区的技术交流与支持。
