@@ -72,15 +72,24 @@ onLaunch(() => {
 
 ### 3. 页面中直接使用
 
-组件通过 easycom 自动按需注册，无需手动引入：
+组件通过 easycom 自动按需注册，无需手动引入。用 `<ms-page>` 包裹页面即可默认开启暗黑、品牌预设与适老化大字（不用 `<ms-page>` 时在根 `<view>` 绑定 `:class="msThemeClass('page')"`）：
 
 ```vue
 <template>
-  <ms-button theme="primary">保存</ms-button>
-  <ms-button variant="outline">取消</ms-button>
+  <ms-page title="首页">
+    <ms-button theme="primary">保存</ms-button>
+    <ms-button variant="outline">取消</ms-button>
+  </ms-page>
 </template>
+
+<script setup lang="ts">
+import { syncMsNavBar } from '@/uni_modules/ms-ui'
+onPageShow(() => { syncMsNavBar() })
+</script>
 ```
 
+> **一键体检与完整配置**：运行 `node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets` 获取完整 `theme.json`、`pages.json`（含 `ms-feedback-dialog` 与微信小程序 `usingComponents`）与 `tsconfig.json` 配置片段；新项目也可直接克隆预配好的 [mugsun-app](https://github.com/mugsun/mugsun-app)，常见排障见 [接入清单与排障](https://docs.mugsun.com/uniappx/troubleshooting)。
+>
 > **TypeScript 模板类型补全（可选）**：在工程 `tsconfig.json` 的 `include` 中加入 `"uni_modules/ms-ui/types/components.d.ts"`，或在 `App.uvue` 引入 `@/uni_modules/ms-ui`，即可获得全部 151 个组件的属性、事件、插槽与实例方法提示；也可点击本页右上角 **「使用 HBuilder 导入示例项目」** 一键运行全量 154 页演示工程。
 
 ## 核心组件全景（137 个）

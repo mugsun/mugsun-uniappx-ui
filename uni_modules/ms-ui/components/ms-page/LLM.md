@@ -16,6 +16,7 @@
 | `navbarSafeAreaTop` | `boolean` | `true` | 内置导航栏顶部安全区留白 |
 | `navbarTransparent` | `boolean` | `false` | 导航栏透明悬浮模式 |
 | `surface` | `'page' \| 'card'` | `'page'` | 底色层级 |
+| `autoTheme` | `boolean` | `true` | 自动在页面根节点挂载 `msThemeClass()`（暗色、品牌预设、适老化大字）；如需禁用可显式传 `:auto-theme="false"` |
 | `scrollable` | `boolean` | `true` | 内容区是否内置纵向滚动 |
 | `scrollTop` | `number` | `0` | 滚动区纵向位置 |
 | `showScrollbar` | `boolean` | `false` | 是否显示滚动条 |

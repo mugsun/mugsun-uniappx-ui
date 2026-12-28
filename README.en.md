@@ -1,9 +1,9 @@
 <div align="center">
-  <a href="https://docs.mugsun.com/en/uniappx/">
+  <a href="https://mugsun.com/en/uniappx/">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://docs.mugsun.com/logo-dark.svg" />
-      <source media="(prefers-color-scheme: light)" srcset="https://docs.mugsun.com/logo.svg" />
-      <img src="https://docs.mugsun.com/logo.svg" alt="Mugsun" width="220" />
+      <source media="(prefers-color-scheme: dark)" srcset="https://mugsun.com/logo-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="https://mugsun.com/logo.svg" />
+      <img src="https://mugsun.com/logo.svg" alt="Mugsun" width="220" />
     </picture>
   </a>
 
@@ -23,9 +23,10 @@
   <p>
     <a href="./README.md">简体中文</a> · <strong>English</strong>
     &nbsp;&nbsp;|&nbsp;&nbsp;
-    <a href="https://docs.mugsun.com/en/uniappx/">Docs</a> ·
-    <a href="https://docs.mugsun.com/demo/">Live H5 Demo</a> ·
+    <a href="https://mugsun.com/en/uniappx/">Docs</a> ·
+    <a href="https://mugsun.com/demo/">Live H5 Demo</a> ·
     <a href="https://ext.dcloud.net.cn/plugin?name=ms-ui">DCloud Market</a> ·
+    <a href="https://gitee.com/mugsun/mugsun-uniappx-ui">Gitee Mirror</a> ·
     <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
@@ -34,7 +35,7 @@
   <img src="./docs/assets/showcase/showcase-platforms.png" alt="Mugsun UI real captures across 4 device platforms: iOS 26 native Liquid Glass, Android Vapor, HarmonyOS, and WeChat Mini Program" width="100%" />
 </p>
 
-<p align="center"><sub>Real captures across 4 device platforms (iOS 26 native Liquid Glass, Android Vapor, HarmonyOS native, and WeChat Mini Program), plus the <a href="https://docs.mugsun.com/demo/">Web H5 Live Demo</a> to try every component online.</sub></p>
+<p align="center"><sub>Real captures across 4 device platforms (iOS 26 native Liquid Glass, Android Vapor, HarmonyOS native, and WeChat Mini Program), plus the <a href="https://mugsun.com/demo/">Web H5 Live Demo</a> to try every component online.</sub></p>
 
 <details>
 <summary>Live interactive GIFs &amp; core differentiators (dark/preset switching · zero-dep charts &amp; AI chat · 9 scene templates)</summary>
@@ -71,6 +72,8 @@
 ## 60-Second Quick Start
 
 > Prerequisite: [HBuilderX](https://www.dcloud.io/hbuilderx.html) **5.38+** (**5.39+ recommended** for iOS 26 native Liquid Glass, `caret-color`, and the latest Vapor capabilities).
+>
+> **Fastest path for new apps**: Use the `mugsun-app` starter template (currently private; docs at [mugsun.com/en/app/](https://mugsun.com/en/app/)), pre-wired with `manifest.json`, `theme.json`, `pages.json`, dark mode sync, and compliance defaults.
 
 ### 1. Install `ms-ui` and enable Vapor mode
 
@@ -114,24 +117,45 @@ onLaunch(() => {
 
 ### 3. Zero-import easycom usage
 
-Every `ms-*` component under `uni_modules` is auto-registered via easycom — use tags directly in templates with zero manual imports:
+Every `ms-*` component under `uni_modules` is auto-registered via easycom — use tags directly in templates with zero manual imports. Wrap pages in `<ms-page>` to enable dark mode, brand presets, and large-font scale by default (otherwise bind `:class="msThemeClass('page')"` on the root `<view>`):
 
 ```vue
 <template>
-  <ms-config-provider theme="inherit" primary="#6155f5">
+  <ms-page title="Home">
     <ms-button theme="primary" @click="onSubmit">Submit</ms-button>
     <ms-button variant="outline" size="sm">Cancel</ms-button>
-  </ms-config-provider>
+    <template #overlay>
+      <ms-feedback-host />
+    </template>
+  </ms-page>
 </template>
 
 <script setup lang="ts">
-import { showMsToast } from '@/uni_modules/ms-ui'
+import { showMsToast, syncMsNavBar } from '@/uni_modules/ms-ui'
+
+onPageShow(() => {
+  syncMsNavBar()
+})
 
 function onSubmit(): void {
-  showMsToast('Submitted')
+  showMsToast({ message: 'Submitted', type: 'success' })
 }
 </script>
 ```
+
+<details>
+<summary>Full config checklist (dialog page / WeChat MP / TS types / CLI <code>src/</code> layout)</summary>
+
+1. Print copy-pasteable `manifest.json`, `theme.json`, `pages.json` (including `ms-feedback-dialog` and the 6 internal WeChat MP `usingComponents`), `tsconfig.json`, `App.uvue`, and home page snippets:
+
+```bash
+node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
+```
+
+2. For CLI-scaffolded projects, place `theme.json`, `pages.json`, `App.uvue`, and `pages/` under `src/` and import `@/uni_modules/ms-ui/styles/index.scss` in `App.uvue`.
+3. For common pitfalls (dark mode not applying, missing glyphs, native dialog fallback, silent missing MP subcomponents), see [Setup & Troubleshooting](https://mugsun.com/en/uniappx/troubleshooting).
+
+</details>
 
 ### 4. AI-Native workflow & diagnostics
 
@@ -182,7 +206,7 @@ Core `ms-ui` intentionally avoids camera, location, payment, and sharing APIs. H
 
 ## Components & Packages
 
-The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 primary components** + **8 companion sub-components** + **3 legacy-compat components**), and **9 copy-ready production scene templates**. Browse complete props, events, and interactive previews in the [documentation](https://docs.mugsun.com/en/uniappx/) and [live demo](https://docs.mugsun.com/demo/).
+The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 primary components** + **8 companion sub-components** + **3 legacy-compat components**), and **9 copy-ready production scene templates**. Browse complete props, events, and interactive previews in the [documentation](https://mugsun.com/en/uniappx/) and [live demo](https://mugsun.com/demo/).
 
 ### 10 `uni_modules/ms-*` Sub-Packages
 
@@ -253,17 +277,17 @@ page {
 }
 ```
 
-See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation](https://docs.mugsun.com/en/uniappx/) for complete theme APIs and scoped `<ms-config-provider>` examples.
+See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation](https://mugsun.com/en/uniappx/) for complete theme APIs and scoped `<ms-config-provider>` examples.
 
 ## AI Coding Assistant & TypeScript IntelliSense
 
 - **1-Step Agent Skill**: Install [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md) from [mugsun-skills](https://github.com/mugsun/mugsun-skills) (or copy [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) into `.agents/skills/`, `.claude/skills/`, or `.cursor/skills/`) so your AI assistant enforces Vapor guardrails, looks up exact APIs across all 151 components, and runs `ms-ui-doctor.mjs`.
-- **LLM-Ready Index**: Online docs expose [en/uniappx/llms.txt](https://docs.mugsun.com/en/uniappx/llms.txt) and [llms-full.txt](https://docs.mugsun.com/en/uniappx/llms-full.txt); `uni_modules/ms-ui` ships compact `llms-index.json` (≤ 30 KB) and `registry.json`.
+- **LLM-Ready Index**: Online docs expose [en/uniappx/llms.txt](https://mugsun.com/en/uniappx/llms.txt) and [llms-full.txt](https://mugsun.com/en/uniappx/llms-full.txt); `uni_modules/ms-ui` ships compact `llms-index.json` (≤ 30 KB) and `registry.json`.
 - **Full Template Typing**: Add `"uni_modules/ms-ui/types/components.d.ts"` to your `tsconfig.json` `include` array (or import `@/uni_modules/ms-ui` in `App.uvue`) for typed props, emits, slots, and `defineExpose` methods across all 151 components.
 
 ## Local Development & Quality Gates
 
-Open the repository root in HBuilderX 5.38+ to run the demo app in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, `peer-copy-check` (skipped under `--ci` without a local peer directory), changelog check, 4-platform video gate self-test, and state-machine property proofs):
+This demo repository is an HBuilderX uni-app x project (there is no `npm run dev` / `npm run build` Vite script). Open the repository root in HBuilderX 5.38+ to run it in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, `peer-copy-check` (skipped under `--ci` without a local peer directory), changelog check, 4-platform video gate self-test, and state-machine property proofs):
 
 ```bash
 npm install
@@ -280,7 +304,8 @@ npm run doctor
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central foundation (BOM + zero-Spring core tool + 16 Spring Boot 4 starters) |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | Self-hosted browser analytics SDK (`@mugsun/track-web`: events, Web Vitals, errors & replay) |
 | **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.0`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
-| [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | Bilingual documentation site [docs.mugsun.com](https://docs.mugsun.com/en/) & `llms.txt` source |
+| `mugsun-app` (private) | `v1.0.0` | Cross-platform uni-app x starter app pre-wired with `ms-ui`, themes, compliance, and backend integration ([docs](https://mugsun.com/en/app/)) |
+| [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | Bilingual documentation site [mugsun.com](https://mugsun.com/en/) & `llms.txt` source |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 Agent Skills for AI coding workflows (including `mugsun-ui` Vapor UI, planning, SQL migrations, TDD, patrol & review) |
 
 > ⭐ **100% MIT open source — no paywalls, no encrypted bundles.** If Mugsun UI saves your team engineering time on uni-app x, give the repository a **Star** or open an [Issue](https://github.com/mugsun/mugsun-uniappx-ui/issues) with feedback and feature requests.

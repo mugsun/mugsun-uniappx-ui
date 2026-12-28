@@ -867,6 +867,14 @@ await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS gl
 		const pj = JSON.parse(fs.readFileSync(path.resolve(REPO, 'uni_modules', pkg, 'package.json'), 'utf8'))
 		assert(pj.types === './index.ts', `${pkg}/package.json must declare "types": "./index.ts"`)
 	}
+	const snippetsOut = execFileSync(
+		process.execPath,
+		[path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), REPO, '--print-snippets'],
+		{ encoding: 'utf8' },
+	)
+	for (const token of ['ms-feedback-dialog', 'ms-tabs-nav', 'theme.json', '<ms-page']) {
+		assert(snippetsOut.includes(token), `ms-ui-doctor --print-snippets missing ${token}`)
+	}
 })
 
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)

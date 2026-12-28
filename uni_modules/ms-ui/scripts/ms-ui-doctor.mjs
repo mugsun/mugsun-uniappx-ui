@@ -11,11 +11,129 @@ const argv = process.argv.slice(2)
 let targetDir = '.'
 let strictMode = false
 let jsonMode = false
+let printSnippets = false
 
 for (const a of argv) {
 	if (a === '--strict') strictMode = true
 	else if (a === '--json') jsonMode = true
+	else if (a === '--print-snippets') printSnippets = true
 	else if (!a.startsWith('-')) targetDir = a
+}
+
+if (printSnippets) {
+	console.log(`// =========================================================================
+// ms-ui 最小闭环接入配置片段（直接复制合并到工程对应文件）
+// 完整说明与排障：https://docs.mugsun.com/uniappx/troubleshooting
+// =========================================================================
+
+// 1. manifest.json（核心蒸汽模式 + Web/微信小程序暗黑与按需注入）
+{
+  "uni-app-x": {
+    "vapor": true,
+    "styleIsolationVersion": "2",
+    "vapor-default-script-lang": "ts"
+  },
+  "web": {
+    "darkmode": true
+  },
+  "mp-weixin": {
+    "darkmode": true,
+    "themeLocation": "theme.json",
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents"
+  }
+}
+
+// 2. theme.json（放在工程根目录，CLI 工程放 src/theme.json）
+{
+  "light": {
+    "navBgColor": "#f5f5f7",
+    "navTxtStyle": "black",
+    "bgColor": "#f5f5f7",
+    "bgTxtStyle": "dark",
+    "backgroundColor": "#f5f5f7",
+    "backgroundTextStyle": "dark"
+  },
+  "dark": {
+    "navBgColor": "#000000",
+    "navTxtStyle": "white",
+    "bgColor": "#000000",
+    "bgTxtStyle": "light",
+    "backgroundColor": "#000000",
+    "backgroundTextStyle": "light"
+  }
+}
+
+// 3. pages.json（注册全局顶层弹窗页 + 微信小程序内部静态子组件）
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationBarTitleText": "首页",
+        "disableScroll": true
+      }
+    },
+    {
+      "path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog",
+      "style": {
+        "navigationStyle": "custom",
+        "disableScroll": true
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "@navTxtStyle",
+    "navigationBarBackgroundColor": "@navBgColor",
+    "backgroundColor": "@bgColor",
+    "backgroundTextStyle": "@bgTxtStyle",
+    "mp-weixin": {
+      "usingComponents": {
+        "calendar-panel": "/uni_modules/ms-ui/components/ms-calendar/calendar-panel",
+        "cascader-panel": "/uni_modules/ms-ui/components/ms-cascader/cascader-panel",
+        "picker-city-panel": "/uni_modules/ms-ui/components/ms-picker-city/picker-city-panel",
+        "ms-picker-date-panel": "/uni_modules/ms-ui/components/ms-picker-date/date-picker-panel",
+        "ms-tabs-nav": "/uni_modules/ms-ui/components/ms-tabs/tabs-nav",
+        "illustration-art": "/uni_modules/ms-ui/components/ms-empty/illustration-art"
+      }
+    }
+  }
+}
+
+// 4. tsconfig.json（获得全部 151 个组件模板与实例方法 TS 提示）
+{
+  "include": [
+    "uni_modules/ms-ui/types/components.d.ts"
+  ]
+}
+
+// 5. App.uvue
+// <script setup lang="ts">
+// import { setupMsUI } from '@/uni_modules/ms-ui'
+// onLaunch(() => {
+//   setupMsUI({ themeMode: 'auto', preset: 'default', scale: 'normal', locale: 'zh-CN' })
+// })
+// </script>
+// <style lang="scss">
+// @import './uni_modules/ms-ui/styles/index.scss';
+// </style>
+
+// 6. pages/index/index.uvue（<ms-page> 默认开启 autoTheme，开箱适配亮暗/预设/大字）
+// <template>
+//   <ms-page title="首页">
+//     <ms-button theme="primary" @click="onTap">开始使用</ms-button>
+//     <template #overlay>
+//       <ms-feedback-host />
+//     </template>
+//   </ms-page>
+// </template>
+// <script setup lang="ts">
+// import { showMsToast, syncMsNavBar } from '@/uni_modules/ms-ui'
+// onPageShow(() => { syncMsNavBar() })
+// function onTap(): void { showMsToast({ message: '接入成功', type: 'success' }) }
+// </script>
+`)
+	process.exit(0)
 }
 
 const ROOT = path.resolve(targetDir)
@@ -220,9 +338,38 @@ if (resolvedPagesPath) {
 			'在 pages.json 的 pages 数组中加入 { "path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog", "style": { "navigationStyle": "custom", "disableScroll": true } }',
 		)
 	}
+
+	const requiredMpSubcomponents = [
+		'calendar-panel',
+		'cascader-panel',
+		'picker-city-panel',
+		'ms-picker-date-panel',
+		'ms-tabs-nav',
+		'illustration-art',
+	]
+	const globalUsing = pagesObj?.globalStyle?.['mp-weixin']?.usingComponents ?? {}
+	const missingMpSubcomponents = requiredMpSubcomponents.filter((k) => !globalUsing[k])
+	if (missingMpSubcomponents.length === 0) {
+		add(
+			'PASS',
+			'pages-mp-using-components',
+			'pages.json 已登记微信小程序内部静态子组件',
+			`已包含全部 ${requiredMpSubcomponents.length} 项非 easycom 子组件映射`,
+		)
+	} else {
+		add(
+			'WARN',
+			'pages-mp-using-components',
+			'pages.json 缺少微信小程序内部静态子组件登记（小程序端会静默消失）',
+			`缺失: ${missingMpSubcomponents.join(', ')}`,
+			'运行 node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets 复制 globalStyle["mp-weixin"].usingComponents 配置',
+		)
+	}
 }
 
 // 4. Check App.uvue (index.scss + setupMsUI)
+let appHasMsStylesOrSetup = false
+let appImportsMsUi = false
 const appUvuePath = fs.existsSync(path.join(ROOT, 'App.uvue'))
 	? path.join(ROOT, 'App.uvue')
 	: fs.existsSync(path.join(ROOT, 'src/App.uvue'))
@@ -234,6 +381,7 @@ if (appUvuePath) {
 		appSrc.includes('uni_modules/ms-ui/styles/index.scss') ||
 		(appSrc.includes('uni_modules/ms-ui/styles/theme') && appSrc.includes('ms-ui'))
 	if (hasIndexScss) {
+		appHasMsStylesOrSetup = true
 		add('PASS', 'app-styles', 'App.uvue 已引入 ms-ui 主题样式', '明暗主题、品牌预设、大字与减动效样式就绪')
 	} else {
 		add(
@@ -251,8 +399,10 @@ if (appUvuePath) {
 			? path.join(ROOT, 'src/main.ts')
 			: ''
 	const mainSrc = mainTsPath ? fs.readFileSync(mainTsPath, 'utf8') : ''
+	appImportsMsUi = appSrc.includes('uni_modules/ms-ui') || mainSrc.includes('uni_modules/ms-ui')
 	const hasSetup = appSrc.includes('setupMsUI') || mainSrc.includes('setupMsUI')
 	if (hasSetup) {
+		appHasMsStylesOrSetup = true
 		add('PASS', 'app-setup', '已检测到 setupMsUI() 初始化调用', '全局主题、预设、语言与触觉已接管')
 	} else {
 		add(
@@ -263,6 +413,21 @@ if (appUvuePath) {
 			'在 App.uvue onLaunch 或 main.ts 中调用 setupMsUI({ themeMode: "auto", preset: "default" })',
 		)
 	}
+}
+
+// 4b. Check TypeScript global component types wiring
+const tsconfigPath = path.join(ROOT, 'tsconfig.json')
+const tsconfigSrc = fs.existsSync(tsconfigPath) ? fs.readFileSync(tsconfigPath, 'utf8') : ''
+if (tsconfigSrc.includes('uni_modules/ms-ui/types/components.d.ts') || appImportsMsUi) {
+	add('PASS', 'ts-components-types', 'TypeScript 全局组件类型已接线', '可获得全部 151 个组件模板与实例方法提示')
+} else {
+	add(
+		'WARN',
+		'ts-components-types',
+		'未检测到 TypeScript 全局组件类型接线',
+		'直接使用 MsFormComponentPublicInstance 等 ref 类型时会提示找不到类型',
+		'在 tsconfig.json 的 include 中加入 "uni_modules/ms-ui/types/components.d.ts"，或在 App.uvue 引入 @/uni_modules/ms-ui',
+	)
 }
 
 // 5. Scan consumer pages/ & components/ (plus CLI src/pages & src/components) for common Vapor & ms-ui pitfalls
@@ -316,6 +481,34 @@ if (illegalMedia === 0 && flattenVif === 0 && varNoFallback === 0) {
 		sampleIssues.join(' ; '),
 		'按 ms-ui/SKILL.md 蒸汽红线逐条修正（动效敏感请改用 setMsReducedMotion 而非 @media）',
 	)
+}
+
+// 6. Check at least one page binds theme root when ms-ui theme styles or setupMsUI are active
+const pageUvueFiles = consumerFiles.filter((f) => {
+	const rel = path.relative(ROOT, f).replace(/\\/g, '/')
+	return f.endsWith('.uvue') && (rel.startsWith('pages/') || rel.startsWith('src/pages/'))
+})
+if (appHasMsStylesOrSetup && pageUvueFiles.length > 0) {
+	const hasThemeBinding = pageUvueFiles.some((f) => {
+		const raw = fs.readFileSync(f, 'utf8')
+		return (
+			raw.includes('msThemeClass') ||
+			raw.includes('<ms-page') ||
+			raw.includes('auto-theme') ||
+			raw.includes('<ms-config-provider')
+		)
+	})
+	if (hasThemeBinding) {
+		add('PASS', 'pages-theme-binding', '页面已绑定主题根类或使用 <ms-page> / <ms-config-provider>', '暗黑模式、品牌预设与适老化大字可正常生效')
+	} else {
+		add(
+			'WARN',
+			'pages-theme-binding',
+			'页面未绑定主题根类，暗黑模式/品牌预设/大字可能静默不生效',
+			`已扫描 ${pageUvueFiles.length} 个页面文件，未检测到 msThemeClass / <ms-page> / auto-theme / <ms-config-provider>`,
+			'使用 <ms-page title="标题"> 包裹页面（默认 autoTheme: true），或在页面根 <view> 上绑定 :class="msThemeClass(\'page\')"',
+		)
+	}
 }
 
 const errors = results.filter((r) => r.level === 'ERROR')
