@@ -4,6 +4,7 @@
 	 * 棋盘格透明度预览 + 归一化色板匹配 + 一键复制即时「已复制」反馈 + 灰度/纯黑白保色相不跳红。
 	 */
 	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
 	import { useMsFormField } from '../../common/form-field'
 	// #ifdef WEB
 	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
@@ -74,6 +75,7 @@
 
 	const emit = defineEmits(['update:modelValue', 'change', 'pick', 'copy'])
 	const msConfig = useMsConfig()
+	const inputPlaceholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
 
 	const instance = getCurrentInstance()
 	const winSize = useWindowSize()
@@ -701,6 +703,7 @@
 				type="text"
 				:value="inputDraft"
 				:placeholder="inputPlaceholder"
+				:placeholder-style="inputPlaceholderStyle"
 				:adjust-position="true"
 				:cursor-spacing="16"
 				@input="onColorInput"
@@ -771,6 +774,7 @@
 		</view>
 
 		<view v-if="showSliders" class="ms-color-picker__sliders">
+			<view class="ms-color-picker__sliders-border" />
 			<view class="ms-color-picker__slider-row">
 				<view class="ms-color-picker__slider-head">
 					<text class="ms-color-picker__slider-label" flatten>{{ msConfig.t('hue', '色相') }}</text>
@@ -930,7 +934,7 @@
 
 	.ms-color-picker__preview-value--interactive:hover {
 		background-color: var(--ms-color-fill, #{$ms-color-fill});
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 	}
 
 	.ms-color-picker__preview-value--interactive:focus-visible {
@@ -972,7 +976,7 @@
 
 	.ms-color-picker__copy-btn:hover {
 		background-color: var(--ms-color-fill, #{$ms-color-fill});
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 	}
 
 	.ms-color-picker__copy-btn:focus-visible {
@@ -986,7 +990,7 @@
 	.ms-color-picker__copied-label {
 		margin-left: $ms-space-1;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-color-picker__preview-value--press {
@@ -1021,7 +1025,7 @@
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
-		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		box-sizing: border-box;
 		/* #ifdef WEB || MP-WEIXIN */
 		font-variant-numeric: tabular-nums;
@@ -1124,7 +1128,21 @@
 	}
 
 	.ms-color-picker__sliders {
+		position: relative;
 		margin-top: $ms-space-2;
+		padding-top: $ms-space-3;
+	}
+
+	.ms-color-picker__sliders-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-color-picker__slider-row {

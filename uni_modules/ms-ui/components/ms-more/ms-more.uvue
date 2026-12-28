@@ -283,9 +283,9 @@
 
 	const iconTone = computed((): string => {
 		if (props.disabled) {
-			return 'secondary'
+			return 'tertiary'
 		}
-		return isOpen.value ? 'primary' : 'secondary'
+		return isOpen.value ? 'primary' : 'tertiary'
 	})
 
 	function toggle(): void {
@@ -457,6 +457,7 @@
 			@keydown.enter.prevent="onToggle"
 			@keydown.space.prevent="onToggle"
 		>
+			<view v-if="isOpen" class="ms-more__action-line" />
 			<slot name="action" :opened="isOpen">
 				<text :class="actionLabelClass" flatten>{{ actionLabel }}</text>
 				<ms-icon v-if="showIcon" :name="iconName" size="sm" :tone="iconTone" :pressable="false" />
@@ -592,10 +593,11 @@
 	}
 
 	.ms-more__action {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
-		height: 44px;
+		height: 38px;
 		box-sizing: border-box;
 		padding-top: 0;
 		padding-bottom: 0;
@@ -606,6 +608,18 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-more__action-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-more__action--no-motion {
@@ -655,7 +669,7 @@
 	}
 
 	.ms-more__label--idle {
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
 	.ms-more__label--active {
@@ -663,6 +677,6 @@
 	}
 
 	.ms-more__label--disabled {
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 </style>

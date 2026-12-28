@@ -303,7 +303,7 @@
 							<ms-icon :name="row.icon" size="sm" :tone="row.iconTone" :pressable="false" />
 						</view>
 						<view class="ms-prompts__text-col">
-							<text class="ms-prompts__label ms-prompts__label--nowrap" :max-lines="1">{{ row.label }}</text>
+							<text class="ms-prompts__label ms-prompts__label--chip ms-prompts__label--nowrap" :max-lines="1">{{ row.label }}</text>
 						</view>
 					</slot>
 				</view>
@@ -328,7 +328,7 @@
 						<ms-icon :name="row.icon" size="sm" :tone="row.iconTone" :pressable="false" />
 					</view>
 					<view class="ms-prompts__text-col">
-						<text class="ms-prompts__label">{{ row.label }}</text>
+						<text :class="row.description.length > 0 ? 'ms-prompts__label' : 'ms-prompts__label ms-prompts__label--chip'">{{ row.label }}</text>
 						<text v-if="row.description.length > 0" class="ms-prompts__desc">{{ row.description }}</text>
 					</view>
 				</slot>
@@ -358,7 +358,7 @@
 					</view>
 					<ms-icon
 						name="chevron-forward"
-						size="sm"
+						size="md"
 						tone="tertiary"
 						:pressable="false"
 					/>
@@ -476,7 +476,7 @@
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		transform: scale(1);
 		transition-property: opacity, transform, background-color, border-color;
 		transition-duration: $ms-motion-duration-fast;
@@ -496,12 +496,12 @@
 	/* #ifdef WEB */
 	.ms-prompts__item:hover {
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
-		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-prompts__item--disabled:hover {
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-prompts__item:focus-visible {
@@ -525,13 +525,14 @@
 	}
 
 	.ms-prompts__item--wrap {
-		height: 40px;
+		height: 36px;
 		box-sizing: border-box;
 		padding-top: 0;
 		padding-right: $ms-space-3;
 		padding-bottom: 0;
 		padding-left: $ms-space-3;
-		border-radius: $ms-radius-pill;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		margin-right: $ms-space-2;
 		margin-bottom: $ms-space-2;
 		/* #ifndef APP */
@@ -541,21 +542,22 @@
 
 	.ms-prompts__item--wrap-card {
 		height: auto;
-		min-height: 40px;
 		padding-top: $ms-space-2;
 		padding-bottom: $ms-space-2;
 		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
 		align-items: flex-start;
 	}
 
 	.ms-prompts__item--horizontal {
-		height: 40px;
+		height: 36px;
 		box-sizing: border-box;
 		padding-top: 0;
 		padding-right: $ms-space-3;
 		padding-bottom: 0;
 		padding-left: $ms-space-3;
-		border-radius: $ms-radius-pill;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		margin-right: $ms-space-2;
 		flex-shrink: 0;
 	}
@@ -612,6 +614,11 @@
 		line-height: 1.4;
 		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-prompts__label--chip {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
 	.ms-prompts__label--nowrap {

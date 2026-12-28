@@ -848,6 +848,7 @@
 				>
 					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
 				</view>
+				<view class="ms-keyboard__header-border" />
 			</view>
 			<slot name="top" />
 			<view v-if="showPreview" :class="previewEmpty ? 'ms-keyboard__preview ms-keyboard__preview--empty' : 'ms-keyboard__preview'">
@@ -1020,13 +1021,26 @@
 	}
 
 	.ms-keyboard__header {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
+		height: 46px;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-2;
-		padding-top: $ms-space-2;
-		padding-bottom: $ms-space-1;
+		box-sizing: border-box;
+	}
+
+	.ms-keyboard__header-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-keyboard__title {
@@ -1070,9 +1084,10 @@
 	}
 
 	.ms-keyboard__preview {
+		margin-top: $ms-space-2;
 		margin-left: $ms-space-4;
 		margin-right: $ms-space-4;
-		margin-bottom: $ms-space-3;
+		margin-bottom: $ms-space-1;
 		padding-left: $ms-input-padding-h;
 		padding-right: $ms-input-padding-h;
 		height: $ms-keyboard-preview-h;
@@ -1102,10 +1117,12 @@
 	}
 
 	.ms-keyboard__preview-text--empty {
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-keyboard__board {
+		padding-top: $ms-space-2;
 		padding-left: $ms-space-4 - 3px;
 		padding-right: $ms-space-4 - 3px;
 	}
@@ -1148,6 +1165,7 @@
 		border-style: solid;
 		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		background-color: var(--ms-color-keyboard-key, #{$ms-color-keyboard-key});
+		box-shadow: $ms-shadow-sm;
 		box-sizing: border-box;
 		/* #ifdef WEB */
 		cursor: pointer;
@@ -1222,7 +1240,7 @@
 	.ms-keyboard__key-text {
 		font-size: var(--ms-font-lg, #{$ms-font-lg});
 		color: var(--ms-color-text, #{$ms-color-text});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 		white-space: nowrap;
 		/* #ifdef WEB || MP-WEIXIN */
 		font-variant-numeric: tabular-nums;

@@ -997,6 +997,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>
@@ -1058,6 +1059,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>
@@ -1119,6 +1121,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
+							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>
@@ -1146,10 +1149,11 @@
 		<view
 			v-if="hasStickySlot"
 			ref="stickyRef"
-			:class="stickyPinned ? 'ms-virtual-list__sticky-float ms-virtual-list__sticky-float--pinned' : 'ms-virtual-list__sticky-float'"
+			class="ms-virtual-list__sticky-float"
 			:style="stickyFloatStyle"
 		>
 			<slot name="sticky" :pinned="stickyPinned" />
+			<view v-if="stickyPinned" class="ms-virtual-list__sticky-hairline" />
 		</view>
 	</view>
 </template>
@@ -1194,10 +1198,16 @@
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}
 
-	.ms-virtual-list__sticky-float--pinned {
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-virtual-list__sticky-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-virtual-list__phantom {
@@ -1216,6 +1226,7 @@
 	}
 
 	.ms-virtual-list__row {
+		position: relative;
 		width: 100%;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
@@ -1223,9 +1234,6 @@
 		justify-content: center;
 		box-sizing: border-box;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
@@ -1233,6 +1241,18 @@
 
 	.ms-virtual-list__row--last {
 		border-bottom-width: 0;
+	}
+
+	.ms-virtual-list__hairline {
+		position: absolute;
+		left: $ms-space-4;
+		right: $ms-space-4;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	/* #ifdef WEB */

@@ -2191,14 +2191,14 @@ if (ruleActive('CellArrowOpticalScale')) {
 			const sizeProp = (node.props ?? []).find((p) => p.type === 6 && p.name === 'size' && p.value)
 			const sz = sizeProp?.value?.content ?? ''
 			const numericSz = parseFloat(sz)
-			const ok = sz === 'lg' || sz === 'xl' || (!Number.isNaN(numericSz) && numericSz >= 18)
+			const ok = sz === 'md' || sz === 'lg' || sz === 'xl' || (!Number.isNaN(numericSz) && numericSz >= 16)
 			if (!ok) {
 				cellArrowSmallCount++
 				fail(
 					'CellArrowOpticalScale',
 					`${item.rel}:${node.loc?.start.line ?? 1}`,
 					`导航右箭头 <ms-icon name="${nameProp.value.content}" size="${sz}" /> 光学尺寸偏小（移动端视觉权重不足）`,
-					'升级为 size="lg"（20px）或 >= 18px，与 ms-collapse 折叠箭头保持统一清晰光学比例',
+					'升级为 size="md"（16px）/ size="lg"（18px）或 >= 16px，保持清晰克制的列表导航光学比例',
 				)
 			}
 		})

@@ -31,15 +31,15 @@
 						</ms-form-item>
 					</ms-cell-group>
 				</ms-form>
-				<view class="demo-wrap form-demo-actions">
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-form-submit" size="sm" @click="onSubmit">校验提交</ms-button>
-					</view>
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-form-clear" size="sm" theme="default" @click="onClear">清除错误</ms-button>
-					</view>
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-form-seterr" size="sm" theme="default" variant="outline" @click="onSetError">模拟接口报错</ms-button>
+				<view class="form-demo-actions">
+					<ms-button id="probe-form-submit" shape="round" block @click="onSubmit">校验提交</ms-button>
+					<view class="form-demo-sub-actions">
+						<view class="form-demo-sub-cell form-demo-sub-cell--left">
+							<ms-button id="probe-form-clear" size="sm" theme="default" variant="soft" block @click="onClear">清除错误</ms-button>
+						</view>
+						<view class="form-demo-sub-cell form-demo-sub-cell--right">
+							<ms-button id="probe-form-seterr" size="sm" theme="default" variant="outline" block @click="onSetError">模拟接口报错</ms-button>
+						</view>
 					</view>
 				</view>
 				<text id="demo-form-basic-note" class="demo-result form-demo-inset-box">{{ basicNote }}</text>
@@ -59,8 +59,8 @@
 						<ms-textarea v-model="projectDesc" placeholder="请输入简介" />
 					</ms-form-item>
 				</ms-form>
-				<view class="demo-row demo-ctrl-row">
-					<ms-button id="probe-top-form-validate" class="demo-row-gap" size="sm" @click="onTopValidate">校验顶部标签表单</ms-button>
+				<view class="form-demo-top-action">
+					<ms-button id="probe-top-form-validate" shape="round" block @click="onTopValidate">校验顶部标签表单</ms-button>
 				</view>
 			</ms-sheet>
 		</view>
@@ -120,8 +120,16 @@
 							<ms-input v-model="inviteCode" placeholder="如 MS2026（失焦自动校验）" />
 							<template #error="{ message }">
 								<view class="form-demo-err">
-									<ms-icon name="alert-circle" size="sm" tone="danger" :pressable="false" />
 									<text class="form-demo-err-text">{{ message }}</text>
+									<view
+										class="form-demo-err-action"
+										hover-class="form-demo-err-action--press"
+										:hover-start-time="0"
+										:hover-stay-time="70"
+										@click.stop="onFillSampleInvite"
+									>
+										<text class="form-demo-err-action-text">填入示例</text>
+									</view>
 								</view>
 							</template>
 						</ms-form-item>
@@ -146,15 +154,15 @@
 						</ms-form-item>
 					</ms-cell-group>
 				</ms-form>
-				<view class="demo-wrap form-demo-actions">
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-adv-async" size="sm" @click="onAdvValidateAsync">异步校验</ms-button>
-					</view>
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-adv-partial" size="sm" theme="default" @click="onAdvValidatePartial">仅校手机</ms-button>
-					</view>
-					<view class="demo-wrap-cell">
-						<ms-button id="probe-adv-silent" size="sm" theme="default" variant="outline" @click="onAdvValidateSilent">静默校验</ms-button>
+				<view class="form-demo-actions">
+					<ms-button id="probe-adv-async" shape="round" block @click="onAdvValidateAsync">异步校验</ms-button>
+					<view class="form-demo-sub-actions">
+						<view class="form-demo-sub-cell form-demo-sub-cell--left">
+							<ms-button id="probe-adv-partial" size="sm" theme="default" variant="soft" block @click="onAdvValidatePartial">仅校手机</ms-button>
+						</view>
+						<view class="form-demo-sub-cell form-demo-sub-cell--right">
+							<ms-button id="probe-adv-silent" size="sm" theme="default" variant="outline" block @click="onAdvValidateSilent">静默校验</ms-button>
+						</view>
 					</view>
 				</view>
 				<view class="form-demo-summary form-demo-inset-box">
@@ -256,6 +264,11 @@
 		lastClick.value = 'city:' + city.value
 	}
 
+	function onFillSampleInvite(): void {
+		inviteCode.value = 'MS2026'
+		lastClick.value = 'fill-invite'
+	}
+
 	function syncAdvErrors(): void {
 		const errs = advFormRef.value?.getErrors() ?? []
 		const lines: string[] = []
@@ -328,34 +341,82 @@
 	}
 
 	.form-demo-label-text {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		line-height: 1.45;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
 		color: var(--ms-color-text, #{$ms-color-text});
 		margin-right: $ms-space-1;
 	}
 
 	.form-demo-label-star {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 		margin-right: $ms-space-1;
 	}
 
 	.form-demo-err {
+		flex: 1;
+		min-width: 0;
 		flex-direction: row;
-		align-items: center;
+		align-items: flex-start;
+		flex-wrap: wrap;
 	}
 
 	.form-demo-err-text {
+		flex-shrink: 1;
+		min-width: 0;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 1.45;
-		color: var(--ms-color-danger, #{$ms-color-danger});
-		margin-left: $ms-space-1;
+		line-height: 1.4;
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+		margin-right: $ms-space-2;
+	}
+
+	.form-demo-err-action {
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.form-demo-err-action--press {
+		opacity: $ms-opacity-pressed;
+	}
+
+	.form-demo-err-action-text {
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.4;
+		font-weight: $ms-font-weight-medium;
+		color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
 	.form-demo-actions {
-		margin-top: $ms-space-3;
+		flex-direction: column;
+		margin-top: $ms-space-4;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
+	}
+
+	.form-demo-sub-actions {
+		flex-direction: row;
+		align-items: center;
+		margin-top: $ms-space-2;
+	}
+
+	.form-demo-sub-cell {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.form-demo-sub-cell--left {
+		margin-right: $ms-space-2;
+	}
+
+	.form-demo-sub-cell--right {
+		margin-left: 0;
+	}
+
+	.form-demo-top-action {
+		margin-top: $ms-space-3;
 	}
 
 	.form-demo-inset-box {
@@ -381,6 +442,6 @@
 		margin-top: $ms-space-1;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 1.45;
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 </style>

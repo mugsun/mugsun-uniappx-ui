@@ -229,14 +229,51 @@
 	})
 
 	const controlClass = computed((): string => {
-		const base = 'ms-input__control ms-input__control--align-' + props.align
+		const parts: string[] = ['ms-input__control', 'ms-input__control--align-' + props.align]
+		if (formField.inFormItem) {
+			parts.push('ms-input__control--in-form')
+		}
+		if (fieldPlain.value) {
+			parts.push('ms-input__control--plain')
+		}
+		if (effectiveStatus.value == 'error') {
+			parts.push('ms-input__control--error')
+		}
 		// #ifdef APP-IOS
 		if (iosUnfocusedPwdMask.value) {
-			return base + ' ms-input__control--ios-masked'
+			parts.push('ms-input__control--ios-masked')
 		}
 		// #endif
-		return base
+		return parts.join(' ')
 	})
+
+	const readonlyValClass = computed((): string => {
+		const parts: string[] = ['ms-input__readonly-val', 'ms-input__control--align-' + props.align]
+		if (formField.inFormItem) {
+			parts.push('ms-input__readonly-val--in-form')
+		}
+		if (innerValue.value.length == 0) {
+			parts.push('ms-input__readonly-val--placeholder')
+		}
+		return parts.join(' ')
+	})
+
+	// #ifdef APP-IOS
+	const iosWrapClass = computed((): string => {
+		return fieldPlain.value ? 'ms-input__ios-wrap ms-input__ios-wrap--plain' : 'ms-input__ios-wrap'
+	})
+
+	const iosMaskClass = computed((): string => {
+		const parts: string[] = ['ms-input__ios-mask', 'ms-input__control--align-' + props.align]
+		if (formField.inFormItem) {
+			parts.push('ms-input__ios-mask--in-form')
+		}
+		if (fieldPlain.value) {
+			parts.push('ms-input__ios-mask--plain')
+		}
+		return parts.join(' ')
+	})
+	// #endif
 
 	const tipsClass = computed((): string => {
 		if (effectiveStatus.value == 'default') {
@@ -275,14 +312,23 @@
 		return effectiveDisabled.value || effectiveReadonly.value
 	})
 
+	const clearBtnClass = computed((): string => {
+		return fieldPlain.value
+			? 'ms-input__affix ms-input__clear ms-input__clear--plain'
+			: 'ms-input__affix ms-input__clear'
+	})
+
 	const passwordBtnClass = computed((): string => {
-		return passwordToggleDisabled.value
-			? 'ms-input__affix ms-input__password ms-input__password--disabled'
-			: 'ms-input__affix ms-input__password ms-input__password--interactive'
+		const parts: string[] = ['ms-input__affix', 'ms-input__password']
+		if (fieldPlain.value) {
+			parts.push('ms-input__password--plain')
+		}
+		parts.push(passwordToggleDisabled.value ? 'ms-input__password--disabled' : 'ms-input__password--interactive')
+		return parts.join(' ')
 	})
 
 	const placeholderStyle = computed((): string => {
-		return msPlaceholderStyle(16, props.align, 0, msConfig.isDark.value)
+		return msPlaceholderStyle(14, props.align, 0, msConfig.isDark.value)
 	})
 
 	const nativeInputmode = computed((): string | undefined => {
@@ -543,11 +589,11 @@
 				</slot>
 				<text
 					v-if="effectiveReadonly && !effectiveDisabled"
-					:class="innerValue.length > 0 ? 'ms-input__readonly-val ms-input__control--align-' + align : 'ms-input__readonly-val ms-input__readonly-val--placeholder ms-input__control--align-' + align"
+					:class="readonlyValClass"
 					:max-lines="1"
 				>{{ innerValue.length > 0 ? (nativePassword ? '•'.repeat(innerValue.length) : innerValue) : placeholder }}</text>
 				<!-- #ifdef APP-IOS -->
-				<view v-else class="ms-input__ios-wrap">
+				<view v-else :class="iosWrapClass">
 					<input
 						:class="controlClass"
 						:type="nativeInputType"
@@ -576,7 +622,7 @@
 					/>
 					<text
 						v-if="iosUnfocusedPwdMask"
-						:class="'ms-input__ios-mask ms-input__control--align-' + align"
+						:class="iosMaskClass"
 						:max-lines="1"
 					>{{ iosMaskedDots }}</text>
 				</view>
@@ -612,7 +658,7 @@
 				<!-- #endif -->
 				<view
 					v-if="showClear"
-					class="ms-input__affix ms-input__clear"
+					:class="clearBtnClass"
 					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msT('clear', '清空') })"
 					hover-class="ms-input__clear--press"
 					:hover-start-time="0"
@@ -678,8 +724,8 @@
 	}
 
 	.ms-input__label {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		line-height: 1.4;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.45;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
@@ -699,8 +745,9 @@
 		padding-right: $ms-input-padding-h;
 	}
 
-	/* 无边框 = 行内字段（表单项/单元格里用）：行容器已给左右留白，自身不再缩进，文字与标签列、说明文案对齐 */
+	/* 无边框 = 行内字段（表单项/单元格里用）：行容器已给左右留白，自身不再缩进，收紧至 24px 单行基准与标签齐平 */
 	.ms-input--plain {
+		min-height: 24px;
 		padding-left: 0;
 		padding-right: 0;
 		background-color: transparent;
@@ -719,7 +766,7 @@
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: transparent;
 		transition-property: border-color, background-color;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
@@ -770,7 +817,7 @@
 	.ms-input__readonly-val {
 		flex: 1;
 		min-width: 0;
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 1.45;
 		color: var(--ms-color-text, #{$ms-color-text});
 		white-space: nowrap;
@@ -778,17 +825,35 @@
 		text-overflow: ellipsis;
 	}
 
+	.ms-input__readonly-val--in-form {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
+	}
+
 	.ms-input__readonly-val--placeholder {
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-input__control {
 		flex: 1;
 		height: $ms-input-height;
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
+	}
+
+	.ms-input__control--in-form {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-input__control--plain {
+		height: 24px;
+		line-height: 24px;
+	}
+
+	.ms-input__control--error {
+		caret-color: var(--ms-color-danger, #{$ms-color-danger});
 	}
 
 	/* #ifdef APP-IOS */
@@ -799,6 +864,10 @@
 		height: $ms-input-height;
 		flex-direction: row;
 		align-items: center;
+	}
+
+	.ms-input__ios-wrap--plain {
+		height: 24px;
 	}
 
 	.ms-input__control--ios-masked {
@@ -812,13 +881,21 @@
 		top: 0;
 		bottom: 0;
 		line-height: $ms-input-height;
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		color: var(--ms-color-text, #{$ms-color-text});
 		letter-spacing: 2px;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		pointer-events: none;
+	}
+
+	.ms-input__ios-mask--in-form {
+		font-size: var(--ms-font-md, #{$ms-font-md});
+	}
+
+	.ms-input__ios-mask--plain {
+		line-height: 24px;
 	}
 	/* #endif */
 
@@ -849,7 +926,7 @@
 		margin-left: $ms-space-2;
 	}
 
-	/* 清空与密码显隐按钮热区按最小可点尺寸对齐（≥36px） */
+	/* 清空与密码显隐按钮热区按最小可点尺寸对齐（≥36px）；行内表单态收齐至 24px 基准杜绝输入显隐抖动 */
 	.ms-input__clear,
 	.ms-input__password {
 		margin-left: $ms-space-1;
@@ -860,6 +937,13 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-input__clear--plain,
+	.ms-input__password--plain {
+		margin-right: 0;
+		width: $ms-input-clear-hit;
+		height: $ms-input-clear-hit;
 	}
 
 	.ms-input__password--disabled {
@@ -919,14 +1003,14 @@
 	}
 
 	.ms-input__tips--error {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-input__tips--success {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-input__tips--warning {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 	}
 </style>

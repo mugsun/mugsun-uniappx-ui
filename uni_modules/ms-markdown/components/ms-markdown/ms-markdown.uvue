@@ -580,7 +580,7 @@
 			return {}
 		}
 		const fs = props.fontSize
-		const lh = Math.round(fs * 1.58)
+		const lh = Math.round(fs * 1.65)
 		const style: Record<string, any> = {}
 		style['font-size'] = fs.toString() + 'px'
 		style['line-height'] = lh.toString() + 'px'
@@ -1436,6 +1436,7 @@
 								>
 							</text>
 						</view>
+						<view v-if="ri < block.tableGrid.length - 1" class="ms-markdown__tr-line" />
 					</view>
 				</view>
 			</scroll-view>
@@ -1574,19 +1575,19 @@
 
 	.ms-markdown__seg--h1 {
 		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
-		font-weight: bold;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
 	.ms-markdown__seg--h2 {
 		font-size: var(--ms-font-xl, #{$ms-font-xl});
-		font-weight: bold;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
 	.ms-markdown__seg--h3 {
 		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		font-weight: bold;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
@@ -1633,9 +1634,9 @@
 
 	.ms-markdown__seg--code {
 		font-family: monospace;
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 		word-break: break-all;
 	}
 
@@ -1650,22 +1651,22 @@
 
 	.ms-markdown__h1 {
 		font-size: var(--ms-font-2xl, #{$ms-font-2xl});
-		line-height: 1.35;
-		font-weight: bold;
+		line-height: 1.38;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
 	.ms-markdown__h2 {
 		font-size: var(--ms-font-xl, #{$ms-font-xl});
-		line-height: 1.35;
-		font-weight: bold;
+		line-height: 1.4;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
 	.ms-markdown__h3 {
 		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		line-height: 1.35;
-		font-weight: bold;
+		line-height: 1.42;
+		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
@@ -1673,7 +1674,7 @@
 	.ms-markdown__p {
 		font-size: var(--ms-font-md, #{$ms-markdown-fs});
 		color: var(--ms-color-text, #{$ms-color-text});
-		line-height: 1.55;
+		line-height: 1.65;
 	}
 
 	.ms-markdown__li {
@@ -1695,19 +1696,19 @@
 		width: 22px;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		font-size: var(--ms-font-md, #{$ms-markdown-fs});
-		line-height: 1.55;
+		line-height: 1.65;
 	}
 
 	.ms-markdown__li-text {
 		flex: 1;
 		font-size: var(--ms-font-md, #{$ms-markdown-fs});
 		color: var(--ms-color-text, #{$ms-color-text});
-		line-height: 1.55;
+		line-height: 1.65;
 	}
 
 	.ms-markdown__task-mark {
 		min-width: 24px;
-		line-height: 1.55;
+		line-height: 1.65;
 		color: var(--ms-color-primary, #{$ms-color-primary});
 		text-align: center;
 	}
@@ -1744,15 +1745,15 @@
 	.ms-markdown__quote {
 		flex-direction: row;
 		align-items: stretch;
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
-		border-radius: $ms-markdown-radius;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-radius: $ms-radius-sm;
 		overflow: hidden;
 	}
 
 	.ms-markdown__quote-bar {
-		width: 4px;
+		width: 3px;
 		flex-shrink: 0;
-		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-markdown__quote-body {
@@ -1764,16 +1765,16 @@
 	.ms-markdown__quote-text {
 		font-size: var(--ms-font-md, #{$ms-markdown-fs});
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
-		line-height: 1.55;
+		line-height: 1.65;
 	}
 
 	.ms-markdown__code {
 		background-color: var(--ms-color-bg-inverse, #{$ms-color-bg-inverse});
-		border-radius: $ms-markdown-radius;
-		padding: 10px;
+		border-radius: $ms-radius-md;
+		padding: 12px;
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-markdown__code-scroll {
@@ -1793,15 +1794,20 @@
 	}
 
 	.ms-markdown__code-body {
+		font-family: monospace;
 		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
 		font-size: var(--ms-font-sm, #{$ms-markdown-code-fs});
-		line-height: 1.5;
+		line-height: 1.55;
 		white-space: pre;
 	}
 
 	.ms-markdown__hr {
 		height: 1px;
+		margin-top: 4px;
+		margin-bottom: 4px;
 		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 50%;
 	}
 
 	.ms-markdown__table-scroll {
@@ -1813,23 +1819,33 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
-		border-radius: $ms-markdown-radius;
+		border-radius: $ms-radius-sm;
 		overflow: hidden;
 	}
 
 	.ms-markdown__tr {
+		position: relative;
 		flex-direction: row;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-markdown__tr-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-markdown__tr--head {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 	}
 
 	.ms-markdown__tr--last {
-		border-bottom-width: 0;
+		position: relative;
 	}
 
 	.ms-markdown__td-cell {

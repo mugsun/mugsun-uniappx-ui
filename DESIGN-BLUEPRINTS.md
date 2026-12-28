@@ -14,25 +14,25 @@
 - **容器零侵入**：所有基于 `<ms-popup>` 封装的衍生面板必须显式传 `:body-padding="false"`（`0px` 通栏），由子面板独占空间排版；**严禁**叠加 `<ms-popup>` 默认 `16px` padding 造成 `32px` 双重缩进，**严禁**用负 margin 抵消父级 padding。
 - **顶部节奏**：拖拽把手 `36×4px` 圆角胶囊，距弹层顶缘 `8–10px`，把手底缘到标题/首行内容净距 `4–8px`（绝不允许超过 `16px` 的顶部大白洞）。
 - **水平边距**：内容主体统一单层 `16px`（或卡片态 `16–20px`），左右严格对称（误差 `<= 1px`），内容吃满视口宽度减去 `32px`（390px 屏有效宽 `358px`）。
-- **取消栏与分割线**：底部取消栏必须使用 **通栏 `8px` 浅灰隔离带**（`background-color: var(--ms-color-bg-page, #{$ms-color-bg-page})`）或 **通栏 `0px` 贴边细线**，加通栏 `50px` 高度取消条；**严禁出现左右悬空的「断头分割线」**。
+- **取消栏与分割线**：底部取消栏必须使用 **通栏 `8px` 浅灰隔离带**（`background-color: var(--ms-color-bg-page, #{$ms-color-bg-page})`）或 **通栏 `0px` 贴边 `0.5px` 细线**（`scaleY(0.5)`），加通栏 `50px` 高度取消条；**严禁出现左右悬空的「断头分割线」**。
 - **底部安全区**：取消条或底栏紧贴安全区起算线，额外底边距 `0–4px`，绝不允许「安全区 + body padding + 内部 padding」叠出空白荒漠。
 
 ### 蓝图 2 · 居中弹窗（Center Modal：`ms-modal` / `ms-privacy-modal` / `ms-auth-bar` 确认层）
 - **参照基准**：Apple HIG Alert / 微信原生确认框
 - **容器零侵入**：封装 `<ms-popup placement="center">` 必须传 `:body-padding="false"`，禁止 `16 + 28 = 44px` 双重内边距。
-- **尺寸与圆角**：宽 `300–320px`（320px 窄屏自动约束为 `calc(100% - 48px)`），圆角 `16px`（`$ms-radius-lg`）。
+- **尺寸与圆角**：宽 `300–320px`（320px 窄屏自动约束为 `calc(100% - 48px)`），圆角 `12px`（`$ms-radius-lg`）。
 - **内容节奏**：主体内边距 `24px 20px 20px`；标题 `17px / 600`、正文 `14–15px / 行高 1.55`、超长正文限高 `<scroll-view :show-scrollbar="false">` 滚动且不撑破屏幕。
-- **操作按钮**：通栏双按钮高 `>= 48px`（带贴边顶线与中线），或内嵌等宽圆角按钮高 `>= 44px` 与正文左右缘对齐；异步确认加载态禁止按钮跳宽或返回键误关。
+- **操作按钮**：通栏双按钮高 `>= 48px`（带贴边 `0.5px` 顶线与中线），或内嵌等宽圆角按钮高 `>= 44px` 与正文左右缘对齐；异步确认加载态禁止按钮跳宽或返回键误关。
 
 ### 蓝图 3 · 滚轮、日期与级联选择器（`ms-picker*` / `ms-calendar` / `ms-cascader` / `ms-between-time`）
 - **参照基准**：iOS Picker / 原生日期面板
-- **容器零侵入**：弹窗模式必须传 `:body-padding="false"`，顶栏「取消 / 标题 / 确定」高 `48–52px`、水平边距 `16px`，下方 `1px` 分割线 **0px 贴边通栏**。
+- **容器零侵入**：弹窗模式必须传 `:body-padding="false"`，顶栏「取消 / 标题 / 确定」高 `44–50px`、水平边距 `16px`，下方 `0.5px` 细线分割线 **0px 贴边通栏**。
 - **有效宽度**：滚轮列 / 7 列日历网格 / 级联列表吃满 100% 弹窗宽度，绝不因外层白边导致窄屏文字折行或错位；内嵌滚轮选中指示条亮暗柔和、无生硬白带。
 
 ### 蓝图 4 · 列表行与分组（`ms-cell` / `ms-cell-group` / `ms-swipe-cell`）
 - **参照基准**：iOS Grouped Settings / 微信设置列表
-- **行高与对齐**：单行最小高 `48px`（带描述自适应增高，上下留白严格对称）；左图标、标题、右备注、右箭头光学中轴对齐。
-- **分组与分割线**：分组卡圆角 `16px`；行间分割线默认采用双侧对称 `16px` 内缩（`dividerAlign="inset"`，兼容 HarmonyOS / iOS / `<ms-form-item>` 统一竖轴，混排不同宽度图标与缩略图永不压图错位，右端不撞卡片圆角），同宽图标组可选 `dividerAlign="title"`（左齐标题、右留 `16px`）或 `full`（通栏），末行绝不出现多余底线。
+- **行高与对齐**：单行最小高 `48px`（带描述自适应增高，上下留白严格对称）；左图标、标题、右备注、右箭头（`md` 16px / `lg` 18px）光学中轴对齐。
+- **分组与分割线**：分组卡圆角 `12px`（`$ms-radius-lg`）；行间 `0.5px` 细线分割线（`scaleY(0.5)`）默认采用双侧对称 `16px` 内缩（`dividerAlign="inset"`，兼容 HarmonyOS / iOS / `<ms-form-item>` 统一竖轴，混排不同宽度图标与缩略图永不压图错位，右端不撞卡片圆角），同宽图标组可选 `dividerAlign="title"`（左齐标题、右留 `16px`）或 `full`（通栏），末行绝不出现多余底线。
 - **长文截断**：右侧备注必须尾部省略（`text-overflow: ellipsis`），严禁鸿蒙/App 出现从左侧截断；大字模式（`.ms-scale-lg`）下标题、备注、描述同步等比放大不挤爆。
 
 ### 蓝图 5 · 卡片与表面容器（`ms-sheet` / `ms-card` / `ms-descriptions` / `ms-collapse`）
@@ -88,7 +88,9 @@
 
 - **按压态透明度**：统一消费 `$ms-opacity-pressed`（`0.72`），消除 13 种碎片化按压透明度；所有 `hover-class` 必须配 `:hover-start-time="0"` 保证零延迟响应。
 - **禁用态透明度**：统一消费 `$ms-opacity-disabled`（`0.45`），消除 13 种碎片化禁用透明度。
-- **圆角阶梯**：统一走 `$ms-radius-xs(4)` / `$ms-radius-sm(6)` / `$ms-radius-md(10)` / `$ms-radius-lg(16)` / `$ms-radius-sheet(22)` / `$ms-radius-pill(999)`，禁止 `7px`/`9px`/`14px` 等魔数。
+- **圆角阶梯**：统一走 `$ms-radius-xs(4)` / `$ms-radius-sm(6)` / `$ms-radius-md(10)` / `$ms-radius-lg(12)` / `$ms-radius-sheet(18)` / `$ms-radius-pill(999)`（默认按钮圆角 `$ms-btn-radius: 8px`），禁止 `7px`/`9px`/`14px` 等魔数。
+- **四阶文本灰阶单调层次**：亮色严格递增 `L(--ms-color-text: #1d2129) < L(--ms-color-text-secondary: #646566) < L(--ms-color-text-tertiary: #969799) < L(--ms-color-placeholder: #b8bcc4)`，暗色严格递减 `L(#ffffff) > L(#98989f) > L(#7c7c82) > L(#636366)`，由 `theme-check.mjs` 机器门禁强制守护；未选中单选/复选等控件描边独立消费 `--ms-color-control-border`（亮 `#c8c9cc` / 暗 `#48484a`），绝不混用文本灰阶。
+- **全局 `0.5px` 细线分割规范**：列表、表单项、导航栏、底栏与弹层分割线优先使用 `1px` + `transform: scaleY(0.5)`（水平）/ `scaleX(0.5)`（垂直）细线与轻透 `--ms-color-border`（亮 `#ebedf0` / 暗 `#2e2e32`），消除厚重黑硬边。
 - **微信小程序兼容**：所有组件统一声明 `externalClasses: ['custom-class']`（`#ifdef MP-WEIXIN` 或通用配置）。
 
 ---

@@ -68,7 +68,7 @@
 	const safeBottom = ref(getMsSafeArea().bottom)
 	let isDestroyed = false
 
-	const BAR_HEIGHT = 60
+	const BAR_HEIGHT = 52
 
 	const insetBottom = computed((): number => (props.fixed && props.safeAreaInsetBottom ? safeBottom.value : 0))
 
@@ -77,12 +77,15 @@
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-action-bar', 'custom-class']
 		if (props.fixed) parts.push('ms-action-bar--fixed')
-		if (props.bordered) {
-			parts.push(props.fixed || effectiveBlur.value ? 'ms-action-bar--bordered-elevated' : 'ms-action-bar--bordered')
-		}
 		if (effectiveBlur.value) parts.push('ms-action-bar--blur')
 		if (props.customClass.length > 0) parts.push(props.customClass)
 		return parts.join(' ')
+	})
+
+	const topLineClass = computed((): string => {
+		return props.fixed || effectiveBlur.value
+			? 'ms-action-bar__top-line ms-action-bar__top-line--elevated'
+			: 'ms-action-bar__top-line'
 	})
 
 	const rootStyle = computed((): Record<string, string | number> => {
@@ -188,6 +191,7 @@
 <template>
 	<view class="ms-action-bar-wrap">
 		<view :ref="(el: any) => { barRef = el; bindMsA11y(el, { role: 'toolbar', 'aria-label': resolvedAriaLabel }) }" :class="rootClass" :style="rootStyle">
+			<view v-if="bordered" :class="topLineClass" />
 			<view v-if="effectiveBlur" class="ms-action-bar__bg" />
 			<view :class="narrowCompact ? 'ms-action-bar__inner ms-action-bar__inner--narrow' : 'ms-action-bar__inner'">
 				<view v-if="icons.length > 0 || hasLeftSlot" :class="narrowCompact ? 'ms-action-bar__left ms-action-bar__left--narrow' : 'ms-action-bar__left'">
@@ -214,13 +218,13 @@
 									:count="badgeCountOf(item)"
 									:label="badgeLabelOf(item)"
 									:dot="item.dot == true"
-									:offset="item.dot == true ? [-2, -1] : [-6, -3]"
+									:offset="item.dot == true ? [-2, 0] : [-6, -2]"
 									bordered
 									size="sm"
 								>
 									<ms-icon
 										:name="iconNameOf(item)"
-										size="md"
+										size="20"
 										:tone="item.active == true ? 'primary' : 'secondary'"
 										:pressable="false"
 									/>
@@ -288,16 +292,21 @@
 		bottom: 0;
 	}
 
-	.ms-action-bar--bordered {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-action-bar__top-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		z-index: 2;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
-	.ms-action-bar--bordered-elevated {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	.ms-action-bar__top-line--elevated {
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-action-bar--blur {
@@ -322,8 +331,8 @@
 	.ms-action-bar__inner {
 		position: relative;
 		z-index: 1;
-		padding-top: 10px;
-		padding-bottom: 10px;
+		padding-top: 6px;
+		padding-bottom: 6px;
 		padding-left: $ms-space-3;
 		padding-right: $ms-space-3;
 		flex-direction: row;
@@ -340,20 +349,20 @@
 	.ms-action-bar__left {
 		flex-direction: row;
 		align-items: center;
-		margin-right: $ms-space-2;
+		margin-right: 10px;
 		flex-shrink: 0;
 		overflow: visible;
 	}
 
 	.ms-action-bar__left--narrow {
-		margin-right: $ms-space-1;
+		margin-right: 6px;
 	}
 
 	.ms-action-bar__icon-btn {
-		min-width: 48px;
-		min-height: 48px;
-		padding-top: 4px;
-		padding-bottom: 2px;
+		min-width: 46px;
+		height: 40px;
+		padding-top: 2px;
+		padding-bottom: 0;
 		padding-left: $ms-space-1;
 		padding-right: $ms-space-1;
 		border-radius: $ms-radius-sm;
@@ -419,15 +428,15 @@
 
 	.ms-action-bar__icon-label {
 		margin-top: 2px;
-		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 18px;
+		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		line-height: 1.25;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		white-space: nowrap;
 	}
 
 	.ms-action-bar__icon-label--active {
 		color: var(--ms-color-primary, #{$ms-color-primary});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-action-bar__right {

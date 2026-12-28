@@ -254,6 +254,7 @@
 			>
 				<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
 			</view>
+			<view :class="inline ? 'ms-calendar__header-border ms-calendar__header-border--inline' : 'ms-calendar__header-border'" />
 		</view>
 
 		<scroll-view v-if="shortcuts.length > 0" class="ms-calendar__shortcuts" direction="horizontal" :show-scrollbar="false">
@@ -302,6 +303,7 @@
 
 		<view :class="inline ? 'ms-calendar__weeks ms-calendar__weeks--inline' : 'ms-calendar__weeks'">
 			<text v-for="(w, wi) in weekdayLabels" :key="'w-' + wi.toString()" class="ms-calendar__week">{{ w }}</text>
+			<view :class="inline ? 'ms-calendar__weeks-border ms-calendar__weeks-border--inline' : 'ms-calendar__weeks-border'" />
 		</view>
 
 		<!-- #ifdef APP -->
@@ -380,6 +382,7 @@
 		<!-- #endif -->
 
 		<view v-if="showConfirm" :class="inline ? 'ms-calendar__footer ms-calendar__footer--inline' : 'ms-calendar__footer'">
+			<view :class="inline ? 'ms-calendar__footer-border ms-calendar__footer-border--inline' : 'ms-calendar__footer-border'" />
 			<ms-button theme="primary" :disabled="confirmDisabled" block @click="emit('confirm')">{{ confirmText }}</ms-button>
 		</view>
 	</view>
@@ -406,20 +409,33 @@
 
 	.ms-calendar__header {
 		position: relative;
-		height: $ms-picker-header-height;
+		height: 46px;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
 	}
 
 	.ms-calendar__header--inline {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-calendar__header-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-calendar__header-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-calendar__title {
@@ -600,27 +616,41 @@
 	}
 
 	.ms-calendar__weeks {
+		position: relative;
 		height: $ms-calendar-weekbar-height;
 		padding-left: $ms-space-3;
 		padding-right: $ms-space-3;
 		flex-direction: row;
 		align-items: center;
 		width: 100%;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
 	}
 
 	.ms-calendar__weeks--inline {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-calendar__weeks-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-calendar__weeks-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-calendar__week {
 		flex: 1;
 		text-align: center;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
 	.ms-calendar__body {
@@ -795,7 +825,7 @@
 	}
 
 	.ms-calendar__day--disabled {
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-calendar__day--today {
@@ -834,17 +864,31 @@
 	}
 
 	.ms-calendar__footer {
+		position: relative;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		padding-top: $ms-space-3;
 		padding-bottom: $ms-space-3;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
 	}
 
 	.ms-calendar__footer--inline {
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-calendar__footer-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+
+	.ms-calendar__footer-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 </style>

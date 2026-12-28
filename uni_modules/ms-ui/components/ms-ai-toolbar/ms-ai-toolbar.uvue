@@ -371,6 +371,7 @@
 			</view>
 		</view>
 		<view v-if="hasSuffixSlot" class="ms-ai-toolbar__suffix">
+			<view class="ms-ai-toolbar__suffix-line" flatten />
 			<slot name="suffix" />
 		</view>
 	</view>
@@ -466,14 +467,24 @@
 	}
 
 	.ms-ai-toolbar__suffix {
+		position: relative;
 		flex-shrink: 0;
 		margin-left: $ms-space-2;
 		padding-left: $ms-space-2;
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
 		flex-direction: row;
 		align-items: center;
+	}
+
+	.ms-ai-toolbar__suffix-line {
+		position: absolute;
+		left: 0;
+		top: 4px;
+		bottom: 4px;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 0 50%;
+		pointer-events: none;
 	}
 
 	.ms-ai-toolbar__item {
@@ -481,18 +492,18 @@
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;
-		height: 40px;
+		height: 36px;
 		box-sizing: border-box;
 		padding-top: 0;
 		padding-bottom: 0;
 		padding-left: 10px;
 		padding-right: 10px;
 		margin-right: 6px;
-		border-radius: $ms-radius-pill;
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		transition-property: background-color, border-color, opacity;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
@@ -504,7 +515,7 @@
 
 	/* #ifdef WEB */
 	.ms-ai-toolbar__item--idle:hover {
-		background-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 	}
 
 	.ms-ai-toolbar__item:focus-visible {
@@ -514,7 +525,8 @@
 	/* #endif */
 
 	.ms-ai-toolbar__item--sm {
-		height: 36px;
+		height: 32px;
+		border-radius: $ms-radius-sm;
 		padding-top: 0;
 		padding-bottom: 0;
 		padding-left: $ms-space-2;
@@ -548,8 +560,9 @@
 
 	.ms-ai-toolbar__label {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
 		font-weight: $ms-font-weight-medium;
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		white-space: nowrap;
 	}
 

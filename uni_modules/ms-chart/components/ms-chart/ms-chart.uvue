@@ -1002,10 +1002,14 @@
 		></canvas>
 		<!-- #endif -->
 		<view v-if="showTip && tipText.length > 0" class="ms-chart__tip">
-			<view class="ms-chart__tip-dot" />
-			<text class="ms-chart__tip-text">{{ tipText }}</text>
+			<view class="ms-chart__line" flatten />
+			<view class="ms-chart__tip-pill">
+				<view class="ms-chart__tip-dot" />
+				<text class="ms-chart__tip-text">{{ tipText }}</text>
+			</view>
 		</view>
 		<view v-if="seriesLegendOn" class="ms-chart__legend">
+			<view class="ms-chart__line" flatten />
 			<view
 				class="ms-chart__legend-item"
 				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-pressed': showSeries0 ? 'true' : 'false' })"
@@ -1084,17 +1088,41 @@
 		/* #endif */
 	}
 
+	.ms-chart__line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+
 	.ms-chart__tip {
-		padding-top: 8px;
-		padding-bottom: 8px;
+		position: relative;
+		padding-top: 6px;
+		padding-bottom: 6px;
 		padding-left: $ms-space-3;
 		padding-right: $ms-space-3;
 		flex-direction: row;
 		align-items: center;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-chart__tip-pill {
+		flex-direction: row;
+		align-items: center;
+		padding-top: 3px;
+		padding-bottom: 3px;
+		padding-left: 8px;
+		padding-right: 8px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-chart__tip-dot {
@@ -1102,22 +1130,23 @@
 		height: 6px;
 		border-radius: $ms-radius-pill;
 		background-color: var(--ms-color-primary, #{$ms-color-primary});
-		margin-right: 8px;
+		margin-right: 6px;
 		flex-shrink: 0;
 	}
 
 	.ms-chart__tip-text {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		font-weight: $ms-font-weight-medium;
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
 	}
 
 	.ms-chart__legend {
-		padding-top: 8px;
-		padding-bottom: 8px;
+		position: relative;
+		padding-top: 6px;
+		padding-bottom: 6px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 		flex-direction: row;
@@ -1125,19 +1154,16 @@
 		justify-content: center;
 		flex-wrap: wrap;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-chart__legend-item {
 		flex-direction: row;
 		align-items: center;
 		margin-right: $ms-space-2;
-		min-height: 36px;
+		height: 30px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
-		border-radius: $ms-radius-pill;
+		border-radius: $ms-radius-sm;
 		transition-property: opacity;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;

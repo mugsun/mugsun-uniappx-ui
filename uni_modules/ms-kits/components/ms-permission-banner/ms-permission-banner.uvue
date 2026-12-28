@@ -36,6 +36,8 @@
 		descriptions?: Record<string, PermissionGuideEntry>
 		/** 手动展示后的自动收起时长（ms，0 表示不自动收起） */
 		autoHideMs?: number
+		/** 视觉语义风格：default 浮层卡片 / primary 柔和主色 / warning 警告柔底 / danger 危险柔底 */
+		tone?: 'default' | 'primary' | 'warning' | 'danger'
 		/** 浮层层级 */
 		zIndex?: number
 		/** 点击关闭按钮是否触发轻触觉 */
@@ -53,6 +55,7 @@
 		description: '',
 		descriptions: (): Record<string, PermissionGuideEntry> => ({}),
 		autoHideMs: 0,
+		tone: 'default',
 		zIndex: 0,
 		haptic: true,
 		customClass: '',
@@ -166,6 +169,31 @@
 			'transition-duration': msConfig.motionDuration(220).toString() + 'ms',
 		}
 		return style
+	})
+
+	const cardClass = computed((): string => {
+		if (props.tone == 'warning') return 'ms-perm-banner__card ms-perm-banner__card--warning'
+		if (props.tone == 'danger') return 'ms-perm-banner__card ms-perm-banner__card--danger'
+		if (props.tone == 'primary') return 'ms-perm-banner__card ms-perm-banner__card--primary'
+		return 'ms-perm-banner__card'
+	})
+
+	const iconChipClass = computed((): string => {
+		if (props.tone == 'warning') return 'ms-perm-banner__icon-chip ms-perm-banner__icon-chip--warning'
+		if (props.tone == 'danger') return 'ms-perm-banner__icon-chip ms-perm-banner__icon-chip--danger'
+		return 'ms-perm-banner__icon-chip'
+	})
+
+	const titleClass = computed((): string => {
+		if (props.tone == 'warning') return 'ms-perm-banner__title ms-perm-banner__title--warning'
+		if (props.tone == 'danger') return 'ms-perm-banner__title ms-perm-banner__title--danger'
+		return 'ms-perm-banner__title'
+	})
+
+	const iconTone = computed((): string => {
+		if (props.tone == 'warning') return 'warning'
+		if (props.tone == 'danger') return 'danger'
+		return 'primary'
 	})
 
 	const cardStyle = computed((): Record<string, any> => {
@@ -498,10 +526,12 @@
 <template>
 	<view :class="hostClass" :style="hostStyle">
 		<view v-if="rendered" ref="rootRef" :class="rootClass" :style="wrapStyle">
-			<view class="ms-perm-banner__card" :style="cardStyle">
+			<view :class="cardClass" :style="cardStyle">
 				<view class="ms-perm-banner__head">
-					<ms-icon name="shield-line" size="sm" tone="primary" :pressable="false" />
-					<text class="ms-perm-banner__title" flatten>{{ activeTitle }}</text>
+					<view :class="iconChipClass">
+						<ms-icon name="shield-line" size="xs" :tone="iconTone" :pressable="false" />
+					</view>
+					<text :class="titleClass" flatten>{{ activeTitle }}</text>
 					<view
 						class="ms-perm-banner__close"
 						:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('close', '关闭') })"
@@ -511,7 +541,9 @@
 						@click="onCloseTap"
 						@keydown="onCloseKeydown"
 					>
-						<ms-icon name="close-line" size="xs" tone="secondary" :pressable="false" />
+						<view class="ms-perm-banner__close-circle">
+							<ms-icon name="close-line" size="xs" tone="secondary" :pressable="false" />
+						</view>
 					</view>
 				</view>
 				<text class="ms-perm-banner__desc">{{ activeDesc }}</text>
@@ -567,14 +599,14 @@
 
 	.ms-perm-banner__card {
 		width: 100%;
-		padding-top: $ms-space-3;
-		padding-bottom: $ms-space-3;
-		padding-left: $ms-space-4;
-		padding-right: $ms-space-4;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		padding-left: 14px;
+		padding-right: 14px;
 		/* #ifndef APP */
 		box-sizing: border-box;
 		/* #endif */
-		border-radius: $ms-radius-lg;
+		border-radius: $ms-radius-md;
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
 		border-width: 1px;
 		border-style: solid;
@@ -583,9 +615,39 @@
 		flex-direction: column;
 	}
 
+	.ms-perm-banner__card--primary {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
+	}
+
+	.ms-perm-banner__card--warning {
+		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		border-color: var(--ms-color-warning-disabled, #{$ms-color-warning-disabled});
+	}
+
+	.ms-perm-banner__card--danger {
+		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		border-color: var(--ms-color-danger-disabled, #{$ms-color-danger-disabled});
+	}
+
 	.ms-perm-banner__head {
 		flex-direction: row;
 		align-items: center;
+	}
+
+	.ms-perm-banner__icon-chip {
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-sm;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-perm-banner__icon-chip--warning,
+	.ms-perm-banner__icon-chip--danger {
+		background-color: transparent;
 	}
 
 	.ms-perm-banner__title {
@@ -593,16 +655,24 @@
 		margin-left: $ms-space-2;
 		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 1.4;
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
+	.ms-perm-banner__title--warning {
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+	}
+
+	.ms-perm-banner__title--danger {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
 	.ms-perm-banner__close {
-		width: 44px;
-		height: 44px;
-		margin-top: -10px;
-		margin-right: -15px;
-		margin-bottom: -10px;
+		width: 36px;
+		height: 36px;
+		margin-top: -6px;
+		margin-right: -10px;
+		margin-bottom: -6px;
 		align-items: center;
 		justify-content: center;
 		border-radius: $ms-radius-pill;
@@ -611,9 +681,18 @@
 		/* #endif */
 	}
 
+	.ms-perm-banner__close-circle {
+		width: 24px;
+		height: 24px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
+	}
+
 	/* #ifdef WEB */
 	.ms-perm-banner__close:hover {
-		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		opacity: 0.78;
 	}
 
 	.ms-perm-banner__close:focus-visible {
@@ -629,9 +708,9 @@
 	}
 
 	.ms-perm-banner__desc {
-		margin-top: $ms-space-1;
+		margin-top: 6px;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 18px;
+		line-height: 1.45;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 

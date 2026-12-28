@@ -200,7 +200,7 @@
 		isReducedMotion.value ? 'ms-pagination__btn--pressed-static' : 'ms-pagination__btn--pressed',
 	)
 
-	const jumperPlaceholderStyle = computed((): string => msPlaceholderStyle(13))
+	const jumperPlaceholderStyle = computed((): string => msPlaceholderStyle(13, 'center', 0, msConfig.isDark.value))
 
 	function buildDerivedItem(key: string, label: string, page: number, ellipsis: boolean): DerivedPageItem {
 		const isActive = !ellipsis && page == current.value
@@ -637,9 +637,9 @@
 	}
 
 	.ms-pagination__size-pill {
-		min-height: 36px;
-		padding-top: $ms-space-1;
-		padding-bottom: $ms-space-1;
+		height: 32px;
+		padding-top: 0;
+		padding-bottom: 0;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 		/* #ifdef APP */
@@ -749,11 +749,11 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
-		min-width: $ms-pagination-btn-size;
-		height: $ms-pagination-btn-size;
+		min-width: 34px;
+		height: 34px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
-		border-radius: $ms-radius-md;
+		border-radius: $ms-radius-sm;
 		box-sizing: border-box;
 		transform: scale(1);
 		transition-property: opacity, transform;
@@ -776,10 +776,10 @@
 		padding-right: $ms-space-1;
 	}
 
-	/* 带左右箭头同行时自动微收按钮宽与间距，保持 >=36px 触控高度，使 9 枚按钮在 375–390px 手机单行完整排布不折行 */
+	/* 带左右箭头同行时自动微收按钮宽与间距，使 9 枚按钮在 375–390px 手机单行完整排布不折行 */
 	.ms-pagination__btn--compact {
 		min-width: 30px;
-		height: $ms-pagination-btn-size;
+		height: 34px;
 		padding-left: 4px;
 		padding-right: 4px;
 		/* #ifdef APP */
@@ -800,15 +800,19 @@
 	}
 
 	.ms-pagination__btn--idle {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
-		transition-property: background-color, opacity, transform;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
+		transition-property: background-color, border-color, opacity, transform;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 	}
 
 	/* #ifdef WEB */
 	.ms-pagination__btn--idle:hover {
-		background-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 	}
 
 	.ms-pagination__btn--ellipsis:hover {
@@ -838,13 +842,19 @@
 
 	.ms-pagination__btn--active {
 		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
 		/* #ifdef WEB */
 		cursor: default;
 		/* #endif */
 	}
 
 	.ms-pagination__btn--disabled {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border, #{$ms-color-border});
 		opacity: $ms-opacity-disabled;
 		/* #ifdef WEB */
 		cursor: not-allowed;
@@ -914,8 +924,8 @@
 
 	.ms-pagination__jumper-input {
 		width: 64px;
-		min-height: $ms-pagination-btn-size;
-		height: $ms-pagination-btn-size;
+		min-height: 34px;
+		height: 34px;
 		margin-right: $ms-space-2;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
@@ -928,7 +938,7 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
-		border-radius: $ms-radius-md;
+		border-radius: $ms-radius-sm;
 		transition-property: border-color;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;

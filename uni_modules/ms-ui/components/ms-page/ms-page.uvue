@@ -502,6 +502,7 @@
 		<view v-if="showOfflineBanner" class="ms-page__offline" :ref="(el: any) => bindMsA11y(el, { role: 'alert', 'aria-live': 'assertive' })">
 			<ms-icon name="error-warning-line" size="sm" tone="warning" :pressable="false" />
 			<text class="ms-page__offline-text">{{ _i18nOfflineText }}</text>
+			<view class="ms-page__offline-line" />
 		</view>
 
 		<view v-if="status == 'loading'" class="ms-page__state">
@@ -667,6 +668,7 @@
 	}
 
 	.ms-page__offline {
+		position: relative;
 		width: 100%;
 		flex-shrink: 0;
 		flex-direction: row;
@@ -679,9 +681,18 @@
 		box-sizing: border-box;
 		/* #endif */
 		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-page__offline-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-page__offline-text {
@@ -690,7 +701,7 @@
 		margin-left: $ms-space-2;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 1.4;
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 		font-weight: $ms-font-weight-medium;
 		overflow: hidden;
 		white-space: nowrap;

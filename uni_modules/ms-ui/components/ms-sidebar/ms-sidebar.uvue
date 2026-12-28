@@ -212,12 +212,17 @@
 		return parts.join(' ')
 	})
 
-	const railClass = computed((): string => {
-		const parts: string[] = ['ms-sidebar__rail']
-		const pos = props.placement.length > 0 ? props.placement : props.position
-		parts.push(pos == 'right' ? 'ms-sidebar__rail--right' : 'ms-sidebar__rail--left')
-		if (winSize.isWide.value) parts.push('ms-sidebar__rail--wide')
+	const railWrapClass = computed((): string => {
+		const parts: string[] = ['ms-sidebar__rail-wrap']
+		if (winSize.isWide.value) parts.push('ms-sidebar__rail-wrap--wide')
 		return parts.join(' ')
+	})
+
+	const railEdgeClass = computed((): string => {
+		const pos = props.placement.length > 0 ? props.placement : props.position
+		return pos == 'right'
+			? 'ms-sidebar__rail-edge ms-sidebar__rail-edge--right'
+			: 'ms-sidebar__rail-edge ms-sidebar__rail-edge--left'
 	})
 
 	function lineClass(item: SidebarItem): string {
@@ -368,59 +373,62 @@
 
 <template>
 	<view :class="rootClass" :style="rootStyle">
-		<scroll-view
-			:ref="(el: any) => { railRef = el; bindMsA11y(el, { role: 'tablist', 'aria-orientation': 'vertical' }) }"
-			:class="railClass"
-			direction="vertical"
-			:show-scrollbar="false"
-			:scroll-into-view="scrollIntoView"
-			:scroll-with-animation="!msConfig.reducedMotion.value"
-		>
-			<slot name="rail-header" />
-			<view v-if="normalized.length == 0" class="ms-sidebar__empty">
-				<slot name="empty">
-					<text class="ms-sidebar__empty-text">{{ _i18nEmptyText }}</text>
-				</slot>
-			</view>
-			<view
-				v-for="item in normalized"
-				:id="itemElId(item.index)"
-				:key="item.index.toString() + '-' + String(item.value)"
-				:class="itemClass(item)"
-				:ref="(el: any) => bindMsA11y(el, { role: 'tab', tabindex: item.disabled ? -1 : 0, 'aria-selected': isActive(item) ? 'true' : 'false', 'aria-disabled': item.disabled ? 'true' : 'false' })"
-				:hover-class="itemHoverClass(item)"
-				:hover-start-time="0"
-				:hover-stay-time="70"
-				@click="onTap(item)"
-				@keydown="onItemKeydown($event, item)"
+		<view :class="railWrapClass">
+			<scroll-view
+				:ref="(el: any) => { railRef = el; bindMsA11y(el, { role: 'tablist', 'aria-orientation': 'vertical' }) }"
+				class="ms-sidebar__rail"
+				direction="vertical"
+				:show-scrollbar="false"
+				:scroll-into-view="scrollIntoView"
+				:scroll-with-animation="!msConfig.reducedMotion.value"
 			>
-				<view :class="lineWrapClass">
-					<view :class="lineClass(item)" />
+				<slot name="rail-header" />
+				<view v-if="normalized.length == 0" class="ms-sidebar__empty">
+					<slot name="empty">
+						<text class="ms-sidebar__empty-text">{{ _i18nEmptyText }}</text>
+					</slot>
 				</view>
-				<slot name="item" :item="item" :index="item.index" :active="isActive(item)">
-					<view class="ms-sidebar__inner">
-						<ms-icon
-							v-if="item.icon.length > 0"
-							:name="resolveIconName(item)"
-							size="sm"
-							:tone="iconTone(item)"
-							:pressable="false"
-						/>
-						<text :class="labelClass(item)">{{ item.label }}</text>
-						<view v-if="hasBadge(item)" class="ms-sidebar__badge">
-							<ms-badge
-								standalone
-								:count="item.count"
-								:label="item.badge"
-								:dot="item.dot"
-								size="sm"
-							/>
-						</view>
+				<view
+					v-for="item in normalized"
+					:id="itemElId(item.index)"
+					:key="item.index.toString() + '-' + String(item.value)"
+					:class="itemClass(item)"
+					:ref="(el: any) => bindMsA11y(el, { role: 'tab', tabindex: item.disabled ? -1 : 0, 'aria-selected': isActive(item) ? 'true' : 'false', 'aria-disabled': item.disabled ? 'true' : 'false' })"
+					:hover-class="itemHoverClass(item)"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onTap(item)"
+					@keydown="onItemKeydown($event, item)"
+				>
+					<view :class="lineWrapClass">
+						<view :class="lineClass(item)" />
 					</view>
-				</slot>
-			</view>
-			<slot name="rail-footer" />
-		</scroll-view>
+					<slot name="item" :item="item" :index="item.index" :active="isActive(item)">
+						<view class="ms-sidebar__inner">
+							<ms-icon
+								v-if="item.icon.length > 0"
+								:name="resolveIconName(item)"
+								size="sm"
+								:tone="iconTone(item)"
+								:pressable="false"
+							/>
+							<text :class="labelClass(item)">{{ item.label }}</text>
+							<view v-if="hasBadge(item)" class="ms-sidebar__badge">
+								<ms-badge
+									standalone
+									:count="item.count"
+									:label="item.badge"
+									:dot="item.dot"
+									size="sm"
+								/>
+							</view>
+						</view>
+					</slot>
+				</view>
+				<slot name="rail-footer" />
+			</scroll-view>
+			<view :class="railEdgeClass" />
+		</view>
 		<scroll-view
 			class="ms-sidebar__content"
 			:ref="(el: any) => bindMsA11y(el, { role: 'tabpanel' })"
@@ -455,29 +463,45 @@
 		flex-direction: row-reverse;
 	}
 
-	.ms-sidebar__rail {
-		flex-direction: column;
+	.ms-sidebar__rail-wrap {
+		position: relative;
 		width: $ms-sidebar-rail-width;
 		flex-shrink: 0;
 		height: 100%;
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-sidebar__rail-wrap--wide {
+		width: 120px;
+	}
+
+	.ms-sidebar__rail {
+		flex-direction: column;
+		width: 100%;
+		height: 100%;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		box-sizing: border-box;
 	}
 
-	.ms-sidebar__rail--left {
-		border-right-width: 1px;
-		border-right-style: solid;
-		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-sidebar__rail-edge {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		pointer-events: none;
+		z-index: 2;
 	}
 
-	.ms-sidebar__rail--right {
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-sidebar__rail-edge--left {
+		right: 0;
+		transform-origin: 100% 0;
 	}
 
-	.ms-sidebar__rail--wide {
-		width: 120px;
+	.ms-sidebar__rail-edge--right {
+		left: 0;
+		transform-origin: 0 0;
 	}
 
 	.ms-sidebar__empty {
@@ -498,7 +522,7 @@
 		position: relative;
 		flex-direction: row;
 		align-items: center;
-		min-height: $ms-sidebar-item-height;
+		min-height: 46px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
@@ -619,7 +643,7 @@
 	}
 
 	.ms-sidebar__label--idle {
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
 	.ms-sidebar__label--active {

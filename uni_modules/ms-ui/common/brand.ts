@@ -43,10 +43,11 @@ function linear(channel: number): number {
 	return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
 }
 
-/* 压在这个颜色上的字：白字对比度达 WCAG AA 4.5:1 用白字，否则（黄、浅绿、曜石黑暗黑亮灰等）自动翻黑字 */
-function textOn(rgb: number[]): string {
+/* 压在这个颜色上的字：primary/danger 严格按 WCAG AA 4.5:1 判定，success/warning 允许清透绿/橙（>= 2.2:1）保持白字，极亮黄/浅灰等自动翻黑字 */
+function textOn(rgb: number[], name: string = 'primary'): string {
 	const light = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
-	return 1.05 / (light + 0.05) >= 4.5 ? '#ffffff' : '#000000'
+	const threshold = name == 'success' || name == 'warning' ? 2.2 : 4.5
+	return 1.05 / (light + 0.05) >= threshold ? '#ffffff' : '#000000'
 }
 
 function addBrand(vars: Record<string, any>, name: string, color: string, dark: boolean): void {
@@ -61,7 +62,7 @@ function addBrand(vars: Record<string, any>, name: string, color: string, dark: 
 		vars['--ms-color-primary-light'] = blend(rgb!, surface, dark ? 28 : 12)
 	}
 	vars['--ms-color-' + name + '-disabled'] = blend(rgb!, surface, dark ? 45 : 40)
-	vars['--ms-color-on-' + name] = textOn(rgb!)
+	vars['--ms-color-on-' + name] = textOn(rgb!, name)
 }
 
 /**
@@ -130,7 +131,7 @@ export function msPlaceholderStyle(
 			: safeBase <= 15
 				? 'var(--ms-font-md, 14px)'
 				: 'var(--ms-font-lg, 16px)'
-	let webOut = 'color: var(--ms-color-text-tertiary, #707076); font-size: ' + fontVar + ';'
+	let webOut = 'color: var(--ms-color-placeholder, #b8bcc4); font-size: ' + fontVar + ';'
 	if (safeLh > 0) {
 		webOut = webOut + ' line-height: 1.5;'
 	}
@@ -141,7 +142,7 @@ export function msPlaceholderStyle(
 	// #endif
 	// #ifndef WEB
 	const isDark = darkOverride != null ? darkOverride! : msActiveDark.value
-	const color = isDark ? '#98989f' : '#707076'
+	const color = isDark ? '#636366' : '#b8bcc4'
 	const fontPx = msActiveFontScaleLg.value ? safeBase + 2 : safeBase
 	let out = 'color: ' + color + '; font-size: ' + fontPx.toString() + 'px;'
 	if (safeLh > 0) {

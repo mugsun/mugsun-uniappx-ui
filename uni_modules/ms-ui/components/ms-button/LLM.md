@@ -2,7 +2,7 @@
 
 语义化按钮。`theme` + `variant`（`solid` / `soft` / `outline` / `dashed` / `text`）+ `size` + `block` + `disabled` + `loading` + `loadingText` + `countdown` + `countdownText` + `throttle` + `url` / `navigateMode` + `formType` + `openType` + `ghost` + `icon` / `iconPosition`（`left` / `right`） / `iconOnly` + `shape` + `haptic`。
 
-外形 `shape`：默认 `round`（胶囊）；`rectangle` 是圆角 12 的矩形，`square` 是圆角 6 的小圆角，`circle` 是圆形（配 `iconOnly`）。四种外形的高度、字号、颜色相同。
+外形 `shape`：默认 `rectangle`（圆角 8 的现代圆角矩形）；`round` 是胶囊，`square` 是圆角 6 的小圆角，`circle` 是圆形（配 `iconOnly`）。四种外形的高度、字号、颜色相同。
 
 根节点视觉层用 `view`。`formType=submit|reset` 或微信小程序 `openType` 时叠加透明原生 `<button class="ms-btn__form-cover">` 触发原生能力（**禁止**把文案放进原生 button 子树——App 会吞字）。
 

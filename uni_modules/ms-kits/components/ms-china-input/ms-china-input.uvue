@@ -96,7 +96,7 @@
 	const formField = useMsFormField()
 	const effectiveDisabled = computed((): boolean => props.disabled || formField.formDisabled.value || formField.formReadonly.value)
 	const _i18nGetPhoneText = computed((): string => msConfig.tDefault(props.getPhoneText, '快捷填入', 'chinaQuickFill'))
-	const phonePlaceholderStyle = computed((): string => msPlaceholderStyle(14))
+	const phonePlaceholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
 
 	const rootRef = ref<UniElement | null>(null)
 	const rawVal = ref(props.modelValue)
@@ -564,6 +564,7 @@
 		<!-- 手机号模式：按端选择数字键盘（MP-WEIXIN 用 number，避免 tel 退化为全字母键盘） -->
 		<view v-if="effectiveMode == 'phone'" :class="boxClass">
 			<text class="ms-china-input__prefix" flatten>+86</text>
+			<view class="ms-china-input__prefix-line" />
 			<!-- #ifdef MP-WEIXIN -->
 			<input
 				v-if="!masked"
@@ -731,7 +732,7 @@
 	.ms-china-input__req {
 		margin-right: 3px;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-china-input__label {
@@ -814,7 +815,7 @@
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		box-sizing: border-box;
 		flex-direction: row;
 		align-items: center;
@@ -845,6 +846,16 @@
 		/* #ifdef WEB || MP-WEIXIN */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
+	}
+
+	.ms-china-input__prefix-line {
+		width: 1px;
+		height: 16px;
+		margin-right: $ms-space-2;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		flex-shrink: 0;
+		pointer-events: none;
 	}
 
 	.ms-china-input__native {
@@ -904,7 +915,7 @@
 
 	.ms-china-input__ph {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-china-input__caret {
@@ -953,7 +964,7 @@
 		border-radius: $ms-radius-sm;
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		align-items: center;
 		justify-content: center;
@@ -987,7 +998,7 @@
 
 	.ms-china-input__nev-tip {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-china-input__tip-row {
@@ -1003,10 +1014,10 @@
 	}
 
 	.ms-china-input__tip--ok {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-china-input__tip--err {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 </style>

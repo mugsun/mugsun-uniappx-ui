@@ -30,12 +30,14 @@
 - `validate(options?: { silent?: boolean }): string`：同步校验，返回错误文案（空串为通过）
 - `validateAsync(options?: { silent?: boolean }): Promise<string>`：完整执行含异步 `validator` 的规则链
 - `triggerBlur(): Promise<string>`：触发 `trigger == 'blur'` 的规则（同时向下 `provide('msFormItemBlur', triggerBlur)` 及 `provide('msFormItemStatus', ...)` 供带框子输入组件联动红框提示）
-- 动态变更 `name`/`label` 时自动反注册旧键并重新注册新键；无框行内态报错标红底分隔线，带框态由子输入组件自行标红框不叠双线
+- 动态变更 `name`/`label` 时自动反注册旧键并重新注册新键；行内分组采用 `14px/24px` 精致字号与 `10px` 对称上下留白（常规行高 `44px`、`0.5px` 细分隔线、纯 `12px` 校验文案直落输入列下方 `4px`、报错行高 `66px`），报错时同位替换 `help`；带框态由子输入组件联动红框与危险色光标提示
+- `errorIcon?: boolean | null`（默认 `null`，跟随 `ms-form` 的 `errorIcon`，缺省 `false`）：控制错误提示前的 `xs` 警示图标显隐
+- `errorAlign?: 'auto' | 'left' | 'right' | ''`（默认 `''`，跟随 `ms-form` 的 `errorAlign`）：控制错误提示对齐；`'auto'` 跟随 `contentAlign`
 
 ## 具名插槽
 
 - `#label="{ required, label }"`：自定义标签区域（如带图标、徽标），缺省回退内置星号 + 标签 + 冒号
-- `#error="{ message }"`：自定义错误展示区域，仍保留外层错误容器的 opacity 淡入淡出动画
+- `#error="{ message }"`：自定义错误展示区域（如错误文案附快捷操作），仍保留外层错误容器的 opacity 与微位移淡入淡出动画
 
 ## 点选行
 

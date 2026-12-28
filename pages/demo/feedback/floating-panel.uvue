@@ -180,6 +180,7 @@
 							{{ slotProps.expanded ? '已展开' : '档位 ' + (slotProps.anchorIndex + 1).toString() }}
 						</ms-tag>
 					</view>
+					<view class="demo-fp-rule" />
 				</view>
 				<view v-else class="demo-fp-default-header">
 					<view class="demo-fp-custom-bar" />
@@ -187,18 +188,20 @@
 						<text class="demo-fp-list-title">附近服务网点</text>
 						<text class="demo-fp-list-sub">{{ showEmptyList ? '暂无匹配站点' : '共 ' + stationList.length.toString() + ' 处 · 上拉展开浏览' }}</text>
 					</view>
+					<view class="demo-fp-rule" />
 				</view>
 			</template>
 
 			<view class="demo-fp-list">
 				<ms-empty v-if="showEmptyList" preset="search" size="sm" description="当前区域暂无可用服务网点" />
 				<template v-else>
-					<view v-for="item in stationList" :key="item.id" class="demo-fp-row">
+					<view v-for="(item, idx) in stationList" :key="item.id" class="demo-fp-row">
 						<view class="demo-fp-row-main">
 							<text class="demo-fp-row-name">{{ item.name }}</text>
 							<text class="demo-fp-row-addr">{{ item.address }}</text>
 						</view>
 						<text class="demo-fp-row-dist">{{ item.distance }}</text>
+						<view v-if="idx < stationList.length - 1" class="demo-fp-rule" />
 					</view>
 				</template>
 			</view>
@@ -424,15 +427,24 @@
 	}
 
 	.demo-fp-custom-header {
+		position: relative;
 		width: 100%;
 		flex-direction: column;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		padding-top: $ms-space-2;
 		padding-bottom: $ms-space-3;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.demo-fp-rule {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
 	}
 
 	.demo-fp-custom-bar {
@@ -467,14 +479,12 @@
 	}
 
 	.demo-fp-default-header {
+		position: relative;
 		width: 100%;
 		flex-direction: column;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		padding-top: $ms-space-2;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.demo-fp-list-head {
@@ -497,14 +507,12 @@
 	}
 
 	.demo-fp-row {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
 		padding-top: $ms-space-3;
 		padding-bottom: $ms-space-3;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.demo-fp-row-main {

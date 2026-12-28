@@ -337,11 +337,11 @@ const cases = [
 		},
 	},
 	{
-		name: 'CellArrowOpticalScale catches undersized md right arrow in ms-cell',
+		name: 'CellArrowOpticalScale catches undersized sm right arrow in ms-cell',
 		rule: 'CellArrowOpticalScale',
 		mustMatch: 'chevron-forward',
 		files: {
-			'uni_modules/ms-ui/components/ms-cell/ms-cell.uvue': `<script setup lang="ts">\n</script>\n<template><view><ms-icon name="chevron-forward" size="md" /></view></template>\n`,
+			'uni_modules/ms-ui/components/ms-cell/ms-cell.uvue': `<script setup lang="ts">\n</script>\n<template><view><ms-icon name="chevron-forward" size="sm" /></view></template>\n`,
 		},
 	},
 	{

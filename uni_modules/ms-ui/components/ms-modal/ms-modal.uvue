@@ -16,7 +16,7 @@
 		externalClasses: ['custom-class'],
 	})
 
-	type ButtonLayout = 'horizontal' | 'vertical'
+	type ButtonLayout = 'flush' | 'inset' | 'horizontal' | 'vertical'
 	type Theme = 'default' | 'danger' | 'error'
 
 	type Props = {
@@ -34,7 +34,7 @@
 		cancelText?: string
 		/** 是否显示取消按钮 */
 		showCancel?: boolean
-		/** 按钮排布：horizontal / vertical */
+		/** 按钮排布：flush（默认通栏发丝线动作条）/ inset（内缩圆角按钮）/ horizontal（同 flush）/ vertical（竖向堆叠） */
 		buttonLayout?: ButtonLayout
 		/** 主题色 */
 		theme?: Theme
@@ -86,7 +86,7 @@
 		confirmText: '',
 		cancelText: '',
 		showCancel: false,
-		buttonLayout: 'horizontal',
+		buttonLayout: 'flush',
 		theme: 'default',
 		closeBtn: false,
 		closeOnOverlayClick: false,
@@ -169,13 +169,25 @@
 		return style
 	})
 
+	const isFlushFooter = computed((): boolean => {
+		return props.buttonLayout == 'flush' || props.buttonLayout == 'horizontal'
+	})
+
 	const modalRootClass = computed((): string => {
 		const parts: string[] = ['ms-modal', 'custom-class']
-		if (props.closeBtn && props.title.length == 0) {
-			parts.push('ms-modal--no-title-closable')
-		}
 		if (props.customClass.length > 0) {
 			parts.push(props.customClass)
+		}
+		return parts.join(' ')
+	})
+
+	const modalMainClass = computed((): string => {
+		const parts: string[] = ['ms-modal__main']
+		if (props.closeBtn && props.title.length == 0) {
+			parts.push('ms-modal__main--no-title-closable')
+		}
+		if (!isFlushFooter.value) {
+			parts.push('ms-modal__main--inset')
 		}
 		return parts.join(' ')
 	})
@@ -199,6 +211,43 @@
 		return props.buttonLayout == 'vertical'
 			? 'ms-modal__footer ms-modal__footer--vertical'
 			: 'ms-modal__footer'
+	})
+
+	const flushConfirmClass = computed((): string => {
+		const parts: string[] = ['ms-btn', 'ms-modal__flush-btn']
+		if (props.confirmDisabled || isConfirmLoading.value) {
+			parts.push('ms-modal__flush-btn--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-modal__flush-btn--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const flushConfirmTextClass = computed((): string => {
+		const parts: string[] = ['ms-modal__flush-confirm-text']
+		if (confirmTheme.value == 'danger') {
+			parts.push('ms-modal__flush-confirm-text--danger')
+		}
+		if (isConfirmLoading.value) {
+			parts.push('ms-modal__flush-confirm-text--loading')
+		}
+		return parts.join(' ')
+	})
+
+	const flushCancelClass = computed((): string => {
+		const parts: string[] = ['ms-btn', 'ms-modal__flush-btn']
+		if (isConfirmLoading.value) {
+			parts.push('ms-modal__flush-btn--disabled')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-modal__flush-btn--no-motion')
+		}
+		return parts.join(' ')
+	})
+
+	const flushLoadingTone = computed((): 'default' | 'primary' => {
+		return confirmTheme.value == 'danger' ? 'default' : 'primary'
 	})
 
 	const confirmActionClass = computed((): string => {
@@ -437,43 +486,78 @@
 				@keydown.enter.prevent="onCloseBtnTap"
 				@keydown.space.prevent="onCloseBtnTap"
 			>
-				<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
-			</view>
-			<text v-if="title.length > 0" :class="titleClass">{{ title }}</text>
-			<scroll-view v-if="useScroll" class="ms-modal__scroll" direction="vertical" :show-scrollbar="false" :style="scrollStyle">
-				<text v-if="content.length > 0" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
-				<view v-if="editable" class="ms-modal__prompt">
-					<ms-input
-						:model-value="draftInput"
-						:type="inputType"
-						:placeholder="resolvedInputPlaceholder"
-						:maxlength="inputMaxlength"
-						clearable
-						@update:model-value="onPromptInput"
-					/>
-				</view>
-				<view v-if="hasDefaultSlot" :class="slotClass">
-					<slot />
-				</view>
-			</scroll-view>
-			<view v-else class="ms-modal__body">
-				<text v-if="content.length > 0" class="ms-modal__content">{{ content }}</text>
-				<view v-if="editable" class="ms-modal__prompt">
-					<ms-input
-						:model-value="draftInput"
-						:type="inputType"
-						:placeholder="resolvedInputPlaceholder"
-						:maxlength="inputMaxlength"
-						clearable
-						@update:model-value="onPromptInput"
-					/>
-				</view>
-				<view v-if="hasDefaultSlot" :class="slotClass">
-					<slot />
+				<view class="ms-modal__close-circle">
+					<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
 				</view>
 			</view>
-			<!-- 主操作写在前：横排靠 row-reverse 落到右侧，竖排天然在上 -->
-			<view :class="footerClass">
+			<view :class="modalMainClass">
+				<text v-if="title.length > 0" :class="titleClass">{{ title }}</text>
+				<scroll-view v-if="useScroll" class="ms-modal__scroll" direction="vertical" :show-scrollbar="false" :style="scrollStyle">
+					<text v-if="content.length > 0" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
+					<view v-if="editable" class="ms-modal__prompt">
+						<ms-input
+							:model-value="draftInput"
+							:type="inputType"
+							:placeholder="resolvedInputPlaceholder"
+							:maxlength="inputMaxlength"
+							clearable
+							@update:model-value="onPromptInput"
+						/>
+					</view>
+					<view v-if="hasDefaultSlot" :class="slotClass">
+						<slot />
+					</view>
+				</scroll-view>
+				<view v-else class="ms-modal__body">
+					<text v-if="content.length > 0" class="ms-modal__content">{{ content }}</text>
+					<view v-if="editable" class="ms-modal__prompt">
+						<ms-input
+							:model-value="draftInput"
+							:type="inputType"
+							:placeholder="resolvedInputPlaceholder"
+							:maxlength="inputMaxlength"
+							clearable
+							@update:model-value="onPromptInput"
+						/>
+					</view>
+					<view v-if="hasDefaultSlot" :class="slotClass">
+						<slot />
+					</view>
+				</view>
+			</view>
+			<!-- 默认通栏 0.5px 发丝线动作条：主操作写在前靠 row-reverse 落到右侧，兼容确定按钮优先选择器 -->
+			<view v-if="isFlushFooter" class="ms-modal__flush-footer">
+				<view class="ms-modal__hairline-top" />
+				<view
+					:class="flushConfirmClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: confirmDisabled || isConfirmLoading ? -1 : 0, 'aria-disabled': confirmDisabled || isConfirmLoading ? 'true' : 'false', 'aria-busy': isConfirmLoading ? 'true' : 'false' })"
+					:hover-class="confirmDisabled || isConfirmLoading ? 'none' : 'ms-modal__flush-btn--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onConfirm"
+					@keydown.enter.prevent="onConfirm"
+					@keydown.space.prevent="onConfirm"
+				>
+					<ms-loading v-if="isConfirmLoading" size="sm" :tone="flushLoadingTone" text="" />
+					<text :class="flushConfirmTextClass">{{ resolvedConfirmText }}</text>
+				</view>
+				<view v-if="showCancel" class="ms-modal__hairline-v" />
+				<view
+					v-if="showCancel"
+					:class="flushCancelClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: isConfirmLoading ? -1 : 0, 'aria-disabled': isConfirmLoading ? 'true' : 'false' })"
+					:hover-class="isConfirmLoading ? 'none' : 'ms-modal__flush-btn--pressed'"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onCancel"
+					@keydown.enter.prevent="onCancel"
+					@keydown.space.prevent="onCancel"
+				>
+					<text class="ms-modal__flush-cancel-text">{{ resolvedCancelText }}</text>
+				</view>
+			</view>
+			<!-- inset / vertical 按钮底栏：主操作写在前，横排靠 row-reverse 落到右侧，竖排天然在上 -->
+			<view v-else :class="footerClass">
 				<view :class="confirmActionClass">
 					<ms-button
 						size="md"
@@ -504,16 +588,27 @@
 		position: relative;
 		width: 100%;
 		box-sizing: border-box;
+		flex-direction: column;
+		align-items: stretch;
+		overflow: hidden;
+	}
+
+	.ms-modal__main {
 		padding-top: 24px;
 		padding-right: $ms-space-5;
-		padding-bottom: $ms-space-5;
+		padding-bottom: 22px;
 		padding-left: $ms-space-5;
 		flex-direction: column;
 		align-items: stretch;
+		box-sizing: border-box;
 	}
 
-	.ms-modal--no-title-closable {
+	.ms-modal__main--no-title-closable {
 		padding-top: 46px;
+	}
+
+	.ms-modal__main--inset {
+		padding-bottom: 0;
 	}
 
 	.ms-modal__close {
@@ -534,6 +629,15 @@
 		cursor: pointer;
 		outline: none;
 		/* #endif */
+	}
+
+	.ms-modal__close-circle {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
 	}
 
 	.ms-modal__close--aligned {
@@ -611,10 +715,118 @@
 		margin-top: $ms-space-2;
 	}
 
+	.ms-modal__flush-footer {
+		position: relative;
+		flex-direction: row-reverse;
+		align-items: stretch;
+		width: 100%;
+		height: 48px;
+	}
+
+	.ms-modal__hairline-top {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+		z-index: 2;
+	}
+
+	.ms-modal__hairline-v {
+		width: 1px;
+		height: 48px;
+		flex-shrink: 0;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 50% 0;
+		pointer-events: none;
+	}
+
+	.ms-modal__flush-btn {
+		flex: 1;
+		min-width: 0;
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		transition-property: background-color, opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	/* #ifdef WEB */
+	.ms-modal__flush-btn:hover {
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-modal__flush-btn:focus-visible {
+		outline: 2px solid var(--ms-color-primary, #{$ms-color-primary});
+		outline-offset: -2px;
+	}
+	/* #endif */
+
+	.ms-modal__flush-btn--no-motion {
+		transition-duration: 0ms;
+	}
+
+	.ms-modal__flush-btn--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-modal__flush-btn--disabled {
+		opacity: $ms-opacity-disabled;
+		/* #ifdef WEB */
+		cursor: not-allowed;
+		/* #endif */
+	}
+
+	.ms-modal__flush-confirm-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary, #{$ms-color-primary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-modal__flush-confirm-text--danger {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
+	.ms-modal__flush-confirm-text--loading {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-modal__flush-cancel-text {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: 400;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
 	.ms-modal__footer {
 		flex-direction: row-reverse;
 		align-items: center;
 		margin-top: $ms-space-5;
+		padding-left: $ms-space-5;
+		padding-right: $ms-space-5;
+		padding-bottom: $ms-space-5;
+		box-sizing: border-box;
 	}
 
 	.ms-modal__footer--vertical {

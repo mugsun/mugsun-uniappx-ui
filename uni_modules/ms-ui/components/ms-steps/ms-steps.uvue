@@ -184,7 +184,7 @@
 				st +
 				(vert ? ' ms-steps__title--vertical' : ' ms-steps__title--horizontal')
 			const bodyClass = !vert
-				? 'ms-steps__body ms-steps__body--horizontal'
+				? (dot ? 'ms-steps__body ms-steps__body--horizontal ms-steps__body--horizontal-dot' : 'ms-steps__body ms-steps__body--horizontal')
 				: isLast
 					? 'ms-steps__body ms-steps__body--vertical ms-steps__body--vertical-last'
 					: 'ms-steps__body ms-steps__body--vertical'
@@ -269,6 +269,10 @@
 		return isVertical.value ? 'ms-steps__rail ms-steps__rail--vertical' : 'ms-steps__rail ms-steps__rail--horizontal'
 	})
 
+	const dotWrapClass = computed((): string => {
+		return isVertical.value ? 'ms-steps__dot-wrap' : 'ms-steps__dot-wrap ms-steps__dot-wrap--horizontal'
+	})
+
 	const contentClass = computed((): string => {
 		return isVertical.value ? 'ms-steps__desc ms-steps__desc--vertical' : 'ms-steps__desc ms-steps__desc--horizontal'
 	})
@@ -327,7 +331,7 @@
 				>
 					<view :class="railClass">
 						<view v-if="!isVertical" :class="item.leadClass" />
-						<view v-if="isDot" class="ms-steps__dot-wrap">
+						<view v-if="isDot" :class="dotWrapClass">
 							<view :class="item.dotClass" flatten />
 						</view>
 						<view v-else :class="item.circleClass">
@@ -377,7 +381,7 @@
 				>
 					<view :class="railClass">
 						<view :class="item.leadClass" flatten />
-						<view v-if="isDot" class="ms-steps__dot-wrap">
+						<view v-if="isDot" :class="dotWrapClass">
 							<view :class="item.dotClass" flatten />
 						</view>
 						<view v-else :class="item.circleClass">
@@ -418,7 +422,7 @@
 			>
 				<view :class="railClass">
 					<view v-if="!isVertical" :class="item.leadClass" />
-					<view v-if="isDot" class="ms-steps__dot-wrap">
+					<view v-if="isDot" :class="dotWrapClass">
 						<view :class="item.dotClass" flatten />
 					</view>
 					<view v-else :class="item.circleClass">
@@ -607,12 +611,16 @@
 		font-weight: $ms-font-weight-semibold;
 	}
 
-	/* 固定 20px 垂直居中槽位对齐首行标题中线，避免 5px 硬编码随自定义内容漂移 */
+	/* 固定 20px 垂直居中槽位对齐首行标题中线；水平圆点模式收紧至 14px，消除点下过大留白 */
 	.ms-steps__dot-wrap {
 		height: 20px;
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;
+	}
+
+	.ms-steps__dot-wrap--horizontal {
+		height: 14px;
 	}
 
 	.ms-steps__dot {
@@ -645,12 +653,12 @@
 
 	.ms-steps__spacer {
 		flex: 1;
-		height: $ms-steps-line;
+		height: 1.5px;
 	}
 
 	.ms-steps__line--half {
 		flex: 1;
-		height: $ms-steps-line;
+		height: 1.5px;
 	}
 
 	.ms-steps__line--lead {
@@ -662,7 +670,7 @@
 	}
 
 	.ms-steps__line--v {
-		width: $ms-steps-line;
+		width: 1.5px;
 		flex: 1;
 		min-height: $ms-steps-line-v-height;
 		margin-top: $ms-space-1;
@@ -689,6 +697,10 @@
 		padding-right: $ms-space-1;
 		width: 100%;
 		box-sizing: border-box;
+	}
+
+	.ms-steps__body--horizontal-dot {
+		padding-top: $ms-space-1;
 	}
 
 	.ms-steps__body--vertical {
@@ -726,12 +738,12 @@
 
 	.ms-steps__title--process {
 		color: var(--ms-color-primary, #{$ms-color-primary});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-steps__title--error {
 		color: var(--ms-color-danger, #{$ms-color-danger});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-steps__desc {

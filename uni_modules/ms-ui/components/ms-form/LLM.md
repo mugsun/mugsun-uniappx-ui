@@ -1,11 +1,13 @@
 # ms-form
 
-表单容器：下发 `labelAlign`（`left/right/top`）、`labelWidth`、`colon`、`showErrorMessage`、`disabled`、`fieldBox` 给 `ms-form-item`。
+表单容器：下发 `labelAlign`（`left/right/top`）、`labelWidth`、`colon`、`showErrorMessage`、`errorIcon`、`errorAlign`、`disabled`、`fieldBox` 给 `ms-form-item`。
 
 - Props（新增）：
   - `rules?: Record<string, MsFormRule[]>`：表单级集中校验规则表，按字段 `name`（无 `name` 时回退 `label`）自动下发给子 `ms-form-item` 并与项级 `rules` 合并
   - `scrollToFirstError?: boolean`（默认 `false`）：非静默校验失败时自动调用 `uni.pageScrollTo` 滚动到首个报错项（仅页面级滚动自动生效；表单位于 `<scroll-view>` 内部时静默兜底）
   - `scrollOffset?: number`（默认 `16`）：自动滚动到首错项时向上预留的偏移留白（px）
+  - `errorIcon?: boolean`（默认 `false`）：校验失败时是否在错误文案前显示警示图标（默认克制纯文案，按需传 `true` 开启 `xs` 警示图标）
+  - `errorAlign?: 'auto' | 'left' | 'right'`（默认 `'auto'`）：校验错误文案对齐方式；`'auto'` 跟随子项 `contentAlign`
   - `haptic?: boolean`（默认 `true`）：非静默校验失败时触发中等触觉反馈（`msHaptic('medium')`）
 - 命令式方法（`defineExpose`，推荐）：持 `ref<MsFormComponentPublicInstance | null>` 调用：
   - `validate(names?: string | string[], options?: { silent?: boolean }): boolean`：同步全量/局部校验；`silent: true` 时仅计算结果不改子项错误 UI、不滚动、不发事件

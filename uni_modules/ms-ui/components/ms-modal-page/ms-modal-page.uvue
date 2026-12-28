@@ -228,7 +228,7 @@
 				? safeMetrics.value.top
 				: 0
 		style['padding-top'] = topPad.toString() + 'px'
-		style['height'] = (50 + topPad).toString() + 'px'
+		style['height'] = (46 + topPad).toString() + 'px'
 		if (mpCapsuleRightInset.value > 0) {
 			style['padding-right'] = mpCapsuleRightInset.value.toString() + 'px'
 		}
@@ -492,8 +492,11 @@
 						@keydown.enter.prevent="close"
 						@keydown.space.prevent="close"
 					>
-						<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+						<view class="ms-modal-page__close-circle">
+							<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+						</view>
 					</view>
+					<view class="ms-modal-page__nav-line" />
 				</view>
 				<scroll-view v-if="scrollable" class="ms-modal-page__body" :style="bodyStyle" direction="vertical" :show-scrollbar="false">
 					<slot />
@@ -502,6 +505,7 @@
 					<slot />
 				</view>
 				<view v-if="hasFooterSlot" class="ms-modal-page__footer" :style="footerStyle">
+					<view class="ms-modal-page__footer-line" />
 					<slot name="footer" />
 				</view>
 			</view>
@@ -641,16 +645,26 @@
 	}
 
 	.ms-modal-page__nav {
+		position: relative;
 		width: 100%;
-		height: $ms-modal-page-nav-h;
+		height: 46px;
 		flex-direction: row;
 		align-items: center;
 		padding-left: $ms-space-4;
-		padding-right: $ms-space-2;
+		padding-right: $ms-space-1;
 		box-sizing: border-box;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-modal-page__nav-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-modal-page__title {
@@ -660,13 +674,13 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		color: var(--ms-color-text, #{$ms-color-text});
-		font-size: var(--ms-font-xl, #{$ms-modal-page-fs-title});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
 		font-weight: $ms-font-weight-semibold;
 	}
 
 	.ms-modal-page__close {
-		width: 44px;
-		height: 44px;
+		width: 40px;
+		height: 40px;
 		border-radius: $ms-radius-pill;
 		align-items: center;
 		justify-content: center;
@@ -680,9 +694,18 @@
 		/* #endif */
 	}
 
+	.ms-modal-page__close-circle {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
+	}
+
 	/* #ifdef WEB */
 	.ms-modal-page__close:hover {
-		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		opacity: 0.78;
 	}
 
 	.ms-modal-page__close:focus-visible {
@@ -712,14 +735,24 @@
 	}
 
 	.ms-modal-page__footer {
+		position: relative;
 		width: 100%;
 		padding-top: $ms-space-3;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		padding-bottom: $ms-space-4;
 		box-sizing: border-box;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-modal-page__footer-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 </style>

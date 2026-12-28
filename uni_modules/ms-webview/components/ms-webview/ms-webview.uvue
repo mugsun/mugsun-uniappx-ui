@@ -182,6 +182,13 @@
 		} as Record<string, any>
 	})
 
+	const progressBarStyle = computed((): Record<string, any> => {
+		if (props.progressColor.length > 0) {
+			return { backgroundColor: props.progressColor }
+		}
+		return {}
+	})
+
 	const frameStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
 		if (props.height > 0) {
@@ -583,15 +590,20 @@
 					<ms-icon name="links-line" size="xs" tone="secondary" :pressable="false" />
 					<text class="ms-webview__nav-text">{{ copyLinkLabel }}</text>
 				</view>
+				<view class="ms-webview__hairline" flatten />
 			</view>
 		</slot>
 
 		<view v-if="showStatus && statusText.length > 0 && statusKind != 'error' && statusKind != 'blocked'" ref="statusRef" class="ms-webview__status">
 			<text :class="statusClass">{{ statusText }}</text>
+			<view class="ms-webview__hairline" flatten />
 		</view>
 		<!-- #endif -->
 
 		<view :class="frameClass" :style="frameStyle">
+			<view v-if="statusKind == 'loading' && hasSrc && !isMpInline" class="ms-webview__progress">
+				<view class="ms-webview__progress-bar" :style="progressBarStyle" />
+			</view>
 			<web-view
 				v-if="hasSrc && statusKind != 'error' && !isMpInline"
 				:key="reloadKey"
@@ -660,8 +672,8 @@
 		flex-direction: column;
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
-		border-radius: $ms-radius-md;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-radius: $ms-radius-lg;
 		overflow: hidden;
 	}
 
@@ -669,14 +681,24 @@
 		flex: 1;
 	}
 
+	.ms-webview__hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
 	.ms-webview__toolbar {
+		position: relative;
 		flex-direction: row;
 		flex-wrap: wrap;
 		align-items: center;
 		padding: 6px 8px;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		overflow: visible;
 	}
@@ -751,13 +773,11 @@
 	}
 
 	.ms-webview__status {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
 		padding: 6px 12px;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-webview__status-text {
@@ -768,7 +788,27 @@
 	}
 
 	.ms-webview__status-text--error {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
+	.ms-webview__progress {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 2px;
+		z-index: 2;
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		overflow: hidden;
+		pointer-events: none;
+	}
+
+	.ms-webview__progress-bar {
+		width: 100%;
+		height: 2px;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
+		transform: scaleX(0.68);
+		transform-origin: 0 50%;
 	}
 
 	.ms-webview__retry-text {
@@ -807,7 +847,7 @@
 		box-sizing: border-box;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
-		font-size: var(--ms-font-sm, #{$ms-webview-fs});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 1.45;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		text-align: center;
@@ -844,15 +884,15 @@
 	}
 
 	.ms-webview__fallback-btn {
-		margin-top: $ms-space-2;
-		min-height: 40px;
+		margin-top: $ms-space-3;
+		height: 36px;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		border-radius: $ms-radius-sm;
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
-		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		border-color: transparent;
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 		align-items: center;
 		justify-content: center;
 		transition-property: background-color, opacity;

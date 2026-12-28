@@ -32,6 +32,7 @@
 	type Rule = 'none' | 'phone' | 'email' | 'number'
 	type ContentAlign = 'left' | 'right'
 	type FieldBox = 'auto' | 'show' | 'hide' | ''
+	type ErrorAlign = 'auto' | 'left' | 'right' | ''
 	type ValidateOptions = {
 		silent?: boolean
 	}
@@ -87,6 +88,10 @@
 		readonly?: boolean | null
 		/** 项级错误文案显示开关（null 跟随 ms-form） */
 		showErrorMessage?: boolean | null
+		/** 项级错误图标开关（null 跟随 ms-form，默认关闭） */
+		errorIcon?: boolean | null
+		/** 错误文案对齐：auto（跟随 contentAlign）/ left / right；留空跟随 ms-form */
+		errorAlign?: ErrorAlign
 		/** 扩展校验规则数组 */
 		rules?: MsFormRule[]
 		/** 自定义根节点类名 */
@@ -118,6 +123,8 @@
 		disabled: null,
 		readonly: null,
 		showErrorMessage: null,
+		errorIcon: null,
+		errorAlign: '',
 		rules: (): MsFormRule[] => [],
 		customClass: '',
 	})
@@ -136,6 +143,8 @@
 		labelWidth: number
 		colon: boolean
 		showErrorMessage: boolean
+		errorIcon: boolean
+		errorAlign: string
 		disabled: boolean
 		readonly: boolean
 		fieldBox: string
@@ -157,7 +166,8 @@
 	let animSeq = 0
 	let validateSeq = 0
 	let destroyed = false
-	const FADE_MS = 180
+	const FADE_IN_MS = 160
+	const FADE_OUT_MS = 140
 	// #ifdef MP-WEIXIN
 	const mpErrorFade = mpFadeJob()
 	// #endif
@@ -181,6 +191,16 @@
 		if (props.showErrorMessage != null) return props.showErrorMessage
 		return formContext != null ? formContext.value.showErrorMessage : true
 	})
+	const showErrorIcon = computed((): boolean => {
+		if (props.errorIcon != null) return props.errorIcon
+		return formContext != null ? formContext.value.errorIcon : false
+	})
+	const effectiveErrorAlign = computed((): string => {
+		const mode = props.errorAlign.length > 0 ? props.errorAlign : formContext != null ? formContext.value.errorAlign : 'auto'
+		if (mode == 'left' || mode == 'right') return mode
+		return props.contentAlign == 'right' ? 'right' : 'left'
+	})
+	const isErrorRight = computed((): boolean => effectiveErrorAlign.value == 'right')
 	const itemDisabled = computed((): boolean => {
 		if (props.disabled != null) return props.disabled
 		return formContext != null ? formContext.value.disabled : false
@@ -260,7 +280,11 @@
 	function animateErrorOpacity(from: number, to: number, then: (() => void) | null): void {
 		cancelErrorAnim()
 		const seq = animSeq
-		const runDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(FADE_MS)
+		const isEnter = to > from
+		const baseMs = isEnter ? FADE_IN_MS : FADE_OUT_MS
+		const runDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(baseMs)
+		const fromY = isEnter ? 'translateY(-4px)' : 'translateY(0px)'
+		const toY = isEnter ? 'translateY(0px)' : 'translateY(-2px)'
 		scheduleAfterRender(() => {
 			if (destroyed || seq != animSeq) return
 			const el = errorWrapRef.value
@@ -271,6 +295,7 @@
 			if (runDur <= 0) {
 				if (el.style != null) {
 					el.style.setProperty('opacity', to.toString())
+					el.style.setProperty('transform', 'translateY(0px)')
 				}
 				if (then != null) {
 					then()
@@ -286,6 +311,7 @@
 			// #ifdef APP-HARMONY
 			if (el.style != null) {
 				el.style.setProperty('opacity', to.toString())
+				el.style.setProperty('transform', 'translateY(0px)')
 			}
 			if (then != null) {
 				then()
@@ -295,14 +321,15 @@
 			// #ifndef MP-WEIXIN || APP-HARMONY
 			try {
 				if (el.style != null) {
-					// 先写终值再起动画，避免动画结束或 cancel() 瞬间回弹到 opacity: 0
+					// 先写终值再起动画，避免动画结束或 cancel() 瞬间回弹或残留偏移
 					el.style.setProperty('opacity', to.toString())
+					el.style.setProperty('transform', toY)
 				}
 				if (typeof el.animate == 'function') {
 					errorAnim = el.animate(
 						[
-							{ opacity: from.toString() } as UniAnimationKeyframe,
-							{ opacity: to.toString() } as UniAnimationKeyframe,
+							{ opacity: from.toString(), transform: fromY } as UniAnimationKeyframe,
+							{ opacity: to.toString(), transform: toY } as UniAnimationKeyframe,
 						] as UniAnimationKeyframe[],
 						{
 							duration: runDur,
@@ -311,7 +338,10 @@
 					)
 				}
 			} catch (_e) {
-				if (el.style != null) el.style.setProperty('opacity', to.toString())
+				if (el.style != null) {
+					el.style.setProperty('opacity', to.toString())
+					el.style.setProperty('transform', 'translateY(0px)')
+				}
 			}
 			if (then != null) {
 				hideTimer = setTimeout(() => {
@@ -342,6 +372,7 @@
 			if (el != null && el.style != null) {
 				try {
 					el.style.setProperty('opacity', '1')
+					el.style.setProperty('transform', 'translateY(0px)')
 				} catch (_e) {}
 			}
 		}
@@ -392,18 +423,15 @@
 	})
 
 	const boxClass = computed((): string => {
-		const parts: string[] = ['ms-form-item__box']
-		if (props.bordered) parts.push('ms-form-item__box--bordered')
-		if (error.value.length > 0 && isFieldPlain.value) parts.push('ms-form-item__box--invalid')
-		return parts.join(' ')
+		return vertical.value ? 'ms-form-item__box ms-form-item__box--vertical' : 'ms-form-item__box'
 	})
 
 	const hoverClass = computed((): string => {
 		return props.arrow && !itemDisabled.value && !itemReadonly.value ? 'ms-form-item--pressed' : 'none'
 	})
 
-	const fieldClass = computed((): string => {
-		return vertical.value ? 'ms-form-item__field' : 'ms-form-item__field ms-form-item__field--row'
+	const mainClass = computed((): string => {
+		return vertical.value ? 'ms-form-item__main' : 'ms-form-item__main ms-form-item__main--row'
 	})
 
 	const contentClass = computed((): string => {
@@ -449,12 +477,49 @@
 		return parts.join(' ')
 	})
 
+	const showErrorLine = computed((): boolean => errorMounted.value && formShowError.value)
+	const showHelpLine = computed((): boolean => props.help.length > 0 && !showErrorLine.value)
+
 	const actionHover = computed((): string => (isActionBlocked.value ? 'none' : 'ms-form-item__action--pressed'))
-	const bodyClass = computed((): string => (vertical.value ? 'ms-form-item__body ms-form-item__body--vertical' : 'ms-form-item__body'))
-	const labelBoxClass = computed((): string => 'ms-form-item__label-box ms-form-item__label-box--' + (vertical.value ? 'top' : align.value))
+	const bodyClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__body']
+		if (vertical.value) {
+			parts.push('ms-form-item__body--vertical')
+		} else if (props.contentAlign == 'right' && !showErrorLine.value && !showHelpLine.value) {
+			parts.push('ms-form-item__body--center')
+		}
+		return parts.join(' ')
+	})
+	const labelBoxClass = computed((): string => {
+		const parts: string[] = ['ms-form-item__label-box']
+		if (vertical.value) {
+			parts.push('ms-form-item__label-box--top')
+		} else {
+			parts.push('ms-form-item__label-box--' + align.value)
+			if (!isFieldPlain.value) {
+				parts.push('ms-form-item__label-box--boxed')
+			}
+		}
+		return parts.join(' ')
+	})
+
+	const helpClass = computed((): string => {
+		return isErrorRight.value ? 'ms-form-item__help ms-form-item__help--right' : 'ms-form-item__help'
+	})
+
+	const errorWrapClass = computed((): string => {
+		return isErrorRight.value
+			? 'ms-form-item__error-wrap ms-form-item__error-wrap--right'
+			: 'ms-form-item__error-wrap'
+	})
+
+	const errorTextClass = computed((): string => {
+		return isErrorRight.value
+			? 'ms-form-item__error ms-form-item__error--right'
+			: 'ms-form-item__error ms-form-item__error--left'
+	})
 
 	const labelStyle = computed((): string => (vertical.value ? '' : 'width: ' + width.value.toString() + 'px;'))
-	const messageStyle = computed((): string => (vertical.value ? '' : 'margin-left: ' + width.value.toString() + 'px;'))
 
 	const labelText = computed((): string => (formColon.value && props.label.length > 0 ? props.label + msT('formColon', '：') : props.label))
 	const isRequired = computed((): boolean => props.required || hasRequiredRule.value)
@@ -462,7 +527,6 @@
 	const starLeads = computed((): boolean => showAsterisk.value && align.value == 'right')
 	const starTrails = computed((): boolean => showAsterisk.value && align.value != 'right')
 	const colonText = computed((): string => (formColon.value && props.label.length > 0 ? msT('formColon', '：') : ''))
-	const showErrorLine = computed((): boolean => errorMounted.value && formShowError.value)
 
 	function buildRuleConfig(): MsFormBuiltinConfig {
 		return {
@@ -734,35 +798,41 @@
 						<text :class="actionTextClass">{{ action }}</text>
 					</view>
 				</view>
-				<view :class="fieldClass">
-					<view :class="contentClass">
-						<text v-if="selfDraw" :class="valueClass">{{ valueText }}</text>
-						<slot />
+				<view :class="mainClass">
+					<view class="ms-form-item__field">
+						<view :class="contentClass">
+							<text v-if="selfDraw" :class="valueClass">{{ valueText }}</text>
+							<slot />
+						</view>
+						<slot name="extra" />
+						<view
+							v-if="actionOnRow"
+							:class="actionEndClass"
+							:ref="(el: any) => bindMsA11y(el, { tabindex: isActionBlocked ? -1 : 0, role: 'button', 'aria-disabled': isActionBlocked ? 'true' : 'false' })"
+							:hover-class="actionHover"
+							:hover-start-time="0"
+							:hover-stay-time="100"
+							@click.stop="onAction"
+							@keydown.stop="onActionKeydown"
+						>
+							<text :class="actionTextClass">{{ action }}</text>
+						</view>
+						<view v-if="arrow" class="ms-form-item__arrow">
+							<ms-icon name="chevron-forward" size="md" tone="tertiary" :pressable="false" />
+						</view>
 					</view>
-					<slot name="extra" />
-					<view
-						v-if="actionOnRow"
-						:class="actionEndClass"
-						:ref="(el: any) => bindMsA11y(el, { tabindex: isActionBlocked ? -1 : 0, role: 'button', 'aria-disabled': isActionBlocked ? 'true' : 'false' })"
-						:hover-class="actionHover"
-						:hover-start-time="0"
-						:hover-stay-time="100"
-						@click.stop="onAction"
-						@keydown.stop="onActionKeydown"
-					>
-						<text :class="actionTextClass">{{ action }}</text>
-					</view>
-					<view v-if="arrow" class="ms-form-item__arrow">
-						<ms-icon name="chevron-forward" size="lg" tone="tertiary" :pressable="false" />
+					<text v-if="showHelpLine" :class="helpClass">{{ help }}</text>
+					<view v-show="showErrorLine" ref="errorWrapRef" :class="errorWrapClass">
+						<slot name="error" :message="error">
+							<view v-if="showErrorIcon" class="ms-form-item__error-icon">
+								<ms-icon name="alert-circle-fill" size="xs" tone="danger" :pressable="false" />
+							</view>
+							<text :class="errorTextClass">{{ error }}</text>
+						</slot>
 					</view>
 				</view>
 			</view>
-			<text v-if="help.length > 0" class="ms-form-item__help" :style="messageStyle">{{ help }}</text>
-			<view v-show="showErrorLine" ref="errorWrapRef" class="ms-form-item__error-wrap" :style="messageStyle">
-				<slot name="error" :message="error">
-					<text class="ms-form-item__error">{{ error }}</text>
-				</slot>
-			</view>
+			<view v-if="bordered" class="ms-form-item__divider" />
 		</view>
 	</view>
 </template>
@@ -796,33 +866,42 @@
 	}
 
 	.ms-form-item__box {
+		position: relative;
 		flex-direction: column;
-		padding-top: $ms-space-1;
-		padding-bottom: $ms-space-1;
+		padding-top: 10px;
+		padding-bottom: 10px;
 	}
 
-	.ms-form-item__box--bordered {
-		border-bottom-width: $ms-divider-width;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-form-item__box--vertical {
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
 	}
 
-	.ms-form-item__box--invalid {
-		border-bottom-color: var(--ms-color-danger, #{$ms-color-danger});
+	.ms-form-item__divider {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-form-item__body {
 		flex-direction: row;
-		align-items: center;
+		align-items: flex-start;
 		width: 100%;
-		min-height: $ms-input-height;
+	}
+
+	.ms-form-item__body--center {
+		align-items: center;
 	}
 
 	.ms-form-item__body--vertical {
 		flex-direction: column;
 		align-items: stretch;
-		padding-top: $ms-space-2;
-		padding-bottom: $ms-space-2;
 	}
 
 	.ms-form-item__label-box {
@@ -835,25 +914,28 @@
 
 	.ms-form-item__label-box--left {
 		justify-content: flex-start;
-		align-self: flex-start;
-		min-height: $ms-input-height;
+		min-height: 24px;
 	}
 
 	.ms-form-item__label-box--right {
 		justify-content: flex-end;
-		align-self: flex-start;
+		min-height: 24px;
+	}
+
+	.ms-form-item__label-box--boxed {
 		min-height: $ms-input-height;
 	}
 
 	.ms-form-item__label-box--top {
 		justify-content: flex-start;
 		padding-right: 0;
-		padding-bottom: $ms-space-2;
+		padding-bottom: 6px;
 	}
 
 	.ms-form-item__asterisk {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 	.ms-form-item__asterisk--lead {
 		margin-right: 2px;
@@ -863,7 +945,8 @@
 	}
 
 	.ms-form-item__label {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
@@ -871,14 +954,21 @@
 		flex: 1;
 	}
 
-	.ms-form-item__field {
-		flex-direction: row;
-		align-items: center;
+	.ms-form-item__main {
+		flex-direction: column;
 		min-width: 0;
 	}
 
-	.ms-form-item__field--row {
+	.ms-form-item__main--row {
 		flex: 1;
+	}
+
+	.ms-form-item__field {
+		flex-direction: row;
+		align-items: center;
+		width: 100%;
+		min-width: 0;
+		min-height: 24px;
 	}
 
 	.ms-form-item__content {
@@ -892,8 +982,8 @@
 	}
 
 	.ms-form-item__value {
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		line-height: 1.45;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 24px;
 		color: var(--ms-color-text, #{$ms-color-text});
 		white-space: nowrap;
 		overflow: hidden;
@@ -901,7 +991,7 @@
 	}
 
 	.ms-form-item__value--empty {
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-form-item__value--right {
@@ -910,10 +1000,8 @@
 
 	.ms-form-item__action {
 		flex-shrink: 0;
-		min-height: 36px;
+		min-height: 24px;
 		justify-content: center;
-		padding-top: $ms-space-1;
-		padding-bottom: $ms-space-1;
 		padding-left: $ms-space-3;
 		border-radius: $ms-radius-sm;
 		/* #ifdef WEB */
@@ -940,8 +1028,7 @@
 	/* #endif */
 
 	.ms-form-item__action--end {
-		padding-top: $ms-space-2;
-		padding-bottom: $ms-space-2;
+		align-items: center;
 	}
 
 	.ms-form-item__action--disabled {
@@ -956,7 +1043,7 @@
 
 	.ms-form-item__action-text {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		line-height: 1.45;
+		line-height: 24px;
 		color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
@@ -971,21 +1058,48 @@
 
 	.ms-form-item__help {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 1.5;
+		line-height: 18px;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
-		padding-bottom: $ms-space-2;
+		margin-top: $ms-space-1;
+	}
+
+	.ms-form-item__help--right {
+		text-align: right;
 	}
 
 	.ms-form-item__error-wrap {
 		flex-direction: row;
-		align-items: center;
-		padding-bottom: $ms-space-2;
+		align-items: flex-start;
+		margin-top: $ms-space-1;
 		opacity: 1;
+	}
+
+	.ms-form-item__error-wrap--right {
+		justify-content: flex-end;
+	}
+
+	.ms-form-item__error-icon {
+		flex-direction: column;
+		justify-content: center;
+		height: 18px;
+		flex-shrink: 0;
+		margin-right: $ms-space-1;
 	}
 
 	.ms-form-item__error {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 1.5;
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		line-height: 18px;
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
+	.ms-form-item__error--left {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.ms-form-item__error--right {
+		flex-shrink: 1;
+		min-width: 0;
+		text-align: right;
 	}
 </style>

@@ -195,6 +195,7 @@
   - `description?: string` = `''` — desc 别名：默认用途说明
   - `descriptions?: Record<string, any>` = `(): Record<string, PermissionGuideEntry> => ({})` — 自定义权限说明映射表（覆盖或扩展内置常见 Android 权限文案）
   - `autoHideMs?: number` = `0` — 手动展示后的自动收起时长（ms，0 表示不自动收起）
+  - `tone?: 'default' | 'primary' | 'warning' | 'danger'` = `'default'` — 视觉语义风格：default 浮层卡片 / primary 柔和主色 / warning 警告柔底 / danger 危险柔底
   - `zIndex?: number` = `0` — 浮层层级
   - `haptic?: boolean` = `true` — 点击关闭按钮是否触发轻触觉
   - `customClass?: string` = `''` — 自定义根节点类名
@@ -585,7 +586,7 @@
   - `theme?: 'default' | 'primary' | 'brand' | 'danger' | 'error' | 'success' | 'warning' | 'light'` = `'primary'` — 主题色：default / primary / danger / success / warning / light
   - `variant?: 'solid' | 'soft' | 'outline' | 'dashed' | 'text'` = `'solid'` — 样式：solid / soft（浅底轻按钮）/ outline / dashed / text
   - `size?: 'xs' | 'sm' | 'md' | 'lg'` — 尺寸：xs / sm / md / lg
-  - `shape?: 'rectangle' | 'square' | 'round' | 'circle'` = `'round'` — 外形：round 胶囊（默认）/ rectangle 圆角矩形 / square 小圆角 / circle 圆形（配 iconOnly）
+  - `shape?: 'rectangle' | 'square' | 'round' | 'circle'` = `'rectangle'` — 外形：rectangle 圆角矩形（默认）/ round 胶囊 / square 小圆角 / circle 圆形（配 iconOnly）
   - `block?: boolean` = `false` — 是否通栏宽度
   - `ghost?: boolean` = `false` — 幽灵按钮（透明底描边）
   - `disabled?: boolean` = `false` — 是否禁用
@@ -662,6 +663,7 @@
   - `statusLabel?: string` = `''` — 右上状态图标无障碍标签（缺省跟随语言环境）
   - `radius?: 'md' | 'lg'` = `'lg'` — 圆角档位
   - `bordered?: boolean` = `false` — 是否显示边框
+  - `headerBorder?: boolean` = `false` — 是否在标题区下方显示 0.5px 分隔细线
   - `shadow?: boolean` = `false` — 是否投影
   - `clickable?: boolean` = `false` — 是否开启整卡按压缩放与可点光标（不影响 @click 触发）
   - `haptic?: boolean` = `true` — 可点击或点状态图标时是否触发轻触觉反馈
@@ -1064,7 +1066,7 @@
   - `align?: 'left' | 'center' | 'right'` = `'center'` — 对齐方式
   - `dashed?: boolean` = `false` — 是否虚线（向后兼容，优先于 lineStyle）
   - `lineStyle?: 'solid' | 'dashed' | 'dotted'` = `'solid'` — 线条样式：实线 / 虚线 / 点线
-  - `hairline?: boolean` = `false` — 0.5px 极细分割线
+  - `hairline?: boolean` = `true` — 0.5px 极细分割线
   - `spacing?: 'none' | 'sm' | 'md' | 'lg'` = `'none'` — 内置对称外边距（水平为上下，垂直为左右）
   - `text?: string` = `''` — 展示文案
   - `customClass?: string` = `''` — 外部自定义样式类
@@ -1292,6 +1294,8 @@
   - `labelWidth?: number` = `88` — 标签宽度（px，默认 88 对齐 $ms-input-label-width，4 汉字 + 星号/冒号不折行）
   - `colon?: boolean` = `false` — 标签后是否显示冒号
   - `showErrorMessage?: boolean` = `true` — 是否显示校验错误
+  - `errorIcon?: boolean` = `false` — 校验失败时是否在错误文案前显示警示图标
+  - `errorAlign?: 'auto' | 'left' | 'right'` = `'auto'` — 错误文案对齐方式：auto（跟随表单项 contentAlign）/ left / right
   - `disabled?: boolean` = `false` — 是否禁用
   - `readonly?: boolean` = `false` — 是否只读
   - `fieldBox?: 'auto' | 'show' | 'hide'` = `'auto'` — 表单项里输入框的外框：auto / show / hide
@@ -1335,6 +1339,8 @@
   - `disabled?: boolean | null` = `null` — 项级禁用覆盖（null 跟随 ms-form）
   - `readonly?: boolean | null` = `null` — 项级只读覆盖（null 跟随 ms-form）
   - `showErrorMessage?: boolean | null` = `null` — 项级错误文案显示开关（null 跟随 ms-form）
+  - `errorIcon?: boolean | null` = `null` — 项级错误图标开关（null 跟随 ms-form，默认关闭）
+  - `errorAlign?: 'auto' | 'left' | 'right' | ''` = `''` — 错误文案对齐：auto（跟随 contentAlign）/ left / right；留空跟随 ms-form
   - `rules?: any[]` = `(): MsFormRule[] => []` — 扩展校验规则数组
   - `customClass?: string` = `''` — 自定义根节点类名
 - Events: `@action`, `@click`, `@validate`
@@ -1564,7 +1570,7 @@
   - `showAnchor?: boolean` = `true` — 是否渲染分组头
   - `sticky?: boolean` = `true` — 是否启用分组头吸顶（仅 showAnchor=true 时生效）
   - `itemHeight?: number` = `44` — 单行逻辑估算高度（px），自定义行槽时用于滚动反推校准
-  - `anchorHeight?: number` = `28` — 分组头逻辑估算高度（px），自定义头槽时用于滚动反推校准
+  - `anchorHeight?: number` = `30` — 分组头逻辑估算高度（px），自定义头槽时用于滚动反推校准
   - `emptyText?: string` = `'暂无数据'` — 空态提示文案
   - `haptic?: boolean` = `true` — 切换字母或点击列表行时是否触发轻触觉反馈
   - `customClass?: string` = `''` — 外部自定义样式类
@@ -1779,7 +1785,7 @@
   - `confirmText?: string` = `''` — 确认按钮文案
   - `cancelText?: string` = `''` — 取消按钮文案
   - `showCancel?: boolean` = `false` — 是否显示取消按钮
-  - `buttonLayout?: 'horizontal' | 'vertical'` = `'horizontal'` — 按钮排布：horizontal / vertical
+  - `buttonLayout?: 'flush' | 'inset' | 'horizontal' | 'vertical'` = `'flush'` — 按钮排布：flush（默认通栏发丝线动作条）/ inset（内缩圆角按钮）/ horizontal（同 flush）/ vertical（竖向堆叠）
   - `theme?: 'default' | 'danger' | 'error'` = `'default'` — 主题色
   - `closeBtn?: boolean` = `false` — 是否显示关闭按钮
   - `closeOnOverlayClick?: boolean` = `false` — 点击遮罩是否关闭
@@ -1968,7 +1974,7 @@
   - `keepAlive?: boolean` = `false` — 关闭后是否保留插槽子树（避免重型内容反复卸载重建）
   - `showClose?: boolean` = `false` — 在内容下方或右上角展示快捷关闭圆形按钮
   - `closePosition?: 'bottom' | 'top-right'` = `'bottom'` — 关闭按钮位置
-  - `fullScreen?: boolean` = `false` — Web 端是否覆盖原生导航栏（top: 0）
+  - `fullScreen?: boolean` = `true` — Web 端是否覆盖原生导航栏（默认 true，从 top: 0 完整覆盖顶部导航栏）
   - `haptic?: boolean` = `true` — 是否启用原生轻触觉反馈
   - `customClass?: string` = `''` — 自定义根节点类名
 - Events: `@click`, `@close`, `@closed`, `@open`, `@update:modelValue`, `@update:visible`
@@ -3110,7 +3116,7 @@
   - `level?: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'` = `'h1'` — 标题层级
   - `lines?: number` = `0` — 最大显示行数，>0 时超出省略
   - `align?: 'left' | 'center' | 'right'` = `'left'` — 水平对齐方式
-  - `tone?: 'default' | 'secondary' | 'primary'` = `'default'` — 语义色阶
+  - `tone?: 'default' | 'secondary' | 'tertiary' | 'primary'` = `'default'` — 语义色阶
   - `clickable?: boolean` = `false` — 是否展示按压态与可点光标（不影响 @click 触发）
   - `haptic?: boolean` = `true` — 可点击时是否触发轻触觉反馈
   - `selectable?: boolean` = `false` — 是否允许长按选字复制

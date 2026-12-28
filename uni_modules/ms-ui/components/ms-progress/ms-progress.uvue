@@ -125,8 +125,26 @@
 		return 'ms-progress__circle ms-progress__circle--' + effectiveSize.value
 	})
 
+	const lineLabelClass = computed((): string => {
+		const parts = ['ms-progress__label', 'ms-progress__label--line']
+		const st = resolvedStatus.value
+		if (st == 'success' || st == 'warning' || st == 'error') {
+			parts.push('ms-progress__label--status-' + st)
+		}
+		return parts.join(' ')
+	})
+
 	const circleLabelClass = computed((): string => {
-		return 'ms-progress__label ms-progress__label--circle ms-progress__label--circle-' + effectiveSize.value
+		const parts = [
+			'ms-progress__label',
+			'ms-progress__label--circle',
+			'ms-progress__label--circle-' + effectiveSize.value,
+		]
+		const st = resolvedStatus.value
+		if (st == 'success' || st == 'warning' || st == 'error') {
+			parts.push('ms-progress__label--status-' + st)
+		}
+		return parts.join(' ')
 	})
 
 	const barHeight = computed((): number => {
@@ -514,7 +532,7 @@
 							:tone="statusIconTone"
 							:pressable="false"
 						/>
-						<text v-else class="ms-progress__label ms-progress__label--line">{{ labelText }}</text>
+						<text v-else :class="lineLabelClass">{{ labelText }}</text>
 					</slot>
 				</slot>
 			</view>
@@ -611,7 +629,7 @@
 		position: relative;
 		flex: 1;
 		min-width: 0;
-		background-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		overflow: hidden;
 	}
 
@@ -704,7 +722,7 @@
 		left: 0;
 		align-items: center;
 		justify-content: center;
-		background-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		background-image: conic-gradient(
 			var(--ms-color-primary, #{$ms-color-primary}) 0deg var(--p-deg, 0deg),
 			transparent var(--p-deg, 0deg) 360deg
@@ -819,9 +837,21 @@
 		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		white-space: nowrap;
-		/* #ifdef WEB || MP-WEIXIN */
+		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
+	}
+
+	.ms-progress__label--status-success {
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
+	}
+
+	.ms-progress__label--status-warning {
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+	}
+
+	.ms-progress__label--status-error {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-progress__label--plump {
@@ -910,7 +940,7 @@
 		top: 0;
 		left: 0;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		border-radius: $ms-radius-pill;
 		box-sizing: border-box;
 	}

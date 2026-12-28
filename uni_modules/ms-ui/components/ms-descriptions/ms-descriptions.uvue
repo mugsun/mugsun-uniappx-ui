@@ -219,10 +219,11 @@
 		if (cell.mono) {
 			parts.push('ms-desc__val--mono')
 		}
-		if (props.layout == 'vertical' && cell.copyable) {
-			parts.push('ms-desc__val--vertical-copy')
+		const isEndAlign = props.layout == 'horizontal' && props.labelWidth.length == 0 && effectiveCol.value == 1
+		if (cell.copyable && !isEndAlign) {
+			parts.push('ms-desc__val--inline-copy')
 		}
-		if (props.layout == 'horizontal' && props.labelWidth.length == 0 && effectiveCol.value == 1) {
+		if (isEndAlign) {
 			parts.push('ms-desc__val--right')
 		}
 		return parts.join(' ')
@@ -354,13 +355,14 @@
 	<!-- #ifndef APP-HARMONY -->
 	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'region', 'aria-label': resolvedAriaLabel }) }" :class="rootClass">
 	<!-- #endif -->
-		<view v-if="showHeader" class="ms-desc__header">
+		<view v-if="showHeader" :class="bordered ? 'ms-desc__header' : 'ms-desc__header ms-desc__header--plain'">
 			<slot name="title">
 				<text class="ms-desc__title">{{ title }}</text>
 			</slot>
 			<slot name="extra">
 				<text v-if="extra.length > 0" class="ms-desc__extra">{{ extra }}</text>
 			</slot>
+			<view v-if="!bordered && rows.length > 0" class="ms-desc__header-hairline" />
 		</view>
 
 		<view :class="bordered ? 'ms-desc__body ms-desc__body--bordered' : 'ms-desc__body'">
@@ -400,7 +402,9 @@
 							/>
 						</view>
 					</view>
+					<view v-if="bordered && cIdx < row.length - 1" class="ms-desc__col-hairline" />
 				</view>
+				<view v-if="rIdx < rows.length - 1" class="ms-desc__row-hairline" />
 			</view>
 		</view>
 	</view>
@@ -415,10 +419,28 @@
 	}
 
 	.ms-desc__header {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
 		margin-bottom: $ms-space-2;
+	}
+
+	.ms-desc__header--plain {
+		padding-bottom: $ms-space-3;
+		margin-bottom: $ms-space-3;
+	}
+
+	.ms-desc__header-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-desc__title {
@@ -464,23 +486,34 @@
 	}
 
 	.ms-desc__row {
+		position: relative;
 		width: 100%;
 		flex-direction: row;
 		align-items: stretch;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-desc__row--bordered {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		/* 行分隔由 .ms-desc__row-hairline 0.5px 光学细线绘制 */
 	}
 
 	.ms-desc__row--last {
 		border-bottom-width: 0;
 	}
 
+	.ms-desc__row-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
 	.ms-desc__cell {
+		position: relative;
 		flex: 1;
 		min-width: 0;
 		padding-top: $ms-space-3;
@@ -542,9 +575,19 @@
 	}
 
 	.ms-desc__cell--split {
-		border-right-width: 1px;
-		border-right-style: solid;
-		border-right-color: var(--ms-color-border, #{$ms-color-border});
+		/* 列分隔由 .ms-desc__col-hairline 0.5px 光学细线绘制 */
+	}
+
+	.ms-desc__col-hairline {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 100% 0;
+		pointer-events: none;
 	}
 
 	.ms-desc__cell--full {
@@ -582,14 +625,14 @@
 		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 24px;
 		color: var(--ms-color-text, #{$ms-color-text});
-		font-weight: $ms-font-weight-medium;
+		font-weight: 400;
 		word-break: normal;
 		/* #ifndef APP */
 		overflow-wrap: break-word;
 		/* #endif */
 	}
 
-	.ms-desc__val--vertical-copy {
+	.ms-desc__val--inline-copy {
 		flex: 0 1 auto;
 	}
 
@@ -606,27 +649,29 @@
 
 	.ms-desc__val--primary {
 		color: var(--ms-color-primary, #{$ms-color-primary});
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-desc__val--success {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-desc__val--warning {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-desc__val--danger {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-desc__copy {
-		margin-left: $ms-space-1;
-		margin-top: -8px;
-		margin-bottom: -8px;
-		margin-right: 0;
-		width: 40px;
-		height: 40px;
+		margin-top: -6px;
+		margin-bottom: -6px;
+		width: 36px;
+		height: 36px;
 		border-radius: $ms-radius-sm;
 		align-items: center;
 		justify-content: center;
@@ -640,11 +685,13 @@
 	}
 
 	.ms-desc__copy--end {
-		margin-right: -13px;
+		margin-left: -4px;
+		margin-right: -12px;
 	}
 
 	.ms-desc__copy--inline {
-		margin-left: -4px;
+		margin-left: -6px;
+		margin-right: -12px;
 	}
 
 	.ms-desc__copy--pressed {

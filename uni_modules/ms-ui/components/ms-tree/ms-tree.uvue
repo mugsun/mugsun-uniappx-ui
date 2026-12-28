@@ -689,7 +689,7 @@
 			</slot>
 		</view>
 		<view
-			v-for="row in viewRows"
+			v-for="(row, rowIdx) in viewRows"
 			:key="row.id"
 			:class="row.rowClass"
 			:style="row.rowStyle"
@@ -712,8 +712,8 @@
 				<view v-else-if="row.hasChildren" :class="chevronClass(row)">
 					<ms-icon
 						name="arrow-right-s-line"
-						size="sm"
-						tone="secondary"
+						size="md"
+						tone="tertiary"
 						:pressable="false"
 					/>
 				</view>
@@ -760,6 +760,7 @@
 					<text v-else :class="row.labelClass" :max-lines="1">{{ row.label }}</text>
 				</slot>
 			</view>
+			<view v-if="rowIdx < viewRows.length - 1" class="ms-tree__hairline" />
 		</view>
 	</view>
 </template>
@@ -782,11 +783,12 @@
 		padding-top: $ms-space-4;
 		padding-bottom: $ms-space-4;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 		text-align: center;
 	}
 
 	.ms-tree__row {
+		position: relative;
 		width: 100%;
 		min-height: $ms-tree-row-h;
 		flex-direction: row;
@@ -795,6 +797,18 @@
 		border-radius: $ms-radius-sm;
 		box-sizing: border-box;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-tree__hairline {
+		position: absolute;
+		left: $ms-space-3;
+		right: $ms-space-3;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	/* #ifdef WEB */
@@ -925,7 +939,7 @@
 		flex-shrink: 0;
 		padding-left: 3px;
 		padding-right: 3px;
-		border-radius: $ms-radius-sm;
+		border-radius: $ms-radius-xs;
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 		font-size: var(--ms-font-md, #{$ms-font-md});
 		font-weight: $ms-font-weight-semibold;
@@ -938,7 +952,7 @@
 
 	.ms-tree__label--selected {
 		color: var(--ms-color-primary, #{$ms-color-primary});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-tree__label--pressed {

@@ -820,8 +820,9 @@
 							<text class="ms-devtool__bar-badge" flatten>{{ entries.length }} {{ msConfig.t('devCountUnit', '条') }}</text>
 						</view>
 						<view :class="isOpen ? 'ms-devtool__bar-chevron ms-devtool__bar-chevron--open' : 'ms-devtool__bar-chevron'">
-							<ms-icon name="chevron-down" size="md" tone="secondary" :pressable="false" />
+							<ms-icon name="chevron-down" size="md" tone="tertiary" :pressable="false" />
 						</view>
+						<view v-if="floating" class="ms-devtool__bar-line" />
 					</view>
 
 					<view v-if="isOpen" class="ms-devtool__body">
@@ -907,6 +908,7 @@
 								<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
 									<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
 								</view>
+								<view v-if="idx < displayEntries.length - 1" class="ms-devtool__row-line" />
 							</list-item>
 						</list-view>
 						<list-view v-else-if="activeTab == 'storage' && storageItems.length > 0" class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
@@ -914,10 +916,13 @@
 								v-for="(st, si) in storageItems"
 								:key="st.key"
 								:type="2"
-								:class="si == storageItems.length - 1 ? 'ms-devtool__row ms-devtool__row--last' : 'ms-devtool__row'"
+								:class="si == storageItems.length - 1 ? 'ms-devtool__entry ms-devtool__entry--last' : 'ms-devtool__entry'"
 							>
-								<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
-								<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+								<view class="ms-devtool__row" flatten>
+									<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
+									<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+								</view>
+								<view v-if="si < storageItems.length - 1" class="ms-devtool__row-line" />
 							</list-item>
 						</list-view>
 						<text v-else class="ms-devtool__empty">{{ activeTab == 'storage' ? msConfig.t('devEmptyStorage', '暂无本地存储') : (errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录')) }}</text>
@@ -949,6 +954,7 @@
 									<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
 										<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
 									</view>
+									<view v-if="idx < displayEntries.length - 1" class="ms-devtool__row-line" />
 								</view>
 								<text v-if="isFilteredEmpty" class="ms-devtool__empty">{{ errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录') }}</text>
 							</template>
@@ -956,11 +962,13 @@
 								<view
 									v-for="(st, si) in storageItems"
 									:key="st.key"
-									:class="si == storageItems.length - 1 ? 'ms-devtool__row ms-devtool__row--last' : 'ms-devtool__row'"
-									flatten
+									:class="si == storageItems.length - 1 ? 'ms-devtool__entry ms-devtool__entry--last' : 'ms-devtool__entry'"
 								>
-									<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
-									<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+									<view class="ms-devtool__row" flatten>
+										<text class="ms-devtool__cell ms-devtool__cell--api" :max-lines="1" flatten>{{ st.key }}</text>
+										<text class="ms-devtool__cell ms-devtool__cell--storage" :max-lines="1" flatten>{{ st.preview }}</text>
+									</view>
+									<view v-if="si < storageItems.length - 1" class="ms-devtool__row-line" />
 								</view>
 								<text v-if="storageItems.length == 0" class="ms-devtool__empty">{{ msConfig.t('devEmptyStorage', '暂无本地存储') }}</text>
 							</template>
@@ -968,6 +976,7 @@
 						<!-- #endif -->
 
 						<view class="ms-devtool__actions">
+							<view class="ms-devtool__actions-line" flatten />
 							<view
 								v-if="showCopy"
 								class="ms-devtool__action-btn ms-devtool__action-btn--gap"
@@ -1019,7 +1028,7 @@
 		left: 0;
 		right: 0;
 		bottom: 0;
-		z-index: 911;
+		z-index: 1011;
 		flex-direction: column;
 		align-items: center;
 		/* #ifdef WEB */
@@ -1062,7 +1071,7 @@
 		top: 0;
 		right: 0;
 		bottom: 0;
-		z-index: 910;
+		z-index: 1010;
 		background-color: var(--ms-overlay-bg, #{$ms-overlay-bg});
 		flex-direction: column;
 		justify-content: flex-end;
@@ -1126,6 +1135,7 @@
 	}
 
 	.ms-devtool__bar {
+		position: relative;
 		height: 44px;
 		flex-direction: row;
 		align-items: center;
@@ -1139,9 +1149,18 @@
 
 	.ms-devtool__bar--in-drawer {
 		background-color: transparent;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__bar-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-devtool__bar--pressed {
@@ -1267,7 +1286,7 @@
 	}
 
 	.ms-devtool__meta-val--offline {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-devtool__toolbar {
@@ -1317,7 +1336,7 @@
 	}
 
 	.ms-devtool__pill-text--err {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 		font-weight: $ms-font-weight-semibold;
 	}
 
@@ -1326,14 +1345,21 @@
 	}
 
 	.ms-devtool__entry {
+		position: relative;
 		flex-direction: column;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-devtool__entry--last {
-		border-bottom-width: 0;
+		position: relative;
+	}
+
+	.ms-devtool__row-line {
+		width: 100%;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-devtool__row {
@@ -1347,10 +1373,6 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
-	}
-
-	.ms-devtool__row--last {
-		border-bottom-width: 0;
 	}
 
 	.ms-devtool__row--pressed {
@@ -1371,13 +1393,15 @@
 	}
 
 	.ms-devtool__detail-text {
-		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-family: monospace;
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
 		line-height: 1.5;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		word-break: break-all;
 	}
 
 	.ms-devtool__cell {
+		font-family: monospace;
 		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
 		color: var(--ms-color-text, #{$ms-color-text});
 		overflow: hidden;
@@ -1418,6 +1442,7 @@
 	}
 
 	.ms-devtool__status-text {
+		font-family: monospace;
 		font-size: var(--ms-font-xs, #{$ms-font-xs});
 		font-weight: $ms-font-weight-semibold;
 		/* #ifndef APP */
@@ -1426,15 +1451,15 @@
 	}
 
 	.ms-devtool__status-text--ok {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-devtool__status-text--warn {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 	}
 
 	.ms-devtool__status-text--error {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-devtool__cell--time {
@@ -1449,7 +1474,7 @@
 	}
 
 	.ms-devtool__cell--slow {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 		font-weight: $ms-font-weight-semibold;
 	}
 
@@ -1457,7 +1482,7 @@
 		flex: 1;
 		min-width: 0;
 		text-align: right;
-		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		white-space: nowrap;
 		text-overflow: ellipsis;
@@ -1473,13 +1498,23 @@
 	}
 
 	.ms-devtool__actions {
+		position: relative;
 		flex-direction: row;
 		justify-content: flex-end;
 		padding-top: $ms-space-2;
 		margin-top: $ms-space-2;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-devtool__actions-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-devtool__action-btn,

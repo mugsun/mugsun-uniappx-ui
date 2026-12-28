@@ -565,8 +565,11 @@
 					:hover-stay-time="70"
 					@click="onCloseBtnTap"
 				>
-					<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+					<view class="ms-pay__close-circle">
+						<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+					</view>
 				</view>
+				<view class="ms-pay__head-line" />
 			</view>
 
 			<view class="ms-pay__amount-box">
@@ -581,40 +584,37 @@
 				<view v-if="channelList.length == 0" class="ms-pay__empty">
 					<text class="ms-pay__empty-text" flatten>{{ msT('noPayMethods', '暂无可用支付方式') }}</text>
 				</view>
-				<view
-					v-for="ch in channelList"
-					:key="ch.key"
-					:class="channelItemClass(ch)"
-					:hover-class="ch.disabled == true ? 'none' : channelHoverClass"
-					:hover-start-time="0"
-					:hover-stay-time="70"
-					@click="selectChannel(ch)"
-				>
-					<ms-icon
-						:name="ch.icon ?? 'bank-card-line'"
-						size="20"
-						:tone="ch.disabled == true ? 'tertiary' : activeChannel == ch.key ? 'primary' : 'secondary'"
-						:pressable="false"
-					/>
-					<view class="ms-pay__channel-meta">
-						<text class="ms-pay__channel-name" flatten>{{ ch.label }}</text>
-						<text v-if="(ch.description != null && ch.description.length > 0) || (ch.desc != null && ch.desc.length > 0)" class="ms-pay__channel-desc">{{ ch.description != null && ch.description.length > 0 ? ch.description : ch.desc }}</text>
+				<view v-else class="ms-pay__channel-list">
+					<view
+						v-for="(ch, ci) in channelList"
+						:key="ch.key"
+						:class="channelItemClass(ch)"
+						:hover-class="ch.disabled == true ? 'none' : channelHoverClass"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="selectChannel(ch)"
+					>
+						<ms-icon
+							:name="ch.icon ?? 'bank-card-line'"
+							size="20"
+							:tone="ch.disabled == true ? 'tertiary' : activeChannel == ch.key ? 'primary' : 'secondary'"
+							:pressable="false"
+						/>
+						<view class="ms-pay__channel-meta">
+							<text class="ms-pay__channel-name" flatten>{{ ch.label }}</text>
+							<text v-if="(ch.description != null && ch.description.length > 0) || (ch.desc != null && ch.desc.length > 0)" class="ms-pay__channel-desc">{{ ch.description != null && ch.description.length > 0 ? ch.description : ch.desc }}</text>
+						</view>
+						<view :class="activeChannel == ch.key && ch.disabled != true ? 'ms-pay__radio ms-pay__radio--on' : 'ms-pay__radio'">
+							<view v-if="activeChannel == ch.key && ch.disabled != true" class="ms-pay__radio-dot" />
+						</view>
+						<view v-if="ci < channelList.length - 1" class="ms-pay__channel-line" />
 					</view>
-					<ms-icon
-						:name="activeChannel == ch.key && ch.disabled != true ? 'checkmark-circle-fill' : 'radio-off'"
-						size="md"
-						:tone="activeChannel == ch.key && ch.disabled != true ? 'primary' : 'tertiary'"
-						:pressable="false"
-					/>
 				</view>
 
 				<view v-if="hasAgreement" class="ms-pay__agree" @click="toggleAgree">
-					<ms-icon
-						:name="agreed ? 'checkmark-circle-fill' : 'radio-off'"
-						size="sm"
-						:tone="agreed ? 'primary' : 'tertiary'"
-						:pressable="false"
-					/>
+					<view :class="agreed ? 'ms-pay__agree-check ms-pay__agree-check--on' : 'ms-pay__agree-check'">
+						<ms-icon v-if="agreed" name="check-line" size="xs" tone="on-primary" :pressable="false" />
+					</view>
 					<text class="ms-pay__agree-text" @click.stop="onAgreementTextTap">{{ agreementText }}</text>
 				</view>
 
@@ -678,9 +678,23 @@
 	}
 
 	.ms-pay__head {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-pay__head-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-pay__nav-btn {
@@ -696,6 +710,15 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-pay__close-circle {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
 	}
 
 	.ms-pay__nav-btn--static {
@@ -769,23 +792,40 @@
 		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
+	.ms-pay__channel-list {
+		flex-direction: column;
+		border-radius: $ms-radius-md;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		overflow: hidden;
+	}
+
 	.ms-pay__channel {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
-		padding: $ms-space-3;
-		margin-bottom: $ms-space-2;
-		border-radius: $ms-radius-md;
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
-		border-width: 1px;
-		border-style: solid;
-		border-color: transparent;
-		transform: scale(1);
-		transition-property: background-color, border-color, opacity, transform;
+		padding-top: $ms-space-3;
+		padding-bottom: $ms-space-3;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+		transition-property: background-color, opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-pay__channel-line {
+		position: absolute;
+		left: 44px;
+		right: $ms-space-3;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-pay__channel--static {
@@ -794,16 +834,37 @@
 
 	.ms-pay__channel--on {
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
-		border-color: var(--ms-color-primary-disabled, #{$ms-color-primary-disabled});
 	}
 
 	.ms-pay__channel--pressed {
 		opacity: $ms-opacity-pressed;
-		transform: scale(0.98);
 	}
 
 	.ms-pay__channel--pressed-static {
 		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-pay__radio {
+		width: 18px;
+		height: 18px;
+		border-radius: $ms-radius-pill;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-pay__radio--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-pay__radio-dot {
+		width: 8px;
+		height: 8px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
 	.ms-pay__channel--disabled {
@@ -835,12 +896,29 @@
 	.ms-pay__agree {
 		flex-direction: row;
 		align-items: center;
-		margin-top: $ms-space-1;
+		margin-top: $ms-space-2;
 		padding-top: $ms-space-1;
 		padding-bottom: $ms-space-1;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-pay__agree-check {
+		width: 18px;
+		height: 18px;
+		border-radius: $ms-radius-pill;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-pay__agree-check--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
 	.ms-pay__agree-text {
@@ -854,7 +932,7 @@
 		margin-top: $ms-space-2;
 		text-align: center;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-pay__busy-tip {

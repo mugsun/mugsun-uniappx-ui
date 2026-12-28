@@ -9,6 +9,7 @@
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
 	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
 	// #ifdef WEB
 	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
 	// #endif
@@ -169,8 +170,7 @@
 	const onlySelected = ref<boolean>(false)
 	const draft = ref<string[]>([] as string[])
 	const innerVisible = ref<boolean>(props.visible)
-	// 蒸汽 input placeholder-style 禁 CSS 变量，对齐 $ms-input-placeholder-color
-	const placeholderStyle = 'color: #707076'
+	const placeholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
 	const labelCache = new Map<string, string>()
 	const MAX_CACHE = 500
 	let searchTimer = -1
@@ -735,6 +735,7 @@
 					>
 						<text class="ms-picker-selected__action ms-picker-selected__action--primary" flatten>{{ _i18nConfirmText }}</text>
 					</view>
+					<view class="ms-picker-selected__header-border" />
 				</view>
 
 				<view v-if="showSearch" class="ms-picker-selected__search">
@@ -815,9 +816,10 @@
 							</view>
 							<view class="ms-picker-selected__row-body">
 								<slot name="item" :item="row.raw" :label="row.label" :selected="row.selected">
-									<text class="ms-picker-selected__label" flatten>{{ row.label }}</text>
+									<text :class="row.disabled ? 'ms-picker-selected__label ms-picker-selected__label--disabled' : 'ms-picker-selected__label'" flatten>{{ row.label }}</text>
 								</slot>
 							</view>
+							<view class="ms-picker-selected__row-border" />
 						</view>
 					</list-item>
 					<list-item v-if="loading" type="loading">
@@ -865,9 +867,10 @@
 						</view>
 						<view class="ms-picker-selected__row-body">
 							<slot name="item" :item="row.raw" :label="row.label" :selected="row.selected">
-								<text class="ms-picker-selected__label" flatten>{{ row.label }}</text>
+								<text :class="row.disabled ? 'ms-picker-selected__label ms-picker-selected__label--disabled' : 'ms-picker-selected__label'" flatten>{{ row.label }}</text>
 							</slot>
 						</view>
+						<view class="ms-picker-selected__row-border" />
 					</view>
 					<view v-if="loading" class="ms-picker-selected__empty">
 						<ms-loading size="sm" :text="msConfig.t('loadingDots', '加载中...')" />
@@ -882,6 +885,7 @@
 				<!-- #endif -->
 
 				<view v-if="footerVisible" class="ms-picker-selected__footer">
+					<view class="ms-picker-selected__footer-border" />
 					<view
 						:class="isReducedMotion ? 'ms-picker-selected__count-wrap ms-picker-selected__motion--static' : 'ms-picker-selected__count-wrap'"
 						:hover-class="multiple && (draft.length > 0 || onlySelected) ? actionPressedHover : 'none'"
@@ -956,22 +960,34 @@
 	}
 
 	.ms-picker-selected__header {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
-		height: $ms-picker-header-height;
+		height: 46px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-picker-selected__header-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-picker-selected__title {
 		flex: 1;
 		min-width: 0;
 		text-align: center;
-		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 		overflow: hidden;
@@ -1010,16 +1026,17 @@
 
 	.ms-picker-selected__action {
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.35;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
-		padding-top: $ms-space-3;
-		padding-bottom: $ms-space-3;
+		padding-top: 10px;
+		padding-bottom: 10px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 	}
 
 	.ms-picker-selected__action--primary {
 		color: var(--ms-color-primary, #{$ms-color-primary});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-picker-selected__search {
@@ -1134,6 +1151,7 @@
 	}
 
 	.ms-picker-selected__row {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		height: $ms-picker-selected-row-h;
@@ -1141,9 +1159,6 @@
 		padding-right: $ms-space-4;
 		padding-top: 0;
 		padding-bottom: 0;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
 		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
@@ -1151,6 +1166,18 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-picker-selected__row-border {
+		position: absolute;
+		left: $ms-space-4;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-picker-selected__row--on {
@@ -1175,7 +1202,7 @@
 		border-radius: $ms-radius-sm;
 		border-width: 1.5px;
 		border-style: solid;
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;
@@ -1222,6 +1249,10 @@
 		text-overflow: ellipsis;
 	}
 
+	.ms-picker-selected__label--disabled {
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
+	}
+
 	/* #ifdef WEB */
 	.ms-picker-selected__action-wrap:focus-visible,
 	.ms-picker-selected__clear-btn:focus-visible,
@@ -1258,15 +1289,26 @@
 	}
 
 	.ms-picker-selected__footer {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
 		height: 46px;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-2;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
+	}
+
+	.ms-picker-selected__footer-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-picker-selected__count-wrap {

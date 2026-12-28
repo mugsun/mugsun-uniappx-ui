@@ -11,6 +11,7 @@ Android 应用市场上架权限用途顶部浮层（位于 `ms-kits`）：深�
 | `title` | `string` | `'相机权限使用说明'` | 默认标题 |
 | `desc` | `string` | 默认说明 | 默认用途说明 |
 | `descriptions` | `Record<string, PermissionGuideEntry>` | `{}` | 自定义 Android 权限文案映射 |
+| `tone` | `'default' \| 'primary' \| 'warning' \| 'danger'` | `'default'` | 浮层语义色调（浅色语义底与对应图标/标题色） |
 
 ## Events
 

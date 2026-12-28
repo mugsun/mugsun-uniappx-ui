@@ -305,7 +305,7 @@
 	}
 
 	function resolveSortTone(key: string, sortable: boolean): string {
-		return isSortActive(key, sortable) ? 'primary' : 'secondary'
+		return isSortActive(key, sortable) ? 'primary' : 'tertiary'
 	}
 
 	function buildHeadTextClass(align: string, active: boolean): string {
@@ -746,11 +746,8 @@
 		return row.cells
 	}
 
-	function checkCellClass(hasBottom: boolean, isSummary: boolean, hasRightCols: boolean, disabled: boolean): string {
+	function checkCellClass(_hasBottom: boolean, isSummary: boolean, _hasRightCols: boolean, disabled: boolean): string {
 		const parts: string[] = ['ms-table__cell', 'ms-table__cell--check']
-		if (hasBottom) parts.push('ms-table__cell--row-border')
-		if (isSummary) parts.push('ms-table__cell--summary-border')
-		if (props.bordered && hasRightCols) parts.push('ms-table__cell--col-border')
 		if (!isSummary) {
 			if (disabled) {
 				parts.push('ms-table__cell--disabled')
@@ -764,10 +761,9 @@
 	}
 
 	function headCellClass(col: TableCol): string {
-		const parts: string[] = ['ms-table__cell', 'ms-table__cell--head', 'ms-table__cell--row-border']
+		const parts: string[] = ['ms-table__cell', 'ms-table__cell--head']
 		if (col.align == 'center') parts.push('ms-table__cell--center')
 		else if (col.align == 'right') parts.push('ms-table__cell--right')
-		if (props.bordered && !col.isPaneLast) parts.push('ms-table__cell--col-border')
 		if (col.sortable) {
 			parts.push('ms-table__cell--interactive')
 			parts.push('ms-table__cell--hoverable')
@@ -801,21 +797,18 @@
 		// #endif
 	}
 
-	function bodyCellClass(cell: TableCell, rowIsLast: boolean): string {
+	function bodyCellClass(cell: TableCell, _rowIsLast: boolean): string {
 		const parts: string[] = ['ms-table__cell', 'ms-table__cell--interactive']
 		if (msConfig.reducedMotion.value) parts.push('ms-table__cell--static')
 		if (cell.align == 'center') parts.push('ms-table__cell--center')
 		else if (cell.align == 'right') parts.push('ms-table__cell--right')
-		if (!rowIsLast) parts.push('ms-table__cell--row-border')
-		if (props.bordered && !cell.isLast) parts.push('ms-table__cell--col-border')
 		return parts.join(' ')
 	}
 
 	function summaryCellClass(sc: TableSummaryCell): string {
-		const parts: string[] = ['ms-table__cell', 'ms-table__cell--summary-border']
+		const parts: string[] = ['ms-table__cell']
 		if (sc.align == 'center') parts.push('ms-table__cell--center')
 		else if (sc.align == 'right') parts.push('ms-table__cell--right')
-		if (props.bordered && !sc.isPaneLast) parts.push('ms-table__cell--col-border')
 		return parts.join(' ')
 	}
 
@@ -1042,6 +1035,7 @@
 									</view>
 									<view v-show="!allSelected && indeterminate" class="ms-table__check-dash" />
 								</view>
+								<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 							</view>
 							<view
 								v-for="col in pane.cols"
@@ -1059,7 +1053,9 @@
 								<view v-if="col.sortable" class="ms-table__sort-icon">
 									<ms-icon :name="col.sortIcon" size="xs" :tone="col.sortTone" :pressable="false" />
 								</view>
+								<view v-if="bordered && !col.isPaneLast" class="ms-table__col-hairline" />
 							</view>
+							<view class="ms-table__row-hairline" />
 						</view>
 
 						<scroll-view
@@ -1090,6 +1086,7 @@
 											<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
 										</view>
 									</view>
+									<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 								</view>
 								<view
 									v-for="cell in rowCellsForPane(row, pane.id)"
@@ -1111,7 +1108,9 @@
 									>
 										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
 									</slot>
+									<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 								</view>
+								<view v-if="!row.isLast" class="ms-table__row-hairline" />
 							</view>
 							<view v-if="virtualWindow.bottomPad > 0" :style="virtualBottomStyle" />
 						</scroll-view>
@@ -1134,6 +1133,7 @@
 											<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
 										</view>
 									</view>
+									<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 								</view>
 								<view
 									v-for="cell in rowCellsForPane(row, pane.id)"
@@ -1155,13 +1155,16 @@
 									>
 										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
 									</slot>
+									<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 								</view>
+								<view v-if="!row.isLast" class="ms-table__row-hairline" />
 							</view>
 						</view>
 
 						<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
 							<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
 								<text class="ms-table__text ms-table__text--summary"></text>
+								<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 							</view>
 							<view
 								v-for="sc in pane.summaryCells"
@@ -1170,7 +1173,9 @@
 								:style="pane.useFixedStyle ? sc.fixedStyle : sc.style"
 							>
 								<text :class="summaryTextClass(sc.align)">{{ sc.text }}</text>
+								<view v-if="bordered && !sc.isPaneLast" class="ms-table__col-hairline" />
 							</view>
+							<view class="ms-table__summary-hairline" />
 						</view>
 					</view>
 				</scroll-view>
@@ -1195,6 +1200,7 @@
 								</view>
 								<view v-show="!allSelected && indeterminate" class="ms-table__check-dash" />
 							</view>
+							<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 						</view>
 						<view
 							v-for="col in pane.cols"
@@ -1212,7 +1218,9 @@
 							<view v-if="col.sortable" class="ms-table__sort-icon">
 								<ms-icon :name="col.sortIcon" size="xs" :tone="col.sortTone" :pressable="false" />
 							</view>
+							<view v-if="bordered && !col.isPaneLast" class="ms-table__col-hairline" />
 						</view>
+						<view class="ms-table__row-hairline" />
 					</view>
 
 					<scroll-view
@@ -1242,6 +1250,7 @@
 										<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
 									</view>
 								</view>
+								<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 							</view>
 							<view
 								v-for="cell in rowCellsForPane(row, pane.id)"
@@ -1263,7 +1272,9 @@
 								>
 									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
 								</slot>
+								<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 							</view>
+							<view v-if="!row.isLast" class="ms-table__row-hairline" />
 						</view>
 						<view v-if="virtualWindow.bottomPad > 0" :style="virtualBottomStyle" />
 					</scroll-view>
@@ -1286,6 +1297,7 @@
 										<ms-icon name="check-line" size="xs" tone="on-primary" :pressable="false" />
 									</view>
 								</view>
+								<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 							</view>
 							<view
 								v-for="cell in rowCellsForPane(row, pane.id)"
@@ -1307,13 +1319,16 @@
 								>
 									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
 								</slot>
+								<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 							</view>
+							<view v-if="!row.isLast" class="ms-table__row-hairline" />
 						</view>
 					</view>
 
 					<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
 						<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
 							<text class="ms-table__text ms-table__text--summary"></text>
+							<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
 						</view>
 						<view
 							v-for="sc in pane.summaryCells"
@@ -1322,8 +1337,12 @@
 							:style="sc.fixedStyle"
 						>
 							<text :class="summaryTextClass(sc.align)">{{ sc.text }}</text>
+							<view v-if="bordered && !sc.isPaneLast" class="ms-table__col-hairline" />
 						</view>
+						<view class="ms-table__summary-hairline" />
 					</view>
+					<view v-if="pane.id == 'left'" class="ms-table__pane-hairline-right" />
+					<view v-if="pane.id == 'right'" class="ms-table__pane-hairline-left" />
 				</template>
 			</view>
 		</view>
@@ -1359,7 +1378,7 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
-		border-radius: $ms-radius-lg;
+		border-radius: $ms-radius-md;
 		overflow: hidden;
 	}
 
@@ -1386,21 +1405,44 @@
 	}
 
 	.ms-table__pane {
+		position: relative;
 		flex-direction: column;
 		flex-shrink: 0;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}
 
 	.ms-table__pane--left {
-		border-right-width: 1px;
-		border-right-style: solid;
-		border-right-color: var(--ms-color-border, #{$ms-color-border});
+		z-index: 2;
 	}
 
 	.ms-table__pane--right {
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
+		z-index: 2;
+	}
+
+	.ms-table__pane-hairline-right {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 100% 0;
+		pointer-events: none;
+		z-index: 3;
+	}
+
+	.ms-table__pane-hairline-left {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+		z-index: 3;
 	}
 
 	.ms-table__pane-center {
@@ -1420,12 +1462,49 @@
 	}
 
 	.ms-table__row {
+		position: relative;
 		flex-direction: row;
 		align-items: stretch;
 	}
 
 	.ms-table__row--head {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-table__row-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-table__summary-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+
+	.ms-table__col-hairline {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 100% 0;
+		pointer-events: none;
 	}
 
 	.ms-table__row--stripe {
@@ -1457,10 +1536,11 @@
 	/* #endif */
 
 	.ms-table__row--summary {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 	}
 
 	.ms-table__cell {
+		position: relative;
 		min-height: $ms-table-cell-h;
 		padding-left: $ms-table-cell-pad-x;
 		padding-right: $ms-table-cell-pad-x;
@@ -1470,6 +1550,10 @@
 		flex-shrink: 0;
 		opacity: 1;
 		box-sizing: border-box;
+	}
+
+	.ms-table__cell--head {
+		font-weight: $ms-font-weight-medium;
 	}
 
 	.ms-table__cell--check {
@@ -1484,24 +1568,6 @@
 
 	.ms-table__cell--right {
 		justify-content: flex-end;
-	}
-
-	.ms-table__cell--row-border {
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
-	}
-
-	.ms-table__cell--col-border {
-		border-right-width: 1px;
-		border-right-style: solid;
-		border-right-color: var(--ms-color-border, #{$ms-color-border});
-	}
-
-	.ms-table__cell--summary-border {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-table__cell--interactive {
@@ -1575,7 +1641,7 @@
 
 	.ms-table__text--head {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
@@ -1595,10 +1661,10 @@
 		align-items: center;
 		justify-content: center;
 		opacity: 1;
-		border-radius: 4px;
+		border-radius: $ms-radius-xs;
 		border-width: 1.5px;
 		border-style: solid;
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 		box-sizing: border-box;
 	}
@@ -1616,7 +1682,7 @@
 
 	.ms-table__check--disabled-off {
 		opacity: $ms-opacity-disabled;
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 	}
 
@@ -1646,7 +1712,7 @@
 
 	.ms-table__empty-text {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
 	.ms-table__loading-holder {

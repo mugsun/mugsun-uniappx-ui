@@ -6,7 +6,8 @@
 
 - `visible` + `update:visible`
 - `closable` 点遮罩关闭，默认 true
-- `zIndex` 默认 960（低于顶层 `dialogPage`），Web 端自动以 `--window-top` 避让导航栏
+- `zIndex` 默认按 `useMsZIndex()` 自动分配（`>= 1001`，也可传显式值覆盖）
+- `fullScreen`：Web 端是否从 `top: 0` 覆盖原生导航栏，默认 `true`（传 `false` 可保留顶部导航栏避让）
 - `dim`：`light` / `normal` / `heavy`（语义浓度，非任意色值）
 - `blur`：背景毛玻璃虚化（Web / 微信小程序生效，App 自动降级），默认 false
 - `showClose`：在内容下方展示圆形关闭按钮，默认 false

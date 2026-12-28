@@ -439,12 +439,9 @@
 			@keydown.enter.prevent="toggleAgree"
 			@keydown.space.prevent="toggleAgree"
 		>
-			<ms-icon
-				:name="isAgreed ? 'checkmark-circle-fill' : 'radio-off'"
-				size="sm"
-				:tone="isAgreed ? 'primary' : 'tertiary'"
-				:pressable="false"
-			/>
+			<view :class="isAgreed ? 'ms-auth-bar__check ms-auth-bar__check--on' : 'ms-auth-bar__check'">
+				<ms-icon v-if="isAgreed" name="check-line" size="xs" tone="on-primary" :pressable="false" />
+			</view>
 			<text :class="agreeTextClass" flatten>{{ msConfig.t('authReadAgree', '我已阅读并同意') }}</text>
 			<view
 				v-for="(item, idx) in agreementList"
@@ -475,6 +472,7 @@
 				</scroll-view>
 				<text v-else class="ms-auth-bar__modal-desc">{{ msConfig.t('authAgreePrefix', '继续操作即表示您已阅读并同意') }}{{ agreementFullLabel }}</text>
 				<view :class="stackModalBtns ? 'ms-auth-bar__modal-btns ms-auth-bar__modal-btns--vertical' : 'ms-auth-bar__modal-btns'">
+					<view class="ms-auth-bar__modal-line" />
 					<view :class="stackModalBtns ? 'ms-auth-bar__modal-btn-block ms-auth-bar__modal-btn-block--gap' : 'ms-auth-bar__modal-btn-col ms-auth-bar__modal-btn-right'">
 						<ms-button
 							variant="solid"
@@ -506,7 +504,24 @@
 	}
 
 	.ms-auth-bar__sec {
-		margin-top: $ms-space-3;
+		margin-top: 10px;
+	}
+
+	.ms-auth-bar__check {
+		width: 18px;
+		height: 18px;
+		border-radius: $ms-radius-pill;
+		border-width: 1.5px;
+		border-style: solid;
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.ms-auth-bar__check--on {
+		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		background-color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
 	.ms-auth-bar__agree {
@@ -608,9 +623,9 @@
 	.ms-auth-bar__modal {
 		width: 100%;
 		box-sizing: border-box;
-		padding-top: 24px;
+		padding-top: 22px;
 		padding-right: $ms-space-5;
-		padding-bottom: $ms-space-5;
+		padding-bottom: $ms-space-4;
 		padding-left: $ms-space-5;
 		flex-direction: column;
 		align-items: center;
@@ -618,7 +633,7 @@
 
 	.ms-auth-bar__modal-title {
 		width: 100%;
-		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 1.4;
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
@@ -632,17 +647,31 @@
 
 	.ms-auth-bar__modal-desc {
 		margin-top: $ms-space-2;
-		font-size: var(--ms-font-md, #{$ms-font-md});
-		line-height: 1.55;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.6;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		text-align: center;
 	}
 
 	.ms-auth-bar__modal-btns {
+		position: relative;
 		width: 100%;
-		margin-top: $ms-space-5;
+		margin-top: $ms-space-4;
+		padding-top: $ms-space-4;
 		flex-direction: row-reverse;
 		align-items: center;
+	}
+
+	.ms-auth-bar__modal-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-auth-bar__modal-btns--vertical {

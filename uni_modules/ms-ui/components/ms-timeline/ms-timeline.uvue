@@ -74,6 +74,8 @@
 		icon: string
 		active: boolean
 		dashed: boolean
+		prevDashed: boolean
+		isFirst: boolean
 		isLast: boolean
 		raw: MsTimelineItem
 		originIndex: number
@@ -86,6 +88,7 @@
 		for (let i = 0; i < total; i++) {
 			const idx = props.reverse ? total - 1 - i : i
 			const it = src[idx]
+			const prevDashed = i > 0 ? out[i - 1].dashed : false
 			const tone = it.tone != null && it.tone.length > 0 ? it.tone : it.active == true ? 'primary' : 'default'
 			out.push({
 				key: 'tl-' + idx.toString() + '-' + it.title,
@@ -96,12 +99,19 @@
 				icon: it.icon ?? '',
 				active: it.active == true,
 				dashed: it.lineStyle == 'dashed',
+				prevDashed,
+				isFirst: i == 0,
 				isLast: i == total - 1 && !props.pending,
 				raw: it,
 				originIndex: idx,
 			})
 		}
 		return out
+	})
+
+	const pendingTopDashed = computed((): boolean => {
+		const list = displayItems.value
+		return list.length > 0 && list[list.length - 1].dashed
 	})
 
 	const rootClass = computed((): string => {
@@ -127,8 +137,21 @@
 		return parts.join(' ')
 	}
 
-	function lineClass(node: ResolvedNode): string {
-		return node.dashed ? 'ms-timeline__line ms-timeline__line--dashed' : 'ms-timeline__line'
+	function lineClass(dashed: boolean): string {
+		return dashed ? 'ms-timeline__line ms-timeline__line--dashed' : 'ms-timeline__line'
+	}
+
+	function titleClass(node: ResolvedNode): string {
+		if (!node.active) return 'ms-timeline__title'
+		if (
+			node.tone == 'primary' ||
+			node.tone == 'success' ||
+			node.tone == 'warning' ||
+			node.tone == 'danger'
+		) {
+			return 'ms-timeline__title ms-timeline__title--active ms-timeline__title--' + node.tone
+		}
+		return 'ms-timeline__title ms-timeline__title--active'
 	}
 
 	function bodyClass(node: ResolvedNode): string {
@@ -219,6 +242,12 @@
 			@keydown="onRowKeydown($event, node)"
 		>
 			<view class="ms-timeline__rail">
+				<view v-if="!node.isFirst" class="ms-timeline__line-top">
+					<view :class="lineClass(node.prevDashed)" />
+				</view>
+				<view v-if="!node.isLast" class="ms-timeline__line-bottom">
+					<view :class="lineClass(node.dashed)" />
+				</view>
 				<view class="ms-timeline__node">
 					<slot name="dot" :item="node.raw" :index="node.originIndex">
 						<view :class="dotClass(node)">
@@ -232,13 +261,12 @@
 						</view>
 					</slot>
 				</view>
-				<view v-if="!node.isLast" :class="lineClass(node)" />
 			</view>
 
 			<view :class="bodyClass(node)">
 				<slot name="item" :item="node.raw" :index="node.originIndex">
 					<text
-						:class="node.active ? 'ms-timeline__title ms-timeline__title--active' : 'ms-timeline__title'"
+						:class="titleClass(node)"
 						flatten
 					>{{ node.title }}</text>
 					<text v-if="node.desc.length > 0" class="ms-timeline__desc">{{ node.desc }}</text>
@@ -252,6 +280,9 @@
 			:class="mode == 'right' ? 'ms-timeline__row ms-timeline__row--right' : 'ms-timeline__row'"
 		>
 			<view class="ms-timeline__rail">
+				<view v-if="displayItems.length > 0" class="ms-timeline__line-top ms-timeline__line-top--pending">
+					<view :class="lineClass(pendingTopDashed)" />
+				</view>
 				<view class="ms-timeline__node">
 					<ms-loading size="sm" text="" />
 				</view>
@@ -297,7 +328,6 @@
 	}
 
 	.ms-timeline__row--clickable {
-		padding-top: 4px;
 		padding-left: 4px;
 		padding-right: 4px;
 		box-sizing: border-box;
@@ -331,16 +361,43 @@
 	}
 
 	.ms-timeline__rail {
+		position: relative;
 		width: 24px;
 		flex-shrink: 0;
 		flex-direction: column;
 		align-items: center;
 	}
 
+	.ms-timeline__line-top {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 12px;
+		align-items: center;
+		pointer-events: none;
+	}
+
+	.ms-timeline__line-top--pending {
+		height: 3px;
+	}
+
+	.ms-timeline__line-bottom {
+		position: absolute;
+		top: 11px;
+		bottom: 0;
+		left: 0;
+		right: 0;
+		align-items: center;
+		pointer-events: none;
+	}
+
 	.ms-timeline__node {
-		height: 24px;
+		position: relative;
+		z-index: 1;
+		height: 22px;
 		/* #ifdef WEB */
-		height: calc(var(--ms-font-md, #{$ms-font-md}) * 1.5);
+		height: calc(var(--ms-font-md, #{$ms-font-md}) * 1.55);
 		/* #endif */
 		align-items: center;
 		justify-content: center;
@@ -355,7 +412,7 @@
 		justify-content: center;
 		border-width: 2px;
 		border-style: solid;
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}
 
@@ -395,7 +452,6 @@
 	.ms-timeline__line {
 		flex: 1;
 		width: 0;
-		min-height: 18px;
 		border-left-width: 1px;
 		border-left-style: solid;
 		border-left-color: var(--ms-color-border, #{$ms-color-border});
@@ -432,9 +488,9 @@
 
 	.ms-timeline__title {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		line-height: 24px;
+		line-height: 22px;
 		/* #ifdef WEB */
-		line-height: 1.5;
+		line-height: 1.55;
 		/* #endif */
 		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text, #{$ms-color-text});
@@ -442,7 +498,23 @@
 
 	.ms-timeline__title--active {
 		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-timeline__title--primary {
 		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-timeline__title--success {
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
+	}
+
+	.ms-timeline__title--warning {
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+	}
+
+	.ms-timeline__title--danger {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-timeline__desc {

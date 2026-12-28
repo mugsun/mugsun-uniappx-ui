@@ -47,7 +47,7 @@
 		showClose?: boolean
 		/** 关闭按钮位置 */
 		closePosition?: ClosePos
-		/** Web 端是否覆盖原生导航栏（top: 0） */
+		/** Web 端是否覆盖原生导航栏（默认 true，从 top: 0 完整覆盖顶部导航栏） */
 		fullScreen?: boolean
 		/** 是否启用原生轻触觉反馈 */
 		haptic?: boolean
@@ -67,7 +67,7 @@
 		keepAlive: false,
 		showClose: false,
 		closePosition: 'bottom',
-		fullScreen: false,
+		fullScreen: true,
 		haptic: true,
 		customClass: '',
 	})
@@ -124,6 +124,7 @@
 		if (effectiveBlur.value) parts.push('ms-overlay--blur')
 		else if (blurDegraded.value) parts.push('ms-overlay--blur-flat')
 		if (props.fullScreen) parts.push('ms-overlay--fullscreen')
+		else parts.push('ms-overlay--below-nav')
 		if (hiddenByKeepAlive.value) parts.push('ms-overlay--keep-hidden')
 		// #ifdef MP-WEIXIN
 		if (shown.value) parts.push('ms-overlay--mp-open')
@@ -654,9 +655,6 @@
 	.ms-overlay {
 		position: fixed;
 		top: 0;
-		/* #ifdef WEB */
-		top: var(--window-top, 0px);
-		/* #endif */
 		right: 0;
 		bottom: 0;
 		left: 0;
@@ -676,6 +674,12 @@
 
 	.ms-overlay--fullscreen {
 		top: 0;
+	}
+
+	.ms-overlay--below-nav {
+		/* #ifdef WEB */
+		top: var(--window-top, 0px);
+		/* #endif */
 	}
 
 	.ms-overlay--keep-hidden {

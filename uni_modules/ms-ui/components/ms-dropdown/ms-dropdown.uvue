@@ -225,7 +225,7 @@
 	)
 	const overlayMounted = ref(false)
 	const panelSlidIn = ref(false)
-	const overlayTopPx = ref(48)
+	const overlayTopPx = ref(44)
 	const selectedMap = ref<Map<number, string[]>>(new Map<number, string[]>())
 	const draft = ref<string[]>([] as string[])
 	const idPrefix = 'msdd-' + Math.floor(Math.random() * 100000000).toString() + '-' + (Date.now() % 100000).toString()
@@ -758,30 +758,30 @@
 			// #endif
 			// #ifdef MP-WEIXIN
 			if (instance == null || instance.proxy == null) {
-				resolve(48)
+				resolve(44)
 				return
 			}
 			const q = uni.createSelectorQuery().in(instance.proxy)
 			q.select('.ms-dropdown__bar').boundingClientRect()
 			q.exec((res: any) => {
 				const r = Array.isArray(res) && res.length > 0 ? (res[0] as any) : null
-				const b = r != null && typeof r.bottom == 'number' ? Math.round(r.bottom as number) : 48
-				resolve(b > 0 ? b : 48)
+				const b = r != null && typeof r.bottom == 'number' ? Math.round(r.bottom as number) : 44
+				resolve(b > 0 ? b : 44)
 			})
 			// #endif
 			// #ifndef MP-WEIXIN
 			const el = barRef.value
 			if (el == null) {
-				resolve(Math.round(48 + winTop))
+				resolve(Math.round(44 + winTop))
 				return
 			}
 			el.getBoundingClientRectAsync()
 				.then((r) => {
-					const b = r != null ? Math.round(r.bottom) : Math.round(48 + winTop)
-					resolve(b > 0 ? b : Math.round(48 + winTop))
+					const b = r != null ? Math.round(r.bottom) : Math.round(44 + winTop)
+					resolve(b > 0 ? b : Math.round(44 + winTop))
 				})
 				.catch(() => {
-					resolve(Math.round(48 + winTop))
+					resolve(Math.round(44 + winTop))
 				})
 			// #endif
 		})
@@ -1090,6 +1090,7 @@
 					/>
 				</view>
 			</view>
+			<view class="ms-dropdown__bar-hairline" />
 		</view>
 
 		<!-- 悬浮遮罩与下拉面板：position: fixed 铺满菜单栏下方视口，不推挤下方文档流、不裁切多选底栏 -->
@@ -1135,6 +1136,7 @@
 						</view>
 					</scroll-view>
 					<view v-if="activeMultiple" class="ms-dropdown__footer">
+						<view class="ms-dropdown__footer-hairline" />
 						<view class="ms-dropdown__footer-btn">
 							<ms-button theme="light" size="md" block :disabled="draftEmpty" @click="onReset">
 								{{ resetLabel }}
@@ -1155,20 +1157,30 @@
 
 	.ms-dropdown {
 		width: 100%;
-		height: $ms-dropdown-bar-height;
+		height: 44px;
 		flex-direction: column;
 		position: relative;
 	}
 
 	.ms-dropdown__bar {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		width: 100%;
-		height: $ms-dropdown-bar-height;
+		height: 44px;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-dropdown__bar-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-dropdown__bar-item {
@@ -1179,7 +1191,7 @@
 		justify-content: center;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
-		height: $ms-dropdown-bar-height;
+		height: 44px;
 		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
@@ -1445,16 +1457,26 @@
 	}
 
 	.ms-dropdown__footer {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		padding-top: $ms-space-3;
 		padding-bottom: $ms-space-3;
 		padding-left: $ms-space-3;
 		padding-right: $ms-space-3;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
+	}
+
+	.ms-dropdown__footer-hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-dropdown__footer-btn {

@@ -100,8 +100,8 @@
 	const emit = defineEmits(['go-back', 'go-home', 'ready'])
 	const msConfig = useMsConfig()
 
-	/** 内容行的高度，和样式里的 $ms-navbar-height 是同一个数 */
-	const BAR_HEIGHT = 50
+	/** 内容行的高度：紧贴 iOS 44px 标准导航栏 */
+	const BAR_HEIGHT = 44
 	/** 内容行左右的内边距，和样式里的 $ms-space-2 是同一个数 */
 	const BAR_GUTTER = 8
 
@@ -227,6 +227,12 @@
 		return msConfig.reducedMotion.value ? 'ms-navbar__btn ms-navbar__btn--no-motion' : 'ms-navbar__btn'
 	})
 
+	const homeBtnClass = computed((): string => {
+		return msConfig.reducedMotion.value
+			? 'ms-navbar__btn ms-navbar__btn--home ms-navbar__btn--no-motion'
+			: 'ms-navbar__btn ms-navbar__btn--home'
+	})
+
 	const contentStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		if (props.safeAreaInsetTop && capsuleSide.value > 0) {
@@ -348,7 +354,7 @@
 				topInset = info.statusBarHeight != null && info.statusBarHeight > 0 ? info.statusBarHeight : 0
 			}
 		}
-		return topInset + BAR_HEIGHT + (showLine.value ? 1 : 0)
+		return topInset + BAR_HEIGHT
 	}
 
 	const resolvedHomeUrl = computed((): string => {
@@ -493,8 +499,10 @@
 <template>
 	<view>
 		<view ref="navRef" :class="rootClass + ' custom-class'" :style="rootStyle">
-			<!-- 底色层：铺满整条导航（含状态栏留白），底边线画在它的最下面 -->
-			<view :class="fillClass" :style="fillStyle" />
+			<!-- 底色层：铺满整条导航（含状态栏留白），0.5px 光学底边线画在它的最下面 -->
+			<view :class="fillClass" :style="fillStyle">
+				<view v-if="showLine" class="ms-navbar__hairline" />
+			</view>
 
 			<view class="ms-navbar__content" :style="contentStyle">
 				<view class="ms-navbar__left" :style="leftStyle">
@@ -514,7 +522,7 @@
 					</view>
 					<view
 						v-if="effectiveHomeIcon"
-						:class="navBtnClass"
+						:class="homeBtnClass"
 						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': homeAriaLabel })"
 						hover-class="ms-navbar__btn--pressed"
 						:hover-start-time="0"
@@ -566,9 +574,9 @@
 		padding-top: var(--status-bar-height, 0px);
 	}
 
-	/* light 主题且开启 border 时底下有 1px 的线。线画在底色层里，这里只留出它的位置 */
+	/* 底边线以绝对定位 0.5px 光学发丝线绘制在底色层内，不再额外增高 1px */
 	.ms-navbar--line {
-		padding-bottom: 1px;
+		padding-bottom: 0;
 	}
 
 	.ms-navbar__fill {
@@ -587,9 +595,19 @@
 	}
 
 	.ms-navbar__fill--line {
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		/* 底边线由 .ms-navbar__hairline 以 0.5px 光学缩放绘制 */
+	}
+
+	.ms-navbar__hairline {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-navbar__fill--brand {
@@ -627,7 +645,7 @@
 		position: relative;
 		flex-direction: row;
 		align-items: center;
-		height: $ms-navbar-height;
+		height: 44px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 	}
@@ -635,6 +653,7 @@
 	.ms-navbar__left {
 		flex-direction: row;
 		align-items: center;
+		height: 44px;
 		min-width: $ms-navbar-side-width;
 	}
 
@@ -642,18 +661,19 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: flex-end;
+		height: 44px;
 		min-width: $ms-navbar-side-width;
 	}
 
-	/** 触达区 ≥44px；按压用 opacity（禁 transform） */
+	/** 触达区 ≥44px；返回键靠左对齐使箭头贴近 16px 左侧基准线，按压用 opacity（禁 transform） */
 	.ms-navbar__btn {
 		flex-direction: row;
 		align-items: center;
-		justify-content: center;
-		height: $ms-navbar-btn;
-		min-width: $ms-navbar-btn;
-		padding-left: $ms-space-1;
-		padding-right: $ms-space-1;
+		justify-content: flex-start;
+		height: 44px;
+		min-width: 44px;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
 		border-radius: $ms-radius-sm;
 		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
@@ -662,6 +682,12 @@
 		cursor: pointer;
 		user-select: none;
 		/* #endif */
+	}
+
+	.ms-navbar__btn--home {
+		justify-content: center;
+		padding-left: $ms-space-1;
+		padding-right: $ms-space-1;
 	}
 
 	/* #ifdef WEB */
@@ -700,6 +726,7 @@
 	.ms-navbar__center {
 		flex: 1;
 		min-width: 0;
+		height: 44px;
 		overflow: hidden;
 		flex-direction: row;
 		align-items: center;
@@ -715,7 +742,7 @@
 	}
 
 	.ms-navbar__title {
-		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
 		line-height: 1.35;
 		font-weight: $ms-font-weight-semibold;
 		/* #ifndef APP */
@@ -741,7 +768,7 @@
 	.ms-navbar__placeholder {
 		box-sizing: content-box;
 		width: 100%;
-		height: $ms-navbar-height;
+		height: 44px;
 		flex-shrink: 0;
 	}
 
@@ -750,8 +777,6 @@
 	}
 
 	.ms-navbar__placeholder--line {
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: transparent;
+		/* 发丝线画在 44px 导航层内部，不再额外叠加 1px 占位高度 */
 	}
 </style>

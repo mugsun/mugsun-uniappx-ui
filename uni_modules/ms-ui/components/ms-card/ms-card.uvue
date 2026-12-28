@@ -29,6 +29,8 @@
 		radius?: Radius
 		/** 是否显示边框 */
 		bordered?: boolean
+		/** 是否在标题区下方显示 0.5px 分隔细线 */
+		headerBorder?: boolean
 		/** 是否投影 */
 		shadow?: boolean
 		/** 是否开启整卡按压缩放与可点光标（不影响 @click 触发） */
@@ -49,6 +51,7 @@
 		statusLabel: '',
 		radius: 'lg',
 		bordered: false,
+		headerBorder: false,
 		shadow: false,
 		clickable: false,
 		haptic: true,
@@ -65,7 +68,14 @@
 			parts.push('ms-card--bordered')
 		}
 		if (props.shadow) {
-			parts.push(msConfig.allowHeavyShadow.value ? 'ms-card--shadow' : 'ms-card--shadow-flat')
+			if (msConfig.allowHeavyShadow.value) {
+				parts.push('ms-card--shadow')
+				if (msConfig.isDark.value) {
+					parts.push('ms-card--shadow-dark')
+				}
+			} else {
+				parts.push('ms-card--shadow-flat')
+			}
 		}
 		if (props.clickable) {
 			parts.push('ms-card--clickable')
@@ -114,6 +124,18 @@
 
 	const hasSubtitle = computed((): boolean => {
 		return props.subtitle.length > 0 || slots['subtitle'] != null
+	})
+
+	const hasFooter = computed((): boolean => {
+		return slots['footer'] != null
+	})
+
+	const hasMainContent = computed((): boolean => {
+		return hasHeader.value || hasSubtitle.value || props.content.length > 0 || slots['default'] != null
+	})
+
+	const showHeaderDivider = computed((): boolean => {
+		return props.headerBorder && hasHeader.value && (hasSubtitle.value || props.content.length > 0 || slots['default'] != null || hasFooter.value)
 	})
 
 	const subtitleClass = computed((): string => {
@@ -194,17 +216,21 @@
 							@click.stop="onStatusClick"
 							@keydown.stop="onStatusKeydown"
 						>
-							<ms-icon :name="statusIcon" size="lg" tone="secondary" :pressable="false" />
+							<ms-icon :name="statusIcon" size="md" tone="tertiary" :pressable="false" />
 						</view>
 					</slot>
 				</view>
+				<view v-if="showHeaderDivider" class="ms-card__header-divider" />
 				<slot name="subtitle">
 					<text v-if="subtitle.length > 0" :class="subtitleClass">{{ subtitle }}</text>
 				</slot>
 				<slot>
 					<text v-if="content.length > 0" :class="contentClass">{{ content }}</text>
 				</slot>
-				<slot name="footer" />
+				<view v-if="hasFooter" :class="hasMainContent ? 'ms-card__footer ms-card__footer--separated' : 'ms-card__footer'">
+					<view v-if="hasMainContent" class="ms-card__footer-hairline" />
+					<slot name="footer" />
+				</view>
 			</view>
 		</view>
 	</view>
@@ -265,6 +291,9 @@
 
 	.ms-card--shadow {
 		box-shadow: $ms-card-shadow;
+	}
+
+	.ms-card--shadow-dark {
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
@@ -363,6 +392,38 @@
 
 	.ms-card__status--pressed {
 		opacity: $ms-opacity-pressed;
+	}
+
+	.ms-card__header-divider {
+		width: 100%;
+		height: 1px;
+		margin-top: $ms-space-3;
+		margin-bottom: $ms-space-2;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 50%;
+	}
+
+	.ms-card__footer {
+		position: relative;
+		flex-direction: column;
+		width: 100%;
+	}
+
+	.ms-card__footer--separated {
+		margin-top: $ms-space-3;
+	}
+
+	.ms-card__footer-hairline {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-card__subtitle {

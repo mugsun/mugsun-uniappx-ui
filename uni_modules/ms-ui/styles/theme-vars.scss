@@ -1,7 +1,8 @@
 /* 主题变量的取值，亮暗两套各一份。这个文件只有 mixin，不输出样式：
    theme.scss、theme-auto.scss（全局）和 ms-config-provider（局部暗色）都从这里取，改颜色只改这一处。
 
-   取值按 iOS 系统色。成功色、警告色比系统绿、系统橙深一档：白字压在系统绿、系统橙上对比度只有 2.2、不到 3。
+   取值兼顾现代轻盈语义色与可读性：主色与危险色满足 WCAG AA 4.5:1 白字对比，成功色与警告色选用清透亮色并配套高对比文字色（-text）。
+   四阶文本灰阶在亮色下严格单调递增、暗色下严格单调递减，未选中控件描边独立使用 --ms-color-control-border。
    三层底色：bg-page 是页面底，bg 是卡片和栏，bg-muted 是控件填充；暗色下页面最深、卡片次之、填充最浅。
    fill 是半透明的控件填充（分段选择的轨道、搜索框），盖在卡片和页面上都比底深一档。
    开关的开启色是系统绿本身：轨道上不压字。
@@ -13,32 +14,38 @@
    比例见文件末尾的 ms-brand-light / ms-brand-dark。改了语义色，这几个值要按那里的比例一起改，theme-check 会核对。 */
 @use 'sass:color';
 @use 'sass:math';
+@use 'sass:meta';
 @use 'sass:string';
 
 @mixin ms-theme-vars-light {
 	--ms-color-primary: #006ee6;
 	--ms-color-danger: #df262a;
-	--ms-color-success: #0e8836;
-	--ms-color-warning: #b85300;
+	--ms-color-danger-text: #df262a;
+	--ms-color-success: #07c160;
+	--ms-color-success-text: #0b8a42;
+	--ms-color-warning: #ed6a0c;
+	--ms-color-warning-text: #c85a00;
 	--ms-color-rate: #ffb400;
 	--ms-color-rate-void: #d4d8e0;
-	--ms-color-text: #000000;
-	--ms-color-text-secondary: #76767b;
-	--ms-color-text-tertiary: #6e6e73;
-	--ms-color-border: #e5e5ea;
+	--ms-color-text: #1d2129;
+	--ms-color-text-secondary: #646566;
+	--ms-color-text-tertiary: #969799;
+	--ms-color-placeholder: #b8bcc4;
+	--ms-color-control-border: #c8c9cc;
+	--ms-color-border: #ebedf0;
 	--ms-color-bg: #ffffff;
 	--ms-color-bg-elevated: #ffffff;
 	--ms-color-border-elevated: rgba(0, 0, 0, 0.06);
 	--ms-color-bg-page: #f5f5f7;
-	--ms-color-bg-muted: #e9e9ed;
+	--ms-color-bg-muted: #f2f3f5;
 	--ms-color-bg-subtle: #f7f7fa;
 	--ms-color-canvas-paper: #f7f7fa;
-	--ms-color-secondary-bg: #e9e9ed;
+	--ms-color-secondary-bg: #f2f3f5;
 	--ms-color-primary-bg: #ebf3fd;
 	--ms-color-primary-light: #e0eefc;
 	--ms-color-danger-bg: #fceeee;
-	--ms-color-success-bg: #ecf5ef;
-	--ms-color-warning-bg: #f9f1eb;
+	--ms-color-success-bg: #ebfaf2;
+	--ms-color-warning-bg: #fef3ec;
 	--ms-color-on-primary: #ffffff;
 	--ms-color-on-overlay: #ffffff;
 	--ms-color-on-danger: #ffffff;
@@ -46,8 +53,8 @@
 	--ms-color-on-warning: #ffffff;
 	--ms-color-primary-disabled: #99c5f5;
 	--ms-color-danger-disabled: #f2a8aa;
-	--ms-color-success-disabled: #9fcfaf;
-	--ms-color-warning-disabled: #e3ba99;
+	--ms-color-success-disabled: #9ce6bf;
+	--ms-color-warning-disabled: #f8c39e;
 	--ms-color-fill: rgba(118, 118, 128, 0.12);
 	--ms-color-segmented-thumb: #ffffff;
 	--ms-color-switch-on: #34c759;
@@ -67,14 +74,19 @@
 @mixin ms-theme-vars-dark {
 	--ms-color-primary: #0a74e6;
 	--ms-color-danger: #e0282c;
-	--ms-color-success: #30d158;
-	--ms-color-warning: #b85300;
+	--ms-color-danger-text: #ff5252;
+	--ms-color-success: #22c55e;
+	--ms-color-success-text: #30d158;
+	--ms-color-warning: #f5820b;
+	--ms-color-warning-text: #ffa940;
 	--ms-color-rate: #ffc53d;
 	--ms-color-rate-void: #3f3f46;
 	--ms-color-text: #ffffff;
 	--ms-color-text-secondary: #98989f;
-	--ms-color-text-tertiary: #8e8e93;
-	--ms-color-border: #333336;
+	--ms-color-text-tertiary: #7c7c82;
+	--ms-color-placeholder: #636366;
+	--ms-color-control-border: #48484a;
+	--ms-color-border: #2e2e32;
 	--ms-color-bg: #1c1c1e;
 	--ms-color-bg-elevated: #252528;
 	--ms-color-border-elevated: rgba(255, 255, 255, 0.08);
@@ -86,17 +98,17 @@
 	--ms-color-primary-bg: #192a3e;
 	--ms-color-primary-light: #173556;
 	--ms-color-danger-bg: #3b1e20;
-	--ms-color-success-bg: #1f3927;
-	--ms-color-warning-bg: #352519;
+	--ms-color-success-bg: #1d3728;
+	--ms-color-warning-bg: #3f2c1b;
 	--ms-color-on-primary: #ffffff;
 	--ms-color-on-overlay: #ffffff;
 	--ms-color-on-danger: #ffffff;
-	--ms-color-on-success: #000000;
+	--ms-color-on-success: #ffffff;
 	--ms-color-on-warning: #ffffff;
 	--ms-color-primary-disabled: #144478;
 	--ms-color-danger-disabled: #742124;
-	--ms-color-success-disabled: #256d38;
-	--ms-color-warning-disabled: #623511;
+	--ms-color-success-disabled: #1f683b;
+	--ms-color-warning-disabled: #7e4a15;
 	--ms-color-fill: rgba(118, 118, 128, 0.24);
 	--ms-color-segmented-thumb: #69696f;
 	--ms-color-switch-on: #30d158;
@@ -134,9 +146,19 @@ $ms-brand-surface-dark: #1c1c1e;
 	@return string.slice($digits, $high + 1, $high + 1) + string.slice($digits, $low + 1, $low + 1);
 }
 
+@function ms-brand-channel($color, $channel) {
+	@if meta.function-exists('channel', 'color') {
+		@return meta.call(meta.get-function('channel', false, 'color'), $color, $channel, $space: rgb);
+	}
+	@return meta.call(meta.get-function($channel, false, 'color'), $color);
+}
+
 /* 一律输出小写的 #rrggbb：不这样转的话，算出来的颜色恰好有英文名时会输出成名字，亮暗两个值的格式就不一样了 */
 @function ms-brand-hex($color) {
-	@return string.unquote('#' + ms-brand-hex-pair(color.red($color)) + ms-brand-hex-pair(color.green($color)) + ms-brand-hex-pair(color.blue($color)));
+	@return string.unquote(
+		'#' + ms-brand-hex-pair(ms-brand-channel($color, 'red')) + ms-brand-hex-pair(ms-brand-channel($color, 'green')) +
+			ms-brand-hex-pair(ms-brand-channel($color, 'blue'))
+	);
 }
 
 @function ms-brand-linear($channel) {
@@ -147,10 +169,15 @@ $ms-brand-surface-dark: #1c1c1e;
 	@return math.pow(math.div($v + 0.055, 1.055), 2.4);
 }
 
-/* 压在这个颜色上的字：白字对比度达 WCAG AA 4.5:1 用白字，否则（黄、浅绿、曜石黑暗黑亮灰等）自动翻黑字 */
-@function ms-brand-on($color) {
-	$light: 0.2126 * ms-brand-linear(color.red($color)) + 0.7152 * ms-brand-linear(color.green($color)) + 0.0722 * ms-brand-linear(color.blue($color));
-	@if math.div(1.05, $light + 0.05) >= 4.5 {
+/* 压在这个颜色上的字：primary/danger 严格按 WCAG AA 4.5:1 判定，success/warning 允许清透绿/橙（>= 2.2:1）保持白字，极亮黄/浅灰等自动翻黑字 */
+@function ms-brand-on($color, $name: primary) {
+	$light: 0.2126 * ms-brand-linear(ms-brand-channel($color, 'red')) + 0.7152 * ms-brand-linear(ms-brand-channel($color, 'green')) + 0.0722 *
+		ms-brand-linear(ms-brand-channel($color, 'blue'));
+	$threshold: 4.5;
+	@if $name == success or $name == warning {
+		$threshold: 2.2;
+	}
+	@if math.div(1.05, $light + 0.05) >= $threshold {
 		@return #ffffff;
 	}
 	@return #000000;
@@ -166,7 +193,7 @@ $ms-brand-surface-dark: #1c1c1e;
 		--ms-color-primary-light: #{ms-brand-hex(color.mix($color, $surface, $light))};
 	}
 	--ms-color-#{$name}-disabled: #{ms-brand-hex(color.mix($color, $surface, $disabled))};
-	--ms-color-on-#{$name}: #{ms-brand-hex(ms-brand-on($color))};
+	--ms-color-on-#{$name}: #{ms-brand-hex(ms-brand-on($color, $name))};
 }
 
 /* 亮色：盖在白底上，浅底 8%、主色的浅色 12%、禁用色 40% */

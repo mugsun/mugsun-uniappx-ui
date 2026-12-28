@@ -2,7 +2,7 @@
 	<view :class="pageClass">
 		<!-- 光晕背景：固定在页面顶部，不跟着内容滚动，三个页签共用 -->
 		<view class="wb-backdrop" :style="backdropStyle">
-			<view class="wb-glow"></view>
+			<view :class="glowClass"></view>
 		</view>
 
 		<!-- 顶栏：吃自家 ms-navbar 狗粮，滚动后自动切换实底与底线 -->
@@ -56,7 +56,7 @@
 				</view>
 
 				<view class="wb-kpi-wrap">
-					<view id="wb-kpi" class="wb-kpi">
+					<view id="wb-kpi" :class="kpiClass">
 						<view class="wb-kpi-head">
 							<text class="wb-kpi-label">本月销售额（元）</text>
 							<view class="wb-kpi-trend">
@@ -103,7 +103,7 @@
 								@click="onOpenApp(app)"
 							>
 								<view :class="tileClass(app.tone)">
-									<ms-icon :name="app.icon" size="24" tone="inverse" :pressable="false" />
+									<ms-icon :name="app.icon" size="22" tone="inverse" :pressable="false" />
 								</view>
 								<text class="wb-app-text">{{ app.text }}</text>
 							</view>
@@ -129,7 +129,7 @@
 								@click="go('/pages/scene/feed-list')"
 							>
 								<text class="wb-card-more-text">全部</text>
-								<ms-icon name="chevron-forward" size="lg" tone="secondary" :pressable="false" />
+								<ms-icon name="chevron-forward" size="md" tone="tertiary" :pressable="false" />
 							</view>
 						</view>
 						<view
@@ -150,6 +150,7 @@
 									<text class="wb-row-meta">{{ todo.meta }}</text>
 								</view>
 								<ms-tag :theme="todo.theme" size="sm">{{ todo.state }}</ms-tag>
+								<view v-if="todoIndex < todos.length - 1" class="wb-rest-rule" />
 							</view>
 						</view>
 					</view>
@@ -194,6 +195,7 @@
 										<ms-badge v-if="chat.unread > 0" :count="chat.unread" standalone />
 									</view>
 								</view>
+								<view v-if="chatIndex < chats.length - 1" class="wb-rest-rule" />
 							</view>
 						</view>
 					</view>
@@ -216,6 +218,7 @@
 				<view class="wb-block">
 					<view id="wb-figures" class="wb-card wb-figures">
 						<view v-for="(figure, figureIndex) in figures" :key="figure.label" :class="figureClass(figureIndex)">
+							<view v-if="figureIndex > 0" class="wb-figure-rule" />
 							<ms-rolling-number :value="figure.value" :duration="700" />
 							<text class="wb-figure-cap">{{ figure.label }}</text>
 						</view>
@@ -226,21 +229,21 @@
 						<ms-cell title="个人资料" arrow @click="go('/pages/scene/form-create')">
 							<template #icon>
 								<view class="wb-chip wb-tint--blue">
-									<ms-icon name="user-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="user-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
 						<ms-cell title="账号与安全" arrow @click="go('/pages/scene/settings')">
 							<template #icon>
 								<view class="wb-chip wb-tint--green">
-									<ms-icon name="shield-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="shield-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
 						<ms-cell title="消息通知" note="已开启" arrow :bordered="false" @click="go('/pages/scene/settings')">
 							<template #icon>
 								<view class="wb-chip wb-tint--orange">
-									<ms-icon name="notification-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="notification-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
@@ -251,21 +254,21 @@
 						<ms-cell id="wb-cell-settings" title="通用设置" arrow @click="go('/pages/scene/settings')">
 							<template #icon>
 								<view class="wb-chip wb-tint--indigo">
-									<ms-icon name="settings-3-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="settings-3-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
 						<ms-cell title="帮助与反馈" arrow @click="go('/pages/demo/media/chat')">
 							<template #icon>
 								<view class="wb-chip wb-tint--teal">
-									<ms-icon name="question-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="question-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
 						<ms-cell title="关于" note="2.0.0" arrow :bordered="false" @click="onAbout">
 							<template #icon>
 								<view class="wb-chip wb-tint--violet">
-									<ms-icon name="information-line" size="md" tone="inverse" :pressable="false" />
+									<ms-icon name="information-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
@@ -291,7 +294,7 @@
 <script setup lang="ts">
 	import { showMsToast } from '@/uni_modules/ms-ui/common/feedback'
 	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
-	import { getMsSafeArea, msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui'
+	import { getMsSafeArea, msThemeClass, msThemeDark, syncMsNavBar } from '@/uni_modules/ms-ui'
 
 	type WorkStat = {
 		label: string
@@ -483,6 +486,14 @@
 		return msThemeClass('wb-page')
 	})
 
+	const glowClass = computed((): string => {
+		return msThemeDark.value ? 'wb-glow wb-glow--dark' : 'wb-glow'
+	})
+
+	const kpiClass = computed((): string => {
+		return msThemeDark.value ? 'wb-kpi wb-kpi--dark' : 'wb-kpi'
+	})
+
 	const backdropStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
 		style['height'] = (topInset.value + BAR_H + BACKDROP_SPAN).toString() + 'px'
@@ -661,9 +672,9 @@
 	$wb-gutter: $ms-space-4;
 
 	/* 投影用固定颜色，亮暗两套主题下都用这一组 */
-	$wb-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
-	$wb-search-shadow: 0 4px 12px rgba(37, 99, 235, 0.08);
-	$wb-kpi-shadow: 0 8px 18px rgba(37, 99, 235, 0.3);
+	$wb-card-shadow: 0 1px 6px rgba(15, 23, 42, 0.04);
+	$wb-search-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+	$wb-kpi-shadow: 0 6px 16px rgba(37, 99, 235, 0.22);
 
 	/*
 	 * 业绩卡、图标块、头像的颜色是装饰色，写死在这里，亮暗两套主题下相同，不跟主题变量走。
@@ -671,36 +682,39 @@
 	 * 头像和业绩卡（-b 到 -c）上要放文字，颜色更深，对比度不低于 4.5。
 	 */
 	$wb-on-tint: #ffffff;
-	$wb-kpi-chip: rgba(255, 255, 255, 0.18);
+	$wb-kpi-chip: rgba(255, 255, 255, 0.16);
+	$wb-kpi-dark-a: #1e293b;
+	$wb-kpi-dark-b: #161f30;
+	$wb-kpi-dark-border: rgba(255, 255, 255, 0.1);
 
 	$wb-blue-a: #60a5fa;
 	$wb-blue-b: #2563eb;
 	$wb-blue-c: #1e3a8a;
-	$wb-blue-lift: 0 4px 8px rgba(37, 99, 235, 0.3);
+	$wb-blue-lift: 0 3px 6px rgba(37, 99, 235, 0.22);
 	$wb-indigo-a: #818cf8;
 	$wb-indigo-b: #4f46e5;
 	$wb-indigo-c: #3730a3;
-	$wb-indigo-lift: 0 4px 8px rgba(79, 70, 229, 0.3);
+	$wb-indigo-lift: 0 3px 6px rgba(79, 70, 229, 0.22);
 	$wb-violet-a: #a78bfa;
 	$wb-violet-b: #7c3aed;
-	$wb-violet-lift: 0 4px 8px rgba(124, 58, 237, 0.3);
+	$wb-violet-lift: 0 3px 6px rgba(124, 58, 237, 0.22);
 	$wb-pink-a: #f472b6;
 	$wb-pink-b: #db2777;
 	$wb-pink-c: #9d174d;
-	$wb-pink-lift: 0 4px 8px rgba(219, 39, 119, 0.28);
+	$wb-pink-lift: 0 3px 6px rgba(219, 39, 119, 0.2);
 	$wb-orange-a: #f97316;
 	$wb-orange-b: #c2410c;
 	$wb-orange-c: #9a3412;
-	$wb-orange-lift: 0 4px 8px rgba(194, 65, 12, 0.28);
+	$wb-orange-lift: 0 3px 6px rgba(194, 65, 12, 0.2);
 	$wb-amber-a: #f59e0b;
 	$wb-amber-b: #b45309;
-	$wb-amber-lift: 0 4px 8px rgba(180, 83, 9, 0.28);
+	$wb-amber-lift: 0 3px 6px rgba(180, 83, 9, 0.2);
 	$wb-green-a: #10b981;
 	$wb-green-b: #047857;
-	$wb-green-lift: 0 4px 8px rgba(4, 120, 87, 0.28);
+	$wb-green-lift: 0 3px 6px rgba(4, 120, 87, 0.2);
 	$wb-teal-a: #14b8a6;
 	$wb-teal-b: #0f766e;
-	$wb-teal-lift: 0 4px 8px rgba(15, 118, 110, 0.28);
+	$wb-teal-lift: 0 3px 6px rgba(15, 118, 110, 0.2);
 
 	.wb-page {
 		position: relative;
@@ -731,9 +745,14 @@
 		bottom: 0;
 		background-image: linear-gradient(
 			to bottom,
-			var(--ms-color-primary-light, #{$ms-color-primary-light}),
+			var(--ms-color-primary-bg, #{$ms-color-primary-bg}),
 			var(--ms-color-bg-page, #{$ms-color-bg-page})
 		);
+	}
+
+	.wb-glow--dark {
+		background-image: none;
+		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
 	}
 
 	.wb-scroll {
@@ -781,8 +800,8 @@
 	}
 
 	.wb-hello {
-		font-size: 18px;
-		line-height: 26px;
+		font-size: var(--ms-font-xl, #{$ms-font-xl});
+		line-height: 24px;
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
@@ -802,7 +821,7 @@
 
 	.wb-sub {
 		margin-top: 2px;
-		font-size: 13px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 18px;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
@@ -826,7 +845,7 @@
 	.wb-search {
 		flex-direction: row;
 		align-items: center;
-		height: 42px;
+		height: 40px;
 		padding-left: 14px;
 		padding-right: 14px;
 		border-radius: $ms-radius-pill;
@@ -836,9 +855,9 @@
 
 	.wb-search-text {
 		margin-left: $ms-space-2;
-		font-size: $ms-font-md;
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 20px;
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	/* 每张卡片外面包一层，四周的留白给卡片的投影用 */
@@ -848,16 +867,24 @@
 
 	/* —— 业绩卡：渐变底，白字 —— */
 	.wb-kpi-wrap {
-		padding: 6px $wb-gutter 22px;
+		padding: 4px $wb-gutter $ms-space-4;
 	}
 
 	.wb-kpi {
 		position: relative;
-		padding: 18px $ms-space-4 $ms-space-4;
-		border-radius: 16px;
+		padding: $ms-space-4;
+		border-radius: $ms-radius-lg;
 		background-image: linear-gradient(to bottom right, $wb-blue-b, $wb-blue-c);
 		box-shadow: $wb-kpi-shadow;
 		overflow: hidden;
+	}
+
+	.wb-kpi--dark {
+		background-image: linear-gradient(to bottom right, $wb-kpi-dark-a, $wb-kpi-dark-b);
+		box-shadow: none;
+		border-width: 1px;
+		border-style: solid;
+		border-color: $wb-kpi-dark-border;
 	}
 
 	.wb-kpi-head {
@@ -971,7 +998,7 @@
 
 	/* —— 卡片 —— */
 	.wb-card {
-		border-radius: 16px;
+		border-radius: $ms-radius-lg;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 		box-shadow: $wb-card-shadow;
 		overflow: hidden;
@@ -985,8 +1012,8 @@
 	}
 
 	.wb-card-title {
-		font-size: $ms-font-lg;
-		line-height: 24px;
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 22px;
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 	}
@@ -1043,11 +1070,11 @@
 
 	/* 图标块三种大小：应用入口、待办行首、单元格行首 */
 	.wb-tile {
-		width: 48px;
-		height: 48px;
+		width: 44px;
+		height: 44px;
 		align-items: center;
 		justify-content: center;
-		border-radius: 14px;
+		border-radius: $ms-radius-lg;
 	}
 
 	.wb-dot {
@@ -1056,15 +1083,15 @@
 		margin-right: $ms-space-3;
 		align-items: center;
 		justify-content: center;
-		border-radius: 10px;
+		border-radius: $ms-radius-md;
 	}
 
 	.wb-chip {
-		width: 28px;
-		height: 28px;
+		width: 26px;
+		height: 26px;
 		align-items: center;
 		justify-content: center;
-		border-radius: $ms-radius-md;
+		border-radius: 7px;
 	}
 
 	.wb-tint--blue {
@@ -1150,19 +1177,28 @@
 	}
 
 	.wb-rest {
+		position: relative;
 		flex: 1;
 		flex-direction: row;
 		align-items: center;
 		padding-top: $ms-space-3;
 		padding-bottom: $ms-space-3;
 		padding-right: $ms-space-4;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.wb-rest--last {
-		border-bottom-width: 0;
+		padding-bottom: $ms-space-3;
+	}
+
+	.wb-rest-rule {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
 	}
 
 	.wb-row-main {
@@ -1171,8 +1207,9 @@
 	}
 
 	.wb-row-title {
-		font-size: 15px;
-		line-height: 22px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
+		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-text, #{$ms-color-text});
 		overflow: hidden;
 		white-space: nowrap;
@@ -1181,7 +1218,7 @@
 
 	.wb-row-meta {
 		margin-top: 2px;
-		font-size: 13px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 18px;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 		overflow: hidden;
@@ -1201,9 +1238,9 @@
 
 	.wb-chat-time {
 		margin-left: $ms-space-2;
-		font-size: $ms-font-sm;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 16px;
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
@@ -1217,14 +1254,23 @@
 	}
 
 	.wb-figure {
+		position: relative;
 		flex: 1;
 		align-items: center;
 	}
 
 	.wb-figure--split {
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
+		position: relative;
+	}
+
+	.wb-figure-rule {
+		position: absolute;
+		left: 0;
+		top: 4px;
+		bottom: 4px;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
 	}
 
 	.wb-figure-cap {

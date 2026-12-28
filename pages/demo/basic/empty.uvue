@@ -24,15 +24,17 @@
 				<text class="demo-part-title">场景预设与紧凑尺寸</text>
 			</view>
 			<ms-sheet id="demo-section-basic" radius="lg" padding="md" class="demo-section">
-				<ms-space size="xs" wrap>
-					<ms-button id="probe-preset-default" size="xs" :variant="preset == '' ? 'solid' : 'outline'" @click="setPreset('')">默认</ms-button>
-					<ms-button id="probe-preset-search" size="xs" :variant="preset == 'search' ? 'solid' : 'outline'" @click="setPreset('search')">搜索无果</ms-button>
-					<ms-button id="probe-preset-network" size="xs" :variant="preset == 'network' ? 'solid' : 'outline'" @click="setPreset('network')">网络异常</ms-button>
-					<ms-button id="probe-preset-message" size="xs" :variant="preset == 'message' ? 'solid' : 'outline'" @click="setPreset('message')">暂无消息</ms-button>
-					<ms-button id="probe-preset-permission" size="xs" :variant="preset == 'permission' ? 'solid' : 'outline'" @click="setPreset('permission')">无权限</ms-button>
-					<ms-button id="probe-preset-chart" size="xs" :variant="preset == 'chart' ? 'solid' : 'outline'" @click="setPreset('chart')">图表空态</ms-button>
-					<ms-button id="probe-preset-graph" size="xs" :variant="preset == 'graph' ? 'solid' : 'outline'" @click="setPreset('graph')">关系图</ms-button>
-				</ms-space>
+				<view class="empty-demo-strip">
+					<ms-space size="xs" wrap>
+						<ms-tag id="probe-preset-default" shape="round" :theme="preset == '' ? 'primary' : 'default'" variant="light" @click="setPreset('')">默认</ms-tag>
+						<ms-tag id="probe-preset-search" shape="round" :theme="preset == 'search' ? 'primary' : 'default'" variant="light" @click="setPreset('search')">搜索无果</ms-tag>
+						<ms-tag id="probe-preset-network" shape="round" :theme="preset == 'network' ? 'primary' : 'default'" variant="light" @click="setPreset('network')">网络异常</ms-tag>
+						<ms-tag id="probe-preset-message" shape="round" :theme="preset == 'message' ? 'primary' : 'default'" variant="light" @click="setPreset('message')">暂无消息</ms-tag>
+						<ms-tag id="probe-preset-permission" shape="round" :theme="preset == 'permission' ? 'primary' : 'default'" variant="light" @click="setPreset('permission')">无权限</ms-tag>
+						<ms-tag id="probe-preset-chart" shape="round" :theme="preset == 'chart' ? 'primary' : 'default'" variant="light" @click="setPreset('chart')">图表空态</ms-tag>
+						<ms-tag id="probe-preset-graph" shape="round" :theme="preset == 'graph' ? 'primary' : 'default'" variant="light" @click="setPreset('graph')">关系图</ms-tag>
+					</ms-space>
+				</view>
 				<ms-empty id="probe-empty-preset" :preset="preset" size="sm" />
 			</ms-sheet>
 		</view>
@@ -57,12 +59,9 @@
 				<text class="demo-part-title">多种状态</text>
 			</view>
 			<ms-sheet id="demo-section-status" radius="lg" padding="md" class="demo-section">
-				<ms-space size="xs" wrap>
-					<ms-button id="probe-status-empty" size="xs" :variant="status == 'empty' ? 'solid' : 'outline'" @click="setStatus('empty')">空态</ms-button>
-					<ms-button id="probe-status-loading" size="xs" :variant="status == 'loading' ? 'solid' : 'outline'" @click="setStatus('loading')">加载中</ms-button>
-					<ms-button id="probe-status-error" size="xs" :variant="status == 'error' ? 'solid' : 'outline'" @click="setStatus('error')">出错</ms-button>
-					<ms-button id="probe-status-more" size="xs" :variant="status == 'more' ? 'solid' : 'outline'" @click="setStatus('more')">没有更多</ms-button>
-				</ms-space>
+				<view class="empty-demo-strip">
+					<ms-segmented v-model="status" :options="statusOptions" size="sm" block @change="onStatusChange" />
+				</view>
 				<ms-empty
 					id="probe-empty-status"
 					:status="status"
@@ -100,6 +99,12 @@
 
 	const preset = ref('' as EmptyPreset)
 	const status = ref('empty' as EmptyStatus)
+	const statusOptions = [
+		{ label: '空态', value: 'empty' },
+		{ label: '加载中', value: 'loading' },
+		{ label: '出错', value: 'error' },
+		{ label: '没有更多', value: 'more' },
+	]
 	const lastClick = ref('none')
 
 	function setPreset(next: EmptyPreset): void {
@@ -107,9 +112,10 @@
 		lastClick.value = 'preset:' + (next.length > 0 ? next : 'default')
 	}
 
-	function setStatus(next: EmptyStatus): void {
-		status.value = next
-		lastClick.value = 'status:' + next
+	function onStatusChange(next: string | number): void {
+		const val = String(next) as EmptyStatus
+		status.value = val
+		lastClick.value = 'status:' + val
 	}
 
 	function onAction(label: string): void {
@@ -145,4 +151,8 @@
 
 <style lang="scss">
 	@import '../../../styles/demo-common.scss';
+
+	.empty-demo-strip {
+		margin-bottom: $ms-space-3;
+	}
 </style>

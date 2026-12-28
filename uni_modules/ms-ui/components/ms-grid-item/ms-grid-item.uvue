@@ -166,6 +166,33 @@
 		return parts.join(' ')
 	})
 
+	const hairlineEdges = computed((): { top: boolean; left: boolean; right: boolean; bottom: boolean } => {
+		if (!borderRef.value || gutterRef.value > 0) {
+			return { top: false, left: false, right: false, bottom: false }
+		}
+		const col = columnRef.value > 0 ? columnRef.value : 4
+		const idx = itemIndex.value
+		const total = itemCountRef.value
+		const isCard = themeRef.value == 'card'
+		const colIdx = idx >= 0 ? idx % col : 0
+		const rowIdx = idx >= 0 ? Math.floor(idx / col) : 0
+		if (isCard) {
+			const lastRowIdx = total > 0 ? Math.floor((total - 1) / col) : 0
+			return {
+				top: false,
+				left: false,
+				right: colIdx < col - 1,
+				bottom: rowIdx < lastRowIdx,
+			}
+		}
+		return {
+			top: rowIdx == 0,
+			left: colIdx == 0,
+			right: true,
+			bottom: true,
+		}
+	})
+
 	const cellClass = computed((): string => {
 		const parts: string[] = ['ms-grid-item__cell']
 		if (resolvedDirection.value == 'horizontal') {
@@ -176,29 +203,8 @@
 		if (gutterRef.value > 0) {
 			parts.push('ms-grid-item__cell--card')
 		}
-		if (borderRef.value) {
-			const col = columnRef.value > 0 ? columnRef.value : 4
-			const idx = itemIndex.value
-			const total = itemCountRef.value
-			const isCard = themeRef.value == 'card' && gutterRef.value == 0
-			if (gutterRef.value > 0) {
-				parts.push('ms-grid-item__cell--border-all')
-			} else if (isCard) {
-				// 卡片已带外框，仅画内部右/下分隔线（末列不画右，末行不画底）
-				const colIdx = idx >= 0 ? idx % col : 0
-				const rowIdx = idx >= 0 ? Math.floor(idx / col) : 0
-				const lastRowIdx = total > 0 ? Math.floor((total - 1) / col) : 0
-				if (colIdx < col - 1) parts.push('ms-grid-item__cell--br')
-				if (rowIdx < lastRowIdx) parts.push('ms-grid-item__cell--bb')
-			} else {
-				// 非卡片格线按项闭合：首列补左、首行补上、全项画右/下，非整行末尾空位零残缺断线
-				const colIdx = idx >= 0 ? idx % col : 0
-				const rowIdx = idx >= 0 ? Math.floor(idx / col) : 0
-				if (colIdx == 0) parts.push('ms-grid-item__cell--bl')
-				if (rowIdx == 0) parts.push('ms-grid-item__cell--bt')
-				parts.push('ms-grid-item__cell--br')
-				parts.push('ms-grid-item__cell--bb')
-			}
+		if (borderRef.value && gutterRef.value > 0) {
+			parts.push('ms-grid-item__cell--border-all')
 		}
 		if (props.disabled) {
 			parts.push('ms-grid-item__cell--disabled')
@@ -331,6 +337,10 @@
 			:hover-stay-time="70"
 			@click="onTap"
 		>
+			<view v-if="hairlineEdges.top" class="ms-grid-item__line-top" />
+			<view v-if="hairlineEdges.left" class="ms-grid-item__line-left" />
+			<view v-if="hairlineEdges.right" class="ms-grid-item__line-right" />
+			<view v-if="hairlineEdges.bottom" class="ms-grid-item__line-bottom" />
 			<view v-if="hasDefaultSlot" class="ms-grid-item__body">
 				<slot :disabled="disabled" />
 			</view>
@@ -443,8 +453,8 @@
 		min-height: 44px;
 		align-items: center;
 		justify-content: center;
-		padding-top: $ms-space-3;
-		padding-bottom: $ms-space-3;
+		padding-top: 14px;
+		padding-bottom: 14px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 		box-sizing: border-box;
@@ -496,28 +506,52 @@
 		border-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
-	.ms-grid-item__cell--bt {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-grid-item__line-top {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
-	.ms-grid-item__cell--bl {
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-grid-item__line-bottom {
+		position: absolute;
+		bottom: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
-	.ms-grid-item__cell--br {
-		border-right-width: 1px;
-		border-right-style: solid;
-		border-right-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-grid-item__line-left {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
-	.ms-grid-item__cell--bb {
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-grid-item__line-right {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		right: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 100% 0;
+		pointer-events: none;
 	}
 
 	.ms-grid-item__body {
@@ -569,7 +603,8 @@
 	.ms-grid-item__text {
 		width: 100%;
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		font-weight: $ms-font-weight-medium;
+		line-height: 1.35;
+		font-weight: 400;
 		color: var(--ms-color-text, #{$ms-color-text});
 		text-align: center;
 		white-space: nowrap;
@@ -578,7 +613,7 @@
 	}
 
 	.ms-grid-item__text--spaced {
-		margin-top: $ms-space-2;
+		margin-top: 6px;
 	}
 
 	.ms-grid-item__text--left {
@@ -588,8 +623,9 @@
 	.ms-grid-item__desc {
 		width: 100%;
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		line-height: 1.35;
 		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
-		margin-top: $ms-space-1;
+		margin-top: 2px;
 		text-align: center;
 		white-space: nowrap;
 		overflow: hidden;

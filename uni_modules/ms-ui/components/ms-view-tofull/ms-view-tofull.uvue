@@ -58,6 +58,7 @@
 	const emit = defineEmits(['open', 'close', 'opened', 'closed', 'update:opened', 'update:modelValue'])
 	const msConfig = useMsConfig()
 	const _i18nCloseText = computed((): string => msConfig.tDefault(props.closeText, '关闭', 'close'))
+	const hasCustomCloseText = computed((): boolean => props.closeText.length > 0 && props.closeText != '关闭')
 	const effectiveDuration = computed((): number => msConfig.motionDuration(props.duration))
 	const instance = getCurrentInstance()
 	const winSize = useWindowSize()
@@ -194,14 +195,21 @@
 	function syncViewportMetrics(): void {
 		const win = uni.getWindowInfo()
 		// #ifdef WEB
-		fullTop.value = Math.floor(win.windowTop)
+		// useMsZIndex() 分配 zIndex >= 1001（高于 Web uni-page-head 998），必须从 y=0 满屏覆盖，杜绝 44px 导航栏渗漏
+		fullTop.value = 0
+		fullW.value = Math.floor(win.windowWidth)
+		fullH.value = Math.floor(
+			typeof window != 'undefined' && window.innerHeight > 0
+				? window.innerHeight
+				: win.windowHeight + win.windowTop,
+		)
 		// #endif
 		// #ifndef WEB
 		// App 蒸汽与微信小程序下 position: fixed; top: 0 已位于原生导航栏下方，不可再叠加 windowTop
 		fullTop.value = 0
-		// #endif
 		fullW.value = Math.floor(win.windowWidth)
 		fullH.value = Math.floor(win.windowHeight)
+		// #endif
 	}
 
 	function clearAnim(): void {
@@ -520,7 +528,7 @@
 			<view
 				v-if="showClose && full"
 				:ref="(el: any) => { closeBtnRef = el; bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nCloseText }) }"
-				class="ms-view-tofull__close"
+				:class="hasCustomCloseText ? 'ms-view-tofull__close ms-view-tofull__close--text' : 'ms-view-tofull__close'"
 				:style="closeStyle"
 				hover-class="ms-view-tofull__close--pressed"
 				:hover-start-time="0"
@@ -530,7 +538,10 @@
 				@keydown.space.stop.prevent="onCloseTap"
 			>
 				<slot name="close">
-					<text class="ms-view-tofull__dismiss-label">{{ _i18nCloseText }}</text>
+					<text v-if="hasCustomCloseText" class="ms-view-tofull__dismiss-label">{{ _i18nCloseText }}</text>
+					<view v-else class="ms-view-tofull__close-circle">
+						<ms-icon name="close" size="sm" tone="secondary" :pressable="false" />
+					</view>
 				</slot>
 			</view>
 		</view>
@@ -577,7 +588,7 @@
 
 	.ms-view-tofull--fixed {
 		position: fixed;
-		z-index: 950;
+		z-index: 1001;
 		background-color: var(--ms-color-bg-page, #{$ms-color-bg-page});
 		/* #ifdef WEB */
 		cursor: default;
@@ -596,20 +607,35 @@
 		position: absolute;
 		right: 16px;
 		top: 16px;
-		min-height: 40px;
-		padding-left: 16px;
-		padding-right: 16px;
+		width: 40px;
+		height: 40px;
 		justify-content: center;
 		align-items: center;
 		border-radius: $ms-radius-pill;
-		border-width: 1px;
-		border-style: solid;
-		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
-		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
 		z-index: 2;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-view-tofull__close-circle {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
+	}
+
+	.ms-view-tofull__close--text {
+		width: auto;
+		height: 34px;
+		padding-left: 14px;
+		padding-right: 14px;
+		border-width: 1px;
+		border-style: solid;
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
 	}
 
 	/* #ifdef WEB */

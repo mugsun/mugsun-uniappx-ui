@@ -13,6 +13,8 @@
 //      common/brand.ts 的 msBrandVars() 算的、ms-brand-light / ms-brand-dark 两个 mixin 算的，三处要一样。
 //      读 brand.ts 要 Node 22.18 以上；核对 mixin 要有 sass 编译器：先找仓库的 node_modules，再找环境变量 MS_SASS 指的包目录，
 //      最后找 HBuilderX 自带的。找不到时这一项写「没核对」，不算不一致
+//   7. 文本灰阶亮度单调性：亮色下严格满足 L(text) < L(text-secondary) < L(text-tertiary) < L(placeholder)，
+//      暗色下严格满足 L(text) > L(text-secondary) > L(text-tertiary) > L(placeholder)，防止灰阶层级倒挂
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -74,6 +76,55 @@ if (!light || !dark) {
 }
 for (const k of light.keys()) if (!dark.has(k)) note(`暗色缺 ${k}（亮色 ${light.get(k)}）`)
 for (const k of dark.keys()) if (!light.has(k)) note(`亮色缺 ${k}（暗色 ${dark.get(k)}）`)
+
+// 文本灰阶亮度单调性检查：亮色严格递增（text < secondary < tertiary < placeholder），暗色严格递减
+function hexRelativeLuminance(raw) {
+	if (typeof raw != 'string') return null
+	const s = raw.trim().toLowerCase()
+	const m6 = s.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+	const m3 = !m6 ? s.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/) : null
+	if (!m6 && !m3) return null
+	const channels = m6
+		? [parseInt(m6[1], 16), parseInt(m6[2], 16), parseInt(m6[3], 16)]
+		: [parseInt(m3[1] + m3[1], 16), parseInt(m3[2] + m3[2], 16), parseInt(m3[3] + m3[3], 16)]
+	const lin = channels.map((c) => {
+		const v = c / 255
+		return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+	})
+	return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+const textScaleKeys = ['--ms-color-text', '--ms-color-text-secondary', '--ms-color-text-tertiary', '--ms-color-placeholder']
+const textScaleSummary = []
+for (const [label, vars, expectAscending] of [
+	['亮色', light, true],
+	['暗色', dark, false],
+]) {
+	const entries = textScaleKeys.map((k) => {
+		const hex = vars.get(k)
+		const lum = hexRelativeLuminance(hex)
+		if (lum == null) note(`${label}文本灰阶 ${k} = ${hex ?? '缺失'} 不是有效的 #rgb/#rrggbb 颜色`)
+		return { key: k, hex, lum }
+	})
+	if (entries.every((e) => e.lum != null)) {
+		let ok = true
+		for (let i = 0; i < entries.length - 1; i++) {
+			const a = entries[i]
+			const b = entries[i + 1]
+			const valid = expectAscending ? a.lum < b.lum : a.lum > b.lum
+			if (!valid) {
+				ok = false
+				note(
+					`${label}文本灰阶亮度倒挂：${a.key}(${a.hex}, L=${a.lum.toFixed(4)}) 应${expectAscending ? '深于' : '亮于'} ${b.key}(${b.hex}, L=${b.lum.toFixed(4)})`,
+				)
+			}
+		}
+		if (ok) {
+			textScaleSummary.push(
+				`${label}(${entries.map((e) => `${e.hex}[L=${e.lum.toFixed(3)}]`).join(expectAscending ? ' < ' : ' > ')})`,
+			)
+		}
+	}
+}
 
 // 用 @include 取变量的各处：取到的要和期望的那一套一模一样，而且不能自己再写变量
 const blocks = []
@@ -145,17 +196,23 @@ if (fs.existsSync(brandFile)) {
 	let msBrandVars = null
 	// 复制成临时目录下的 .mts 再读：.mts 一定按模块处理，Node 不用去猜 uni_modules/ms-ui/package.json 的模块类型，也就不打警告
 	const brandCopy = path.join(os.tmpdir(), `ms-theme-check-brand-${process.pid}.mts`)
+	const colorFile = path.join(path.dirname(brandFile), 'color.ts')
+	const colorCopy = path.join(os.tmpdir(), `ms-theme-check-color-${process.pid}.mts`)
 	try {
-		const brandSrc = fs.readFileSync(brandFile, 'utf8').replace(
-			/^import\s*\{\s*ref\s*\}\s*from\s*['"]vue['"]\s*$/m,
-			'const ref = <T>(v: T) => ({ value: v })',
-		)
+		if (fs.existsSync(colorFile)) {
+			fs.writeFileSync(colorCopy, fs.readFileSync(colorFile, 'utf8'))
+		}
+		const brandSrc = fs
+			.readFileSync(brandFile, 'utf8')
+			.replace(/^import\s*\{\s*ref\s*\}\s*from\s*['"]vue['"]\s*$/m, 'const ref = <T>(v: T) => ({ value: v })')
+			.replace(/from\s*['"]\.\/color['"]/g, `from './${path.basename(colorCopy)}'`)
 		fs.writeFileSync(brandCopy, brandSrc)
 		msBrandVars = (await import(pathToFileURL(brandCopy).href)).msBrandVars
 	} catch (e) {
 		brandLines.push(`品牌色：没核对。读不了 common/brand.ts（要 Node 22.18 以上，现在是 ${process.version}）：${String(e.message).split('\n')[0]}`)
 	} finally {
 		fs.rmSync(brandCopy, { force: true })
+		fs.rmSync(colorCopy, { force: true })
 	}
 	if (typeof msBrandVars == 'function') {
 		// 写在 theme-vars.scss 里的值：拿四个语义色去算，算出来的每一个变量都要等于写的那个值
@@ -371,6 +428,7 @@ for (const k of Object.keys(fixed)) {
 const unusedVars = [...light.keys()].filter((k) => !used.has(k))
 
 console.log(`theme-vars.scss：亮色 ${light.size} 个变量，暗色 ${dark.size} 个；与 tokens.scss 同名令牌配对 ${tokenPairs} 个${aliasPairs.length ? '，靠别名令牌配对 ' + aliasPairs.length + ' 个（' + aliasPairs.join('；') + '）' : ''}`)
+if (textScaleSummary.length > 0) console.log(`文本灰阶单调性：${textScaleSummary.join('；')}`)
 console.log(`用 @include 取变量的 ${blocks.length} 处：${blocks.join('、')}`)
 for (const line of brandLines) console.log(line)
 console.log(`组件与样式文件 ${files.length} 个，var(--ms-*) 使用 ${uses} 处：令牌回退 ${tokenFallback}，字面量回退 ${literalFallback}，无回退 ${noFallback}`)

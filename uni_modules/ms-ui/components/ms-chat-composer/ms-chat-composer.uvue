@@ -136,7 +136,7 @@
 
 	/** 蒸汽 textarea placeholder-style 禁止使用 CSS 变量，通过 brand 桥接动态跟随亮暗主题与适老化大字 */
 	const placeholderStyle = computed((): string => {
-		return msPlaceholderStyle(16, '', 22)
+		return msPlaceholderStyle(14, '', 21, msConfig.isDark.value)
 	})
 
 	const rootClass = computed((): string => {
@@ -355,8 +355,8 @@
 	function estimateAppHeight(text: string, widthPx: number): number {
 		if (text.length == 0) return MIN_INPUT_H
 		const scaleFactor = msActiveFontScaleLg.value ? 1.18 : 1
-		const fontSize = 16 * scaleFactor
-		const lineH = fontSize * 1.45
+		const fontSize = 14 * scaleFactor
+		const lineH = fontSize * 1.5
 		const usableW = Math.max(80, widthPx - 44)
 		const paragraphs = text.split('\n')
 		let totalLines = 0
@@ -520,6 +520,7 @@
 
 <template>
 	<view ref="rootRef" :class="rootClass" :style="rootStyle">
+		<view v-if="bordered" class="ms-chat-composer__top-line" />
 		<slot name="top" />
 		<view :class="boxClass">
 			<view v-if="hasPrefixSlot" class="ms-chat-composer__prefix">
@@ -565,7 +566,7 @@
 					<ms-icon
 						v-else
 						name="arrow-up"
-						size="md"
+						size="sm"
 						:tone="canSend ? 'on-primary' : 'tertiary'"
 						:pressable="false"
 					/>
@@ -590,6 +591,7 @@
 	@import '../../styles/tokens-core.scss';
 
 	.ms-chat-composer {
+		position: relative;
 		flex-direction: column;
 		width: 100%;
 		padding-top: $ms-space-2;
@@ -601,9 +603,19 @@
 	}
 
 	.ms-chat-composer--bordered {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
+		position: relative;
+	}
+
+	.ms-chat-composer__top-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-chat-composer__box {
@@ -614,11 +626,11 @@
 		padding-right: $ms-space-1;
 		padding-bottom: $ms-space-1;
 		padding-left: $ms-space-3;
-		border-radius: $ms-radius-sheet;
+		border-radius: $ms-radius-lg;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		transition-property: border-color;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
@@ -673,15 +685,15 @@
 		padding-top: 6px;
 		padding-bottom: 6px;
 		padding-right: $ms-space-2;
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
-		line-height: 22px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 21px;
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
 		box-sizing: border-box;
 	}
 
-	/** 44×44px 触控热区，内部居中 34×34px 视觉圆钮 */
+	/** 44×44px 触控热区，内部居中 32×32px 视觉圆钮 */
 	.ms-chat-composer__action-hit {
 		width: 44px;
 		height: 44px;
@@ -702,8 +714,8 @@
 	/* #endif */
 
 	.ms-chat-composer__action-circle {
-		width: 34px;
-		height: 34px;
+		width: 32px;
+		height: 32px;
 		border-radius: $ms-radius-pill;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		align-items: center;
@@ -783,6 +795,6 @@
 	}
 
 	.ms-chat-composer__count--limit {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 </style>

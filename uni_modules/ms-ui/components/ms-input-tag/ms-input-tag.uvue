@@ -6,6 +6,7 @@
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
 	import { useMsConfig } from '../../common/config-context'
+	import { msPlaceholderStyle } from '../../common/brand'
 	import { useMsFormField } from '../../common/form-field'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 
@@ -492,6 +493,8 @@
 		})
 	}
 
+	const placeholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
+
 	watch(
 		(): string => (effectiveDisabled.value ? '1' : '0') + '|' + msConfig.locale.value,
 		() => syncA11y(),
@@ -555,6 +558,7 @@
 					type="text"
 					:maxlength="safeMaxLength"
 					:placeholder="_i18nPlaceholder"
+					:placeholder-style="placeholderStyle"
 					placeholder-class="ms-input-tag__placeholder"
 					:disabled="isBlocked"
 					:confirm-type="confirmType"
@@ -657,6 +661,7 @@
 					type="text"
 					:maxlength="safeMaxLength"
 					:placeholder="_i18nPlaceholder"
+					:placeholder-style="placeholderStyle"
 					placeholder-class="ms-input-tag__placeholder"
 					:disabled="isBlocked"
 					:confirm-type="confirmType"
@@ -775,7 +780,7 @@
 
 	/* #ifdef WEB */
 	.ms-input-tag__field:hover {
-		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 	}
 
 	.ms-input-tag__field--focused:hover {
@@ -831,7 +836,7 @@
 	}
 
 	.ms-input-tag__count--full {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 	}
 
 	.ms-input-tag__field--plain {
@@ -881,7 +886,7 @@
 		flex: 1;
 		min-width: 0;
 		height: $ms-input-tag-h;
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
@@ -891,8 +896,8 @@
 	}
 
 	.ms-input-tag__placeholder {
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
-		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;

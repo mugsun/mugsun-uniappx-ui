@@ -414,8 +414,11 @@
 					@keydown.enter.prevent="onCloseTap"
 					@keydown.space.prevent="onCloseTap"
 				>
-					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
+					<view class="ms-drawer__close-circle">
+						<ms-icon name="close-line" size="sm" tone="secondary" :pressable="false" />
+					</view>
 				</view>
+				<view class="ms-drawer__header-line" />
 			</view>
 			<scroll-view v-if="useScrollList" :class="listClass" :style="scrollListStyle" direction="vertical" :show-scrollbar="false">
 				<view
@@ -476,6 +479,7 @@
 			</view>
 			<view v-if="!isVerticalPlacement && hasFooterSlot" class="ms-drawer__spacer" />
 			<view v-if="hasFooterSlot" :class="footerClass">
+				<view class="ms-drawer__footer-line" />
 				<slot name="footer" />
 			</view>
 		</view>
@@ -501,32 +505,42 @@
 	}
 
 	.ms-drawer__header {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
-		padding-top: 14px;
+		padding-top: 12px;
 		padding-right: $ms-space-4;
-		padding-bottom: 14px;
+		padding-bottom: 12px;
 		padding-left: $ms-space-4;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-drawer__header-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-drawer__header--with-close {
-		padding-top: 8px;
+		padding-top: 3px;
 		padding-right: $ms-space-1;
-		padding-bottom: 8px;
+		padding-bottom: 3px;
 	}
 
 	.ms-drawer__header--after-handle {
-		padding-top: 6px;
+		padding-top: 4px;
 		padding-bottom: 10px;
 	}
 
 	.ms-drawer__header--after-handle-close {
 		padding-top: 2px;
-		padding-bottom: 6px;
+		padding-bottom: 4px;
 	}
 
 	.ms-drawer__header-main {
@@ -563,6 +577,15 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-drawer__close-circle {
+		width: 28px;
+		height: 28px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
+		align-items: center;
+		justify-content: center;
 	}
 
 	/* #ifdef WEB */
@@ -677,15 +700,15 @@
 	}
 
 	.ms-drawer__item-title--danger {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-drawer__item-title--success {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-drawer__item-title--warning {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 	}
 
 	.ms-drawer__item-badge {
@@ -708,14 +731,24 @@
 	}
 
 	.ms-drawer__footer {
+		position: relative;
 		flex-direction: column;
 		padding-top: $ms-space-3;
 		padding-right: $ms-space-4;
 		padding-bottom: $ms-space-4;
 		padding-left: $ms-space-4;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	}
+
+	.ms-drawer__footer-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-drawer__footer--bottom {

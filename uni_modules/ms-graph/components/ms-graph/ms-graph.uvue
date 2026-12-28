@@ -713,12 +713,12 @@
 		}
 		paintedAt = Date.now()
 		const dark = cachedDarkTheme
-		const edgeColor = dark ? 'rgba(161, 161, 170, 0.42)' : 'rgba(100, 116, 139, 0.36)'
-		const textColor = dark ? '#f4f4f5' : '#18181b'
-		const canvasBg = dark ? '#18181b' : '#ffffff'
-		const cardBg = dark ? '#242428' : '#ffffff'
-		const cardBorder = dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.10)'
-		const dotGridColor = dark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.055)'
+		const edgeColor = dark ? 'rgba(152, 152, 159, 0.42)' : 'rgba(150, 151, 153, 0.45)'
+		const textColor = dark ? '#ffffff' : '#1d2129'
+		const canvasBg = dark ? '#1c1c1e' : '#ffffff'
+		const cardBg = dark ? '#252528' : '#ffffff'
+		const cardBorder = dark ? 'rgba(255, 255, 255, 0.08)' : '#ebedf0'
+		const dotGridColor = dark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(29, 33, 41, 0.05)'
 		const accentColor = resolveLivePrimaryColor()
 		ctx.save()
 		ctx.setTransform(1, 0, 0, 1, 0, 0)
@@ -1675,6 +1675,9 @@
 		></canvas>
 		<!-- #endif -->
 		<view v-if="!isEmpty && showControls && !exportingSnap" class="ms-graph__controls">
+			<!-- #ifdef MP-WEIXIN -->
+			<view class="ms-graph__controls-line" flatten />
+			<!-- #endif -->
 			<view
 				:ref="(el: any) => { zoomInRef = el; bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('a11yGraphZoomIn', '放大关系图') }) }"
 				class="ms-graph__ctrl-btn"
@@ -1752,6 +1755,7 @@
 
 	.ms-graph__controls {
 		/* #ifdef MP-WEIXIN */
+		position: relative;
 		width: 100%;
 		flex-shrink: 0;
 		flex-direction: row;
@@ -1759,9 +1763,6 @@
 		justify-content: flex-end;
 		padding: 6px 10px;
 		box-sizing: border-box;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
 		/* #endif */
 		/* #ifndef MP-WEIXIN */
@@ -1771,7 +1772,7 @@
 		flex-direction: row;
 		align-items: center;
 		padding: 3px;
-		border-radius: $ms-radius-pill;
+		border-radius: $ms-radius-md;
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
@@ -1780,17 +1781,32 @@
 		/* #endif */
 	}
 
+	/* #ifdef MP-WEIXIN */
+	.ms-graph__controls-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+	/* #endif */
+
 	.ms-graph__ctrl-btn {
-		min-width: 32px;
-		min-height: 30px;
-		padding: 2px 9px;
+		min-width: 30px;
+		height: 28px;
+		padding-left: 9px;
+		padding-right: 9px;
 		margin-right: 2px;
-		border-radius: $ms-radius-pill;
+		border-radius: $ms-radius-sm;
 		/* #ifdef MP-WEIXIN */
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		border-width: 1px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		/* #endif */
 		align-items: center;
 		justify-content: center;
@@ -1823,7 +1839,7 @@
 
 	.ms-graph__ctrl-text {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
 	.ms-graph__empty-wrap {

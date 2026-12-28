@@ -12,6 +12,7 @@
 				@confirm="onSubmit"
 				@action="onSubmit"
 			/>
+			<view class="sr-search-rule" />
 		</view>
 
 		<scroll-view class="sr-scroll" direction="vertical" :show-scrollbar="false" :bounces="false">
@@ -64,6 +65,7 @@
 									<text v-if="resultRow.after.length > 0" class="sr-mark-text sr-mark-text--rest">{{ resultRow.after }}</text>
 								</view>
 								<text class="sr-meta">{{ resultRow.meta }}</text>
+								<view v-if="resultIndex < resultRows.length - 1" class="sr-row-rule" />
 							</view>
 						</view>
 					</ms-sheet>
@@ -88,6 +90,7 @@
 							</view>
 							<view :class="suggestRows.length == 0 ? 'sr-row-main sr-row-main--slim sr-row-main--last' : 'sr-row-main sr-row-main--slim'">
 								<text class="sr-direct-text">搜索「{{ typed }}」</text>
+								<view v-if="suggestRows.length > 0" class="sr-row-rule" />
 							</view>
 						</view>
 						<view
@@ -116,6 +119,7 @@
 									<text v-if="suggestRow.after.length > 0" class="sr-mark-text sr-mark-text--rest">{{ suggestRow.after }}</text>
 								</view>
 								<text v-if="suggestRow.kind.length > 0" class="sr-kind">{{ suggestRow.kind }}</text>
+								<view v-if="suggestIndex < suggestRows.length - 1" class="sr-row-rule" />
 							</view>
 						</view>
 					</ms-sheet>
@@ -609,9 +613,8 @@
 	@import '../../uni_modules/ms-ui/styles/tokens.scss';
 
 	$sr-gutter: $ms-space-4;
-	$sr-card-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
 	/* 结果行：缩略块的大小，和它到文字的距离 */
-	$sr-thumb-size: 44px;
+	$sr-thumb-size: 40px;
 	$sr-glyph-size: 28px;
 	$sr-row-gap: $ms-space-3;
 
@@ -639,8 +642,20 @@
 	}
 
 	.sr-search {
+		position: relative;
 		padding: 0 $ms-space-3 $ms-space-1;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.sr-search-rule {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
 	}
 
 	.sr-scroll {
@@ -669,10 +684,10 @@
 	}
 
 	.sr-caption {
-		font-size: 13px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 18px;
 		font-weight: $ms-font-weight-semibold;
-		color: var(--ms-color-text, #{$ms-color-text});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
 	.sr-caption--grow {
@@ -725,7 +740,7 @@
 	}
 
 	.sr-rank--top {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.sr-hot-word {
@@ -753,27 +768,36 @@
 	}
 
 	.sr-row-main {
+		position: relative;
 		flex: 1;
-		min-height: 68px;
+		min-height: 64px;
 		margin-left: $sr-row-gap;
 		padding: 10px $sr-gutter 10px 0;
 		justify-content: center;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.sr-row-main--slim {
 		flex-direction: row;
 		align-items: center;
 		justify-content: flex-start;
-		min-height: 48px;
+		min-height: 46px;
 		padding-top: 0;
 		padding-bottom: 0;
 	}
 
 	.sr-row-main--last {
-		border-bottom-color: transparent;
+		padding-right: $sr-gutter;
+	}
+
+	.sr-row-rule {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
 	}
 
 	.sr-thumb {
@@ -849,15 +873,15 @@
 	.sr-kind {
 		flex-shrink: 0;
 		margin-left: $ms-space-2;
-		font-size: 13px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 18px;
 		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
 	.sr-direct-text {
 		flex: 1;
-		font-size: 16px;
-		line-height: 22px;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 20px;
 		color: var(--ms-color-primary, #{$ms-color-primary});
 		overflow: hidden;
 		white-space: nowrap;
@@ -867,10 +891,6 @@
 	/* —— 结果页的排序、占位、空状态、列表尾 —— */
 	.sr-sort {
 		padding: 0 $sr-gutter $ms-space-2;
-	}
-
-	.sr-card--bones {
-		padding: $ms-space-1 $sr-gutter;
 	}
 
 	.sr-bone {
@@ -883,7 +903,7 @@
 
 	.sr-foot {
 		padding-top: $ms-space-4;
-		font-size: 13px;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 18px;
 		text-align: center;
 		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});

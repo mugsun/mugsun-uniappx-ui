@@ -109,11 +109,11 @@ export function blocksToNativeHtml(list: MarkdownBlockLike[], isDark: boolean = 
 			const hfs = b.level <= 1 ? '19px' : b.level == 2 ? '17px' : '15px'
 			parts.push('<' + tag + ' style="margin:0 0 10px;font-size:' + hfs + ';font-weight:600;line-height:1.4;">' + renderSegsHtml(b.segs, isDark) + '</' + tag + '>')
 		} else if (b.kind == 'quote') {
-			const qBorder = isDark ? '#3a3a3c' : '#d1d5db'
-			parts.push('<blockquote style="margin:0 0 10px;padding:4px 0 4px 10px;border-left:3px solid ' + qBorder + ';opacity:0.86;"><p style="margin:0;line-height:1.6;">' + renderSegsHtml(b.segs, isDark) + '</p></blockquote>')
+			const qBorder = isDark ? '#2e2e32' : '#ebedf0'
+			parts.push('<blockquote style="margin:0 0 10px;padding:4px 0 4px 10px;border-left:3px solid ' + qBorder + ';opacity:0.86;"><p style="margin:0;line-height:1.65;">' + renderSegsHtml(b.segs, isDark) + '</p></blockquote>')
 		} else if (b.kind == 'code') {
 			parts.push(
-				'<pre style="background-color:#1c1c1e;color:#f2f2f7;padding:10px;margin:0 0 10px;border-radius:8px;overflow:auto;"><code>' +
+				'<pre style="background-color:#111827;color:#f2f2f7;padding:12px;margin:0 0 10px;border-radius:10px;overflow:auto;"><code>' +
 					escapeHtml(b.text) +
 					'</code></pre>',
 			)
@@ -142,9 +142,9 @@ export function blocksToNativeHtml(list: MarkdownBlockLike[], isDark: boolean = 
 		} else if (b.kind == 'hr') {
 			parts.push('<p style="margin:8px 0;opacity:0.45;">────────</p>')
 		} else if (b.kind == 'ul' || b.kind == 'ol' || b.kind == 'li' || b.kind == 'task') {
-			parts.push('<p style="margin:0 0 6px;line-height:1.6;">' + escapeHtml(b.marker.length > 0 ? b.marker + ' ' : '• ') + renderSegsHtml(b.segs, isDark) + '</p>')
+			parts.push('<p style="margin:0 0 6px;line-height:1.65;">' + escapeHtml(b.marker.length > 0 ? b.marker + ' ' : '• ') + renderSegsHtml(b.segs, isDark) + '</p>')
 		} else {
-			parts.push('<p style="margin:0 0 10px;line-height:1.6;">' + renderSegsHtml(b.segs, isDark) + '</p>')
+			parts.push('<p style="margin:0 0 10px;line-height:1.65;">' + renderSegsHtml(b.segs, isDark) + '</p>')
 		}
 	}
 	return parts.join('')

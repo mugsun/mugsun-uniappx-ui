@@ -6,8 +6,6 @@
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
 	import { cancelMsAnim } from '../../common/dom-util'
-	import type { MsIllustrationName } from '../../common/illustration-svg'
-	import IllustrationArt from '../ms-empty/illustration-art.uvue'
 	/**
 	 * 结果页三段式；挂载/主题切换可选 UniElement.animate 淡入。
 	 * cite: unielement.md#animate · view.md
@@ -97,37 +95,28 @@
 			return props.icon
 		}
 		if (normalizedTheme.value == 'success') {
-			return 'check-line'
+			return 'checkmark-circle-fill'
 		}
 		if (normalizedTheme.value == 'warning') {
-			return 'alert-line'
+			return 'alert-circle-fill'
 		}
 		if (normalizedTheme.value == 'error') {
-			return 'close-circle-line'
+			return 'close-circle-fill'
 		}
-		return 'information-line'
-	})
-
-	const resultIllustrationName = computed((): MsIllustrationName => {
-		if (normalizedTheme.value == 'success') return 'success'
-		if (normalizedTheme.value == 'warning') return 'warning'
-		if (normalizedTheme.value == 'error') return 'result-error'
-		return 'info'
+		return 'information-circle-fill'
 	})
 
 	const showImage = computed((): boolean => props.image.length > 0 && !imageFailed.value && !hasIconSlot.value)
 
-	const showDefaultArt = computed((): boolean => !hasIconSlot.value && !showImage.value && props.icon.length == 0)
-
 	const showIcon = computed((): boolean => {
-		if (hasIconSlot.value || showImage.value || showDefaultArt.value) {
+		if (hasIconSlot.value || showImage.value) {
 			return false
 		}
 		return props.icon != 'none' && iconName.value != 'none'
 	})
 
 	const hasVisual = computed((): boolean => {
-		return hasIconSlot.value || showImage.value || showDefaultArt.value || showIcon.value
+		return hasIconSlot.value || showImage.value || showIcon.value
 	})
 
 	function onImageError(): void {
@@ -299,16 +288,8 @@
 			mode="aspectFit"
 			@error="onImageError"
 		/>
-		<IllustrationArt
-			v-else-if="showDefaultArt"
-			:key="resultIllustrationName"
-			:name="resultIllustrationName"
-			:width="96"
-			:height="86"
-			:animated="animated"
-		/>
 		<view v-else-if="showIcon" :class="iconWrapClass">
-			<ms-icon :name="iconName" size="xl" :tone="iconTone" :pressable="false" />
+			<ms-icon :name="iconName" size="32" :tone="iconTone" :pressable="false" />
 		</view>
 
 		<view v-if="hasTitleSlot" :class="hasVisual ? 'ms-result__slot-wrap ms-result__title--gap' : 'ms-result__slot-wrap'">
@@ -351,8 +332,8 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
-		width: $ms-result-icon-size;
-		height: $ms-result-icon-size;
+		width: 60px;
+		height: 60px;
 		border-radius: $ms-radius-pill;
 	}
 

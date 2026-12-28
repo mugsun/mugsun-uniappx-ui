@@ -384,9 +384,6 @@
 		if (resolvedTheme.value == 'dark') {
 			parts.push('ms-popover__action--dark')
 		}
-		if (row.index > 0) {
-			parts.push(resolvedTheme.value == 'dark' ? 'ms-popover__action--sep-dark' : 'ms-popover__action--sep')
-		}
 		if (row.disabled) {
 			parts.push('ms-popover__action--disabled')
 		}
@@ -394,6 +391,12 @@
 			parts.push('ms-popover__action--no-motion')
 		}
 		return parts.join(' ')
+	}
+
+	function actionSepClass(): string {
+		return resolvedTheme.value == 'dark'
+			? 'ms-popover__action-sep ms-popover__action-sep--dark'
+			: 'ms-popover__action-sep'
 	}
 
 	function actionTextClass(row: ActionRow): string {
@@ -956,6 +959,7 @@
 								@keydown.enter.stop.prevent="onActionClick(row)"
 								@keydown.space.stop.prevent="onActionClick(row)"
 							>
+								<view v-if="row.index > 0" :class="actionSepClass()" />
 								<view v-if="row.icon.length > 0" class="ms-popover__action-icon">
 									<ms-icon :name="row.icon" size="sm" :tone="actionIconTone(row)" :pressable="false" />
 								</view>
@@ -1115,6 +1119,7 @@
 		padding-right: 0;
 		padding-top: $ms-space-1;
 		padding-bottom: $ms-space-1;
+		overflow: hidden;
 	}
 
 	.ms-popover__bubble--text {
@@ -1186,15 +1191,15 @@
 	}
 
 	.ms-popover__content--success {
-		color: var(--ms-color-success, #{$ms-color-success});
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
 	.ms-popover__content--warning {
-		color: var(--ms-color-warning, #{$ms-color-warning});
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
 	}
 
 	.ms-popover__content--error {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-popover__actions {
@@ -1204,6 +1209,7 @@
 	/* 不写 min-height：App 端横向容器 min-height 不含上下内边距，会撑高至 56px；
 	 * 以 10px 上下内边距 + 20px 行高在四端统一得到精确 40px 行高。 */
 	.ms-popover__action {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		padding-left: $ms-space-3;
@@ -1222,16 +1228,20 @@
 		transition-duration: 0ms;
 	}
 
-	.ms-popover__action--sep {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+	.ms-popover__action-sep {
+		position: absolute;
+		left: $ms-space-3;
+		right: $ms-space-3;
+		top: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
-	.ms-popover__action--sep-dark {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: $ms-popover-dark-sep;
+	.ms-popover__action-sep--dark {
+		background-color: $ms-popover-dark-sep;
 	}
 
 	.ms-popover__action--pressed {
@@ -1282,7 +1292,7 @@
 	}
 
 	.ms-popover__action-text--danger {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-popover__action-text--danger-dark {

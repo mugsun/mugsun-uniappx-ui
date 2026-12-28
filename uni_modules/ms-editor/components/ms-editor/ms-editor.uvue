@@ -4,6 +4,7 @@
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/textarea.html
 	 */
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
+	import { msPlaceholderStyle } from '../../../ms-ui/common/brand'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
 	import { useWindowSize } from '../../../ms-ui/common/window'
 
@@ -79,6 +80,8 @@
 	const msConfig = useMsConfig()
 
 	const _i18nPlaceholder = computed((): string => msConfig.tDefault(props.placeholder, '输入 Markdown…', 'markdownPlaceholder'))
+	const placeholderStyle = computed((): string => msPlaceholderStyle(14, '', 22, msConfig.isDark.value))
+	const activeToolName = ref('')
 
 	const winSize = useWindowSize()
 	const rootRef = ref<UniElement | null>(null)
@@ -172,6 +175,7 @@
 	}
 
 	function onToolItemClick(tool: Tool): void {
+		activeToolName.value = tool.name
 		if (tool.kind == 'undo') {
 			undo()
 		} else if (tool.kind == 'redo') {
@@ -181,6 +185,13 @@
 		} else if (tool.kind == 'cmd') {
 			runCommand(tool.name)
 		}
+	}
+
+	function toolItemClass(tool: Tool, isLast: boolean): string {
+		const parts: string[] = ['ms-editor__tool']
+		if (isLast) parts.push('ms-editor__tool--last')
+		if (activeToolName.value == tool.name) parts.push('ms-editor__tool--active')
+		return parts.join(' ')
 	}
 
 	function onToolItemKeydown(evt: any, tool: Tool): void {
@@ -233,10 +244,12 @@
 	})
 
 	function toolTextClass(tool: Tool): string {
-		if (tool.name == 'bold') return 'ms-editor__tool-text ms-editor__tool-text--bold'
-		if (tool.name == 'italic') return 'ms-editor__tool-text ms-editor__tool-text--italic'
-		if (tool.name == 'strike') return 'ms-editor__tool-text ms-editor__tool-text--strike'
-		return 'ms-editor__tool-text'
+		const parts: string[] = ['ms-editor__tool-text']
+		if (tool.name == 'bold') parts.push('ms-editor__tool-text--bold')
+		else if (tool.name == 'italic') parts.push('ms-editor__tool-text--italic')
+		else if (tool.name == 'strike') parts.push('ms-editor__tool-text--strike')
+		if (activeToolName.value == tool.name) parts.push('ms-editor__tool-text--active')
+		return parts.join(' ')
 	}
 
 	function schedulePreviewSync(next: string): void {
@@ -491,6 +504,7 @@
 
 	function onBlur(evt: any): void {
 		focused.value = false
+		activeToolName.value = ''
 		const rawCur = evt != null && evt.detail != null ? evt.detail.cursor : null
 		if (typeof rawCur == 'number' && !Number.isNaN(rawCur)) {
 			cursor = rawCur as number
@@ -573,28 +587,30 @@
 
 <template>
 	<view ref="rootRef" :class="rootClass">
-		<scroll-view
-			v-if="!readOnly"
-			class="ms-editor__toolbar"
-			direction="horizontal"
-			:show-scrollbar="false"
-		>
-			<view class="ms-editor__toolbar-inner">
-				<view
-					v-for="(tool, ti) in toolItems"
-					:key="tool.key"
-					:class="ti == toolItems.length - 1 ? 'ms-editor__tool ms-editor__tool--last' : 'ms-editor__tool'"
-					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': tool.ariaLabel })"
-					hover-class="ms-editor__tool--hover"
-					:hover-start-time="0"
-					:hover-stay-time="70"
-					@click="onToolItemClick(tool)"
-					@keydown="onToolItemKeydown($event, tool)"
-				>
-					<text :class="toolTextClass(tool)" flatten>{{ tool.text }}</text>
+		<view v-if="!readOnly" class="ms-editor__toolbar-wrap">
+			<scroll-view
+				class="ms-editor__toolbar"
+				direction="horizontal"
+				:show-scrollbar="false"
+			>
+				<view class="ms-editor__toolbar-inner">
+					<view
+						v-for="(tool, ti) in toolItems"
+						:key="tool.key"
+						:class="toolItemClass(tool, ti == toolItems.length - 1)"
+						:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': tool.ariaLabel })"
+						hover-class="ms-editor__tool--hover"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="onToolItemClick(tool)"
+						@keydown="onToolItemKeydown($event, tool)"
+					>
+						<text :class="toolTextClass(tool)" flatten>{{ tool.text }}</text>
+					</view>
 				</view>
-			</view>
-		</scroll-view>
+			</scroll-view>
+			<view class="ms-editor__toolbar-line" flatten />
+		</view>
 
 		<view :class="winSize.isWide.value && showPreview ? 'ms-editor__workspace ms-editor__workspace--split' : 'ms-editor__workspace'">
 			<view :class="winSize.isWide.value && showPreview ? 'ms-editor__pane ms-editor__pane--split' : 'ms-editor__pane'">
@@ -605,6 +621,7 @@
 					:value="innerValue"
 					:cursor="targetCursor"
 					:placeholder="_i18nPlaceholder"
+					:placeholder-style="placeholderStyle"
 					placeholder-class="ms-editor__placeholder"
 					:disabled="readOnly"
 					:maxlength="nativeMaxlength"
@@ -622,6 +639,7 @@
 			</view>
 
 			<view v-if="showPreview" :class="winSize.isWide.value ? 'ms-editor__preview ms-editor__preview--split' : 'ms-editor__preview ms-editor__preview--stacked'">
+				<view :class="winSize.isWide.value ? 'ms-editor__preview-line-v' : 'ms-editor__preview-line-h'" flatten />
 				<view class="ms-editor__preview-head">
 					<view class="ms-editor__preview-badge" flatten>
 						<view class="ms-editor__preview-dot" flatten />
@@ -639,6 +657,7 @@
 					>
 						<text :class="copyTextClass" flatten>{{ copied ? msConfig.t('copied', '已复制') : msConfig.t('copySource', '复制源码') }}</text>
 					</view>
+					<view class="ms-editor__preview-head-line" flatten />
 				</view>
 				<view class="ms-editor__preview-body">
 					<ms-markdown :value="previewValue" :haptic="haptic" />
@@ -668,17 +687,32 @@
 		border-color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
+	.ms-editor__toolbar-wrap {
+		position: relative;
+		width: 100%;
+		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
 	.ms-editor__toolbar {
 		width: 100%;
-		height: 44px;
-		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		height: 42px;
+		background-color: transparent;
+	}
+
+	.ms-editor__toolbar-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-editor__toolbar-inner {
-		height: 44px;
+		height: 42px;
 		padding-left: 8px;
 		padding-right: 8px;
 		flex-direction: row;
@@ -686,10 +720,10 @@
 	}
 
 	.ms-editor__tool {
-		min-width: 34px;
-		height: 30px;
-		padding-left: 9px;
-		padding-right: 9px;
+		min-width: 32px;
+		height: 28px;
+		padding-left: 8px;
+		padding-right: 8px;
 		margin-right: 4px;
 		flex-shrink: 0;
 		align-items: center;
@@ -708,9 +742,13 @@
 		margin-right: 0;
 	}
 
+	.ms-editor__tool--active {
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+	}
+
 	/* #ifdef WEB */
 	.ms-editor__tool:hover {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 	}
 
 	.ms-editor__tool:focus-visible {
@@ -722,7 +760,7 @@
 	/* #endif */
 
 	.ms-editor__tool--hover {
-		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 		opacity: $ms-opacity-pressed;
 	}
 
@@ -746,6 +784,10 @@
 	.ms-editor__tool-text--strike {
 		text-decoration-line: line-through;
 		color: var(--ms-color-text, #{$ms-color-text});
+	}
+
+	.ms-editor__tool-text--active {
+		color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
 	.ms-editor__workspace {
@@ -778,8 +820,8 @@
 		padding-bottom: 12px;
 		padding-left: 14px;
 		box-sizing: border-box;
-		font-size: var(--ms-font-sm, #{$ms-editor-fs});
-		line-height: 1.65;
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		line-height: 1.6;
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
@@ -796,8 +838,8 @@
 	}
 
 	.ms-editor__placeholder {
-		font-size: var(--ms-font-sm, #{$ms-editor-fs});
-		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
+		font-size: var(--ms-font-md, #{$ms-font-md});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-editor__count {
@@ -817,27 +859,46 @@
 	}
 
 	.ms-editor__preview {
+		position: relative;
 		flex-direction: column;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 	}
 
 	.ms-editor__preview--stacked {
 		width: 100%;
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-editor__preview--split {
 		flex: 1;
 		min-width: 0;
-		border-top-width: 0;
-		border-left-width: 1px;
-		border-left-style: solid;
-		border-left-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-editor__preview-line-h {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+
+	.ms-editor__preview-line-v {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: 0;
+		width: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
 	}
 
 	.ms-editor__preview-head {
+		position: relative;
 		padding-top: 8px;
 		padding-bottom: 8px;
 		padding-left: 14px;
@@ -845,9 +906,18 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	}
+
+	.ms-editor__preview-head-line {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
 	}
 
 	.ms-editor__preview-badge {

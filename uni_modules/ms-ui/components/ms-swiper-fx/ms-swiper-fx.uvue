@@ -640,18 +640,20 @@
 		</view>
 
 		<view v-if="showDots && slides.length > 1" class="ms-swiper-fx__dots">
-			<view
-				v-for="item in slides"
-				:key="'d-' + item.index"
-				class="ms-swiper-fx__dot-hit"
-				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-current': item.index == active ? 'true' : undefined, 'aria-label': item.label.length > 0 ? item.label : (item.index + 1).toString() })"
-				hover-class="ms-swiper-fx__dot--pressed"
-				:hover-start-time="0"
-				:hover-stay-time="70"
-				@click.stop="onDotTap(item.index)"
-				@keydown.stop="(e: any) => onKeyAction(e, () => onDotTap(item.index))"
-			>
-				<view :class="msConfig.reducedMotion.value ? dotPillClass(item) + ' ms-swiper-fx__no-motion' : dotPillClass(item)" />
+			<view :class="activeIsPlain ? 'ms-swiper-fx__dots-pill ms-swiper-fx__dots-pill--plain' : 'ms-swiper-fx__dots-pill'">
+				<view
+					v-for="item in slides"
+					:key="'d-' + item.index"
+					class="ms-swiper-fx__dot-hit"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-current': item.index == active ? 'true' : undefined, 'aria-label': item.label.length > 0 ? item.label : (item.index + 1).toString() })"
+					hover-class="ms-swiper-fx__dot--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click.stop="onDotTap(item.index)"
+					@keydown.stop="(e: any) => onKeyAction(e, () => onDotTap(item.index))"
+				>
+					<view :class="msConfig.reducedMotion.value ? dotPillClass(item) + ' ms-swiper-fx__no-motion' : dotPillClass(item)" />
+				</view>
 			</view>
 		</view>
 	</view>
@@ -664,7 +666,7 @@
 		width: 100%;
 		height: $ms-swiper-fx-h;
 		overflow: hidden;
-		border-radius: $ms-swiper-fx-radius;
+		border-radius: $ms-radius-md;
 		position: relative;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 	}
@@ -841,16 +843,32 @@
 		justify-content: center;
 		align-items: center;
 		z-index: 3;
+		pointer-events: none;
+	}
+
+	.ms-swiper-fx__dots-pill {
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: 4px;
+		padding-right: 4px;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-scrim-light, #{$ms-color-scrim-light});
+		pointer-events: auto;
+	}
+
+	.ms-swiper-fx__dots-pill--plain {
+		background-color: transparent;
 	}
 
 	.ms-swiper-fx__no-motion {
 		transition-duration: 0ms;
 	}
 
-	/** 扩大指示点触控热区至 28×36px，视觉仍保持克制小点 */
+	/** 扩大指示点触控热区，视觉保持克制小点 */
 	.ms-swiper-fx__dot-hit {
-		min-width: 28px;
-		height: 36px;
+		min-width: 18px;
+		height: 22px;
 		align-items: center;
 		justify-content: center;
 		/* #ifdef WEB */
@@ -859,12 +877,12 @@
 	}
 
 	.ms-swiper-fx__dot {
-		width: $ms-swiper-fx-dot;
-		height: $ms-swiper-fx-dot;
+		width: $ms-swiper-dot;
+		height: $ms-swiper-dot;
 		border-radius: $ms-radius-pill;
 		opacity: 0.72;
 		background-color: var(--ms-color-dot-off, #{$ms-color-dot-off});
-		transform: scale(0.85);
+		transform: scale(0.9);
 		transition-property: transform, background-color, opacity;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
@@ -873,7 +891,7 @@
 	.ms-swiper-fx__dot--on {
 		background-color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
 		opacity: 1;
-		transform: scale(1.25);
+		transform: scale(1.15);
 	}
 
 	.ms-swiper-fx__dot--plain {
@@ -883,7 +901,7 @@
 	.ms-swiper-fx__dot--plain-on {
 		background-color: var(--ms-color-primary, #{$ms-color-primary});
 		opacity: 1;
-		transform: scale(1.25);
+		transform: scale(1.15);
 	}
 
 	.ms-swiper-fx__dot--pressed {

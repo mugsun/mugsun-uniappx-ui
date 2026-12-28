@@ -10,7 +10,7 @@
 | level | `'h1' \| 'h2' \| 'h3' \| 'h4' \| 'h5' \| 'h6'` | `'h1'` |
 | lines | `number` | `0`（`>0` 启用单/多行省略） |
 | align | `'left' \| 'center' \| 'right'` | `'left'` |
-| tone | `'default' \| 'secondary' \| 'primary'` | `'default'` |
+| tone | `'default' \| 'secondary' \| 'tertiary' \| 'primary'` | `'default'` |
 | clickable | `boolean` | `false` |
 
 ## emits

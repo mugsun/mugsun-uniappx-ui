@@ -36,11 +36,11 @@ export const pickerElevatedMaskBottomStyle = ''
 export function pickerIndicatorStyle(itemHeight: number): string {
 	let style = 'height: ' + itemHeight.toString() + 'px;'
 	// #ifdef APP-ANDROID
-	style += ' border-radius: 0; border-top-color: var(--ms-color-border, #e5e5ea); border-bottom-color: var(--ms-color-border, #e5e5ea);'
+	style += ' border-radius: 0; border-top-color: var(--ms-color-border, #ebedf0); border-bottom-color: var(--ms-color-border, #ebedf0);'
 	style += ' background-color: var(--ms-color-picker-indicator, #efeff480);'
 	// #endif
 	// #ifdef APP-IOS || APP-HARMONY
-	style += ' border-radius: 6px; border-top-color: var(--ms-color-border, #e5e5ea); border-bottom-color: var(--ms-color-border, #e5e5ea);'
+	style += ' border-radius: 6px; border-top-color: var(--ms-color-border, #ebedf0); border-bottom-color: var(--ms-color-border, #ebedf0);'
 	style += ' background-color: var(--ms-color-picker-indicator, #efeff480);'
 	// #endif
 	return style

@@ -266,6 +266,15 @@
 	const actionBtnClass = computed((): string => {
 		return msConfig.reducedMotion.value ? 'ms-snackbar__action ms-snackbar__action--static' : 'ms-snackbar__action'
 	})
+	const ctaLabelClass = computed((): string => {
+		const theme = normalizedTheme.value
+		if (theme == 'success') return 'ms-snackbar__cta-label ms-snackbar__cta-label--success'
+		if (theme == 'warning') return 'ms-snackbar__cta-label ms-snackbar__cta-label--warning'
+		if (theme == 'error') return 'ms-snackbar__cta-label ms-snackbar__cta-label--error'
+		return msConfig.isDark.value
+			? 'ms-snackbar__cta-label ms-snackbar__cta-label--info-dark'
+			: 'ms-snackbar__cta-label ms-snackbar__cta-label--info'
+	})
 	const closeBtnClass = computed((): string => {
 		return msConfig.reducedMotion.value ? 'ms-snackbar__close ms-snackbar__close--static' : 'ms-snackbar__close'
 	})
@@ -752,7 +761,7 @@
 				@click="onAction"
 				@keydown="onActionKeydown"
 			>
-				<text class="ms-snackbar__cta-label">{{ actionText }}</text>
+				<text :class="ctaLabelClass">{{ actionText }}</text>
 			</view>
 			<view
 				v-if="closeBtn"
@@ -841,14 +850,18 @@
 	/* 上下留白写在条内各块上，不写成横条的内边距：
 	 * App 端横向容器的 min-height 不含自己的上下内边距，写在条上会比 Web、小程序高出两份留白 */
 	.ms-snackbar__content {
-		margin-top: $ms-space-3;
-		margin-bottom: $ms-space-3;
+		margin-top: 10px;
+		margin-bottom: 10px;
 	}
 
-	.ms-snackbar__action,
+	.ms-snackbar__action {
+		margin-top: 3px;
+		margin-bottom: 3px;
+	}
+
 	.ms-snackbar__close {
-		margin-top: $ms-space-1;
-		margin-bottom: $ms-space-1;
+		margin-top: 4px;
+		margin-bottom: 4px;
 	}
 
 	/* 通栏：去掉两侧留白与圆角才是真贴边，仅放开 max-width 在手机宽度下与普通条无差 */
@@ -883,7 +896,7 @@
 		flex: 1;
 		font-size: var(--ms-font-md, #{$ms-font-md});
 		color: var(--ms-color-text, #{$ms-color-text});
-		line-height: 24px;
+		line-height: 22px;
 		/* #ifdef WEB */
 		line-height: 1.5;
 		/* #endif */
@@ -907,7 +920,7 @@
 	}
 
 	.ms-snackbar__action {
-		min-height: 40px;
+		min-height: 36px;
 		padding-left: $ms-space-2;
 		padding-right: $ms-space-2;
 		border-radius: $ms-radius-sm;
@@ -925,12 +938,32 @@
 
 	.ms-snackbar__cta-label {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		line-height: 22px;
+		line-height: 20px;
 		/* #ifdef WEB */
 		line-height: 1.4;
 		/* #endif */
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-snackbar__cta-label--info {
+		color: var(--ms-color-primary, #{$ms-color-primary});
+	}
+
+	.ms-snackbar__cta-label--info-dark {
+		color: var(--ms-color-ghost-primary, #{$ms-color-ghost-primary});
+	}
+
+	.ms-snackbar__cta-label--success {
+		color: var(--ms-color-success-text, #{$ms-color-success-text});
+	}
+
+	.ms-snackbar__cta-label--warning {
+		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+	}
+
+	.ms-snackbar__cta-label--error {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-snackbar__action--press {
@@ -943,10 +976,10 @@
 	}
 
 	.ms-snackbar__close {
-		width: 36px;
-		height: 36px;
+		width: 34px;
+		height: 34px;
 		margin-right: 0;
-		border-radius: $ms-radius-sm;
+		border-radius: $ms-radius-pill;
 		align-items: center;
 		justify-content: center;
 		flex-shrink: 0;

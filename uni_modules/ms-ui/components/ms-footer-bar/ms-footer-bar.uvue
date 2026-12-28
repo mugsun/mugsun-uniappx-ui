@@ -82,7 +82,7 @@
 	const instance = getCurrentInstance()
 	const slots = useSlots()
 	const boxRef = ref<UniElement | null>(null)
-	const BAR_INNER_HEIGHT = 64
+	const BAR_INNER_HEIGHT = 54
 	const measuredHeight = ref<number>(0)
 	let isDestroyed = false
 	let measureSeq = 0
@@ -119,20 +119,27 @@
 		return props.ariaLabel.length > 0 ? props.ariaLabel : msConfig.t('actionBar', '操作栏')
 	})
 
+	const showBorder = computed((): boolean => {
+		return props.bordered != null ? props.bordered! : props.border
+	})
+
+	const topLineClass = computed((): string => {
+		return props.fixed
+			? 'ms-footer-bar__top-line ms-footer-bar__top-line--elevated'
+			: 'ms-footer-bar__top-line'
+	})
+
 	const barClass = computed((): string => {
 		const parts: string[] = ['ms-footer-bar__box']
 		if (props.fixed) {
 			parts.push('ms-footer-bar__box--fixed')
-		}
-		if (props.bordered != null ? props.bordered! : props.border) {
-			parts.push(props.fixed ? 'ms-footer-bar__box--border-elevated' : 'ms-footer-bar__box--border')
 		}
 		return parts.join(' ')
 	})
 
 	const barStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		const padBottom = bottomLift.value > 0 ? 10 : 10 + safeBottom.value
+		const padBottom = bottomLift.value > 0 ? 7 : 7 + safeBottom.value
 		style['padding-bottom'] = padBottom.toString() + 'px'
 		if (props.fixed) {
 			style['z-index'] = props.zIndex.toString()
@@ -279,6 +286,7 @@
 	<view v-show="visible" :class="rootClass">
 		<view v-if="fixed && placeholder" v-show="visible" class="ms-footer-bar__placeholder" :style="placeholderStyle" />
 		<view v-show="visible" :ref="(el: any) => { boxRef = el; bindMsA11y(el, { role: 'toolbar', 'aria-label': resolvedAriaLabel }) }" :class="barClass" :style="barStyle">
+			<view v-if="showBorder" :class="topLineClass" />
 			<view class="ms-footer-bar__inner" :style="innerStyle">
 				<slot>
 					<view class="ms-footer-bar__actions">
@@ -325,10 +333,11 @@
 	}
 
 	.ms-footer-bar__box {
+		position: relative;
 		width: 100%;
-		padding-top: 10px;
+		padding-top: 7px;
 		padding-right: $ms-space-4;
-		padding-bottom: 10px;
+		padding-bottom: 7px;
 		padding-left: $ms-space-4;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 		flex-direction: column;
@@ -336,6 +345,23 @@
 		/* #ifndef APP */
 		box-sizing: border-box;
 		/* #endif */
+	}
+
+	.ms-footer-bar__top-line {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		z-index: 2;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+	}
+
+	.ms-footer-bar__top-line--elevated {
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-footer-bar__inner {
@@ -347,7 +373,7 @@
 	.ms-footer-bar__left {
 		flex-direction: row;
 		align-items: center;
-		margin-right: $ms-space-3;
+		margin-right: 10px;
 		flex-shrink: 0;
 	}
 
@@ -357,18 +383,6 @@
 		right: 0;
 		bottom: 0;
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
-	}
-
-	.ms-footer-bar__box--border {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border, #{$ms-color-border});
-	}
-
-	.ms-footer-bar__box--border-elevated {
-		border-top-width: 1px;
-		border-top-style: solid;
-		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 	}
 
 	.ms-footer-bar__actions {
@@ -384,7 +398,7 @@
 	}
 
 	.ms-footer-bar__btn-secondary--gap {
-		margin-right: $ms-space-3;
+		margin-right: 10px;
 	}
 
 	.ms-footer-bar__btn-primary {

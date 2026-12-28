@@ -31,6 +31,7 @@
 				<ms-sheet id="demo-section-style" radius="lg" padding="none" class="demo-section">
 					<ms-cell-group>
 						<ms-cell title="危险操作确认" note="不可撤销" arrow @click="openDanger" />
+						<ms-cell title="内缩按钮排布" note="inset 样式" arrow @click="openInset" />
 						<ms-cell title="按钮竖向排列" note="版本更新" arrow @click="openVertical" />
 						<ms-cell title="显示关闭按钮" note="可点关闭" arrow :bordered="false" @click="openClosable" />
 					</ms-cell-group>
@@ -129,7 +130,7 @@
 	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
 
 	type ModalTheme = 'default' | 'danger'
-	type ButtonLayout = 'horizontal' | 'vertical'
+	type ButtonLayout = 'flush' | 'inset' | 'horizontal' | 'vertical'
 
 	const pageClass = computed((): string => {
 		return msThemeClass('demo-page')
@@ -143,7 +144,7 @@
 	const confirmText = ref('确定')
 	const cancelText = ref('取消')
 	const showCancel = ref(false)
-	const buttonLayout = ref('horizontal' as ButtonLayout)
+	const buttonLayout = ref('flush' as ButtonLayout)
 	const closeBtn = ref(false)
 	const closeOnConfirm = ref(true)
 	const confirmLoading = ref(false)
@@ -188,7 +189,7 @@
 		confirmText.value = '确定'
 		cancelText.value = '取消'
 		showCancel.value = false
-		buttonLayout.value = 'horizontal'
+		buttonLayout.value = 'flush'
 		closeBtn.value = false
 		closeOnConfirm.value = true
 		confirmLoading.value = false
@@ -238,6 +239,17 @@
 		showCancel.value = true
 		visible.value = true
 		lastClick.value = 'danger'
+	}
+
+	function openInset(): void {
+		resetModal()
+		modalTitle.value = '确认发布内容'
+		modalContent.value = '可选内缩按钮排布，适合强调主要行动按钮的业务场景。'
+		confirmText.value = '立即发布'
+		showCancel.value = true
+		buttonLayout.value = 'inset'
+		visible.value = true
+		lastClick.value = 'inset'
 	}
 
 	function openVertical(): void {

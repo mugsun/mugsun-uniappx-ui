@@ -66,7 +66,7 @@
 	const msConfig = useMsConfig()
 	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
 	const _i18nSearchPlaceholder = computed((): string => msConfig.t('searchOptions', '搜索选项…'))
-	const searchPlaceholderStyle = computed((): string => msPlaceholderStyle(13))
+	const searchPlaceholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
 
 	const WINDOW_ROW_H = 44
 	const WINDOW_BUFFER = 6
@@ -319,6 +319,7 @@
 					<ms-icon name="close-line" size="md" tone="secondary" :pressable="false" />
 				</view>
 			</view>
+			<view :class="inline ? 'ms-cascader__header-border ms-cascader__header-border--inline' : 'ms-cascader__header-border'" />
 		</view>
 
 		<view v-if="searchable" class="ms-cascader__search">
@@ -346,51 +347,53 @@
 			</view>
 		</view>
 
-		<scroll-view
-			v-if="!isSearching"
-			:class="inline ? 'ms-cascader__nav-scroll ms-cascader__nav-scroll--inline' : 'ms-cascader__nav-scroll'"
-			direction="horizontal"
-			:show-scrollbar="false"
-			:scroll-into-view="stepScrollIntoView"
-		>
-			<view v-if="theme == 'tab'" class="ms-cascader__tabs">
-				<view
-					v-for="(item, index) in steps"
-					:id="panelUid + index.toString()"
-					:key="index"
-					:class="tabWrapClass"
-					:hover-class="chromeHoverClass"
-					:hover-start-time="0"
-					:hover-stay-time="70"
-					@click="emit('step-tap', index)"
-					@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
-				>
-					<text :class="tabClass(index)">{{ item }}</text>
+		<view v-if="!isSearching" class="ms-cascader__nav-wrap">
+			<scroll-view
+				class="ms-cascader__nav-scroll"
+				direction="horizontal"
+				:show-scrollbar="false"
+				:scroll-into-view="stepScrollIntoView"
+			>
+				<view v-if="theme == 'tab'" class="ms-cascader__tabs">
+					<view
+						v-for="(item, index) in steps"
+						:id="panelUid + index.toString()"
+						:key="index"
+						:class="tabWrapClass"
+						:hover-class="chromeHoverClass"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="emit('step-tap', index)"
+						@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
+					>
+						<text :class="tabClass(index)">{{ item }}</text>
+					</view>
 				</view>
-			</view>
-			<view v-else class="ms-cascader__steps">
-				<view
-					v-for="(item, index) in steps"
-					:id="panelUid + index.toString()"
-					:key="index"
-					:class="stepRowClass"
-					:hover-class="chromeHoverClass"
-					:hover-start-time="0"
-					:hover-stay-time="70"
-					@click="emit('step-tap', index)"
-					@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
-				>
-					<text :class="stepClass(index)">{{ item }}</text>
-					<ms-icon
-						v-if="index < steps.length - 1"
-						name="arrow-right-s-line"
-						size="sm"
-						tone="secondary"
-						:pressable="false"
-					/>
+				<view v-else class="ms-cascader__steps">
+					<view
+						v-for="(item, index) in steps"
+						:id="panelUid + index.toString()"
+						:key="index"
+						:class="stepRowClass"
+						:hover-class="chromeHoverClass"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click="emit('step-tap', index)"
+						@keydown="(e: any) => onKeyAction(e, () => emit('step-tap', index))"
+					>
+						<text :class="stepClass(index)">{{ item }}</text>
+						<ms-icon
+							v-if="index < steps.length - 1"
+							name="arrow-right-s-line"
+							size="md"
+							tone="tertiary"
+							:pressable="false"
+						/>
+					</view>
 				</view>
-			</view>
-		</scroll-view>
+			</scroll-view>
+			<view :class="inline ? 'ms-cascader__nav-border ms-cascader__nav-border--inline' : 'ms-cascader__nav-border'" />
+		</view>
 
 		<text v-if="!isSearching && subTitle.length > 0" class="ms-cascader__subtitle">{{ subTitle }}</text>
 
@@ -435,10 +438,11 @@
 						<ms-icon
 							v-else-if="item.hasChildren && !isSearching"
 							name="arrow-right-s-line"
-							size="sm"
-							tone="secondary"
+							size="md"
+							tone="tertiary"
 							:pressable="false"
 						/>
+						<view :class="inline ? 'ms-cascader__option-border ms-cascader__option-border--inline' : 'ms-cascader__option-border'" />
 					</view>
 				</list-item>
 				<list-item v-if="rows.length == 0" type="empty">
@@ -498,10 +502,11 @@
 					<ms-icon
 						v-else-if="item.hasChildren && !isSearching"
 						name="arrow-right-s-line"
-						size="sm"
-						tone="secondary"
+						size="md"
+						tone="tertiary"
 						:pressable="false"
 					/>
+					<view :class="inline ? 'ms-cascader__option-border ms-cascader__option-border--inline' : 'ms-cascader__option-border'" />
 				</view>
 				<view v-if="rows.length == 0" class="ms-cascader__empty">
 					<ms-empty size="sm" :title="_i18nEmptyText" />
@@ -532,25 +537,41 @@
 	}
 
 	.ms-cascader__header {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
-		height: $ms-picker-header-height;
+		height: 46px;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-2;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		box-sizing: border-box;
 	}
 
 	.ms-cascader__header--inline {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-cascader__header-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-cascader__header-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-cascader__title {
 		flex: 1;
 		min-width: 0;
-		font-size: var(--ms-font-md, #{$ms-font-md});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
 		font-weight: $ms-font-weight-semibold;
 		color: var(--ms-color-text, #{$ms-color-text});
 		overflow: hidden;
@@ -588,7 +609,7 @@
 
 	.ms-cascader__confirm {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		font-weight: $ms-font-weight-semibold;
+		font-weight: $ms-font-weight-medium;
 		color: var(--ms-color-primary, #{$ms-color-primary});
 	}
 
@@ -657,7 +678,7 @@
 		flex: 1;
 		height: 36px;
 		margin-left: $ms-space-2;
-		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		font-size: var(--ms-font-md, #{$ms-font-md});
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
@@ -680,21 +701,36 @@
 		/* #endif */
 	}
 
+	.ms-cascader__nav-wrap {
+		position: relative;
+		width: 100%;
+		flex-shrink: 0;
+	}
+
 	.ms-cascader__nav-scroll {
 		width: 100%;
 		flex-direction: row;
 		flex-shrink: 0;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		/* #ifdef MP-WEIXIN */
 		height: auto;
 		align-items: flex-start;
 		/* #endif */
 	}
 
-	.ms-cascader__nav-scroll--inline {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+	.ms-cascader__nav-border {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-cascader__nav-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-cascader__steps {
@@ -816,6 +852,7 @@
 	}
 
 	.ms-cascader__option-row {
+		position: relative;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
@@ -824,9 +861,6 @@
 		padding-right: $ms-space-4;
 		padding-top: 0;
 		padding-bottom: 0;
-		border-bottom-width: 1px;
-		border-bottom-style: solid;
-		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-sizing: border-box;
 		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
@@ -837,7 +871,23 @@
 	}
 
 	.ms-cascader__option-row--inline {
-		border-bottom-color: var(--ms-color-border, #{$ms-color-border});
+		background-color: transparent;
+	}
+
+	.ms-cascader__option-border {
+		position: absolute;
+		left: $ms-space-4;
+		right: 0;
+		bottom: 0;
+		height: $ms-divider-width;
+		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		transform: scaleY(0.5);
+		transform-origin: 0 100%;
+		pointer-events: none;
+	}
+
+	.ms-cascader__option-border--inline {
+		background-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-cascader__option-row--fixed {
@@ -880,9 +930,9 @@
 		width: $ms-checkbox-size;
 		height: $ms-checkbox-size;
 		border-radius: $ms-radius-sm;
-		border-width: 1px;
+		border-width: 1.5px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-control-border, #{$ms-color-control-border});
 		align-items: center;
 		justify-content: center;
 		transition-property: border-color, opacity;
@@ -944,7 +994,7 @@
 	}
 
 	.ms-cascader__option--disabled {
-		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 	}
 
 	.ms-cascader__badge {
