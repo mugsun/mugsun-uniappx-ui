@@ -8,33 +8,66 @@
 
 ### 变更
 
-- 全库视觉精致化与跨端光学比例升级（设计令牌、发丝线、基础/表单/导航/弹层/展示组件与场景演示页）：
-  - **全局令牌与色彩阶梯**：重构亮/暗四阶文本灰阶严格单调递增/递减（亮 `#1d2129` → `#646566` → `#969799` → `#b8bcc4`，彻底消除三阶灰阶倒挂），并在 `theme-check.mjs` 增加机器单调性护栏；新增 `--ms-color-control-border`（未选中单选/复选描边）、`--ms-color-success-text` / `--ms-color-warning-text` 语义文字令牌与 `$ms-radius-xs: 4px`；校准全局圆角阶梯（`xs: 4 / sm: 6 / md: 10 / lg: 12 / sheet: 18`、`$ms-btn-radius: 8px`），柔和边框（`#ebedf0`）与浅底填充（`#f2f3f5`），提亮语义成功/警告色（`#07c160` / `#ed6a0c`）
-  - **全局 `0.5px` 光学发丝线**：`ms-divider` 默认 `hairline` 改为 `true` 并统一采用 `scaleY(0.5)` / `scaleX(0.5)` 光学细线；同步推广至 `ms-cell`、`ms-picker`、`ms-popup`、`ms-modal`、`ms-action-sheet`、`ms-navbar`、`ms-tabbar`、`ms-tabs`、`ms-dropdown`、`ms-swipe-cell`、`ms-card`、`ms-collapse` 与 `ms-descriptions`
-  - **基础与表单组件默认值及细节优化**：
-    - `ms-button` 默认 `shape` 调整为 `'rectangle'`（`8px` 圆角矩形，保留 `shape="round"` 胶囊），默认 `md` 高 `40px` / 字号 `14px` / 字重 `500`，修复加载文案字号字重缩小不一致问题，柔和默认实心按钮描边并统一非实心语义色使用 `-text` 令牌
-    - `ms-cell` 收紧行高至 `48px`、标题统一 `14px`（大字模式随 `--ms-font-md` 放大）、裸图标 `20px`、右箭头 `size="md"`（同步调整 `ms-form-item` 右箭头与 AST Rule 30）
-    - `ms-tag` 收紧三档尺寸（`18 / 22 / 26px`，`11 / 12 / 14px`，`$ms-radius-xs: 4px`，`font-weight: 400`）
-    - `ms-input` / `ms-textarea` 独立使用字号与占位样式统一为 `14px`，移除 `filled` 变体常态多余描边；`ms-search` 收紧至 `44px / 36px / 14px` 并修复居中占位灰阶偏深问题
-    - `ms-radio` / `ms-checkbox` 收紧至 `18px` 并采用 `--ms-color-control-border`；`ms-stepper` 收紧按钮与输入宽度（`md: 28px / 40px / 14px`）；`ms-switch` 校准三档轨道比例（`40×24 / 46×28 / 52×32px`）；`ms-picker` 头部收紧至 `46px` 并修复禁用滚轮项灰阶倒挂
-  - **导航、弹层与展示组件优化及修复**：
-    - 修复 Web 端 `ms-popup` 与 `ms-overlay`（`fullScreen` 默认 `true`）遮罩避让 `44px` 顶部导航栏导致的未压暗白带问题
-    - `ms-modal` 新增并默认采用 `buttonLayout="flush"` 通栏 `0.5px` 发丝线操作栏（保留 `inset` / `vertical` 布局）
-    - `ms-action-sheet` 收紧行高至 `48px`、升级内缩发丝线并修复取消区隔断不可见问题；`ms-navbar` 收紧至 `44px`；`ms-tabbar` 收紧至 `50px` / `20px` 图标并修复中间凸起按钮遮挡文字与徽标贴边问题；`ms-tabs` 收紧 `tag`/`card` 形态至 `36px` 并校准底条贴边；`ms-segmented` 改为 `10px` 圆角矩形并区分未选中次要文字色
-    - `ms-notice-bar` 收紧至 `38px` 无边框并修复跑马灯首字裁切；`ms-alert` 统一成功图标为 `checkmark-circle`；`ms-card` 移除亮色投影态冗余外边框并新增 `headerBorder` 细线属性；`ms-collapse` 头部收紧至 `46px` 并消除 Web 悬停灰条残留；`ms-descriptions` 修复复制图标对齐偏差；`ms-timeline` 修复竖线断点与绿点蓝字冲突；`ms-result` 简化为单层柔和圆底图标
-    - 优化 `styles/demo-common.scss`、`pages/demo/basic/{cell,button,empty}.uvue`、`pages/demo/form/{input,form}.uvue` 及 `pages/scene/{settings,feed-list,form-login}.uvue` 视觉层次与暗色适配
-  - **全量 151 组件与主页/场景全覆盖精修**：
-    - **表单选择器与输入拓展**：`ms-picker-city` / `ms-picker-date` / `ms-picker-selected` / `ms-between-time` / `ms-cascader` / `ms-calendar` / `ms-keyboard` 统一 `46px` 顶栏、`0.5px` 发丝线与 `--ms-color-placeholder` 禁用/占位灰阶；`ms-color-picker` / `ms-input-tag` / `ms-mention` / `ms-verify-code` / `ms-code-input` / `ms-otp-input` / `ms-weekbar` / `ms-upload` / `ms-slider` / `ms-rate` / `ms-slide-verify` / `ms-sign-board` 统一 `14px` 输入与占位标尺、`--ms-color-control-border` 常态描边及语义 `-text` 提示色
-    - **基础与导航拓展**：`ms-badge` / `ms-empty` / `ms-sheet` / `ms-link` / `ms-copy` / `ms-image` / `ms-text` 统一圆角、暗色投影描边与语义 `-text` 对比度；`ms-action-bar`（`52px`）/ `ms-footer-bar`（`54px`）/ `ms-grid` / `ms-grid-item` / `ms-sidebar`（`46px`）/ `ms-indexbar` / `ms-pagination` / `ms-more` / `ms-footer` / `ms-backtop`（`44px`）/ `ms-page` 升级 `0.5px` 光学发丝线与轻盈比例；`ms-title` 新增向后兼容 `tone="tertiary"`
-    - **反馈拓展与 `ms-kits` 业务套件**：`ms-drawer` / `ms-popover` / `ms-floating-panel` / `ms-snackbar` / `ms-modal-page` / `ms-fab` / `ms-pull-refresh` 统一 `0.5px` 发丝线、`28px` 圆形关闭热区与语义 `-text` 文字色，修复 Web 端 `ms-guide` 全屏遮罩顶栏留白；`ms-pay-sheet` / `ms-share-sheet` / `ms-privacy-modal` / `ms-auth-bar` / `ms-china-input` / `ms-permission-banner` 统一发丝线、`$ms-btn-radius`、`--ms-color-control-border` 与暗色隔断，`ms-permission-banner` 新增向后兼容 `tone` 属性（`default` / `primary` / `warning` / `danger`）
-    - **数据展示拓展**：`ms-table` / `ms-tree` / `ms-tree-flat` / `ms-tree-select` / `ms-list-page` / `ms-virtual-list` / `ms-waterfall` / `ms-image-viewer` / `ms-cropper` / `ms-image-resizer` / `ms-image-group` / `ms-swiper` / `ms-swiper-fx` / `ms-qrcode` / `ms-barcode` / `ms-avatar` / `ms-avatar-group` / `ms-progress` / `ms-countdown` / `ms-money` / `ms-rolling-number` / `ms-skeleton` / `ms-paragraph` / `ms-read-more` / `ms-html` / `ms-text-cloud` / `ms-watermark` / `ms-scroll-x` 全量统一 `0.5px` 发丝线、`$ms-radius-md` 圆角、`--ms-color-bg-muted` 轨道/骨架填充与高对比语义 `-text` 文本色
-    - **AI 对话、媒体与独立扩展包**：`ms-chat` / `ms-chat-composer` / `ms-ai-toolbar` / `ms-attachment-bar` / `ms-prompts` / `ms-citation` / `ms-thinking` / `ms-voice-input` / `ms-audio` / `ms-barrage` / `ms-devtool` / `ms-view-tofull` 以及扩展包 `ms-markdown` / `ms-editor` / `ms-chart` / `ms-graph` / `ms-camera` / `ms-webview` 统一 `14px` 文本标尺、`0.5px` 发丝线与画布主题色板，修复 Web 端 `ms-view-tofull` 与 `ms-devtool` 顶栏覆盖层次，并为 `ms-webview` 补充 `2px` 顶部加载进度条
-    - **首页、场景页与演示页精修**：全面优化 `pages/index/index.uvue`（去除黑曜石暗色下蓝色阴影冲突、升级发丝线与层级比例）、6 个场景页（`form-create` / `app-shell` / `content-waterfall` / `drawer-panel` / `nav-search-header` / `perf-lab`）及 9 个组件演示页的发丝线、标签筛选与语义对比度
-- 优化 `ms-form` / `ms-form-item` / `ms-input` / `ms-textarea` 排版精致度与校验态视觉交互：
-  - 表单项与表单内输入/多行输入统一采用 `14px/24px` 精致字号阶梯（适老化 `.ms-scale-lg` 自动放大至 `17px`），收紧行内基准为 `10px + 24px + 10px = 44px` 对称节奏、报错态右列同轴 `4px` 紧凑衔接（`66px`）并升级 `0.5px` 物理细分隔线
-  - 新增 `--ms-color-placeholder` 语义占位色令牌（亮 `#b8bcc4` / 暗 `#636366`）同步 `msPlaceholderStyle()` 与点选行占位态，显著拉清标签与占位文案的层级对比
-  - 新增 `errorIcon`（默认 `false` 保持纯 `12px` 危险文案克制清爽，按需开启 `xs` 警示图标）与 `errorAlign`（`auto/left/right`，默认跟随 `contentAlign`）属性及上下文继承，报错时同位替代 `help` 提示并升级显隐微位移淡入淡出动效
-  - 新增 `--ms-color-danger-text` 主题变量提升暗色小字与图标危险色对比度；`ms-input` / `ms-textarea` 报错态自动切换危险色光标，并补齐多行输入占位暗色同步与 `ms-radio` 表单横排 `24px` 等高对齐
+- 全库视觉精致化与跨端光学比例升级（覆盖全部 151 个组件、首页与场景页）：
+  - **全局令牌与色彩阶梯**
+    - 重构亮/暗四阶灰阶保持亮度单调（亮 `#1d2129` → `#646566` →
+      `#969799` → `#b8bcc4`），消除三阶灰阶倒挂
+    - 在 `theme-check.mjs` 增加亮/暗灰阶亮度单调性机器护栏
+    - 新增 `--ms-color-control-border`、`--ms-color-placeholder` 与
+      `--ms-color-danger/success/warning-text` 高对比语义令牌
+    - 校准圆角阶梯（`xs: 4 / sm: 6 / md: 10 / lg: 12 / sheet: 18`、
+      `$ms-btn-radius: 8px`），柔和边框 `#ebedf0` 与浅底 `#f2f3f5`
+    - 提亮语义成功与警告色（`#07c160` / `#ed6a0c`，暗色同步）
+  - **全局 `0.5px` 光学发丝线**
+    - `ms-divider` 默认 `hairline` 改为 `true`，统一使用 `scaleY(0.5)` /
+      `scaleX(0.5)` 光学细线
+    - 推广至 `ms-cell`、`ms-form-item`、`ms-picker`、`ms-popup`、
+      `ms-modal`、`ms-action-sheet`、`ms-navbar`、`ms-tabbar`、`ms-tabs`、
+      `ms-dropdown`、`ms-swipe-cell`、`ms-card`、`ms-collapse`、
+      `ms-descriptions`、`ms-table`、`ms-tree*`、`ms-grid`、`ms-sidebar`
+      等全库分割线场景
+  - **表单与基础组件优化**
+    - `ms-form` / `ms-form-item` 统一 `14px/24px` 字号与 `44px/66px`
+      对称行高（大字模式自动放大），报错态右列 `4px` 衔接并原地替代
+      `help` 提示
+    - 新增 `errorIcon`（默认 `false`）与 `errorAlign`
+      （`auto/left/right`）属性及上下文继承，增强显隐淡入微位移动效
+    - `ms-input` / `ms-textarea` 统一 `14px` 标尺、危险色光标与暗色占位
+      同步，移除 `filled` 常态多余描边；`ms-search` 收紧至
+      `44px / 36px / 14px` 并修复居中占位偏深问题
+    - `ms-button` 默认 `shape` 调整为 `'rectangle'`（`8px` 圆角，保留
+      `round` 胶囊），`md` 为 `40px / 14px / 500`，修复加载文案字号突变
+    - `ms-cell` 收紧至 `48px / 14px`、`20px` 图标与 `size="md"` 右箭头；
+      同步收紧 `ms-tag`（`18/22/26px`）、`ms-radio` / `ms-checkbox`
+      （`18px`）、`ms-stepper`、`ms-switch` 与 `ms-picker` 头部（`46px`）
+  - **导航、弹层与展示组件优化及修复**
+    - 修复 Web 端 `ms-popup`、`ms-overlay`（`fullScreen` 默认 `true`）、
+      `ms-guide`、`ms-view-tofull` 与 `ms-devtool` 遮罩漏出 `44px` 顶栏
+    - `ms-modal` 默认采用 `buttonLayout="flush"` 通栏发丝线操作栏，保留
+      `inset` / `vertical` 布局
+    - `ms-action-sheet` 收紧行高至 `48px` 并修复取消区隔断不可见问题；
+      `ms-navbar` 收紧至 `44px`；`ms-tabbar` 收紧至 `50px / 20px` 图标
+      并修复中间按钮遮字与徽标贴边问题
+    - `ms-tabs` 收紧 `tag`/`card` 形态至 `36px`；`ms-segmented` 改为
+      `10px` 圆角矩形并区分未选中次要文字色
+    - `ms-notice-bar` 收紧至 `38px` 无边框并修复跑马灯首字裁切；
+      `ms-alert` 统一成功图标为 `checkmark-circle`；`ms-card` 移除亮色
+      投影外边框并新增 `headerBorder`
+    - `ms-collapse` 头部收紧至 `46px` 并清除 Web 悬停灰条残留；
+      `ms-descriptions` 修复复制图标对齐；`ms-timeline` 修复竖线断点与
+      绿点蓝字冲突；`ms-result` 简化为单层柔和圆底图标
+  - **全量 151 组件与首页/场景页全覆盖**
+    - 表单选择器与输入拓展统一 `46px` 顶栏、发丝线、`14px` 标尺与
+      `--ms-color-placeholder` / `--ms-color-control-border`
+    - 基础与导航拓展统一圆角、暗色投影描边与发丝线，`ms-title` 新增
+      向后兼容 `tone="tertiary"`
+    - 反馈拓展与 `ms-kits` 业务套件统一发丝线、`28px` 圆形关闭热区与
+      语义文字色，`ms-permission-banner` 新增向后兼容 `tone` 属性
+    - 数据展示、AI 对话、音视频与独立扩展包（`ms-markdown` /
+      `ms-editor` / `ms-chart` / `ms-graph` / `ms-camera` / `ms-webview`）
+      全量同步新令牌与发丝线，`ms-webview` 补充 `2px` 顶部进度条
+    - 优化 `styles/demo-common.scss`、`pages/index/index.uvue`、全部
+      9 个场景页与组件演示页的视觉层次与暗色适配
 - 补齐五端全套品牌图标与鸿蒙分层启动图标（`unpackage/res/icons/`、
   `harmony-configs/`、`static/logo.png`、`static/favicon.png` 与
   `docs/assets/brand/`），并在 `manifest.json` 与 `.gitignore` 登记保留
