@@ -11,13 +11,24 @@ mkdir -p "$dest"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 want="${2:-all}"
+github_mirror="${MUGSUN_GITHUB_MIRROR:-}"
+resolve_github_url() {
+  local upstream="$1"
+  if [[ -n "$github_mirror" ]]; then
+    printf '%s/%s\n' "${github_mirror%/}" "$upstream"
+  else
+    printf '%s\n' "$upstream"
+  fi
+}
 if [[ "$want" == all || "$want" == gitleaks ]]; then
-  curl -fsSLo "$tmp/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+  gl_url="$(resolve_github_url "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz")"
+  curl -fsSLo "$tmp/gl.tgz" "$gl_url"
   echo "${GITLEAKS_SHA256}  $tmp/gl.tgz" | sha256sum -c -
   tar -xzf "$tmp/gl.tgz" -C "$dest" gitleaks
 fi
 if [[ "$want" == all || "$want" == osv ]]; then
-  curl -fsSLo "$dest/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
+  osv_url="$(resolve_github_url "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64")"
+  curl -fsSLo "$dest/osv-scanner" "$osv_url"
   echo "${OSV_SHA256}  $dest/osv-scanner" | sha256sum -c -
   chmod +x "$dest/osv-scanner"
 fi
