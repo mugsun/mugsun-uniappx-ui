@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+- 升级 CI 工作流 `actions/setup-node` 至 `v7.2.0`（SHA 钉死）
+
 ## [1.1.2] - 2026-12-30
 
 ### 变更
