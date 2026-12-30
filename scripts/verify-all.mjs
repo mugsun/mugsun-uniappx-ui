@@ -37,7 +37,7 @@ const changelogBase = resolveDefaultBase()
 
 const gates = [
 	{
-		name: '1. systemic-audit (AST 48-check)',
+		name: '1. systemic-audit (AST 51-check)',
 		cmd: 'node',
 		args: ['scripts/systemic-audit.mjs'],
 	},
@@ -98,7 +98,7 @@ const gates = [
 		args: ['tests/contracts/state-machine-properties.mjs'],
 	},
 	{
-		name: '9b. android-audit-regressions (Android 16 real-device 49-contract suite)',
+		name: '9b. android-audit-regressions (Android 16 real-device 53-contract suite)',
 		cmd: 'node',
 		args: ['tests/contracts/android-audit-regressions.mjs'],
 	},

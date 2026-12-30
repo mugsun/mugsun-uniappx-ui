@@ -571,6 +571,38 @@ defineExpose({ validate, async validateAsync() {} })
 			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts"></script>\n<template><view /></template>\n<style lang="scss">\n.ms-demo { transition-property: height, opacity; }\n</style>\n`,
 		},
 	},
+	{
+		name: 'DynamicStyleNullable catches inline ternary :style returning undefined',
+		rule: 'DynamicStyleNullable',
+		mustMatch: 'undefined 或 null',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst open = true\nconst boxStyle = { width: '100px' }\n</script>\n<template><view :style="open ? boxStyle : undefined" /></template>\n`,
+		},
+	},
+	{
+		name: 'DynamicStyleNullable catches :style helper function returning undefined',
+		rule: 'DynamicStyleNullable',
+		mustMatch: 'stageStyleFor',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nfunction stageStyleFor(idx: number): Record<string, string> | undefined {\n\tif (idx == 0) return { opacity: '1' }\n\treturn undefined\n}\n</script>\n<template><view :style="stageStyleFor(0)" /></template>\n`,
+		},
+	},
+	{
+		name: 'TouchCancelPair catches gesture view with @touchstart + @touchend missing @touchcancel',
+		rule: 'TouchCancelPair',
+		mustMatch: '缺少 @touchcancel',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nfunction onStart(): void {}\nfunction onEnd(): void {}\n</script>\n<template><view @touchstart="onStart" @touchend="onEnd" /></template>\n`,
+		},
+	},
+	{
+		name: 'StatefulRegExpReuse catches /g regex .test() without lastIndex = 0',
+		rule: 'StatefulRegExpReuse',
+		mustMatch: 'lastIndex = 0',
+		files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue': `<script setup lang="ts">\nconst numRe = /^\\d+$/g\nfunction isDigits(s: string): boolean {\n\treturn numRe.test(s)\n}\n</script>\n<template><view /></template>\n`,
+		},
+	},
 ]
 
 let passed = 0

@@ -4,6 +4,16 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 工程与质量
+
+- 新增 3 项 AST 永久防退化门禁并补齐负样本自测（`systemic-audit` 升至 51 项）：
+  `DynamicStyleNullable`（禁 `:style` 产 `undefined`/`null`）、
+  `TouchCancelPair`（`@touchstart`+`@touchend` 必配 `@touchcancel`）、
+  `StatefulRegExpReuse`（禁 `/g`/`/y` 正则 `.test()` 漏置 `lastIndex = 0`）
+- `android-audit-regressions.mjs` 补齐 4 项 Android 16 P0 崩溃契约（增至 53 项）
+
 ## [1.1.3] - 2026-12-31
 
 ### 修复

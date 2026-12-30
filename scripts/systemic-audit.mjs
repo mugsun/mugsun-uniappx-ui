@@ -51,7 +51,10 @@
  * 45. [AnimateFastPathCancel] TS AST 校验含 el.animate() 的函数在 reducedMotion / durMs<=0 早退前必须先取消既有动画句柄；
  * 46. [NoMpGlobalNextTick] TS AST 禁止 #ifdef MP-WEIXIN / MP 块内直接调用全局 nextTick()（须改用 msNextTick() 防死锁）；
  * 47. [FlattenDynamicStyle] Vue Template AST 禁止 flatten 与动态 :style 共存（防原生重绘失效）；
- * 48. [NoReflowTransition] 样式检查禁止 transition(-property) 动画触发布局重排的几何属性（width/height/top/left/margin/padding/font-size 等）。
+ * 48. [NoReflowTransition] 样式检查禁止 transition(-property) 动画触发布局重排的几何属性（width/height/top/left/margin/padding/font-size 等）；
+ * 49. [DynamicStyleNullable] Vue Template + TS AST 禁止动态 :style 表达式或绑定函数/计算属性返回 undefined/null（根治 Android 16 蒸汽 5.39 TypeError 闪退）；
+ * 50. [TouchCancelPair] Vue Template AST 强制绑定了 @touchstart 与 @touchend 回调的手势元素成对补齐 @touchcancel 复位（防打断卡死或误提交）；
+ * 51. [StatefulRegExpReuse] TS AST 禁止带 g/y 标志的复用 RegExp 调用 .test() 前未重置 .lastIndex = 0（根治表单/解析交替误判）。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -3099,8 +3102,243 @@ if (ruleActive('NoReflowTransition')) {
 	}
 }
 
+// ============================================================================
+// 49. [DynamicStyleNullable] 禁止动态 :style 传入或返回 undefined / null
+// ============================================================================
+let styleNullableCount = 0
+if (ruleActive('DynamicStyleNullable')) {
+	const exprMayBeNullable = (node) => {
+		if (!node || typeof node !== 'object') return false
+		if (node.type === 'ParenthesizedExpression' || node.type === 'TSAsExpression' || node.type === 'TSTypeAssertion') {
+			return exprMayBeNullable(node.expression)
+		}
+		if (node.type === 'TSNonNullExpression') return false
+		if (node.type === 'NullLiteral') return true
+		if (node.type === 'Identifier' && node.name === 'undefined') return true
+		if (node.type === 'UnaryExpression' && node.operator === 'void') return true
+		if (node.type === 'ConditionalExpression') {
+			return exprMayBeNullable(node.consequent) || exprMayBeNullable(node.alternate)
+		}
+		if (node.type === 'LogicalExpression') {
+			return exprMayBeNullable(node.right)
+		}
+		return false
+	}
+
+	const typeAnnHasNullable = (t) => {
+		if (!t || typeof t !== 'object') return false
+		if (t.type === 'TSTypeAnnotation') return typeAnnHasNullable(t.typeAnnotation)
+		if (t.type === 'TSParenthesizedType') return typeAnnHasNullable(t.typeAnnotation)
+		if (t.type === 'TSUndefinedKeyword' || t.type === 'TSNullKeyword') return true
+		if (t.type === 'TSUnionType' && Array.isArray(t.types)) {
+			return t.types.some((sub) => typeAnnHasNullable(sub))
+		}
+		return false
+	}
+
+	const fnBodyReturnsNullable = (fnNode) => {
+		if (!fnNode) return false
+		if (fnNode.returnType && typeAnnHasNullable(fnNode.returnType)) return true
+		if (!fnNode.body) return false
+		if (fnNode.body.type !== 'BlockStatement') return exprMayBeNullable(fnNode.body)
+		let found = false
+		const visitStmt = (n) => {
+			if (!n || typeof n !== 'object' || found) return
+			if (
+				n !== fnNode.body &&
+				(n.type === 'FunctionDeclaration' || n.type === 'FunctionExpression' || n.type === 'ArrowFunctionExpression')
+			) {
+				return
+			}
+			if (n.type === 'ReturnStatement') {
+				if (!n.argument || exprMayBeNullable(n.argument)) {
+					found = true
+				}
+				return
+			}
+			for (const k of Object.keys(n)) {
+				if (k === 'loc' || k === 'start' || k === 'end' || k === 'leadingComments' || k === 'trailingComments') continue
+				const v = n[k]
+				if (Array.isArray(v)) {
+					for (const el of v) visitStmt(el)
+				} else if (v && typeof v === 'object' && v.type) {
+					visitStmt(v)
+				}
+			}
+		}
+		visitStmt(fnNode.body)
+		return found
+	}
+
+	for (const f of uvueFiles) {
+		const item = parsedCache.get(f)
+		if (!item.template?.ast) continue
+		const nullableBinders = new Set()
+		for (const sc of item.scripts) {
+			for (const stmt of sc.ast?.program?.body ?? []) {
+				if (stmt.type === 'FunctionDeclaration' && stmt.id?.name && fnBodyReturnsNullable(stmt)) {
+					nullableBinders.add(stmt.id.name)
+				} else if (stmt.type === 'VariableDeclaration') {
+					for (const decl of stmt.declarations ?? []) {
+						if (decl.id?.type !== 'Identifier' || !decl.init) continue
+						const name = decl.id.name
+						if (decl.init.type === 'ArrowFunctionExpression' || decl.init.type === 'FunctionExpression') {
+							if (fnBodyReturnsNullable(decl.init)) nullableBinders.add(name)
+						} else if (
+							decl.init.type === 'CallExpression' &&
+							decl.init.callee?.type === 'Identifier' &&
+							decl.init.callee.name === 'computed' &&
+							decl.init.arguments?.[0] &&
+							(decl.init.arguments[0].type === 'ArrowFunctionExpression' ||
+								decl.init.arguments[0].type === 'FunctionExpression')
+						) {
+							if (fnBodyReturnsNullable(decl.init.arguments[0])) nullableBinders.add(name)
+						}
+					}
+				}
+			}
+		}
+		walkTemplateAst(item.template.ast, (node) => {
+			if (node.type !== 1 || !Array.isArray(node.props)) return
+			for (const p of node.props) {
+				if (p.type !== 7 || p.name !== 'bind' || p.arg?.content !== 'style' || !p.exp?.content) continue
+				const rawExpr = p.exp.content.trim()
+				if (!rawExpr) continue
+				let exprAst = null
+				try {
+					const parsed = parseTsAst(`(${rawExpr})`)
+					exprAst = parsed?.program?.body?.[0]?.expression ?? null
+				} catch {
+					exprAst = null
+				}
+				if (!exprAst) continue
+				const line = p.loc?.start.line ?? node.loc?.start.line ?? 1
+				if (exprMayBeNullable(exprAst)) {
+					styleNullableCount++
+					fail(
+						'DynamicStyleNullable',
+						`${item.rel}:${line}`,
+						`<${node.tag}> 的动态 :style="${rawExpr}" 可能产出 undefined 或 null（Android 16 蒸汽 5.39 引擎会直接抛 TypeError）`,
+						'将空分支兜底改为可枚举空对象 {}（如 cond ? styleObj : {}）',
+					)
+				} else if (
+					(exprAst.type === 'Identifier' && nullableBinders.has(exprAst.name)) ||
+					(exprAst.type === 'CallExpression' &&
+						exprAst.callee?.type === 'Identifier' &&
+						nullableBinders.has(exprAst.callee.name))
+				) {
+					const sym = exprAst.type === 'Identifier' ? exprAst.name : exprAst.callee.name
+					styleNullableCount++
+					fail(
+						'DynamicStyleNullable',
+						`${item.rel}:${line}`,
+						`<${node.tag}> 的 :style 绑定 "${sym}" 返回类型或分支含 undefined/null（Android 16 蒸汽 5.39 引擎会直接抛 TypeError）`,
+						`将 ${sym} 改为恒返回 Record<string, string | number> 并在空分支返回 {}`,
+					)
+				}
+			}
+		})
+	}
+}
+
+// ============================================================================
+// 50. [TouchCancelPair] 绑定 @touchstart 与 @touchend 回调的手势元素必配 @touchcancel
+// ============================================================================
+let touchCancelMissingCount = 0
+if (ruleActive('TouchCancelPair')) {
+	for (const f of uvueFiles) {
+		const item = parsedCache.get(f)
+		if (!item.template?.ast) continue
+		walkTemplateAst(item.template.ast, (node) => {
+			if (node.type !== 1 || !Array.isArray(node.props)) return
+			let hasStart = false
+			let hasEnd = false
+			let hasCancel = false
+			for (const p of node.props) {
+				if (p.type !== 7 || p.name !== 'on') continue
+				const evt = p.arg?.content
+				const hasHandler = typeof p.exp?.content === 'string' && p.exp.content.trim().length > 0
+				if (evt === 'touchstart' && hasHandler) hasStart = true
+				else if (evt === 'touchend' && hasHandler) hasEnd = true
+				else if (evt === 'touchcancel') hasCancel = true
+			}
+			if (hasStart && hasEnd && !hasCancel) {
+				touchCancelMissingCount++
+				fail(
+					'TouchCancelPair',
+					`${item.rel}:${node.loc?.start.line ?? 1}`,
+					`<${node.tag}> 绑定了 @touchstart 与 @touchend 手势回调但缺少 @touchcancel（来电/侧滑/通知栏打断时易卡死或误提交）`,
+					'为该元素补齐 @touchcancel 处理函数以干净复位手势状态且不误提交结果',
+				)
+			}
+		})
+	}
+}
+
+// ============================================================================
+// 51. [StatefulRegExpReuse] 带 g/y 标志的复用 RegExp 调用 .test() 前必须重置 lastIndex = 0
+// ============================================================================
+let statefulRegExpCount = 0
+if (ruleActive('StatefulRegExpReuse')) {
+	for (const f of msCodeFiles) {
+		const item = parsedCache.get(f)
+		for (const sc of item.scripts) {
+			const statefulVars = new Map()
+			const resetVars = new Set()
+			const testCalls = []
+			walkBabelAst(sc.ast, (node) => {
+				if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init) {
+					const init = node.init
+					if (init.type === 'RegExpLiteral' && /[gy]/.test(init.flags ?? '')) {
+						statefulVars.set(node.id.name, sc.offset + (node.loc?.start.line ?? 1))
+					} else if (
+						init.type === 'NewExpression' &&
+						init.callee?.type === 'Identifier' &&
+						init.callee.name === 'RegExp' &&
+						init.arguments?.[1]?.type === 'StringLiteral' &&
+						/[gy]/.test(init.arguments[1].value)
+					) {
+						statefulVars.set(node.id.name, sc.offset + (node.loc?.start.line ?? 1))
+					}
+				} else if (
+					node.type === 'AssignmentExpression' &&
+					node.left?.type === 'MemberExpression' &&
+					!node.left.computed &&
+					node.left.object?.type === 'Identifier' &&
+					node.left.property?.type === 'Identifier' &&
+					node.left.property.name === 'lastIndex' &&
+					node.right?.type === 'NumericLiteral' &&
+					node.right.value === 0
+				) {
+					resetVars.add(node.left.object.name)
+				} else if (
+					node.type === 'CallExpression' &&
+					node.callee?.type === 'MemberExpression' &&
+					!node.callee.computed &&
+					node.callee.object?.type === 'Identifier' &&
+					node.callee.property?.type === 'Identifier' &&
+					node.callee.property.name === 'test'
+				) {
+					testCalls.push({ name: node.callee.object.name, line: sc.offset + (node.loc?.start.line ?? 1) })
+				}
+			})
+			for (const call of testCalls) {
+				if (statefulVars.has(call.name) && !resetVars.has(call.name)) {
+					statefulRegExpCount++
+					fail(
+						'StatefulRegExpReuse',
+						`${item.rel}:${call.line}`,
+						`带 g/y 标志的 RegExp "${call.name}" 调用 .test() 前未重置 lastIndex = 0（连续调用会因游标推进交替误判）`,
+						`移除无意义的 g/y 标志，或在每次 ${call.name}.test(...) 前显式置 ${call.name}.lastIndex = 0`,
+					)
+				}
+			}
+		}
+	}
+}
+
 console.log(
-	`systemic-audit(AST): privacyBypass=${privacyBypassCount}, zIndexUsers=${zIndexUsers}, configUsers=${configUsers}, rawHaptic=${rawHapticCount}, sizeNoCfg=${sizeNoCfgCount}, formField=${formFieldOk}/${requiredFormComponents.length}, flattenBad=${flattenBadCount}, undefScss=${undefinedScssCount}, transparentBgTrans=${transparentBgTransCount}, uncapturedAnimate=${uncapturedAnimateCount}, undefTplBind=${undefinedTemplateBindingCount}, dynKey=${dynamicVForKeyCount}, unsafeAnim=${unsafeAnimatorCount}, borderShift=${borderShiftCount}, realComp=${realCompanyLeakCount}, sceneCF=${sceneViolationCount}, cellArrow=${cellArrowSmallCount}, crossMin=${crossAxisMinSizeCount}, appCss=${appCssBadCount}, vforVar=${singleLetterVForCount}, disScroll=${missingDisableScrollCount}, blkToast=${blockingToastDialogCount}, decSvg=${decorativeSvgCount}, noBounces=${missingBouncesCount}, dblFade=${doubleDisabledFadeCount}, offThemeArg=${offThemeWrongArgCount}, motionCascade=${motionCascadeBadCount}, mpEvt=${mpEventGuardCount}, mpGlobal=${mpGlobalThisCount}, mpUsing=${mpUsingMissingCount}, timerParity=${timerMapParityCount}, animFast=${animateFastPathCount}, mpNextTick=${mpNextTickCount}, flatStyle=${flattenDynStyleCount}, reflowTrans=${reflowTransCount}, i18nKeys=${zhCount}/${enCount}`,
+	`systemic-audit(AST): privacyBypass=${privacyBypassCount}, zIndexUsers=${zIndexUsers}, configUsers=${configUsers}, rawHaptic=${rawHapticCount}, sizeNoCfg=${sizeNoCfgCount}, formField=${formFieldOk}/${requiredFormComponents.length}, flattenBad=${flattenBadCount}, undefScss=${undefinedScssCount}, transparentBgTrans=${transparentBgTransCount}, uncapturedAnimate=${uncapturedAnimateCount}, undefTplBind=${undefinedTemplateBindingCount}, dynKey=${dynamicVForKeyCount}, unsafeAnim=${unsafeAnimatorCount}, borderShift=${borderShiftCount}, realComp=${realCompanyLeakCount}, sceneCF=${sceneViolationCount}, cellArrow=${cellArrowSmallCount}, crossMin=${crossAxisMinSizeCount}, appCss=${appCssBadCount}, vforVar=${singleLetterVForCount}, disScroll=${missingDisableScrollCount}, blkToast=${blockingToastDialogCount}, decSvg=${decorativeSvgCount}, noBounces=${missingBouncesCount}, dblFade=${doubleDisabledFadeCount}, offThemeArg=${offThemeWrongArgCount}, motionCascade=${motionCascadeBadCount}, mpEvt=${mpEventGuardCount}, mpGlobal=${mpGlobalThisCount}, mpUsing=${mpUsingMissingCount}, timerParity=${timerMapParityCount}, animFast=${animateFastPathCount}, mpNextTick=${mpNextTickCount}, flatStyle=${flattenDynStyleCount}, reflowTrans=${reflowTransCount}, styleNull=${styleNullableCount}, touchCancel=${touchCancelMissingCount}, statefulRe=${statefulRegExpCount}, i18nKeys=${zhCount}/${enCount}`,
 )
 
 if (failures.length > 0) {
