@@ -4,7 +4,7 @@
 
 import { msT } from '../ms-ui/common/i18n'
 
-export const MS_KITS_VERSION = '1.1.1'
+export const MS_KITS_VERSION = '1.1.2'
 
 export type PermissionGuideEntry = {
 	title: string

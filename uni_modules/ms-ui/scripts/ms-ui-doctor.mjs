@@ -23,7 +23,7 @@ for (const a of argv) {
 if (printSnippets) {
 	console.log(`// =========================================================================
 // ms-ui 最小闭环接入配置片段（直接复制合并到工程对应文件）
-// 完整说明与排障：https://docs.mugsun.com/uniappx/troubleshooting
+// 完整说明与排障：https://mugsun.com/uniappx/troubleshooting
 // =========================================================================
 
 // 1. manifest.json（核心蒸汽模式 + Web/微信小程序暗黑与按需注入）

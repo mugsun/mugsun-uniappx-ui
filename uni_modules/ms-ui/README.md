@@ -2,9 +2,9 @@
 
 为 **uni-app x 蒸汽模式** 从零打造的跨端 UI 组件库：**151 个组件 + 9 套整页生产模板**，一套标准 TypeScript 源码覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端，100% MIT 开源免费。
 
-[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.1-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
+[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.2-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
 
-**[在线文档](https://docs.mugsun.com/uniappx/)** · **[在线演示](https://docs.mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
+**[在线文档](https://mugsun.com/uniappx/)** · **[在线演示](https://mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
 
 ## 为什么选择 Mugsun UI
 
@@ -17,9 +17,9 @@
 
 ## 旗舰特性一览
 
-![Mugsun UI 旗舰特性：iOS 26 原生液态玻璃、暗黑换肤与 4 套品牌气质、零依赖 2D Canvas 图表、原生关系图画布](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/dcloud-showcase-v1.png)
+![Mugsun UI 旗舰特性：iOS 26 原生液态玻璃、暗黑换肤与 4 套品牌气质、零依赖 2D Canvas 图表、原生关系图画布](https://cdn.jsdelivr.net/gh/mugsun/mugsun-uniappx-ui@main/docs/assets/showcase/dcloud-showcase-v2.png)
 
-> 一套源码五端原生渲染（Web · 微信小程序 · Android · iOS · HarmonyOS 6.0+）；页面预览图另含首页亮暗、工作台、AI 对话与性能压测实拍，完整 151 组件与动效交互可直接在 [在线演示](https://docs.mugsun.com/demo/) 中体验。
+> 一套源码五端原生渲染（Web · 微信小程序 · Android · iOS · HarmonyOS 6.0+）；页面预览图另含首页亮暗、工作台、AI 对话与性能压测实拍，完整 151 组件与动效交互可直接在 [在线演示](https://mugsun.com/demo/) 中体验。
 
 ## 支持平台与环境
 
@@ -88,7 +88,7 @@ onPageShow(() => { syncMsNavBar() })
 </script>
 ```
 
-> **一键体检与完整配置**：运行 `node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets` 获取完整 `theme.json`、`pages.json`（含 `ms-feedback-dialog` 与微信小程序 `usingComponents`）与 `tsconfig.json` 配置片段；新项目也可直接克隆预配好的 [mugsun-app](https://github.com/mugsun/mugsun-app)，常见排障见 [接入清单与排障](https://docs.mugsun.com/uniappx/troubleshooting)。
+> **一键体检与完整配置**：运行 `node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets` 获取完整 `theme.json`、`pages.json`（含 `ms-feedback-dialog` 与微信小程序 `usingComponents`）与 `tsconfig.json` 配置片段；新项目也可直接克隆预配好的 [mugsun-app](https://github.com/mugsun/mugsun-app)，常见排障见 [接入清单与排障](https://mugsun.com/uniappx/troubleshooting)。
 >
 > **TypeScript 模板类型补全（可选）**：在工程 `tsconfig.json` 的 `include` 中加入 `"uni_modules/ms-ui/types/components.d.ts"`，或在 `App.uvue` 引入 `@/uni_modules/ms-ui`，即可获得全部 151 个组件的属性、事件、插槽与实例方法提示；也可点击本页右上角 **「使用 HBuilder 导入示例项目」** 一键运行全量 154 页演示工程。
 
@@ -103,7 +103,7 @@ onPageShow(() => { syncMsNavBar() })
 | **交互反馈** | 轻提示、弹窗、弹层、抽屉、动作面板、浮动面板、气泡、下拉菜单、下拉刷新、滑动单元格、加载态 |
 | **AI 与媒体** | AI 流式对话、输入发送栏、深度思考态、提示词卡片、引用来源、音频播放、语音输入、图片裁剪、电子签名 |
 
-完整 151 个组件 API、9 套可直抄生产场景页与实时交互体验，请见 [在线文档](https://docs.mugsun.com/uniappx/) 与 [在线演示](https://docs.mugsun.com/demo/)。
+完整 151 个组件 API、9 套可直抄生产场景页与实时交互体验，请见 [在线文档](https://mugsun.com/uniappx/) 与 [在线演示](https://mugsun.com/demo/)。
 
 ## 官方扩展包（按需导入）
 
@@ -130,7 +130,7 @@ page { --ms-color-primary: #6155f5; }
 .ms-theme-dark { --ms-color-primary: #6d7cff; }
 ```
 
-完整的亮暗手动切换、系统跟随、导航栏配色同步、局部主题覆盖与隐私授权延迟激活说明，请见 [在线文档](https://docs.mugsun.com/uniappx/)。
+完整的亮暗手动切换、系统跟随、导航栏配色同步、局部主题覆盖与隐私授权延迟激活说明，请见 [在线文档](https://mugsun.com/uniappx/)。
 
 ## 开源支持与反馈
 

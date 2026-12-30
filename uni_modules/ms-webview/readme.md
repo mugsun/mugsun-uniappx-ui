@@ -4,7 +4,7 @@
 
 [![GitHub Stars](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui)
 
-属于 [Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 官方扩展 · [组件文档](https://docs.mugsun.com/uniappx/components/webview) · [在线演示](https://docs.mugsun.com/demo/) · [GitHub 源码](https://github.com/mugsun/mugsun-uniappx-ui)
+属于 [Mugsun UI (ms-ui)](https://ext.dcloud.net.cn/plugin?name=ms-ui) 官方扩展 · [组件文档](https://mugsun.com/uniappx/components/webview) · [在线演示](https://mugsun.com/demo/) · [GitHub 源码](https://github.com/mugsun/mugsun-uniappx-ui)
 
 ## 核心优势
 
@@ -21,7 +21,7 @@
 ```vue
 <template>
   <ms-webview
-    src="https://docs.mugsun.com/uniappx/"
+    src="https://mugsun.com/uniappx/"
     :allow-hosts="hosts"
     :height="320"
     @blocked="onBlock"
@@ -30,7 +30,7 @@
 
 <script setup lang="ts">
 const hosts: string[] = [
-  'docs.mugsun.com',
+  'mugsun.com',
   '.mugsun.com',
 ]
 
@@ -42,7 +42,7 @@ function onBlock(e: Record<string, any>): void {
 
 ## 白名单与平台说明
 
-- **白名单写法**：精确域名（如 docs.mugsun.com）匹配单主机，前缀点号（如 .mugsun.com）匹配主域及全部子域；完全受控场景可开启 allow-any-host 跳过组件层校验。
+- **白名单写法**：精确域名（如 mugsun.com）匹配单主机，前缀点号（如 .mugsun.com）匹配主域及全部子域；完全受控场景可开启 allow-any-host 跳过组件层校验。
 
 | 平台 | 表现说明 |
 | --- | --- |
