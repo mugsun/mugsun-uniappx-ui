@@ -1,3 +1,10 @@
+## 1.1.1 (2026-12-30)
+
+- 新增 `--ms-color-primary-text` 与提亮暗色 `--ms-color-danger-text`，校准品牌暗态前景色对比度并消除冷启闪白与切题闪屏
+- 升级 `ms-feedback-dialog` 发丝线与挂载存活看门狗；新增 Web 物理返回键拦截与全局 LIFO Esc 管理；修复弹窗透字、底部 `#footer` 裁切及小程序端模态显隐问题
+- 增强 `ms-page` 软键盘避让与鸿蒙 `scrollToTop()`，补齐 `useKeyboard` Web `visualViewport` 监听、输入字号 `16px` 防缩放、默认开启 `autoTheme` 及中文字体栈与 `ms-ui-doctor` 体检规则
+- 修复 `ms-cell` / `ms-result` / `ms-picker` / `ms-swipe-cell` / `ms-search` / `ms-sign-board` / `ms-divider` 跨端渲染与无障碍细节
+
 ## 1.1.0 (2026-12-28)
 
 - 重构亮/暗四阶文本灰阶与语义色板，新增 `--ms-color-control-border`、`--ms-color-placeholder` 与 `--ms-color-danger/success/warning-text` 高对比令牌

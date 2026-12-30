@@ -1,3 +1,8 @@
+## 1.1.1 (2026-12-30)
+
+- 新增 `ms-permission-banner` 跨实例互斥协调总线，修复多权限提示条叠层冲突
+- 适配 `ms-ui` 1.1.1 `--ms-color-primary-text` 高对比文本令牌（`ms-auth-bar` / `ms-china-input` / `ms-privacy-modal`），同步 `MS_KITS_VERSION` 至 `1.1.1`
+
 ## 1.1.0 (2026-12-28)
 
 - `ms-permission-banner` 新增向后兼容 `tone` 语义色调属性并优化浮层细节

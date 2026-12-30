@@ -299,14 +299,14 @@ npm run doctor
 
 | 仓库 | 版本 | 定位 |
 | --- | --- | --- |
-| [mugsun-boot](https://github.com/mugsun/mugsun-boot) | `v1.0.0` | Spring Boot 4 模块化后端（权限、多租户、工作流、埋点、GIS、AI，六库方言） |
-| [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.0.0` | Vue 3.5 + Vite 7 + Element Plus 管理后台，动态菜单权限与亮暗双主题 |
-| [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.0.0` | Maven Central 公共基座（BOM + 零 Spring 工具包 + 16 个 Spring Boot 4 Starter） |
+| [mugsun-boot](https://github.com/mugsun/mugsun-boot) | `v1.1.0` | Spring Boot 4 模块化后端（权限、多租户、工作流、埋点、GIS、AI，六库方言） |
+| [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.1.0` | Vue 3.5 + Vite 7 + Element Plus 管理后台，动态菜单权限与亮暗双主题 |
+| [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.1.0` | Maven Central 公共基座（BOM + 零 Spring 工具包 + 17 个 Spring Boot 4 Starter） |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | 自托管浏览器埋点 SDK（`@mugsun/track-web`，行为、Web Vitals、错误与会话回放） |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.0`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
-| `mugsun-app`（暂未公开） | `v1.0.0` | 跨端 uni-app x 应用基座模板，预配 `ms-ui`、暗黑主题、合规与后端对接（[文档](https://mugsun.com/app/)） |
-| [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.0.0` | 双语文档站 [mugsun.com](https://mugsun.com/) 与 `llms.txt` 源码 |
-| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.0.0` | 12 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、规划、多库迁移、TDD、巡检与审查） |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.1`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
+| `mugsun-app`（暂未公开） | `v1.1.0` | 跨端 uni-app x 应用基座模板，预配 `ms-ui`、暗黑主题、合规与后端对接（[文档](https://mugsun.com/app/)） |
+| [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.1.0` | 双语文档站 [mugsun.com](https://mugsun.com/) 与 `llms.txt` 源码 |
+| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.1.0` | 13 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、技术文章、规划、多库迁移、TDD、巡检与审查） |
 
 > ⭐ **100% MIT 开源，无加密包、无商业墙。** 如果 Mugsun UI 帮你的 uni-app x 项目省下了搭建与适配时间，欢迎点亮右上角的 **Star**，或在 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues) 提出建议与需求。
 
