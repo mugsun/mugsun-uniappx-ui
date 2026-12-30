@@ -2,7 +2,7 @@
 
 为 **uni-app x 蒸汽模式** 从零打造的跨端 UI 组件库：**151 个组件 + 9 套整页生产模板**，一套标准 TypeScript 源码覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端，100% MIT 开源免费。
 
-[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.2-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
+[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.3-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
 
 **[在线文档](https://mugsun.com/uniappx/)** · **[在线演示](https://mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
 

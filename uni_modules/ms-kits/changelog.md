@@ -1,3 +1,9 @@
+## 1.1.3 (2026-12-31)
+
+- 升级 `ms-pay-sheet` 微信绿/支付宝蓝品牌识别色与 PIN 输入渠道快照锁，防切渠道串单
+- 修复 `ms-china-input` 禁用态拦截键盘回调与 11 位手机号精确校验，优化 `ms-share-sheet` 三宫格居中及 `ms-auth-bar`/`ms-permission-banner`/`ms-privacy-modal` 交互细节
+- 同步套件版本至 `1.1.3`，与 `ms-ui` 1.1.3 保持一致
+
 ## 1.1.2 (2026-12-30)
 
 - 更新 DCloud 插件市场亮/暗交互实拍截图，文档与在线演示链接统一切至 `mugsun.com`，同步版本至 `1.1.2`

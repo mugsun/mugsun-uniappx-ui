@@ -98,6 +98,11 @@ const gates = [
 		args: ['tests/contracts/state-machine-properties.mjs'],
 	},
 	{
+		name: '9b. android-audit-regressions (Android 16 real-device 49-contract suite)',
+		cmd: 'node',
+		args: ['tests/contracts/android-audit-regressions.mjs'],
+	},
+	{
 		name: '10. tsc-contracts (TypeScript strict public API contracts)',
 		cmd: process.platform === 'win32' ? 'node_modules/.bin/tsc.cmd' : 'node_modules/.bin/tsc',
 		args: ['--noEmit', '-p', 'tsconfig.contracts.json'],
