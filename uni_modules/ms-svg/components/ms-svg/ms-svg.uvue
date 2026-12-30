@@ -5,7 +5,7 @@
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/image.html#svg-support
 	 */
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
-	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
+	import { syncMsA11y, bindMsA11y, syncMsWebA11ySel } from '../../../ms-ui/common/a11y'
 	import { encodeMsSvgDataUri } from '../../../ms-ui/common/svg-src'
 	// #ifdef APP-HARMONY
 	import { getCachedHarmonySvgPath, writeHarmonySvgFile } from '../../../ms-ui/common/svg-src'
@@ -275,17 +275,26 @@
 	}
 
 	function syncA11y(): void {
+		const decorative = !props.pressable && props.alt.length == 0
 		syncMsA11y(rootRef.value, {
-			role: props.pressable ? 'button' : 'img',
+			role: props.pressable ? 'button' : decorative ? 'presentation' : 'img',
 			'aria-label': props.alt.length > 0 ? props.alt : null,
+			'aria-hidden': decorative ? 'true' : null,
 			tabindex: props.pressable ? '0' : null,
+		})
+		syncMsWebA11ySel(rootRef.value, 'uni-image, img', {
+			alt: '',
+			'aria-hidden': 'true',
+			role: 'presentation',
 		})
 	}
 
 	watch(
-		(): string => (props.pressable ? '1' : '0') + '|' + props.alt,
+		(): string => (props.pressable ? '1' : '0') + '|' + props.alt + '|' + resolvedSrc.value,
 		() => {
-			syncA11y()
+			nextTick(() => {
+				syncA11y()
+			})
 		},
 		{ flush: 'post' },
 	)
@@ -339,7 +348,7 @@
 			</slot>
 		</view>
 	</view>
-	<view v-else :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'img', 'aria-label': alt.length > 0 ? alt : undefined }) }" :class="rootClass" :style="boxStyle">
+	<view v-else :ref="(el: any) => { rootRef = el; bindMsA11y(el, alt.length > 0 ? { role: 'img', 'aria-label': alt } : { role: 'presentation', 'aria-hidden': 'true' }) }" :class="rootClass" :style="boxStyle">
 		<image
 			v-if="showPrevLayer"
 			class="ms-svg__img ms-svg__img--prev"

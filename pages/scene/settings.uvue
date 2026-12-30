@@ -1,7 +1,7 @@
 <template>
 	<view :class="pageClass">
 		<ms-page
-			title="设置"
+			:title="isEn ? 'Settings' : '设置'"
 			surface="page"
 			:left-arrow="true"
 			:auto-back="true"
@@ -28,7 +28,7 @@
 						hover-class="st-press"
 						:hover-start-time="0"
 						:hover-stay-time="70"
-						@click="onTap('个人资料')"
+						@click="onTap(isEn ? 'Profile' : '个人资料')"
 					>
 						<view class="st-hero-top">
 							<view class="st-face-ring">
@@ -38,16 +38,16 @@
 								<view class="st-hero-name-row">
 									<text class="st-hero-name">Mugsun</text>
 									<view class="st-hero-tag-wrap">
-										<ms-tag size="sm" shape="round" variant="light" theme="primary">已实名</ms-tag>
+										<ms-tag size="sm" shape="round" variant="light" theme="primary">{{ isEn ? 'Verified' : '已实名' }}</ms-tag>
 									</view>
 								</view>
-								<text class="st-hero-sub">华东销售部 · 客户经理</text>
+								<text class="st-hero-sub">{{ isEn ? 'East China Sales · Account Manager' : '华东销售部 · 客户经理' }}</text>
 							</view>
 							<ms-icon name="chevron-forward" size="md" tone="inverse" :pressable="false" />
 						</view>
 						<view class="st-safe">
 							<view class="st-safe-head">
-								<text class="st-safe-label">账号安全</text>
+								<text class="st-safe-label">{{ isEn ? 'Account Security' : '账号安全' }}</text>
 								<text id="st-safe-level" class="st-safe-level">{{ safeLevel }}</text>
 							</view>
 							<view class="st-safe-progress">
@@ -65,8 +65,8 @@
 				</view>
 
 				<view class="st-group">
-					<ms-cell-group theme="card" title="安全">
-						<ms-cell title="两步验证" description="登录时再验证一次短信验证码">
+					<ms-cell-group theme="card" :title="isEn ? 'Security' : '安全'">
+						<ms-cell :title="isEn ? 'Two-Step Verification' : '两步验证'" :description="isEn ? 'Require SMS verification code on sign in' : '登录时再验证一次短信验证码'">
 							<template #icon>
 								<view class="st-chip st-tint--green">
 									<ms-icon name="shield-line" size="sm" tone="inverse" :pressable="false" />
@@ -76,7 +76,7 @@
 								<ms-switch id="st-switch-two-step" v-model="twoStep" />
 							</template>
 						</ms-cell>
-						<ms-cell title="登录提醒" description="有新设备登录时通知我">
+						<ms-cell :title="isEn ? 'Sign-In Alerts' : '登录提醒'" :description="isEn ? 'Notify me when a new device signs in' : '有新设备登录时通知我'">
 							<template #icon>
 								<view class="st-chip st-tint--orange">
 									<ms-icon name="notification-line" size="sm" tone="inverse" :pressable="false" />
@@ -86,7 +86,7 @@
 								<ms-switch id="st-switch-login" v-model="loginAlert" />
 							</template>
 						</ms-cell>
-						<ms-cell title="应用锁" description="打开应用时验证指纹或面容">
+						<ms-cell :title="isEn ? 'App Lock' : '应用锁'" :description="isEn ? 'Verify fingerprint or Face ID when opening' : '打开应用时验证指纹或面容'">
 							<template #icon>
 								<view class="st-chip st-tint--indigo">
 									<ms-icon name="lock-line" size="sm" tone="inverse" :pressable="false" />
@@ -96,7 +96,7 @@
 								<ms-switch id="st-switch-lock" v-model="appLock" />
 							</template>
 						</ms-cell>
-						<ms-cell title="修改密码" arrow :bordered="false" @click="onTap('修改密码')">
+						<ms-cell :title="isEn ? 'Change Password' : '修改密码'" arrow :bordered="false" @click="onTap(isEn ? 'Change Password' : '修改密码')">
 							<template #icon>
 								<view class="st-chip st-tint--violet">
 									<ms-icon name="key-2-line" size="sm" tone="inverse" :pressable="false" />
@@ -107,8 +107,8 @@
 				</view>
 
 				<view class="st-group">
-					<ms-cell-group theme="card" title="通知">
-						<ms-cell title="消息通知">
+					<ms-cell-group theme="card" :title="isEn ? 'Notifications' : '通知'">
+						<ms-cell :title="isEn ? 'Message Alerts' : '消息通知'">
 							<template #icon>
 								<view class="st-chip st-tint--blue">
 									<ms-icon name="chat-3-line" size="sm" tone="inverse" :pressable="false" />
@@ -118,7 +118,7 @@
 								<ms-switch id="st-switch-msg" v-model="notifyMsg" />
 							</template>
 						</ms-cell>
-						<ms-cell title="营销推送" :bordered="false">
+						<ms-cell :title="isEn ? 'Marketing Push' : '营销推送'" :bordered="false">
 							<template #icon>
 								<view class="st-chip st-tint--pink">
 									<ms-icon name="megaphone-line" size="sm" tone="inverse" :pressable="false" />
@@ -132,8 +132,8 @@
 				</view>
 
 				<view class="st-group">
-					<ms-cell-group theme="card" title="通用">
-						<ms-cell title="外观跟随系统">
+					<ms-cell-group theme="card" :title="isEn ? 'General' : '通用'">
+						<ms-cell :title="isEn ? 'Follow System' : '外观跟随系统'">
 							<template #icon>
 								<view class="st-chip st-tint--violet">
 									<ms-icon name="contrast-outline" size="sm" tone="inverse" :pressable="false" />
@@ -143,7 +143,7 @@
 								<ms-switch id="st-switch-auto" :model-value="followSystem" @change="onFollowChange" />
 							</template>
 						</ms-cell>
-						<ms-cell title="深色模式">
+						<ms-cell :title="isEn ? 'Dark Mode' : '深色模式'">
 							<template #icon>
 								<view class="st-chip st-tint--indigo">
 									<ms-icon name="moon-line" size="sm" tone="inverse" :pressable="false" />
@@ -153,14 +153,14 @@
 								<ms-switch id="st-switch-dark" :model-value="dark" :disabled="followSystem" @change="onDarkChange" />
 							</template>
 						</ms-cell>
-						<ms-cell id="st-cell-preset" title="品牌气质" :note="presetText" arrow @click="onAskPreset">
+						<ms-cell id="st-cell-preset" :title="isEn ? 'Brand Preset' : '品牌气质'" :note="presetText" arrow @click="onAskPreset">
 							<template #icon>
 								<view class="st-chip st-tint--blue">
 									<ms-icon name="color-palette" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
-						<ms-cell title="适老化大字模式" description="放大全局组件与表单字号">
+						<ms-cell :title="isEn ? 'Large Text Mode' : '适老化大字模式'" :description="isEn ? 'Scale global typography for readability' : '放大全局组件与表单字号'">
 							<template #icon>
 								<view class="st-chip st-tint--green">
 									<ms-icon name="document-text" size="sm" tone="inverse" :pressable="false" />
@@ -170,21 +170,21 @@
 								<ms-switch id="st-switch-scale" :model-value="scaleLg" @change="onScaleChange" />
 							</template>
 						</ms-cell>
-						<ms-cell id="st-cell-language" title="语言" :note="languageText" arrow @click="onAskLanguage">
+						<ms-cell id="st-cell-language" :title="isEn ? 'Language' : '语言'" :note="languageText" arrow @click="onAskLanguage">
 							<template #icon>
 								<view class="st-chip st-tint--teal">
 									<ms-icon name="global-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
-						<ms-cell id="st-cell-cache" title="清除缓存" :note="cacheText" arrow @click="onAskClear">
+						<ms-cell id="st-cell-cache" :title="isEn ? 'Clear Cache' : '清除缓存'" :note="cacheText" arrow @click="onAskClear">
 							<template #icon>
 								<view class="st-chip st-tint--orange">
 									<ms-icon name="delete-bin-line" size="sm" tone="inverse" :pressable="false" />
 								</view>
 							</template>
 						</ms-cell>
-						<ms-cell title="关于" note="1.0.0" arrow :bordered="false" @click="onTap('关于')">
+						<ms-cell :title="isEn ? 'About' : '关于'" note="1.0.0" arrow :bordered="false" @click="onTap(isEn ? 'About' : '关于')">
 							<template #icon>
 								<view class="st-chip st-tint--blue">
 									<ms-icon name="information-line" size="sm" tone="inverse" :pressable="false" />
@@ -195,7 +195,7 @@
 				</view>
 
 				<view class="st-logout-wrap">
-					<ms-button id="st-logout" theme="danger" variant="light" size="lg" block @click="onAskLogout">退出登录</ms-button>
+					<ms-button id="st-logout" theme="danger" variant="light" size="lg" block @click="onAskLogout">{{ isEn ? 'Log Out' : '退出登录' }}</ms-button>
 				</view>
 			</view>
 		</ms-page>
@@ -203,9 +203,10 @@
 		<ms-modal
 			id="st-modal-clear"
 			:visible="showClear"
-			title="清除缓存？"
+			:title="isEn ? 'Clear Cache?' : '清除缓存？'"
 			:content="clearContent"
-			confirm-text="清除"
+			:confirm-text="isEn ? 'Clear' : '清除'"
+			:cancel-text="isEn ? 'Cancel' : '取消'"
 			show-cancel
 			@update:visible="onClearVisible"
 			@confirm="onClearConfirm"
@@ -214,10 +215,11 @@
 		<ms-modal
 			id="st-modal-logout"
 			:visible="showLogout"
-			title="退出登录？"
-			content="退出后要重新登录才能收到消息"
+			:title="isEn ? 'Log Out?' : '退出登录？'"
+			:content="isEn ? 'You will need to sign in again to receive messages.' : '退出后要重新登录才能收到消息'"
 			theme="danger"
-			confirm-text="退出"
+			:confirm-text="isEn ? 'Log Out' : '退出'"
+			:cancel-text="isEn ? 'Cancel' : '取消'"
 			show-cancel
 			@update:visible="onLogoutVisible"
 			@confirm="onLogoutConfirm"
@@ -227,7 +229,7 @@
 			id="st-sheet-language"
 			:visible="showLanguage"
 			:items="languageItems"
-			description="选择界面语言（即时同步组件内置文案）"
+			:description="isEn ? 'Choose interface language (syncs component copy immediately)' : '选择界面语言（即时同步组件内置文案）'"
 			@update:visible="onLanguageVisible"
 			@select="onPickLanguage"
 		/>
@@ -236,7 +238,7 @@
 			id="st-sheet-preset"
 			:visible="showPreset"
 			:items="presetItems"
-			description="选择全局品牌气质预设"
+			:description="isEn ? 'Choose global brand preset' : '选择全局品牌气质预设'"
 			@update:visible="onPresetVisible"
 			@select="onPickPreset"
 		/>
@@ -291,9 +293,20 @@
 		return items
 	}
 
+	const isEn = computed((): boolean => msLocale.value == 'en-US')
+
 	const languageItems: Record<string, any>[] = buildLanguageItems()
-	const presetItems: Record<string, any>[] = buildPresetItems()
-	const clearContent = '会清掉图片和文件的本地缓存，共 ' + CACHE_MB.toString() + ' MB，不影响聊天记录。'
+	const presetItems = computed((): Record<string, any>[] => {
+		const _loc = msLocale.value
+		void _loc
+		return buildPresetItems()
+	})
+	const clearContent = computed((): string => {
+		if (isEn.value) {
+			return 'This will clear ' + CACHE_MB.toString() + ' MB of cached images and files without affecting chat history.'
+		}
+		return '会清掉图片和文件的本地缓存，共 ' + CACHE_MB.toString() + ' MB，不影响聊天记录。'
+	})
 
 	/** 内容有没有滚上来 */
 	const scrolled = ref(false)
@@ -351,21 +364,24 @@
 	const safeLevel = computed((): string => {
 		const count = safeCount.value
 		if (count >= SAFE_TOTAL) {
-			return '很安全'
+			return isEn.value ? 'Strong' : '很安全'
 		}
 		if (count == 2) {
-			return '良好'
+			return isEn.value ? 'Good' : '良好'
 		}
 		if (count == 1) {
-			return '一般'
+			return isEn.value ? 'Fair' : '一般'
 		}
-		return '有风险'
+		return isEn.value ? 'At Risk' : '有风险'
 	})
 
 	const safeTip = computed((): string => {
 		const count = safeCount.value
 		if (count >= SAFE_TOTAL) {
-			return '三项保护都已开启'
+			return isEn.value ? 'All three protections are enabled' : '三项保护都已开启'
+		}
+		if (isEn.value) {
+			return count.toString() + ' / ' + SAFE_TOTAL.toString() + ' protections enabled — turn on all for maximum safety'
 		}
 		return '已开启 ' + count.toString() + ' / ' + SAFE_TOTAL.toString() + ' 项保护，全部打开更安全'
 	})
@@ -392,7 +408,7 @@
 	}
 
 	function onTap(name: string): void {
-		showMsToast('已打开「' + name + '」')
+		showMsToast(isEn.value ? 'Opened ' + name : '已打开「' + name + '」')
 	}
 
 	/** 外观是整个工程共用的状态：这里切了，返回以后其他页面也跟着变 */
@@ -411,7 +427,7 @@
 
 	function onScaleChange(next: boolean): void {
 		setMsFontScale(next ? 'lg' : 'normal')
-		showMsToast(next ? '已开启适老化大字模式' : '已恢复标准字号')
+		showMsToast(next ? (isEn.value ? 'Large text enabled' : '已开启适老化大字模式') : (isEn.value ? 'Standard text restored' : '已恢复标准字号'))
 	}
 
 	function onAskPreset(): void {
@@ -426,7 +442,7 @@
 		if (index >= 0 && index < presetKeys.length) {
 			const next = presetKeys[index]
 			setMsBrandPreset(next)
-			showMsToast('已切换为「' + msBrandPresetLabel(next) + '」')
+			showMsToast(isEn.value ? 'Preset: ' + msBrandPresetLabel(next) : '已切换为「' + msBrandPresetLabel(next) + '」')
 		}
 	}
 
@@ -441,7 +457,7 @@
 	function onPickLanguage(index: number): void {
 		if (index >= 0 && index < localeValues.length) {
 			setMsLocale(localeValues[index])
-			showMsToast('语言已切换为 ' + languages[index])
+			showMsToast(localeValues[index] == 'en-US' ? 'Language switched to English' : '语言已切换为 ' + languages[index])
 		}
 	}
 
@@ -450,7 +466,7 @@
 			return
 		}
 		if (cacheSize.value == 0) {
-			showMsToast('没有可清除的缓存')
+			showMsToast(isEn.value ? 'No cache to clear' : '没有可清除的缓存')
 			return
 		}
 		showClear.value = true
@@ -480,7 +496,7 @@
 			}
 			cacheSize.value = 0
 			stopClearTimer()
-			showMsToast('已清除 ' + CACHE_MB.toString() + ' MB 缓存')
+			showMsToast(isEn.value ? 'Cleared ' + CACHE_MB.toString() + ' MB cache' : '已清除 ' + CACHE_MB.toString() + ' MB 缓存')
 		}, CLEAR_TICK)
 	}
 
@@ -493,7 +509,7 @@
 	}
 
 	function onLogoutConfirm(): void {
-		showMsToast('已退出登录（示例）')
+		showMsToast(isEn.value ? 'Signed out (demo)' : '已退出登录（示例）')
 	}
 
 	onPageShow(() => {

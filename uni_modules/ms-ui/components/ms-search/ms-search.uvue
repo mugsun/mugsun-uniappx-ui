@@ -341,7 +341,11 @@
 	})
 
 	const placeholderStyle = computed((): string => {
-		return msPlaceholderStyle(14, isCenteredIdle.value ? 'center' : '', 0, msConfig.isDark.value)
+		let basePx = 14
+		// #ifdef WEB
+		basePx = 16
+		// #endif
+		return msPlaceholderStyle(basePx, isCenteredIdle.value ? 'center' : '', 0, msConfig.isDark.value)
 	})
 
 	const showLeftIcon = computed((): boolean => props.leftIcon.length > 0)
@@ -547,6 +551,10 @@
 	}
 
 	function onInputKeydown(e: any): void {
+		// 拼音/日韩输入法组词期间按 Esc 仅取消候选词，严禁误清空搜索内容或强制失焦
+		if (e != null && (e.isComposing == true || e.keyCode == 229)) {
+			return
+		}
 		const key = e != null && e.key != null ? String(e.key) : ''
 		if (key == 'Escape') {
 			if (innerValue.value.length > 0 && props.clearable && !effectiveDisabled.value && !effectiveReadonly.value) {
@@ -934,7 +942,12 @@
 		flex: 1;
 		min-width: 0;
 		height: 34px;
+		padding-right: $ms-space-1;
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef WEB */
+		/* iOS Safari 对 <16px 原生搜索输入框聚焦会自动缩放整页，Web 端保底 --ms-font-lg(16px) */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #endif */
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
@@ -976,8 +989,8 @@
 	}
 
 	.ms-search__clear {
-		margin-left: $ms-space-1;
-		margin-right: -6px;
+		margin-left: $ms-space-2;
+		margin-right: -4px;
 		width: 32px;
 		height: 32px;
 		border-radius: $ms-radius-pill;
@@ -1009,7 +1022,7 @@
 	.ms-search__cta-label {
 		font-size: var(--ms-font-md, #{$ms-font-md});
 		line-height: 20px;
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 		white-space: nowrap;
 	}
 

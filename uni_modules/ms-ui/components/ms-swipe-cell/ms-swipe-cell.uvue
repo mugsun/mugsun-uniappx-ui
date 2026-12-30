@@ -523,9 +523,13 @@
 		if (props.disabled || event.touches.length == 0) {
 			return
 		}
+		const touch = event.touches[0]
+		// 闭合态保留屏幕左缘 24px 给系统手势返回（iOS / Android / HarmonyOS），避免误吞边缘返回手势
+		if (offset.value == 0 && touch.clientX <= 24) {
+			return
+		}
 		actionSeq = actionSeq + 1
 		measure()
-		const touch = event.touches[0]
 		startX = touch.clientX
 		startY = touch.clientY
 		// #ifdef WEB

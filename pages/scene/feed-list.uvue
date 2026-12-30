@@ -34,7 +34,9 @@
 					:hover-stay-time="70"
 					@click="onReadAll"
 				>
-					<ms-icon name="checkmark-done" size="20" :pressable="false" />
+					<view class="fl-round-btn-inner">
+						<ms-icon name="checkmark-done" size="20" :pressable="false" />
+					</view>
 				</view>
 			</view>
 
@@ -497,6 +499,9 @@
 	}
 
 	function onScroll(top: number): void {
+		if (openedId.value.length > 0) {
+			openedId.value = ''
+		}
 		const next = top > TITLE_GONE_AT
 		// 只在跨过阈值时改一次，滚动期间不反复触发更新
 		if (next != scrolled.value) {
@@ -519,6 +524,9 @@
 	}
 
 	function onOpenChat(id: string): void {
+		if (openedId.value.length > 0) {
+			openedId.value = ''
+		}
 		const index = findIndex(id)
 		if (index < 0) {
 			return
@@ -801,18 +809,26 @@
 	}
 
 	.fl-round-btn {
-		width: 36px;
-		height: 36px;
+		width: 44px;
+		height: 44px;
+		margin-right: -4px;
 		align-items: center;
 		justify-content: center;
-		border-radius: $ms-radius-pill;
-		background-color: var(--ms-color-fill, #{$ms-color-fill});
 		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.fl-round-btn-inner {
+		width: 36px;
+		height: 36px;
+		align-items: center;
+		justify-content: center;
+		border-radius: $ms-radius-pill;
+		background-color: var(--ms-color-fill, #{$ms-color-fill});
 	}
 
 	/* —— 搜索和筛选 —— */
@@ -830,9 +846,6 @@
 		align-items: center;
 		padding-left: $fl-gutter;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
-		transition-property: background-color;
-		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
-		transition-timing-function: $ms-motion-ease-out;
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */

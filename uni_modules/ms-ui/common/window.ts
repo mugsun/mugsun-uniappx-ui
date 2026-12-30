@@ -66,6 +66,21 @@ export function useWindowSize() {
 		/* ignore */
 	}
 
+	// #ifdef WEB
+	const onWebResize = (): void => {
+		if (typeof window != 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+			refreshMsWindowSize(window.innerWidth, window.innerHeight)
+		} else {
+			refreshMsWindowSize()
+		}
+	}
+	let webListening = false
+	if (typeof window != 'undefined' && typeof window.addEventListener == 'function') {
+		window.addEventListener('resize', onWebResize)
+		webListening = true
+	}
+	// #endif
+
 	onUnmounted(() => {
 		if (listening) {
 			try {
@@ -74,6 +89,12 @@ export function useWindowSize() {
 				/* ignore */
 			}
 		}
+		// #ifdef WEB
+		if (webListening && typeof window != 'undefined' && typeof window.removeEventListener == 'function') {
+			window.removeEventListener('resize', onWebResize)
+			webListening = false
+		}
+		// #endif
 	})
 	// #endif
 

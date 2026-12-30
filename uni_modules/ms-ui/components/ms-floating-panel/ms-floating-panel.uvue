@@ -2,7 +2,7 @@
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 
 	/**
 	 * 底部常驻多档停靠浮动面板：GPU translateY 跟手拖拽与吸档，
@@ -567,13 +567,21 @@
 		mouseDragging = false
 		endDrag()
 	}
+	// #endif
 
-	function onWebKeyDown(e: KeyboardEvent): void {
-		if (e.key == 'Escape' && currentAnchorIndex.value > 0) {
-			collapse()
+	const escId = 'ms-fp-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+
+	function syncWebEsc(expanded: boolean): void {
+		if (expanded) {
+			pushMsWebEsc(escId, () => {
+				if (currentAnchorIndex.value > 0) {
+					collapse()
+				}
+			})
+		} else {
+			removeMsWebEsc(escId)
 		}
 	}
-	// #endif
 
 	function onHeaderMouseDown(e: any): void {
 		// #ifdef WEB
@@ -675,6 +683,10 @@
 		applyA11y()
 	})
 
+	watch(isExpanded, (next: boolean) => {
+		syncWebEsc(next)
+	})
+
 	onMounted(() => {
 		readWindowMetrics()
 		const initH = initialHeight()
@@ -682,18 +694,18 @@
 		liveHeight = initH
 		currentAnchorIndex.value = nearestAnchorIndex(initH)
 		applyA11y()
+		syncWebEsc(isExpanded.value)
 		// #ifdef WEB
 		window.addEventListener('mousemove', onWebMouseMove)
 		window.addEventListener('mouseup', onWebMouseUp)
-		window.addEventListener('keydown', onWebKeyDown)
 		// #endif
 	})
 
 	onBeforeUnmount(() => {
+		syncWebEsc(false)
 		// #ifdef WEB
 		window.removeEventListener('mousemove', onWebMouseMove)
 		window.removeEventListener('mouseup', onWebMouseUp)
-		window.removeEventListener('keydown', onWebKeyDown)
 		// #endif
 	})
 

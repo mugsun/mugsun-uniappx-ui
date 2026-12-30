@@ -226,3 +226,164 @@ export function removeMsWebEsc(id: string): void {
 	}
 	// #endif
 }
+
+type WebBackEntry = {
+	id: string
+	onBack: () => boolean | void
+	stateToken: string
+}
+
+const webBackStack: WebBackEntry[] = []
+let webBackSeq = 0
+let webBackBound = false
+let suppressOwnPopCount = 0
+let suppressResetTimer = -1
+
+// #ifdef WEB
+function clearSuppressResetTimer(): void {
+	if (suppressResetTimer != -1) {
+		clearTimeout(suppressResetTimer)
+		suppressResetTimer = -1
+	}
+}
+
+function maybeUnbindWebPopState(): void {
+	if (webBackBound && webBackStack.length == 0 && suppressOwnPopCount == 0 && typeof window != 'undefined') {
+		window.removeEventListener('popstate', onSharedWebPopState, true)
+		webBackBound = false
+		clearSuppressResetTimer()
+	}
+}
+
+function cloneHistoryStateWithToken(token: string): Record<string, any> {
+	const out: Record<string, any> = {}
+	try {
+		const cur = typeof window != 'undefined' && window.history != null ? window.history.state : null
+		if (cur != null && typeof cur == 'object') {
+			const keys = Object.keys(cur)
+			for (let i = 0; i < keys.length; i++) {
+				out[keys[i]] = (cur as any)[keys[i]]
+			}
+		}
+	} catch (_e) {}
+	out['__msBackGuard'] = token
+	return out
+}
+
+function onSharedWebPopState(e: PopStateEvent): void {
+	if (suppressOwnPopCount > 0) {
+		suppressOwnPopCount = suppressOwnPopCount - 1
+		if (e != null && typeof e.stopImmediatePropagation == 'function') {
+			e.stopImmediatePropagation()
+		}
+		if (suppressOwnPopCount == 0) {
+			clearSuppressResetTimer()
+			maybeUnbindWebPopState()
+		}
+		return
+	}
+	if (webBackStack.length == 0) {
+		maybeUnbindWebPopState()
+		return
+	}
+	const top = webBackStack[webBackStack.length - 1]
+	if (e != null && typeof e.stopImmediatePropagation == 'function') {
+		e.stopImmediatePropagation()
+	}
+	let vetoed = false
+	try {
+		const res: any = top.onBack()
+		if (res == false) {
+			vetoed = true
+		}
+	} catch (_e) {}
+	if (vetoed) {
+		try {
+			if (typeof window != 'undefined' && window.history != null && typeof window.history.pushState == 'function') {
+				window.history.pushState(cloneHistoryStateWithToken(top.stateToken), '', window.location.href)
+			}
+		} catch (_e) {}
+		return
+	}
+	for (let i = webBackStack.length - 1; i >= 0; i--) {
+		if (webBackStack[i].id == top.id) {
+			webBackStack.splice(i, 1)
+		}
+	}
+	maybeUnbindWebPopState()
+}
+// #endif
+
+/**
+ * Web 端物理返回键（Android Chrome / H5 popstate）顶层弹窗拦截栈：
+ * - 打开模态弹窗/动作面板时压入携带原路由 state 的轻量哨兵历史项，捕获阶段拦截 popstate 仅关闭弹窗而不弹出底层页面；
+ * - 正常点击确认/取消/遮罩/Esc 关闭时调用 releaseMsWebBackGuard，仅当栈顶仍为本哨兵项时回退并吞掉合成 popstate，绝不误退已发生的新路由跳转。
+ */
+export function pushMsWebBackGuard(id: string, onBack: () => boolean | void): void {
+	if (typeof id != 'string' || id.length == 0) {
+		return
+	}
+	// #ifdef WEB
+	if (typeof window == 'undefined' || window.history == null || typeof window.history.pushState != 'function') {
+		return
+	}
+	for (let i = webBackStack.length - 1; i >= 0; i--) {
+		if (webBackStack[i].id == id) {
+			webBackStack.splice(i, 1)
+		}
+	}
+	webBackSeq = webBackSeq + 1
+	const token = 'msbg_' + webBackSeq.toString()
+	webBackStack.push({ id, onBack, stateToken: token })
+	if (!webBackBound) {
+		window.addEventListener('popstate', onSharedWebPopState, true)
+		webBackBound = true
+	}
+	try {
+		window.history.pushState(cloneHistoryStateWithToken(token), '', window.location.href)
+	} catch (_e) {}
+	// #endif
+}
+
+export function releaseMsWebBackGuard(id: string): void {
+	if (typeof id != 'string' || id.length == 0) {
+		return
+	}
+	// #ifdef WEB
+	let removed: WebBackEntry | null = null
+	for (let i = webBackStack.length - 1; i >= 0; i--) {
+		if (webBackStack[i].id == id) {
+			removed = webBackStack[i]
+			webBackStack.splice(i, 1)
+			break
+		}
+	}
+	if (removed == null) {
+		return
+	}
+	try {
+		if (
+			typeof window != 'undefined' &&
+			window.history != null &&
+			typeof window.history.back == 'function' &&
+			window.history.state != null &&
+			(window.history.state as any).__msBackGuard == removed.stateToken
+		) {
+			suppressOwnPopCount = suppressOwnPopCount + 1
+			if (!webBackBound) {
+				window.addEventListener('popstate', onSharedWebPopState, true)
+				webBackBound = true
+			}
+			clearSuppressResetTimer()
+			suppressResetTimer = setTimeout(() => {
+				suppressResetTimer = -1
+				suppressOwnPopCount = 0
+				maybeUnbindWebPopState()
+			}, 200)
+			window.history.back()
+			return
+		}
+	} catch (_e) {}
+	maybeUnbindWebPopState()
+	// #endif
+}

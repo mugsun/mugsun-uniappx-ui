@@ -1,6 +1,5 @@
 <script setup lang="ts">
 	import { useMsConfig } from '../../common/config-context'
-	import { msT } from '../../common/i18n'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
@@ -97,7 +96,7 @@
 	})
 
 	const resolvedCancelText = computed((): string => {
-		return props.cancelText.length > 0 ? props.cancelText : msT('cancel', '取消')
+		return props.cancelText.length > 0 ? props.cancelText : msConfig.t('cancel', '取消')
 	})
 
 	const popupRef = ref<MsPopupComponentPublicInstance | null>(null)
@@ -285,12 +284,12 @@
 		syncMsA11y(sheetRef.value, {
 			role: 'dialog',
 			'aria-modal': 'true',
-			'aria-label': props.title.length > 0 ? props.title : msT('a11yActionSheet', '动作面板'),
+			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yActionSheet', '动作面板'),
 		})
 	}
 
 	watch(
-		(): string => isOpen.value.toString() + '|' + props.title,
+		(): string => isOpen.value.toString() + '|' + props.title + '|' + msConfig.locale.value,
 		() => {
 			if (isOpen.value) {
 				nextTick(() => {
@@ -499,9 +498,7 @@
 		margin-bottom: 2px;
 		white-space: normal;
 		overflow: hidden;
-		/* #ifndef APP-HARMONY */
 		text-overflow: ellipsis;
-		/* #endif */
 		/* #ifndef APP */
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
@@ -517,9 +514,7 @@
 		text-align: center;
 		white-space: normal;
 		overflow: hidden;
-		/* #ifndef APP-HARMONY */
 		text-overflow: ellipsis;
-		/* #endif */
 		/* #ifndef APP */
 		display: -webkit-box;
 		-webkit-box-orient: vertical;
@@ -559,7 +554,7 @@
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
-		transition-property: background-color, opacity;
+		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 		/* #ifdef WEB */
@@ -697,7 +692,7 @@
 	}
 
 	.ms-action-sheet__label--primary {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 	}
 
 	.ms-action-sheet__label--danger {
@@ -769,7 +764,7 @@
 		align-items: center;
 		justify-content: center;
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
-		transition-property: background-color, opacity;
+		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 		/* #ifdef WEB */

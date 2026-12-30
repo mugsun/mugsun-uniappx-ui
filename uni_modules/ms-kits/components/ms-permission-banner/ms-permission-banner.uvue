@@ -7,11 +7,12 @@
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
 	import { getDefaultPermissionGuide, type PermissionGuideEntry } from '../../index'
+	import { registerActiveBanner, unregisterActiveBanner } from './banner-bus'
 	import { useMsConfig, useMsZIndex } from '../../../ms-ui/common/config-context'
 	import { useWindowSize } from '../../../ms-ui/common/window'
 	import { getMsSafeArea, isMpNativeNavPage } from '../../../ms-ui/common/safe-area'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
-	import { useMsBackStack } from '../../../ms-ui/common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../../ms-ui/common/back-stack'
 
 	defineOptions({
 		name: 'MsPermissionBanner',
@@ -91,6 +92,7 @@
 	let hideTimer = -1
 	let autoHideTimer = -1
 	let destroyed = false
+	const bannerId = 'ms-pb-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
 	// #ifdef APP-ANDROID
 	let listener: RequestPermissionListener | null = null
 	// #endif
@@ -277,6 +279,12 @@
 	}
 
 	function openBanner(): void {
+		registerActiveBanner(bannerId, () => {
+			hide()
+		})
+		pushMsWebEsc(bannerId, () => {
+			hide()
+		})
 		refreshTopOffset()
 		rendered.value = true
 		// #ifdef APP-ANDROID || MP-WEIXIN
@@ -308,6 +316,8 @@
 	}
 
 	function hide(): void {
+		unregisterActiveBanner(bannerId)
+		removeMsWebEsc(bannerId)
 		if (delayTimer != -1) {
 			clearTimeout(delayTimer)
 			delayTimer = -1
@@ -402,6 +412,12 @@
 		(next: boolean) => {
 			if (next) {
 				clearHideTimers()
+				registerActiveBanner(bannerId, () => {
+					hide()
+				})
+				pushMsWebEsc(bannerId, () => {
+					hide()
+				})
 				refreshTopOffset()
 				rendered.value = true
 				// #ifdef APP-ANDROID || MP-WEIXIN
@@ -420,6 +436,8 @@
 				})
 				// #endif
 			} else if (shown.value || rendered.value) {
+				unregisterActiveBanner(bannerId)
+				removeMsWebEsc(bannerId)
 				shown.value = false
 				clearHideTimers()
 				const closeDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(220) + 40
@@ -486,20 +504,17 @@
 		},
 	)
 
-	// #ifdef WEB
-	function onWebKeyDown(evt: KeyboardEvent): void {
-		if (evt.key == 'Escape' && shown.value) {
-			hide()
-		}
-	}
-	// #endif
-
 	onMounted(() => {
 		refreshTopOffset()
 		applyA11y()
-		// #ifdef WEB
-		window.addEventListener('keydown', onWebKeyDown)
-		// #endif
+		if (activeVisible.value) {
+			registerActiveBanner(bannerId, () => {
+				hide()
+			})
+			pushMsWebEsc(bannerId, () => {
+				hide()
+			})
+		}
 		// #ifdef APP-ANDROID
 		startAndroidListener()
 		// #endif
@@ -507,14 +522,13 @@
 
 	onBeforeUnmount(() => {
 		destroyed = true
+		unregisterActiveBanner(bannerId)
+		removeMsWebEsc(bannerId)
 		if (delayTimer != -1) {
 			clearTimeout(delayTimer)
 			delayTimer = -1
 		}
 		clearHideTimers()
-		// #ifdef WEB
-		window.removeEventListener('keydown', onWebKeyDown)
-		// #endif
 		// #ifdef APP-ANDROID
 		stopAndroidListener()
 		// #endif

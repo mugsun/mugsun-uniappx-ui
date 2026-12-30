@@ -3,7 +3,6 @@
 	import { useMsConfig } from '../../common/config-context'
 	import { msPlaceholderStyle } from '../../common/brand'
 	import { useMsFormField } from '../../common/form-field'
-	import { msT } from '../../common/i18n'
 
 	defineOptions({
 		name: 'MsInput',
@@ -328,7 +327,11 @@
 	})
 
 	const placeholderStyle = computed((): string => {
-		return msPlaceholderStyle(14, props.align, 0, msConfig.isDark.value)
+		let basePx = 14
+		// #ifdef WEB
+		basePx = 16
+		// #endif
+		return msPlaceholderStyle(basePx, props.align, 0, msConfig.isDark.value)
 	})
 
 	const nativeInputmode = computed((): string | undefined => {
@@ -659,7 +662,7 @@
 				<view
 					v-if="showClear"
 					:class="clearBtnClass"
-					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msT('clear', '清空') })"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('clear', '清空') })"
 					hover-class="ms-input__clear--press"
 					:hover-start-time="0"
 					:hover-stay-time="70"
@@ -674,7 +677,7 @@
 				<view
 					v-if="isPasswordField"
 					:class="passwordBtnClass"
-					:ref="(el: any) => bindMsA11y(el, { tabindex: passwordToggleDisabled ? -1 : 0, role: 'button', 'aria-disabled': passwordToggleDisabled ? 'true' : 'false', 'aria-label': showPassword ? msT('hidePassword', '隐藏密码') : msT('showPassword', '显示密码'), 'aria-pressed': showPassword ? 'true' : 'false' })"
+					:ref="(el: any) => bindMsA11y(el, { tabindex: passwordToggleDisabled ? -1 : 0, role: 'button', 'aria-disabled': passwordToggleDisabled ? 'true' : 'false', 'aria-label': showPassword ? msConfig.t('hidePassword', '隐藏密码') : msConfig.t('showPassword', '显示密码'), 'aria-pressed': showPassword ? 'true' : 'false' })"
 					:hover-class="passwordToggleDisabled ? 'none' : 'ms-input__password--press'"
 					:hover-start-time="0"
 					:hover-stay-time="70"
@@ -757,7 +760,7 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
-		transition-property: border-color, background-color;
+		transition-property: border-color;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
 	}
@@ -767,7 +770,7 @@
 		border-width: 1px;
 		border-style: solid;
 		border-color: transparent;
-		transition-property: border-color, background-color;
+		transition-property: border-color;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
 	}
@@ -838,6 +841,10 @@
 		flex: 1;
 		height: $ms-input-height;
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef WEB */
+		/* iOS Safari 对 <16px 原生输入框聚焦会自动缩放整页并顶飞导航栏，Web 端保底 --ms-font-lg(16px) */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #endif */
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
@@ -845,6 +852,9 @@
 
 	.ms-input__control--in-form {
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef WEB */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #endif */
 	}
 
 	.ms-input__control--plain {

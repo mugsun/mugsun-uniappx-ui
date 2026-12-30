@@ -4,12 +4,14 @@
 
 		<!-- 1. 顶层模态对话框 -->
 		<view v-if="kind == 'modal'" :class="modalCardClass" :style="modalBoxStyle">
-			<text v-if="modalTitle.length > 0" class="ms-fd__title">{{ modalTitle }}</text>
-			<scroll-view v-if="modalContent.length > 160" class="ms-fd__scroll" direction="vertical" :show-scrollbar="false">
-				<text class="ms-fd__content ms-fd__content--left">{{ modalContent }}</text>
-			</scroll-view>
-			<text v-else-if="modalContent.length > 0" class="ms-fd__content">{{ modalContent }}</text>
-			<view :class="modalFooterClass">
+			<view :class="modalLayout == 'vertical' ? 'ms-fd__modal-body ms-fd__modal-body--vertical' : 'ms-fd__modal-body'">
+				<text v-if="modalTitle.length > 0" class="ms-fd__title">{{ modalTitle }}</text>
+				<scroll-view v-if="modalContent.length > 160" class="ms-fd__scroll" direction="vertical" :show-scrollbar="false">
+					<text class="ms-fd__content ms-fd__content--left">{{ modalContent }}</text>
+				</scroll-view>
+				<text v-else-if="modalContent.length > 0" class="ms-fd__content">{{ modalContent }}</text>
+			</view>
+			<view v-if="modalLayout == 'vertical'" :class="modalFooterClass">
 				<view :class="modalConfirmClass">
 					<ms-button
 						id="ms-fd-confirm"
@@ -25,6 +27,33 @@
 					<ms-button id="ms-fd-cancel" size="md" theme="default" variant="outline" block @click="onModalCancel">
 						{{ modalCancelText }}
 					</ms-button>
+				</view>
+			</view>
+			<view v-else class="ms-fd__flush-footer">
+				<view class="ms-fd__hairline-h" />
+				<view
+					id="ms-fd-confirm"
+					class="ms-fd__flush-btn"
+					hover-class="ms-fd__flush-btn--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onModalConfirm"
+				>
+					<text :class="modalDanger ? 'ms-fd__flush-confirm ms-fd__flush-confirm--danger' : 'ms-fd__flush-confirm'">
+						{{ modalConfirmText }}
+					</text>
+				</view>
+				<view v-if="modalShowCancel" class="ms-fd__hairline-v" />
+				<view
+					v-if="modalShowCancel"
+					id="ms-fd-cancel"
+					class="ms-fd__flush-btn"
+					hover-class="ms-fd__flush-btn--pressed"
+					:hover-start-time="0"
+					:hover-stay-time="70"
+					@click="onModalCancel"
+				>
+					<text class="ms-fd__flush-cancel">{{ modalCancelText }}</text>
 				</view>
 			</view>
 		</view>
@@ -114,7 +143,11 @@
 		dismissOrphanMsFeedbackDialogPage,
 		getMsFeedbackDialogSession,
 	} from '../../common/feedback'
-	import { handleMsBackPress } from '../../common/back-stack'
+	import {
+		handleMsBackPress,
+		pushMsWebBackGuard,
+		releaseMsWebBackGuard,
+	} from '../../common/back-stack'
 	import type {
 		MsActionSheetOptionItem,
 		MsFeedbackDialogKind,
@@ -124,7 +157,6 @@
 	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
-	import { msT } from '../../common/i18n'
 	import { msThemeClass } from '../../common/theme'
 
 	const instance = getCurrentInstance()
@@ -209,6 +241,9 @@
 	})
 
 	const modalCardClass = computed((): string => {
+		if (closing.value) {
+			return 'ms-fd__modal ms-fd__modal--closing'
+		}
 		return shown.value ? 'ms-fd__modal ms-fd__modal--on' : 'ms-fd__modal'
 	})
 
@@ -305,6 +340,9 @@
 		shown.value = false
 		// #ifdef WEB
 		syncWebToastPassthrough(true)
+		if (sessionId.value.length > 0) {
+			releaseMsWebBackGuard(sessionId.value)
+		}
 		// #endif
 		clearTimers()
 		exitTimer = setTimeout(() => {
@@ -359,11 +397,12 @@
 	}
 
 	// #ifdef WEB
-	function syncWebToastPassthrough(enable: boolean): void {
+	function syncWebDialogHost(enable: boolean, passthrough: boolean): void {
 		try {
 			if (!enable) {
 				if (patchedDialogHost != null) {
 					patchedDialogHost.style.pointerEvents = ''
+					patchedDialogHost.style.zIndex = ''
 					patchedDialogHost = null
 				}
 				if (patchedDialogBody != null) {
@@ -377,16 +416,22 @@
 			if (dom instanceof HTMLElement) {
 				const body = dom.closest('uni-page-body') as HTMLElement | null
 				const pageHost = dom.closest('uni-page') as HTMLElement | null
-				if (body != null) {
-					body.style.pointerEvents = 'none'
-					patchedDialogBody = body
-				}
 				if (pageHost != null) {
-					pageHost.style.pointerEvents = 'none'
+					// 提升 openDialogPage 宿主 <uni-page> 层级至 9999，确保轻提示/弹窗稳压主页面 ms-popup（z>=1001）之上
+					pageHost.style.zIndex = '9999'
+					pageHost.style.pointerEvents = passthrough ? 'none' : ''
 					patchedDialogHost = pageHost
+				}
+				if (body != null) {
+					body.style.pointerEvents = passthrough ? 'none' : ''
+					patchedDialogBody = body
 				}
 			}
 		} catch (_) {}
+	}
+
+	function syncWebToastPassthrough(enable: boolean): void {
+		syncWebDialogHost(true, enable)
 	}
 
 	function onWebKeyDown(evt: KeyboardEvent): void {
@@ -473,10 +518,10 @@
 		kind.value = session.kind
 		if (session.kind == 'modal' && session.modal != null) {
 			const m = session.modal!
-			modalTitle.value = m.title != null ? m.title! : msT('tip', '提示')
+			modalTitle.value = m.title != null ? m.title! : msConfig.t('tip', '提示')
 			modalContent.value = m.content
-			modalConfirmText.value = m.confirmText != null ? m.confirmText! : msT('confirm', '确定')
-			modalCancelText.value = m.cancelText != null ? m.cancelText! : msT('cancel', '取消')
+			modalConfirmText.value = m.confirmText != null ? m.confirmText! : msConfig.t('confirm', '确定')
+			modalCancelText.value = m.cancelText != null ? m.cancelText! : msConfig.t('cancel', '取消')
 			modalShowCancel.value = m.showCancel != false
 			modalDanger.value = m.confirmDanger == true
 			modalLayout.value = m.buttonLayout == 'vertical' ? 'vertical' : 'horizontal'
@@ -486,29 +531,65 @@
 			sheetTitle.value = s.title != null ? s.title! : ''
 			sheetDesc.value = s.description != null ? s.description! : ''
 			sheetActions.value = s.actions
-			sheetCancelText.value = s.cancelText != null ? s.cancelText! : msT('cancel', '取消')
+			sheetCancelText.value = s.cancelText != null ? s.cancelText! : msConfig.t('cancel', '取消')
 			sheetShowCancel.value = s.showCancel != false
 		} else if (session.kind == 'loading') {
-			loadingMessage.value = session.loadingMessage != null && session.loadingMessage!.length > 0 ? session.loadingMessage! : msT('loading', '加载中…')
+			loadingMessage.value = session.loadingMessage != null && session.loadingMessage!.length > 0 ? session.loadingMessage! : msConfig.t('loading', '加载中…')
 			session.updateLoading = (msg: string): void => {
-				loadingMessage.value = msg.length > 0 ? msg : msT('loading', '加载中…')
+				loadingMessage.value = msg.length > 0 ? msg : msConfig.t('loading', '加载中…')
 			}
 		} else if (session.kind == 'toast' && session.toast != null) {
 			session.updateToast = (nextOpts: MsToastOptions): void => {
 				applyToastOptions(nextOpts, true)
 			}
+			session.isMountedAlive = (): boolean => {
+				if (closing.value) {
+					return false
+				}
+				// #ifdef WEB
+				try {
+					const raw = rootRef.value as any
+					const dom = raw != null && raw.$el != null ? raw.$el : raw
+					if (!(dom instanceof HTMLElement) || dom.isConnected != true) {
+						return false
+					}
+					if (patchedDialogHost != null && patchedDialogHost.isConnected != true) {
+						return false
+					}
+				} catch (_e) {
+					return false
+				}
+				// #endif
+				return true
+			}
 			applyToastOptions(session.toast!, false)
 		}
 		// #ifdef WEB
 		bindWebEsc(true)
+		if (kind.value == 'modal' || kind.value == 'action-sheet' || kind.value == 'loading') {
+			pushMsWebBackGuard(id, (): boolean => {
+				if (closing.value) {
+					return true
+				}
+				if (kind.value == 'loading') {
+					return false
+				}
+				if (kind.value == 'modal' && !modalCloseOnMask.value && !modalShowCancel.value) {
+					return false
+				}
+				finish(false, -1)
+				return true
+			})
+		}
+		nextTick(() => {
+			syncWebDialogHost(true, kind.value == 'toast' && !toastMask.value)
+		})
 		// #endif
 		enterTimer = setTimeout(() => {
 			enterTimer = -1
 			shown.value = true
 			// #ifdef WEB
-			if (kind.value == 'toast' && !toastMask.value) {
-				syncWebToastPassthrough(true)
-			}
+			syncWebDialogHost(true, kind.value == 'toast' && !toastMask.value)
 			// #endif
 		}, 16)
 	})
@@ -542,13 +623,17 @@
 		clearTimers()
 		// #ifdef WEB
 		bindWebEsc(false)
-		syncWebToastPassthrough(false)
+		if (sessionId.value.length > 0) {
+			releaseMsWebBackGuard(sessionId.value)
+		}
+		syncWebDialogHost(false, false)
 		// #endif
 		if (sessionId.value.length > 0) {
 			const session = getMsFeedbackDialogSession(sessionId.value)
 			if (session != null) {
 				session.updateToast = undefined
 				session.updateLoading = undefined
+				session.isMountedAlive = undefined
 			}
 			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
 		}
@@ -609,7 +694,7 @@
 		position: relative;
 		width: $ms-popup-center-width;
 		max-height: $ms-popup-max-height;
-		padding: 24px $ms-space-5 $ms-space-5 $ms-space-5;
+		padding: 0;
 		border-radius: $ms-radius-lg;
 		border-width: 1px;
 		border-style: solid;
@@ -617,16 +702,33 @@
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
 		flex-direction: column;
 		align-items: stretch;
-		opacity: 0;
-		transform: scale(0.92);
-		transition-property: opacity, transform;
-		transition-duration: 180ms;
+		overflow: hidden;
+		opacity: 1;
+		transform: scale(0.94);
+		transition-property: transform;
+		transition-duration: 160ms;
 		transition-timing-function: ease-out;
+	}
+
+	.ms-fd__modal-body {
+		padding: 24px $ms-space-5 20px $ms-space-5;
+		flex-direction: column;
+		align-items: stretch;
+	}
+
+	.ms-fd__modal-body--vertical {
+		padding-bottom: 0;
 	}
 
 	.ms-fd__modal--on {
 		opacity: 1;
 		transform: scale(1);
+	}
+
+	.ms-fd__modal--closing {
+		opacity: 0;
+		pointer-events: none;
+		transition-duration: 0ms;
 	}
 
 	.ms-fd__title {
@@ -664,6 +766,82 @@
 	.ms-fd__footer--vertical {
 		flex-direction: column;
 		align-items: stretch;
+		padding: 0 $ms-space-5 $ms-space-5 $ms-space-5;
+	}
+
+	.ms-fd__flush-footer {
+		position: relative;
+		flex-direction: row-reverse;
+		align-items: center;
+		width: 100%;
+		height: 48px;
+	}
+
+	.ms-fd__hairline-h {
+		position: absolute;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 1px;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleY(0.5);
+		transform-origin: 0 0;
+		pointer-events: none;
+		z-index: 2;
+	}
+
+	.ms-fd__hairline-v {
+		width: 1px;
+		height: 48px;
+		flex-shrink: 0;
+		background-color: var(--ms-color-border, #{$ms-color-border});
+		transform: scaleX(0.5);
+		transform-origin: 50% 0;
+		pointer-events: none;
+	}
+
+	.ms-fd__flush-btn {
+		flex: 1;
+		min-width: 0;
+		height: 48px;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		padding-left: $ms-space-2;
+		padding-right: $ms-space-2;
+		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
+		/* #ifdef WEB */
+		cursor: pointer;
+		user-select: none;
+		/* #endif */
+	}
+
+	.ms-fd__flush-btn--pressed {
+		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+	}
+
+	.ms-fd__flush-confirm {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.ms-fd__flush-confirm--danger {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
+	.ms-fd__flush-cancel {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		line-height: 1.35;
+		font-weight: 400;
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 
 	.ms-fd__act {
@@ -693,15 +871,13 @@
 		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
 		overflow: hidden;
-		opacity: 0;
-		transform: translateY(36px);
-		transition-property: opacity, transform;
-		transition-duration: 220ms;
-		transition-timing-function: ease-out;
+		transform: translateY(100%);
+		transition-property: transform;
+		transition-duration: 240ms;
+		transition-timing-function: $ms-motion-ease-drawer;
 	}
 
 	.ms-fd__sheet--on {
-		opacity: 1;
 		transform: translateY(0px);
 	}
 
@@ -773,7 +949,7 @@
 	}
 
 	.ms-fd__row-label--danger {
-		color: var(--ms-color-danger, #{$ms-color-danger});
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-fd__row-label--disabled {

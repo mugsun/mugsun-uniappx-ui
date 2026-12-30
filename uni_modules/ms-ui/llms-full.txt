@@ -608,7 +608,7 @@
   - `showMessageCard?: boolean` = `false` — 透传原生 show-message-card（是否显示会话内消息卡片）
   - `appParameter?: string` = `''` — 透传原生 app-parameter（openType="launchApp" 向 APP 传递参数）
   - `phoneNumberNoQuotaToast?: boolean` = `true` — 透传原生 phone-number-no-quota-toast（手机号验证额度用尽时是否弹默认提示）
-  - `haptic?: boolean` = `true` — App/小程序点击短震动；Web 无能力自动跳过。cite: api/vibrate.md
+  - `haptic?: boolean` = `false` — App/小程序点击短震动（默认关闭，按需在核心按钮显式开启）；Web 无能力自动跳过。cite: api/vibrate.md
   - `countdown?: number` = `0` — 点击后自动进入倒计时秒数（如 60 用于验证码按钮）；0 为关闭
   - `countdownText?: string` = `'{s}s 后重发'` — 倒计时文案模板，{s} 替换为剩余秒数
   - `ariaLabel?: string` = `''` — 无障碍读屏标签
@@ -1443,7 +1443,7 @@
   - `fontFamily?: string` = `''` — 自定义图标字体名（如第三方 iconfont 的 font-family）；留空使用内置 ms-icons
   - `code?: string` = `''` — 自定义字体码点（如 "e601" 或单字符）；传入时优先于 name，常配 fontFamily 使用
   - `size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '20' | '24' | '32'` = `'md'` — 尺寸：xs 12、sm 14、md 16、lg 18、xl 48；数字档 20 / 24 / 32 就是边长（px），给图标块、宫格入口这类要更大字形的地方用
-  - `tone?: 'inherit' | 'primary' | 'secondary' | 'tertiary' | 'danger' | 'success' | 'warning' | 'inverse' | 'on-primary' | 'on-danger' | 'on-success' | 'on-warning' | 'on-surface'` = `'inherit'` — 色调（inherit / primary / secondary / tertiary / danger…）；tertiary 比 secondary 再淡一档，给行尾箭头这类辅助图形用
+  - `tone?: 'inherit' | 'primary' | 'secondary' | 'tertiary' | 'danger' | 'success' | 'warning' | 'inverse' | 'on-primary' | 'on-danger' | 'on-success' | 'on-warning' | 'on-surface' | 'ghost-primary' | 'ghost-danger' | 'ghost-success' | 'ghost-warning'` = `'inherit'` — 色调（inherit / primary / secondary / tertiary / danger…）；tertiary 比 secondary 再淡一档，给行尾箭头这类辅助图形用
   - `spin?: boolean` = `false` — 旋转加载：App/Web 用 UniElement.animate；微信小程序用 text CSS animation
   - `spinDuration?: number` = `1500` — 一圈时长 ms（默认 1500）
   - `rotate?: number` = `0` — 静态旋转角度（与 spin 互斥，spin 优先）
@@ -2023,7 +2023,7 @@
   - `haptic?: boolean` = `true` — 错误重试按钮点击时是否触发轻触觉
   - `responsive?: boolean` = `false` — 宽屏（折叠屏/平板 >=600px）时是否自动限宽居中内容区
   - `customClass?: string` = `''` — 宿主追加样式类
-- Events: `@go-back`, `@go-home`, `@network-change`, `@refresherrefresh`, `@retry`, `@scroll`, `@scrolltolower`
+- Events: `@go-back`, `@go-home`, `@network-change`, `@refresherabort`, `@refresherrefresh`, `@refresherrestore`, `@retry`, `@scroll`, `@scrolltolower`
 - Slots: `#backdrop`, `#default`, `#empty`, `#error`, `#footer`, `#header`, `#loading`, `#navbar`, `#navbar-right`, `#overlay`
 - Expose: `activateFeedbackHost()`, `handleBackPress()`, `refreshNetwork()`, `scrollToTop()`
 
@@ -2627,12 +2627,12 @@
 - Props:
   - `penType?: 'default' | 'pen' | 'pencil'` = `'default'` — 笔型：default 变速圆润 / pen 刀峰 / pencil 均匀颗粒
   - `strokeWidth?: number` = `8` — 基准笔宽 px
-  - `strokeColor?: string` = `'#000000'` — 墨水颜色（落笔时固化到当笔，支持混色撤销重做）
+  - `strokeColor?: string` = `''` — 墨水颜色（落笔时固化到当笔，支持混色撤销重做）
   - `disabled?: boolean` = `false` — 是否禁用
   - `placeholder?: string` = `'请在此处签名'` — 还没落笔时画布中间的提示文字；传空串可隐藏
   - `haptic?: boolean` = `true` — 是否启用操作轻触觉反馈（撤销/重做/清空/保存）
   - `height?: number` = `0` — 自定义画板高度（px，<=0 时走默认令牌高度）
-  - `backgroundColor?: string` = `'#ffffff'` — 画布背景色（transparent=true 时忽略）
+  - `backgroundColor?: string` = `''` — 画布背景色（transparent=true 时忽略）
   - `transparent?: boolean` = `false` — 是否使用透明背景导出（默认 false）
   - `customClass?: string` = `''` — 自定义根节点类名
 - Events: `@clear`, `@end`, `@history-change`, `@start`

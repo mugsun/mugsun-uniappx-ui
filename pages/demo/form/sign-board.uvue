@@ -32,7 +32,7 @@
 						<ms-button id="probe-sb-width" size="sm" variant="outline" @click="toggleStroke">粗细 {{ strokeWidth }}px</ms-button>
 					</view>
 					<view class="demo-wrap-cell">
-						<ms-button id="probe-sb-color" size="sm" variant="outline" @click="toggleInkColor">{{ strokeColor == '#000000' ? '黑墨' : '蓝墨' }}</ms-button>
+						<ms-button id="probe-sb-color" size="sm" variant="outline" @click="toggleInkColor">{{ strokeColor.length == 0 ? '默认墨' : '蓝墨' }}</ms-button>
 					</view>
 					<view class="demo-wrap-cell">
 						<ms-button id="probe-sb-clear" size="sm" variant="outline" @click="onClear">清空</ms-button>
@@ -109,7 +109,7 @@
 				<text class="demo-part-title">默认签名板</text>
 			</view>
 			<ms-sheet id="demo-section-depth" radius="lg" padding="md" class="demo-section">
-				<text class="demo-sb-tip">固定浅白纸面，暗色模式下边界清晰，导出即可直接用于电子单据。</text>
+				<text class="demo-sb-tip">默认跟随明暗主题自适应纸面与墨色，支持高对比度 PNG 导出。</text>
 				<view class="demo-subsection">
 					<ms-sign-board />
 				</view>
@@ -139,7 +139,7 @@
 	const penValues: DemoPen[] = ['default', 'pen', 'pencil'] as DemoPen[]
 	const penIndex = ref(0)
 	const strokeWidth = ref(8)
-	const strokeColor = ref('#000000')
+	const strokeColor = ref('')
 	const lineCount = ref(0)
 	const exportStatus = ref('尚未导出')
 	const preview = ref('')
@@ -172,7 +172,7 @@
 	}
 
 	function toggleInkColor(): void {
-		strokeColor.value = strokeColor.value == '#000000' ? '#0052d9' : '#000000'
+		strokeColor.value = strokeColor.value.length == 0 ? '#0052d9' : ''
 	}
 
 	function toggleHistStroke(): void {

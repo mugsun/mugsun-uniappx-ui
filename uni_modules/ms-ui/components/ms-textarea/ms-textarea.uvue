@@ -299,7 +299,11 @@
 	}
 
 	const placeholderStyle = computed((): string => {
-		return msPlaceholderStyle(14, props.align, 0, msConfig.isDark.value)
+		let basePx = 14
+		// #ifdef WEB
+		basePx = 16
+		// #endif
+		return msPlaceholderStyle(basePx, props.align, 0, msConfig.isDark.value)
 	})
 
 	function onBlur(evt: UniTextareaBlurEvent): void {
@@ -626,6 +630,10 @@
 	.ms-textarea__control {
 		width: 100%;
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef WEB */
+		/* iOS Safari 对 <16px 原生多行输入框聚焦会自动缩放整页，Web 端保底 --ms-font-lg(16px) */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #endif */
 		line-height: 22px;
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
@@ -634,6 +642,9 @@
 
 	.ms-textarea__control--in-form {
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef WEB */
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		/* #endif */
 	}
 
 	.ms-textarea__control--error {

@@ -8,7 +8,7 @@
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	// #ifdef MP-WEIXIN
 	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
 	// #endif
@@ -986,13 +986,19 @@
 		emit('reset', -1)
 	}
 
-	// #ifdef WEB
-	function onWebKeyDown(e: KeyboardEvent): void {
-		if (e.key == 'Escape' && overlayMounted.value && hideTimer == -1) {
-			close()
+	const escId = 'ms-dd-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+
+	watch(overlayMounted, (open: boolean) => {
+		if (open) {
+			pushMsWebEsc(escId, () => {
+				if (overlayMounted.value && hideTimer == -1) {
+					close()
+				}
+			})
+		} else {
+			removeMsWebEsc(escId)
 		}
-	}
-	// #endif
+	})
 
 	watch(
 		(): string => {
@@ -1030,26 +1036,17 @@
 		if (selectedMap.value.size == 0 && normalizedMenus.value.length > 0) {
 			initSelection(false)
 		}
-		// #ifdef WEB
-		if (typeof window != 'undefined') {
-			window.addEventListener('keydown', onWebKeyDown)
-		}
-		// #endif
 	})
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
 		animSeq = animSeq + 1
+		removeMsWebEsc(escId)
 		clearHideTimer()
 		clearSettleTimers()
 		// #ifdef MP-WEIXIN
 		mpFadeStop(maskFadeJob)
 		mpFadeStop(panelFadeJob)
-		// #endif
-		// #ifdef WEB
-		if (typeof window != 'undefined') {
-			window.removeEventListener('keydown', onWebKeyDown)
-		}
 		// #endif
 	})
 
@@ -1263,7 +1260,7 @@
 	}
 
 	.ms-dropdown__bar-label--active {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 		font-weight: $ms-font-weight-semibold;
 	}
 
@@ -1448,7 +1445,7 @@
 	}
 
 	.ms-dropdown__opt-label--checked {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 		font-weight: $ms-font-weight-semibold;
 	}
 

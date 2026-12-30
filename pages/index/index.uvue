@@ -17,15 +17,17 @@
 				</view>
 				<view
 					id="home-appearance"
-					class="home-appear-btn"
+					class="home-appear-hit"
 					hover-class="home-press"
 					:hover-start-time="0"
 					:hover-stay-time="70"
 					@click="openAppearance"
 				>
-					<view class="home-appear-dot" />
-					<ms-icon :name="themeIcon" size="sm" tone="primary" :pressable="false" />
-					<text class="home-appear-text">{{ isEn ? 'Theme' : '外观' }}</text>
+					<view class="home-appear-btn">
+						<view class="home-appear-dot" />
+						<ms-icon :name="themeIcon" size="sm" tone="primary" :pressable="false" />
+						<text class="home-appear-text">{{ isEn ? 'Theme' : '外观' }}</text>
+					</view>
 				</view>
 			</view>
 
@@ -49,13 +51,15 @@
 						v-for="chip in chips"
 						:id="'home-chip-' + chip.key"
 						:key="chip.key"
-						:class="chipClass(chip.key)"
+						class="home-chip-hit"
 						hover-class="home-press"
 						:hover-start-time="0"
 						:hover-stay-time="70"
 						@click="onPickChip(chip.key)"
 					>
-						<text :class="chipTextClass(chip.key)">{{ chip.title }}</text>
+						<view :class="chipClass(chip.key)">
+							<text :class="chipTextClass(chip.key)">{{ isEn ? chip.enTitle : chip.title }}</text>
+						</view>
 					</view>
 				</view>
 			</scroll-view>
@@ -71,7 +75,7 @@
 			@scroll="onHomeScroll" :bounces="false">
 			<view v-if="searching" class="home-section home-section--result">
 				<view class="home-section-head">
-					<text class="home-section-title">搜索结果</text>
+					<text class="home-section-title">{{ isEn ? 'Search Results' : '搜索结果' }}</text>
 					<view class="home-count">
 						<text class="home-count-text">{{ results.length }}</text>
 					</view>
@@ -87,8 +91,8 @@
 						@click="go(entry.url)"
 					>
 						<view class="home-result-main">
-							<text class="home-result-zh">{{ entry.zh }}</text>
-							<text class="home-result-desc">{{ entry.desc }}</text>
+							<text class="home-result-zh">{{ isEn ? entry.en : entry.zh }}</text>
+							<text class="home-result-desc">{{ isEn ? ('ms-' + entry.name) : entry.desc }}</text>
 						</view>
 						<text class="home-result-tag">ms-{{ entry.name }}</text>
 						<ms-icon name="arrow-right-s-line" size="md" tone="tertiary" :pressable="false" />
@@ -96,7 +100,11 @@
 					</view>
 				</view>
 				<view v-else class="home-card home-result-empty">
-					<ms-empty preset="search" title="没有找到相关组件" description="换个关键字试试，如 弹窗 / 日历 / button / AI" />
+					<ms-empty
+						preset="search"
+						:title="isEn ? 'No matching components' : '没有找到相关组件'"
+						:description="isEn ? 'Try keywords like modal / calendar / button / AI' : '换个关键字试试，如 弹窗 / 日历 / button / AI'"
+					/>
 				</view>
 			</view>
 
@@ -128,11 +136,11 @@
 							<view class="home-tile home-tile--sm home-tint--blue">
 								<ms-icon name="file-copy-line" size="sm" tone="inverse" :pressable="false" />
 							</view>
-							<text class="home-section-title">场景模板</text>
+							<text class="home-section-title">{{ isEn ? 'Scene Templates' : '场景模板' }}</text>
 							<view class="home-count">
 								<text class="home-count-text">{{ scenes.length }}</text>
 							</view>
-							<text class="home-section-note">整页可复制</text>
+							<text class="home-section-note">{{ isEn ? 'Copy-ready' : '整页可复制' }}</text>
 						</view>
 						<view class="home-grid">
 							<view v-for="scene in scenes" :key="scene.key" class="home-grid-cell" :style="gridCellStyle">
@@ -151,8 +159,8 @@
 											<ms-icon name="arrow-right-s-line" size="md" tone="tertiary" :pressable="false" />
 										</view>
 									</view>
-									<text class="home-scene-title" :max-lines="1">{{ scene.title }}</text>
-									<text class="home-scene-desc" :max-lines="2">{{ scene.desc }}</text>
+									<text class="home-scene-title" :max-lines="1">{{ sceneTitle(scene) }}</text>
+									<text class="home-scene-desc" :max-lines="2">{{ sceneDesc(scene) }}</text>
 								</view>
 							</view>
 						</view>
@@ -164,7 +172,7 @@
 						<view :class="groupTileClass(group.tone)">
 							<ms-icon :name="group.icon" size="sm" tone="inverse" :pressable="false" />
 						</view>
-						<text class="home-section-title">{{ group.title }}</text>
+						<text class="home-section-title">{{ groupTitle(group) }}</text>
 						<view class="home-count">
 							<text class="home-count-text">{{ group.items.length }}</text>
 						</view>
@@ -178,8 +186,8 @@
 								:hover-stay-time="70"
 								@click="go(entry.url)"
 							>
-								<text class="home-comp-zh">{{ entry.zh }}</text>
-								<text class="home-comp-en">{{ entry.en }}</text>
+								<text class="home-comp-zh">{{ isEn ? entry.en : entry.zh }}</text>
+								<text class="home-comp-en">{{ isEn ? ('ms-' + entry.name) : entry.en }}</text>
 							</view>
 						</view>
 					</view>
@@ -187,7 +195,7 @@
 			</view>
 
 			<view class="home-footer">
-				<text class="home-footer-text">Web · 微信小程序 · iOS · Android · 鸿蒙</text>
+				<text class="home-footer-text">{{ isEn ? 'Web · WeChat MP · iOS · Android · HarmonyOS' : 'Web · 微信小程序 · iOS · Android · 鸿蒙' }}</text>
 				<text class="home-footer-text home-footer-text--sub">MUGSUN · ms-ui</text>
 			</view>
 			<ms-safe-area position="bottom" :min-height="16" />
@@ -298,6 +306,30 @@
 	type HomeChip = {
 		key: string
 		title: string
+		enTitle: string
+	}
+
+	const GROUP_EN_TITLES: Record<string, string> = {
+		basic: 'Basic',
+		form: 'Form',
+		nav: 'Navigation',
+		display: 'Display',
+		feedback: 'Feedback',
+		media: 'AI & Media',
+		advanced: 'Advanced',
+		kits: 'Business Kits',
+	}
+
+	const SCENE_EN_MAP: Record<string, { title: string; desc: string }> = {
+		'app-shell': { title: 'Workspace', desc: 'KPI cards, app grid, tasks & tabbar' },
+		'form-login': { title: 'Sign In', desc: 'OTP & password dual login flow' },
+		settings: { title: 'Settings', desc: 'Account card, switches & confirm modals' },
+		'feed-list': { title: 'Messages', desc: 'Pull refresh, badges & swipe actions' },
+		'form-create': { title: 'Form Create', desc: 'Validation, local draft & sticky footer' },
+		'content-waterfall': { title: 'Discover', desc: 'Channel tabs & masonry waterfall feed' },
+		'nav-search-header': { title: 'Search', desc: 'History, trending tags & highlighted results' },
+		'drawer-panel': { title: 'Filters', desc: 'Sort bar, quick tags & filter sheet' },
+		'perf-lab': { title: 'Perf Lab', desc: '4K list, 1K waterfall & 120Hz gestures' },
 	}
 
 	type PresetOption = {
@@ -428,13 +460,31 @@
 
 	function buildChips(): HomeChip[] {
 		const list: HomeChip[] = [
-			{ key: ALL_KEY, title: '全部' } as HomeChip,
-			{ key: SCENE_KEY, title: '场景' } as HomeChip,
+			{ key: ALL_KEY, title: '全部', enTitle: 'All' } as HomeChip,
+			{ key: SCENE_KEY, title: '场景', enTitle: 'Scenes' } as HomeChip,
 		]
 		for (let index = 0; index < DEMO_GROUPS.length; index++) {
-			list.push({ key: DEMO_GROUPS[index].key, title: DEMO_GROUPS[index].title } as HomeChip)
+			const g = DEMO_GROUPS[index]
+			list.push({ key: g.key, title: g.title, enTitle: GROUP_EN_TITLES[g.key] ?? g.title } as HomeChip)
 		}
 		return list
+	}
+
+	function groupTitle(group: DemoGroup): string {
+		if (!isEn.value) return group.title
+		return GROUP_EN_TITLES[group.key] ?? group.title
+	}
+
+	function sceneTitle(scene: DemoScene): string {
+		if (!isEn.value) return scene.title
+		const hit = SCENE_EN_MAP[scene.key]
+		return hit != null ? hit.title : scene.title
+	}
+
+	function sceneDesc(scene: DemoScene): string {
+		if (!isEn.value) return scene.desc
+		const hit = SCENE_EN_MAP[scene.key]
+		return hit != null ? hit.desc : scene.desc
 	}
 
 	function measureTopInset(): number {
@@ -719,18 +769,26 @@
 		justify-content: center;
 	}
 
+	.home-appear-hit {
+		min-height: 44px;
+		min-width: 44px;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
 	.home-appear-btn {
 		flex-direction: row;
 		align-items: center;
-		height: 30px;
+		height: 32px;
 		padding-left: 10px;
 		padding-right: 11px;
 		border-radius: $ms-radius-pill;
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 		flex-shrink: 0;
-		/* #ifdef WEB */
-		cursor: pointer;
-		/* #endif */
 	}
 
 	.home-appear-dot {
@@ -746,7 +804,7 @@
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 16px;
 		font-weight: $ms-font-weight-medium;
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 	}
 
 	.home-name-row {
@@ -850,22 +908,25 @@
 		padding-right: $ms-space-2;
 	}
 
-	.home-chip {
+	.home-chip-hit {
 		flex-shrink: 0;
-		height: 28px;
+		height: 44px;
+		margin-right: $ms-space-2;
+		align-items: center;
+		justify-content: center;
+		/* #ifdef WEB */
+		cursor: pointer;
+		/* #endif */
+	}
+
+	.home-chip {
+		height: 30px;
 		padding-left: 12px;
 		padding-right: 12px;
-		margin-right: $ms-space-2;
 		align-items: center;
 		justify-content: center;
 		border-radius: $ms-radius-pill;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
-		transition-property: background-color;
-		transition-duration: $ms-motion-duration-base;
-		transition-timing-function: $ms-motion-ease-out;
-		/* #ifdef WEB */
-		cursor: pointer;
-		/* #endif */
 	}
 
 	.home-chip--on {
@@ -1079,13 +1140,13 @@
 		text-overflow: ellipsis;
 	}
 
-	/* 两行的高度固定下来，同一排的两张卡片一样高 */
+	/* 最少两行高度对齐卡片，兼容适老化大字模式不截字 */
 	.home-scene-desc {
 		margin-top: 4px;
 		margin-left: 12px;
 		margin-right: 12px;
 		margin-bottom: 12px;
-		height: 34px;
+		min-height: 34px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		/* #ifndef APP */
@@ -1094,7 +1155,7 @@
 		-webkit-line-clamp: 2;
 		/* #endif */
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 17px;
+		line-height: 1.4;
 		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
 	}
 
@@ -1250,7 +1311,7 @@
 	}
 
 	.home-swatch--on {
-		border-color: var(--ms-color-primary, #{$ms-color-primary});
+		border-color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 	}
 
@@ -1269,9 +1330,9 @@
 
 	.home-swatch-dot--obsidian {
 		background-color: $home-preset-obsidian;
-		border-width: 1px;
+		border-width: 1.5px;
 		border-style: solid;
-		border-color: var(--ms-color-border, #{$ms-color-border});
+		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
 	.home-swatch-dot--wechat {
@@ -1289,7 +1350,7 @@
 	}
 
 	.home-swatch-name--on {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 		font-weight: $ms-font-weight-semibold;
 	}
 

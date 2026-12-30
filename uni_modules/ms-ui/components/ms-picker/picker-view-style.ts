@@ -10,9 +10,9 @@
  * 这条声明不生效（iOS 模拟器、Android 真机实测）。
  */
 const EDGE = 'var(--ms-color-picker-mask-edge, #fffffff2)'
-const INNER = 'var(--ms-color-picker-mask-inner, #ffffff99)'
+const INNER = 'var(--ms-color-picker-mask-inner, #ffffff4d)'
 const ELEVATED_EDGE = 'var(--ms-color-picker-mask-elevated-edge, #fffffff2)'
-const ELEVATED_INNER = 'var(--ms-color-picker-mask-elevated-inner, #ffffff99)'
+const ELEVATED_INNER = 'var(--ms-color-picker-mask-elevated-inner, #ffffff4d)'
 
 // #ifdef APP
 export const pickerMaskStyle = ''
@@ -41,6 +41,10 @@ export function pickerIndicatorStyle(itemHeight: number): string {
 	// #endif
 	// #ifdef APP-IOS || APP-HARMONY
 	style += ' border-radius: 6px; border-top-color: var(--ms-color-border, #ebedf0); border-bottom-color: var(--ms-color-border, #ebedf0);'
+	style += ' background-color: var(--ms-color-picker-indicator, #efeff480);'
+	// #endif
+	// #ifndef APP
+	style += ' border-top: 1px solid var(--ms-color-border, #ebedf0); border-bottom: 1px solid var(--ms-color-border, #ebedf0);'
 	style += ' background-color: var(--ms-color-picker-indicator, #efeff480);'
 	// #endif
 	return style

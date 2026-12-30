@@ -11,7 +11,7 @@
 	// #ifdef WEB
 	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
 	// #endif
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import {
 		numberRows,
 		idcardRows,
@@ -621,6 +621,8 @@
 	}
 
 	// #ifdef WEB
+	const kbEscId = 'ms-kb-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+
 	function isEditableTarget(el: EventTarget | null): boolean {
 		if (!(el instanceof HTMLElement)) return false
 		const tag = el.tagName
@@ -628,19 +630,23 @@
 		return el.isContentEditable
 	}
 
+	function syncKbWebEsc(open: boolean): void {
+		if (open) {
+			pushMsWebEsc(kbEscId, () => {
+				if (!props.visible) return
+				const activeEditable = isEditableTarget(typeof document != 'undefined' ? document.activeElement : null)
+				if (activeEditable && !props.showOverlay) return
+				onCancel()
+			})
+		} else {
+			removeMsWebEsc(kbEscId)
+		}
+	}
+
 	function onWebKeyDown(evt: KeyboardEvent): void {
-		if (!props.visible) return
+		if (!props.visible || evt.key == 'Escape') return
 		const targetEditable = isEditableTarget(evt.target) || isEditableTarget(typeof document != 'undefined' ? document.activeElement : null)
 		if (targetEditable) {
-			if (evt.key == 'Escape' && props.showOverlay) {
-				evt.preventDefault()
-				onCancel()
-			}
-			return
-		}
-		if (evt.key == 'Escape') {
-			evt.preventDefault()
-			onCancel()
 			return
 		}
 		if (evt.key == 'Enter') {
@@ -730,9 +736,13 @@
 					// #endif
 				}
 				// #ifdef WEB
+				syncKbWebEsc(true)
 				nextTick(syncKeyboardWebA11y)
 				// #endif
 			} else {
+				// #ifdef WEB
+				syncKbWebEsc(false)
+				// #endif
 				stopRepeatDel()
 				repeatDelFired = false
 				entered.value = false
@@ -797,6 +807,7 @@
 			window.addEventListener('keydown', onWebKeyDown)
 		}
 		if (props.visible) {
+			syncKbWebEsc(true)
 			syncKeyboardWebA11y()
 		}
 		// #endif
@@ -811,6 +822,7 @@
 		// #endif
 		stopRepeatDel()
 		// #ifdef WEB
+		syncKbWebEsc(false)
 		if (typeof window != 'undefined') {
 			window.removeEventListener('keydown', onWebKeyDown)
 		}

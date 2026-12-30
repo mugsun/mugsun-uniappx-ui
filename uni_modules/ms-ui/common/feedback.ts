@@ -69,6 +69,9 @@ export type MsFeedbackDialogSession = {
 	loadingMessage?: string
 	settled: boolean
 	dialogPage: UniPage | null
+	createdAt?: number
+	expiresAt?: number
+	isMountedAlive?: () => boolean
 	resolveModal?: (ok: boolean) => void
 	resolveSheet?: (index: number) => void
 	updateToast?: (opts: MsToastOptions) => void
@@ -82,6 +85,31 @@ let dialogPageEnabled = true
 let dialogSeq = 0
 let activeLoadingSessionId = ''
 let activeToastSessionId = ''
+let toastWatchdogTimer = -1
+
+function clearToastWatchdog(): void {
+	if (toastWatchdogTimer != -1) {
+		clearTimeout(toastWatchdogTimer)
+		toastWatchdogTimer = -1
+	}
+}
+
+function armToastWatchdog(session: MsFeedbackDialogSession, opts: MsToastOptions): void {
+	clearToastWatchdog()
+	const dur = opts.duration != null ? opts.duration! : 2000
+	if (dur > 0 && opts.type != 'loading') {
+		session.expiresAt = Date.now() + dur + 600
+		const sid = session.id
+		toastWatchdogTimer = setTimeout(() => {
+			toastWatchdogTimer = -1
+			if (activeToastSessionId == sid) {
+				closeMsFeedbackDialogSession(sid)
+			}
+		}, dur + 650)
+	} else {
+		session.expiresAt = 0
+	}
+}
 
 const hosts: MsFeedbackHost[] = []
 const sessions = new Map<string, MsFeedbackDialogSession>()
@@ -140,6 +168,7 @@ export function closeMsFeedbackDialogSession(id: string, modalResult: boolean = 
 		activeLoadingSessionId = ''
 	}
 	if (activeToastSessionId == id) {
+		clearToastWatchdog()
 		activeToastSessionId = ''
 	}
 	const session = sessions.get(id)
@@ -237,6 +266,7 @@ function openDialogWithFallback(session: MsFeedbackDialogSession, fallback: () =
 				activeLoadingSessionId = ''
 			}
 			if (activeToastSessionId == session.id) {
+				clearToastWatchdog()
 				activeToastSessionId = ''
 			}
 			sessions.delete(session.id)
@@ -325,8 +355,26 @@ export function msToast(input: string | MsToastOptions): void {
 	// #endif
 	if (activeToastSessionId.length > 0) {
 		const existing = sessions.get(activeToastSessionId)
+		const now = Date.now()
+		let reusable = false
 		if (existing != null && !existing.settled) {
+			let alive = true
+			if (existing.isMountedAlive != null) {
+				try {
+					alive = existing.isMountedAlive!() == true
+				} catch (_e) {
+					alive = false
+				}
+			}
+			const notExpired = existing.expiresAt == null || existing.expiresAt! <= 0 || now < existing.expiresAt!
+			const mountStillPending = existing.updateToast == null && existing.createdAt != null && now - existing.createdAt! < 250
+			if (alive && notExpired && (existing.updateToast != null || mountStillPending)) {
+				reusable = true
+			}
+		}
+		if (reusable && existing != null) {
 			existing.toast = opts
+			armToastWatchdog(existing, opts)
 			if (existing.updateToast != null) {
 				existing.updateToast!(opts)
 			}
@@ -340,10 +388,15 @@ export function msToast(input: string | MsToastOptions): void {
 		toast: opts,
 		settled: false,
 		dialogPage: null,
+		createdAt: Date.now(),
+		expiresAt: 0,
 	}
 	openDialogWithFallback(session, () => {
 		showNativeOrHostToast(opts)
 	})
+	if (sessions.has(session.id) && activeToastSessionId == session.id) {
+		armToastWatchdog(session, opts)
+	}
 }
 
 export function msHideToast(): void {

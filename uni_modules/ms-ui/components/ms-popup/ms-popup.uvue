@@ -5,9 +5,6 @@
 	import { useKeyboard } from '../../common/keyboard'
 	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
-	// #ifdef MP-WEIXIN
-	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
-	// #endif
 
 	/**
 	 * 弹出层：空间连续动效（底/顶平滑位移动效、居中微缩进出、左右抽屉滑入）+
@@ -280,28 +277,35 @@
 	const idPrefix = ref('msp')
 	// #ifdef MP-WEIXIN
 	const self = getCurrentInstance()
-	const fadeJob = mpFadeJob()
 	// #endif
 
 	const rendered = ref(isOpen.value)
 	const everOpened = ref(isOpen.value)
 	const shown = ref(false)
+	const closingCenter = ref(false)
 	// #ifdef APP-HARMONY
 	// 鸿蒙 ArkUI 蒸汽：动态 v-if 挂载的 position:fixed 根节点需在挂载后下一帧变更一次几何定位属性（top 1px->0px）才能触发首帧排版
 	const hmLayoutReady = ref(false)
 	// #endif
 	/*
-	 * 根节点 opacity 的绑定兜底：安卓上重复开合时新根元素可能不经
-	 * UniElement.style.setProperty 同步到原生层（P1-110 重复打开隐形焊死），
-	 * 故终值同时写进根 style 绑定走正常渲染管线到原生层。
+	 * 遮罩层 opacity 的绑定兜底：全方向（含 center 模态弹窗）均由独立遮罩层承载透明度渐变，
+	 * 面板自身进场保持 100% 不透明以杜绝底页列表字样透出重影；同时写进 style 绑定防原生层隐形焊死。
 	 */
-	const rootOpacity = ref('0')
+	const isSlidePlacement = computed((): boolean => {
+		return effectivePlacement.value != 'center'
+	})
+	const maskOpacity = ref('0')
 	/** 宿主给组件传 id 时会覆盖根节点 id，按 id 取不到根 → 用模板 ref 兜底 */
 	const hostRef = ref<UniElement | null>(null)
 	const rootRef = ref<UniElement | null>(null)
+	const maskRef = ref<UniElement | null>(null)
 
 	function rootElId(): string {
 		return idPrefix.value + '-root'
+	}
+
+	function maskElId(): string {
+		return idPrefix.value + '-mask'
 	}
 
 	const rootClass = computed((): string => {
@@ -354,10 +358,26 @@
 		style['height'] = hmH.toString() + 'px'
 		style['top'] = hmLayoutReady.value ? '0px' : '1px'
 		// #endif
+		return style
+	})
+
+	const maskClass = computed((): string => {
+		const parts: string[] = ['ms-popup__mask']
+		if (isSlidePlacement.value) {
+			parts.push('ms-popup__mask--slide')
+		}
+		if (shown.value) {
+			parts.push('ms-popup__mask--shown')
+		}
+		return parts.join(' ')
+	})
+
+	const maskStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = {}
 		// #ifndef MP-WEIXIN
-		style['opacity'] = rootOpacity.value
+		style['opacity'] = maskOpacity.value
 		// #endif
-		// #ifdef APP-HARMONY || APP-ANDROID
+		// #ifdef APP-HARMONY || APP-ANDROID || MP-WEIXIN
 		if (msConfig.reducedMotion.value) {
 			style['transition-duration'] = '0ms'
 		} else if (msConfig.perfTier.value == 'low') {
@@ -375,6 +395,8 @@
 		if (shown.value) {
 			parts.push('ms-popup__content--shown')
 			parts.push('ms-popup__content--' + effectivePlacement.value + '-shown')
+		} else if (closingCenter.value && effectivePlacement.value == 'center') {
+			parts.push('ms-popup__content--center-closing')
 		}
 		if (props.customClass.length > 0) {
 			parts.push(props.customClass)
@@ -408,6 +430,9 @@
 		const parts: string[] = ['ms-popup__body']
 		if (!props.bodyPadding) {
 			parts.push('ms-popup__body--flush')
+		}
+		if (!hasBodyScroll.value) {
+			parts.push('ms-popup__body--direct')
 		}
 		if (effectivePlacement.value == 'left' || effectivePlacement.value == 'right') {
 			parts.push('ms-popup__body--side')
@@ -717,9 +742,6 @@
 			clearTimeout(mpTickTimer)
 			mpTickTimer = -1
 		}
-		// #ifdef MP-WEIXIN
-		mpFadeStop(fadeJob)
-		// #endif
 	}
 
 	// #ifdef MP-WEIXIN
@@ -742,46 +764,33 @@
 	}
 	// #endif
 
-	/** cite: unielement.md#animate —— 遮罩层 opacity（外层叠层禁 transform） */
+	/** cite: unielement.md#animate —— 全方向弹层均仅对遮罩层执行透明度渐变，面板本体进场保持 100% 不透明零重影 */
 	function animateRootOpacity(seq: number, from: number, to: number, then: (() => void) | null): void {
-		// #ifdef MP-WEIXIN
-		afterMpRender(() => {
-			if (isDestroy || seq != animSeq) {
-				return
+		const targetRef = maskRef
+		const targetId = maskElId()
+		const targetOpacity = maskOpacity
+		// 关闭遮罩时无需渐变遮罩，仅按位移/缩放过渡时长等待退场完成
+		if (!props.showOverlay) {
+			targetOpacity.value = to.toString()
+			const fadeMsNoMask = msConfig.motionDuration(FADE_MS, 0)
+			if (hideTimer != -1) {
+				clearTimeout(hideTimer)
+				hideTimer = -1
 			}
-			const el = rootRef.value ?? uni.getElementById(rootElId())
-			if (el == null) {
-				rootOpacity.value = to.toString()
-				if (then != null) {
-					then()
-				}
-				return
-			}
-			const fadeMs = msConfig.motionDuration(FADE_MS, 0)
-			if (fadeMs <= 0) {
-				if (el.style != null) {
-					el.style.setProperty('opacity', to.toString())
-				}
-				rootOpacity.value = to.toString()
-				if (then != null) {
-					then()
-				}
-				return
-			}
-			mpFadePlay(fadeJob, el, [from.toString(), to.toString()], fadeMs, 'ease-out', true, () => {
+			hideTimer = setTimeout(() => {
+				hideTimer = -1
 				if (isDestroy || seq != animSeq) {
 					return
 				}
-				rootOpacity.value = to.toString()
 				if (then != null) {
 					then()
 				}
-			})
-		})
-		// #endif
-		// #ifdef APP-HARMONY || APP-ANDROID
+			}, fadeMsNoMask > 0 ? fadeMsNoMask + 24 : 0)
+			return
+		}
+		// #ifdef APP-HARMONY || APP-ANDROID || MP-WEIXIN
 		const fadeMsNative = msConfig.motionDuration(FADE_MS, 0)
-		rootOpacity.value = to.toString()
+		targetOpacity.value = to.toString()
 		if (hideTimer != -1) {
 			clearTimeout(hideTimer)
 			hideTimer = -1
@@ -797,23 +806,15 @@
 		}, fadeMsNative > 0 ? fadeMsNative + 24 : 0)
 		// #endif
 		// #ifndef MP-WEIXIN || APP-HARMONY || APP-ANDROID
-		/*
-		 * 安卓上打开帧若赶上页面重渲染，nextTick 时新根节点可能还没进原生树，
-		 * 或对未挂载元素调 animate 直接抛错——那样定时器永不登记、终值透明不落：
-		 * 打开时弹层隐形还盖住整页、关闭时 rendered 永不置假（P1-110，ms-snackbar 同病）。
-		 * 对策与 ms-snackbar 一致：取不到元素时再等几帧；animate 抛错也吞掉照样
-		 * 登记定时器；定时器触发时按当前根元素重取再写终值，then 照常执行。
-		 */
 		let left = 30
 		const attempt = (): void => {
 			nextTick(() => {
 				if (isDestroy || seq != animSeq) {
 					return
 				}
-				/* 重复开合时根节点同 id 重建，按 id 取元素可能抛错，按没取到处理继续等 */
 				let el: UniElement | null = null
 				try {
-					el = rootRef.value ?? uni.getElementById(rootElId())
+					el = targetRef.value ?? uni.getElementById(targetId)
 				} catch (e) {
 					el = null
 				}
@@ -823,7 +824,7 @@
 						attempt()
 						return
 					}
-					rootOpacity.value = to.toString()
+					targetOpacity.value = to.toString()
 					if (then != null) {
 						then()
 					}
@@ -833,10 +834,9 @@
 				if (style != null) {
 					style.setProperty('opacity', from.toString())
 				}
-				/* 模板 ref 在安卓上可能还指着旧元素，按 id 取到的原生元素同步写一遍 */
 				let idEl: UniElement | null = null
 				try {
-					idEl = uni.getElementById(rootElId())
+					idEl = uni.getElementById(targetId)
 				} catch (e) {
 					idEl = null
 				}
@@ -861,20 +861,17 @@
 						)
 					} catch (e) {
 						activeRootAnim = null
-						/* ignore：动画没放成时靠下面的定时器把终值落到当前元素上 */
 					}
 				}
 				// #ifdef WEB
-				/* Web 上动画放完会退回行内值：先把行内值写成终值，免得定时器写回之前闪一两帧；不用 fill，它会盖住之后的行内改动 */
 				if (style != null) {
 					style.setProperty('opacity', to.toString())
 				}
-				rootOpacity.value = to.toString()
+				targetOpacity.value = to.toString()
 				// #endif
 				// #ifndef WEB
-				/* 打开阶段动画启动后立即把响应式终值写为 1，防止中途内部交互（如点击标签）触发重绘将 opacity 冲回 0 */
 				if (to == 1) {
-					rootOpacity.value = '1'
+					targetOpacity.value = '1'
 				}
 				// #endif
 				if (hideTimer != -1) {
@@ -887,9 +884,8 @@
 						return
 					}
 					try {
-						/* 根节点这段时间可能已换过：模板 ref 与按 id 取到的元素各写一遍终值 */
-						const byRefEl = rootRef.value
-						const byIdEl = uni.getElementById(rootElId())
+						const byRefEl = targetRef.value
+						const byIdEl = uni.getElementById(targetId)
 						const refStyle = byRefEl != null ? byRefEl.style : null
 						if (refStyle != null) {
 							refStyle.setProperty('opacity', to.toString())
@@ -901,10 +897,10 @@
 						if (byRefEl == null && byIdEl == null && style != null) {
 							style.setProperty('opacity', to.toString())
 						}
-						rootOpacity.value = to.toString()
+						targetOpacity.value = to.toString()
 					} catch (e) {
 						/* ignore */
-						rootOpacity.value = to.toString()
+						targetOpacity.value = to.toString()
 					}
 					if (then != null) {
 						then()
@@ -926,14 +922,15 @@
 		everOpened.value = true
 		rendered.value = true
 		shown.value = false
+		closingCenter.value = false
 		dragging.value = false
 		dragOffsetY.value = 0
 		// #ifdef APP-HARMONY
 		hmLayoutReady.value = false
-		rootOpacity.value = '0.01'
+		maskOpacity.value = '0.01'
 		// #endif
 		// #ifndef APP-HARMONY
-		rootOpacity.value = '0'
+		maskOpacity.value = '0'
 		// #endif
 		// #ifdef WEB
 		enterTimer = setTimeout(() => {
@@ -952,10 +949,16 @@
 			if (isDestroy || seq != animSeq) {
 				return
 			}
-			shown.value = true
-			animateRootOpacity(seq, 0, 1, () => {
-				emit('open')
-			})
+			enterTimer = setTimeout(() => {
+				enterTimer = -1
+				if (isDestroy || seq != animSeq) {
+					return
+				}
+				shown.value = true
+				animateRootOpacity(seq, 0, 1, () => {
+					emit('open')
+				})
+			}, 20)
 		})
 		// #endif
 		// #ifdef APP-HARMONY || APP-ANDROID
@@ -999,8 +1002,18 @@
 		closingPending.value = false
 		bodySwipeMode = 'none'
 		bodyScrollTop = 0
+		if (liveDragY != 0 && effectivePlacement.value == 'bottom') {
+			// #ifndef MP-WEIXIN
+			const el = contentRef.value
+			if (el != null && el.style != null) {
+				el.style.setProperty('transform', 'translateY(100%)')
+			}
+			// #endif
+		}
 		shown.value = false
+		closingCenter.value = effectivePlacement.value == 'center'
 		animateRootOpacity(seq, 1, 0, () => {
+			closingCenter.value = false
 			rendered.value = false
 			syncNativeHost(false)
 			resetDirectDrag()
@@ -1121,7 +1134,7 @@
 	<view ref="hostRef" :class="hostClass" :style="hostStyle">
 	<!-- #endif -->
 		<view v-if="shouldMount" ref="rootRef" :id="rootElId()" :class="rootClass" :style="rootStyle">
-		<view v-if="showOverlay" class="ms-popup__mask" @click="onOverlayTap" @touchmove.stop.prevent="onMaskTouchMove" />
+		<view v-if="showOverlay" ref="maskRef" :id="maskElId()" :class="maskClass" :style="maskStyle" @click="onOverlayTap" @touchmove.stop.prevent="onMaskTouchMove" />
 		<view ref="contentRef" :class="contentClass" :style="contentStyle">
 			<view
 				v-if="effectivePlacement == 'bottom' && resolvedShowHandle"
@@ -1242,19 +1255,11 @@
 		top: 0;
 		right: 0;
 		bottom: 0;
-		/* #ifdef APP-HARMONY */
-		opacity: 0.01;
-		/* #endif */
-		/* #ifndef APP-HARMONY */
-		opacity: 0;
-		/* #endif */
+		overflow: hidden;
 		/* #ifdef APP-ANDROID */
 		position: absolute;
 		/* #endif */
 		/* #ifdef APP-HARMONY || APP-ANDROID */
-		transition-property: opacity;
-		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
-		transition-timing-function: $ms-motion-ease-out;
 		pointer-events: auto;
 		/* #endif */
 	}
@@ -1297,6 +1302,27 @@
 		right: 0;
 		bottom: 0;
 		background-color: rgba(0, 0, 0, 0.4);
+		/* #ifdef APP-HARMONY */
+		opacity: 0.01;
+		/* #endif */
+		/* #ifndef APP-HARMONY */
+		opacity: 0;
+		/* #endif */
+		/* #ifdef APP-HARMONY || APP-ANDROID || MP-WEIXIN */
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
+		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
+	}
+
+	/* #ifdef MP-WEIXIN */
+	.ms-popup__mask--shown {
+		opacity: 1;
+	}
+	/* #endif */
+
+	.ms-popup__mask--slide {
+		/* 全方向遮罩已统一承载透明度渐变，保留类名兼容外部选择器 */
 	}
 
 	.ms-popup__content {
@@ -1310,7 +1336,7 @@
 		border-top-width: 1px;
 		border-top-style: solid;
 		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
-		transform: translateY(36px);
+		transform: translateY(100%);
 		transition-property: transform;
 		transition-duration: var(--ms-motion-duration-slow, #{$ms-motion-duration-slow});
 		transition-timing-function: $ms-motion-ease-drawer;
@@ -1326,7 +1352,7 @@
 		border-bottom-width: 1px;
 		border-bottom-style: solid;
 		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
-		transform: translateY(-36px);
+		transform: translateY(-100%);
 		transition-property: transform;
 		transition-duration: var(--ms-motion-duration-slow, #{$ms-motion-duration-slow});
 		transition-timing-function: $ms-motion-ease-drawer;
@@ -1380,11 +1406,13 @@
 	}
 
 	.ms-popup__content--center {
+		position: relative;
 		width: $ms-popup-center-width;
 		max-height: $ms-popup-max-height;
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		opacity: 1;
 		transform: scale(0.94);
 		transition-property: transform;
 		transition-duration: var(--ms-motion-duration-base, #{$ms-motion-duration-base});
@@ -1392,7 +1420,14 @@
 	}
 
 	.ms-popup__content--center-shown {
+		opacity: 1;
 		transform: scale(1);
+	}
+
+	.ms-popup__content--center-closing {
+		opacity: 0;
+		pointer-events: none;
+		transition-duration: 0ms;
 	}
 
 	.ms-popup__content--round-bottom {
@@ -1409,6 +1444,7 @@
 
 	.ms-popup__handle-wrap {
 		width: 100%;
+		flex-shrink: 0;
 		padding-top: 8px;
 		padding-bottom: 4px;
 		align-items: center;
@@ -1453,6 +1489,7 @@
 	 * App 端横向容器的 min-height 不含自己的上下内边距和边框，写了会比 Web、小程序高 22 */
 	.ms-popup__header {
 		position: relative;
+		flex-shrink: 0;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
@@ -1555,6 +1592,8 @@
 
 	.ms-popup__body-scroll {
 		width: 100%;
+		flex-shrink: 1;
+		min-height: 0;
 		flex-direction: column;
 		overflow: hidden;
 	}
@@ -1562,6 +1601,14 @@
 	.ms-popup__body {
 		flex-direction: column;
 		padding: $ms-space-4;
+	}
+
+	.ms-popup__body--direct {
+		flex-shrink: 1;
+		min-height: 0;
+		/* #ifdef WEB */
+		overflow-y: auto;
+		/* #endif */
 	}
 
 	.ms-popup__body--flush {
@@ -1575,6 +1622,7 @@
 
 	.ms-popup__footer {
 		position: relative;
+		flex-shrink: 0;
 		flex-direction: column;
 		padding-left: $ms-space-4;
 		padding-right: $ms-space-4;

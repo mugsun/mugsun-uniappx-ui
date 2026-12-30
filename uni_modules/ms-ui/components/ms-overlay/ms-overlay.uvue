@@ -11,7 +11,7 @@
 	 * App/Web 走 UniElement.animate() 原生渐显并支持中途打断；保留在页面树内以确保 .ms-theme-dark 变量透传。
 	 */
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 
@@ -232,19 +232,18 @@
 		}
 	}
 
-	function onKeyDown(evt: KeyboardEvent): void {
-		if (evt.key == 'Escape' && props.closable && isOpenProp.value) {
-			evt.preventDefault()
-			closeOverlay()
-		}
-	}
+	const escId = 'ms-ov-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
 
 	function syncEscListener(active: boolean): void {
 		if (active && !escAttached) {
-			window.addEventListener('keydown', onKeyDown)
+			pushMsWebEsc(escId, () => {
+				if (props.closable && isOpenProp.value) {
+					closeOverlay()
+				}
+			})
 			escAttached = true
 		} else if (!active && escAttached) {
-			window.removeEventListener('keydown', onKeyDown)
+			removeMsWebEsc(escId)
 			escAttached = false
 		}
 	}

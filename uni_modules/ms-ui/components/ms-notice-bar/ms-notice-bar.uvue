@@ -1,6 +1,5 @@
 <script setup lang="ts">
 	import { useMsConfig } from '../../common/config-context'
-	import { msT } from '../../common/i18n'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
 	import { cancelMsAnim } from '../../common/dom-util'
@@ -128,7 +127,7 @@
 	})
 
 	const isMarquee = computed((): boolean => {
-		return props.direction == 'horizontal' && props.scrollable && !props.wrapable
+		return props.direction == 'horizontal' && props.scrollable && !props.wrapable && msConfig.allowAmbientMotion.value
 	})
 
 	const rootClass = computed((): string => {
@@ -376,17 +375,18 @@
 
 	function animateCloseThenHide(emitCloseEvt: boolean): void {
 		stopMarquee()
+		const closeDur = msConfig.motionDuration(CLOSE_FADE_MS, 0)
 		nextTick(() => {
 			if (isDestroy) return
 			const el = rootRef.value
-			if (el == null) {
+			if (el == null || closeDur <= 0) {
 				closing = false
 				mounted.value = false
 				if (emitCloseEvt) emit('close')
 				return
 			}
 			// #ifdef MP-WEIXIN
-			mpFadePlay(closeFadeJob, el, ['1', '0'], CLOSE_FADE_MS, 'ease-out', true, () => {
+			mpFadePlay(closeFadeJob, el, ['1', '0'], closeDur, 'ease-out', true, () => {
 				closing = false
 				if (!isDestroy) {
 					mounted.value = false
@@ -407,7 +407,7 @@
 						{ opacity: '0' } as UniAnimationKeyframe,
 					] as UniAnimationKeyframe[],
 					{
-						duration: CLOSE_FADE_MS,
+						duration: closeDur,
 						easing: 'cubic-bezier(0.23, 1, 0.32, 1)',
 						fill: 'forwards',
 					} as UniAnimationOption,
@@ -428,7 +428,7 @@
 					mounted.value = false
 					if (emitCloseEvt) emit('close')
 				}
-			}, CLOSE_FADE_MS)
+			}, closeDur)
 			// #endif
 		})
 	}
@@ -512,7 +512,7 @@
 		if (closeRef.value != null) {
 			syncMsA11y(closeRef.value, {
 				role: 'button',
-				'aria-label': msT('close', '关闭'),
+				'aria-label': msConfig.t('close', '关闭'),
 			})
 		}
 	}
@@ -552,9 +552,14 @@
 			'|' +
 			(props.wrapable ? '1' : '0') +
 			'|' +
+			(msConfig.allowAmbientMotion.value ? '1' : '0') +
+			'|' +
 			props.speed.toString(),
 		() => {
-			if (mounted.value) startMarquee()
+			if (mounted.value) {
+				if (isMarquee.value) startMarquee()
+				else stopMarquee()
+			}
 		},
 	)
 
@@ -786,7 +791,7 @@
 	}
 
 	.ms-notice-bar__text--primary {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 	}
 
 	.ms-notice-bar__text--success {
@@ -859,7 +864,7 @@
 
 	.ms-notice-bar__operation--default,
 	.ms-notice-bar__operation--primary {
-		color: var(--ms-color-primary, #{$ms-color-primary});
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
 	}
 
 	.ms-notice-bar__operation--success {

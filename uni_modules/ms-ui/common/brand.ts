@@ -43,11 +43,20 @@ function linear(channel: number): number {
 	return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
 }
 
-/* 压在这个颜色上的字：primary/danger 严格按 WCAG AA 4.5:1 判定，success/warning 允许清透绿/橙（>= 2.2:1）保持白字，极亮黄/浅灰等自动翻黑字 */
+/* 压在这个颜色上的字：primary/danger 按 WCAG AA Large/UI 组件 3.0:1 判定（令翠绿 #059669 等饱和主色保持清晰白字，亮银 #e4e4e7 / 亮黄等仍自动翻黑字）；success/warning 保持 >= 2.2:1 */
 function textOn(rgb: number[], name: string = 'primary'): string {
 	const light = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
-	const threshold = name == 'success' || name == 'warning' ? 2.2 : 4.5
+	const threshold = name == 'success' || name == 'warning' ? 2.2 : 3.0
 	return 1.05 / (light + 0.05) >= threshold ? '#ffffff' : '#000000'
+}
+
+/* 暗色模式下供文字/图标/线框消费的品牌前景色：中低亮度品牌色（L < 0.32）按 68% 混白提亮，与 theme-vars.scss ms-brand-primary-text 算法完全一致 */
+function primaryText(rgb: number[], dark: boolean): string {
+	if (!dark) {
+		return toHex(rgb)
+	}
+	const lum = 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+	return lum < 0.32 ? blend(rgb, SURFACE_LIGHT, 68) : toHex(rgb)
 }
 
 function addBrand(vars: Record<string, any>, name: string, color: string, dark: boolean): void {
@@ -59,6 +68,7 @@ function addBrand(vars: Record<string, any>, name: string, color: string, dark: 
 	vars['--ms-color-' + name] = toHex(rgb!)
 	vars['--ms-color-' + name + '-bg'] = blend(rgb!, surface, dark ? 16 : 8)
 	if (name == 'primary') {
+		vars['--ms-color-primary-text'] = primaryText(rgb!, dark)
 		vars['--ms-color-primary-light'] = blend(rgb!, surface, dark ? 28 : 12)
 	}
 	vars['--ms-color-' + name + '-disabled'] = blend(rgb!, surface, dark ? 45 : 40)

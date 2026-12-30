@@ -877,6 +877,543 @@ await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS gl
 	}
 })
 
+// 19. Dark-mode brand primary-text & danger-text WCAG AA contrast (>= 4.5:1 across all 4 presets)
+await test('[dark-brand-primary-text] msBrandVars emits --ms-color-primary-text with >=4.5:1 contrast on dark surfaces & danger-text >=4.5:1 on danger-bg', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [
+		'uni_modules/ms-ui/common/color.ts',
+		'uni_modules/ms-ui/common/brand.ts',
+	])
+	const hexToLum = (hex) => {
+		const m = String(hex || '').trim().toLowerCase().match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+		assert(m != null, `invalid hex: ${hex}`)
+		const lin = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)].map((c) => {
+			const v = c / 255
+			return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+		})
+		return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+	}
+	const ratio = (a, b) => {
+		const la = hexToLum(a)
+		const lb = hexToLum(b)
+		return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+	}
+	try {
+		const mod = await env.importMod('brand.ts')
+		const lightOut = mod.msBrandVars({ primary: '#006ee6' }, false)
+		assert(lightOut['--ms-color-primary-text'] === '#006ee6', `light primary-text expected #006ee6, got ${lightOut['--ms-color-primary-text']}`)
+		const darkPresets = [
+			['default', '#0a74e6'],
+			['obsidian', '#e4e4e7'],
+			['wechat', '#04823f'],
+			['indigo', '#5b5bd6'],
+		]
+		for (const [name, hex] of darkPresets) {
+			const out = mod.msBrandVars({ primary: hex }, true)
+			const pt = out['--ms-color-primary-text']
+			const bg = out['--ms-color-primary-bg']
+			assert(typeof pt === 'string' && pt.startsWith('#'), `${name} missing --ms-color-primary-text`)
+			const crCard = ratio(pt, '#1c1c1e')
+			const crElev = ratio(pt, '#252528')
+			const crTint = ratio(pt, bg)
+			assert(crCard >= 4.5, `${name} dark primary-text ${pt} on #1c1c1e contrast ${crCard.toFixed(2)} < 4.5`)
+			assert(crElev >= 4.5, `${name} dark primary-text ${pt} on #252528 contrast ${crElev.toFixed(2)} < 4.5`)
+			assert(crTint >= 4.5, `${name} dark primary-text ${pt} on ${bg} contrast ${crTint.toFixed(2)} < 4.5`)
+		}
+		const tvSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/styles/theme-vars.scss'), 'utf8')
+		const darkBlock = tvSrc.slice(tvSrc.indexOf('@mixin ms-theme-vars-dark'))
+		const dt = darkBlock.match(/--ms-color-danger-text:\s*(#[0-9a-fA-F]{6})/)?.[1]
+		const dbg = darkBlock.match(/--ms-color-danger-bg:\s*(#[0-9a-fA-F]{6})/)?.[1]
+		assert(dt && dbg, 'dark danger-text / danger-bg missing in theme-vars.scss')
+		assert(ratio(dt, dbg) >= 4.5, `dark danger-text ${dt} on danger-bg ${dbg} contrast ${ratio(dt, dbg).toFixed(2)} < 4.5`)
+	} finally {
+		env.cleanup()
+	}
+})
+
+// 20. ms-page v2 invariants: back-stack priority in handleBackPress, perf.scss import, keyboardAvoid without footer
+await test('[ms-page-invariants] ms-page checks handleMsBackPress first, imports perf.scss, and supports keyboardAvoid without footer', async () => {
+	const pageSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-page/ms-page.uvue'), 'utf8')
+	assert(pageSrc.includes("@import '../../styles/perf.scss';"), 'ms-page must import perf.scss for shadow-DOM autoTheme')
+	const hbStart = pageSrc.indexOf('function handleBackPress(')
+	const hbSlice = pageSrc.slice(hbStart, hbStart + 700)
+	const bsIdx = hbSlice.indexOf('handleMsBackPress()')
+	const bbIdx = hbSlice.indexOf('props.beforeBack')
+	assert(bsIdx > 0 && bbIdx > 0 && bsIdx < bbIdx, 'ms-page handleBackPress must invoke handleMsBackPress() before props.beforeBack')
+	assert(pageSrc.includes('contentBottomSpacerStyle') || pageSrc.includes('kb.height.value'), 'ms-page must compute keyboardAvoid inset even without #footer')
+	assert(/!hasFooter[\s\S]{0,200}kb\.height\.value|kb\.height\.value[\s\S]{0,200}!hasFooter|bodyKeyboardStyle/.test(pageSrc), 'ms-page must apply keyboardAvoid when !hasFooter')
+})
+
+// 21. Edge-back gesture guard, IME Escape guard, and unified Web LIFO Esc stack
+await test('[gesture-ime-and-web-esc-lifo] edge-back guard, IME Esc guard, and shared LIFO pushMsWebEsc stack across overlays', async () => {
+	const swipeSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-swipe-cell/ms-swipe-cell.uvue'), 'utf8')
+	const tsStart = swipeSrc.indexOf('function onTouchStart(')
+	const tsSlice = swipeSrc.slice(tsStart, tsStart + 500)
+	assert(/offset\.value\s*==\s*0[\s\S]{0,120}clientX\s*<=\s*24|clientX\s*<=\s*24[\s\S]{0,120}offset\.value\s*==\s*0/.test(tsSlice), 'ms-swipe-cell onTouchStart must ignore left-edge swipe (clientX <= 24) when closed')
+
+	const searchSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-search/ms-search.uvue'), 'utf8')
+	const kdStart = searchSrc.indexOf('function onInputKeydown(')
+	const kdSlice = searchSrc.slice(kdStart, kdStart + 400)
+	assert(kdSlice.includes('isComposing') && kdSlice.includes('229'), 'ms-search onInputKeydown must guard Escape against IME composition (isComposing / keyCode 229)')
+
+	const escMigrated = [
+		'uni_modules/ms-ui/components/ms-overlay/ms-overlay.uvue',
+		'uni_modules/ms-ui/components/ms-floating-panel/ms-floating-panel.uvue',
+		'uni_modules/ms-ui/components/ms-dropdown/ms-dropdown.uvue',
+		'uni_modules/ms-ui/components/ms-image-viewer/ms-image-viewer.uvue',
+		'uni_modules/ms-ui/components/ms-keyboard/ms-keyboard.uvue',
+		'uni_modules/ms-ui/components/ms-modal-page/ms-modal-page.uvue',
+		'uni_modules/ms-kits/components/ms-permission-banner/ms-permission-banner.uvue',
+	]
+	for (const rel of escMigrated) {
+		const src = fs.readFileSync(path.resolve(REPO, rel), 'utf8')
+		assert(src.includes('pushMsWebEsc') && src.includes('removeMsWebEsc'), `${rel} must use pushMsWebEsc / removeMsWebEsc`)
+	}
+
+	// Runtime LIFO verification for pushMsWebEsc
+	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	const prevWin = globalThis.window
+	const listeners = new Set()
+	globalThis.window = {
+		addEventListener(ev, fn) { if (ev === 'keydown') listeners.add(fn) },
+		removeEventListener(ev, fn) { if (ev === 'keydown') listeners.delete(fn) },
+		location: { hash: '#/pages/test/lifo', pathname: '/' },
+	}
+	try {
+		const bs = await env.importMod('back-stack.ts')
+		const closed = []
+		bs.pushMsWebEsc('other-page-panel', () => { closed.push('other'); bs.removeMsWebEsc('other-page-panel') }, 'other-page')
+		bs.pushMsWebEsc('outer-panel', () => { closed.push('outer'); bs.removeMsWebEsc('outer-panel') })
+		bs.pushMsWebEsc('inner-modal', () => { closed.push('inner'); bs.removeMsWebEsc('inner-modal') })
+		const dispatchEsc = (extra = {}) => {
+			let prevented = false
+			const evt = { key: 'Escape', isComposing: false, defaultPrevented: false, preventDefault() { prevented = true; this.defaultPrevented = true }, ...extra }
+			for (const fn of [...listeners]) fn(evt)
+			return prevented
+		}
+		// IME composing Escape must be ignored
+		dispatchEsc({ isComposing: true })
+		assert(closed.length === 0, `IME composing Escape must close nothing, closed: ${closed}`)
+		// First Escape closes only inner-modal (LIFO)
+		assert(dispatchEsc() === true, 'first Escape should be consumed')
+		assert(closed.length === 1 && closed[0] === 'inner', `first Escape must close only inner, got ${closed}`)
+		// Second Escape closes outer-panel (and NOT other-page-panel)
+		assert(dispatchEsc() === true, 'second Escape should be consumed')
+		assert(closed.length === 2 && closed[1] === 'outer', `second Escape must close outer, got ${closed}`)
+		// Third Escape must NOT touch background page entry
+		assert(dispatchEsc() === false, 'background page entry must not be closed')
+		bs.removeMsWebEsc('other-page-panel')
+		assert(listeners.size === 0, 'window keydown listener must clean up when stack empties')
+	} finally {
+		globalThis.window = prevWin
+		env.cleanup()
+	}
+})
+
+// 22. Systemic UI polish guards (permission-banner singleton, notice-bar motion, button ghost icon, segmented ResizeObserver, feedback-dialog z-index + flush, popup mask-only fade, picker indicator, divider hairlines)
+await test('[ui-polish-guards] permission-banner coordination, notice-bar ambient motion, ghost iconTone, segmented $el, feedback-dialog Web z-index & flush, popup mask fade, picker Web indicator, hairline parity', async () => {
+	const pbSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-kits/components/ms-permission-banner/ms-permission-banner.uvue'), 'utf8')
+	assert(pbSrc.includes('activeBannerDismiss') || pbSrc.includes('registerActiveBanner'), 'ms-permission-banner must coordinate cross-instance dismissal')
+
+	const nbSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-notice-bar/ms-notice-bar.uvue'), 'utf8')
+	assert(nbSrc.includes('allowAmbientMotion'), 'ms-notice-bar marquee must respect msConfig.allowAmbientMotion')
+	assert(nbSrc.includes('motionDuration('), 'ms-notice-bar close fade must use msConfig.motionDuration()')
+
+	const btnSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-button/ms-button.uvue'), 'utf8')
+	assert(btnSrc.includes("'ghost-' + t"), 'ms-button ghost iconTone must use ghost-* tones')
+	const iconSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-icon/ms-icon.uvue'), 'utf8')
+	assert(iconSrc.includes('.ms-icon--tone-ghost-primary'), 'ms-icon must define .ms-icon--tone-ghost-primary')
+
+	const segSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-segmented/ms-segmented.uvue'), 'utf8')
+	assert(/\$el[\s\S]{0,120}instanceof Element/.test(segSrc), 'ms-segmented must unwrap .$el before ResizeObserver instanceof Element')
+
+	const fdSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog.uvue'), 'utf8')
+	assert(fdSrc.includes("zIndex = '9999'"), 'ms-feedback-dialog must elevate Web uni-page host zIndex to 9999 above ms-popup')
+	assert(fdSrc.includes('ms-fd__flush-footer') && fdSrc.includes('scaleY(0.5)'), 'ms-feedback-dialog command modal must use v1.1.0 flush 0.5px hairline footer')
+
+	const popSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-popup/ms-popup.uvue'), 'utf8')
+	assert(popSrc.includes('maskRef') && popSrc.includes('maskOpacity'), 'ms-popup must animate opacity on maskRef separately from solid sliding content panels')
+
+	const pvsSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-picker/picker-view-style.ts'), 'utf8')
+	const indSlice = pvsSrc.slice(pvsSrc.indexOf('export function pickerIndicatorStyle'))
+	assert(indSlice.includes('#ifndef APP'), 'pickerIndicatorStyle must style Web & MP selection indicator borders/fill')
+
+	const divSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-divider/ms-divider.uvue'), 'utf8')
+	assert(!divSrc.includes('border-left-width: 0.5px'), 'ms-divider must not use raw 0.5px border-left-width (use 1px + scaleX(0.5))')
+
+	const ciSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-kits/components/ms-china-input/ms-china-input.uvue'), 'utf8')
+	const ciLine = ciSrc.slice(ciSrc.indexOf('.ms-china-input__prefix-line'), ciSrc.indexOf('.ms-china-input__native'))
+	assert(ciLine.includes('transform-origin'), 'ms-china-input__prefix-line hairline must declare transform-origin')
+})
+
+// 23. Residual P1 guards: ms-popup footer flex-shrink protection (A-S11b) & ms-sign-board dark-surface ink contrast adaptation (D-C07b)
+await test('[popup-footer-and-sign-board-dark-ink] ms-popup protects #footer from max-height clipping & ms-sign-board adapts dark ink on auto dark paper', async () => {
+	const popSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-popup/ms-popup.uvue'), 'utf8')
+	const footerRule = popSrc.slice(popSrc.indexOf('.ms-popup__footer {'), popSrc.indexOf('.ms-popup__footer--scroll'))
+	assert(footerRule.includes('flex-shrink: 0'), 'ms-popup__footer must declare flex-shrink: 0 so tall body content never clips footer')
+	const bodyScrollRule = popSrc.slice(popSrc.indexOf('.ms-popup__body-scroll {'), popSrc.indexOf('.ms-popup__body {'))
+	assert(bodyScrollRule.includes('min-height: 0'), 'ms-popup__body-scroll must declare min-height: 0')
+	assert(popSrc.includes('ms-popup__body--direct'), 'ms-popup direct body slot must constrain flex shrink with min-height: 0')
+
+	const dpSrc = fs.readFileSync(path.resolve(REPO, 'pages/scene/drawer-panel.uvue'), 'utf8')
+	const pcM = dpSrc.match(/const\s+PANEL_CONTENT\s*=\s*(\d+)/)
+	const prM = dpSrc.match(/const\s+PANEL_ROOM\s*=\s*(\d+)/)
+	assert(pcM && Number(pcM[1]) <= 360, `drawer-panel PANEL_CONTENT (${pcM?.[1]}) must be <= 360 to fit inside ms-popup max-height`)
+	assert(prM && Number(prM[1]) <= 390, `drawer-panel PANEL_ROOM (${prM?.[1]}) must be <= 390 to fit inside ms-popup max-height`)
+
+	const sbSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-sign-board/ms-sign-board.uvue'), 'utf8')
+	assert(sbSrc.includes('function adaptInkForSurface(') && sbSrc.includes('parseMsHexRgb'), 'ms-sign-board must adapt low-contrast explicit dark ink on auto dark paper')
+	const sbDemoSrc = fs.readFileSync(path.resolve(REPO, 'pages/demo/form/sign-board.uvue'), 'utf8')
+	assert(/const\s+strokeColor\s*=\s*ref\(['"]['"]\)/.test(sbDemoSrc), 'sign-board demo must default strokeColor to empty string for auto theme ink')
+})
+
+// 24. AN-04: msToast stale/disconnected session recovery & watchdog auto-dismiss
+await test('[feedback-toast-stale-recovery] msToast recovers from wedged/disconnected sessions & watchdog clears stuck toasts', async () => {
+	let openCalls = 0
+	let closeCalls = 0
+	let lastOpenedId = ''
+	globalThis.uni = {
+		openDialogPage(opts) {
+			openCalls++
+			const m = String(opts.url || '').match(/id=([^&]+)/)
+			lastOpenedId = m ? m[1] : ''
+			return { _id: lastOpenedId }
+		},
+		closeDialogPage() {
+			closeCalls++
+		},
+		showToast() {},
+		hideToast() {},
+		showLoading() {},
+		hideLoading() {},
+	}
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const fb = await env.importMod('feedback.ts')
+		// Case A: dialog opened, never mounted updateToast, and aged past mount grace -> next msToast must recover
+		fb.msToast({ message: 'first', duration: 2000 })
+		assert(openCalls === 1, `expected 1 openDialogPage call, got ${openCalls}`)
+		const firstId = lastOpenedId
+		const s1 = fb.getMsFeedbackDialogSession(firstId)
+		assert(s1 != null, 'first toast session must exist')
+		s1.createdAt = Date.now() - 1000
+		fb.msToast({ message: 'second', duration: 2000 })
+		assert(openCalls === 2, `stale unmounted toast wedged silently instead of reopening (openCalls=${openCalls})`)
+		assert(closeCalls >= 1, `stale session must be closed before reopening (closeCalls=${closeCalls})`)
+
+		// Case B: mounted toast becomes disconnected (e.g. switchTab detached DOM without onUnload) -> next msToast must recover
+		const secondId = lastOpenedId
+		const s2 = fb.getMsFeedbackDialogSession(secondId)
+		assert(s2 != null, 'second toast session must exist')
+		s2.updateToast = () => {}
+		s2.isMountedAlive = () => false
+		fb.msToast({ message: 'third', duration: 2000 })
+		assert(openCalls === 3, `disconnected toast wedged silently instead of reopening (openCalls=${openCalls})`)
+
+		// Case C: watchdog auto-closes stuck toast after duration + grace if dialog page never closes itself
+		fb.msHideToast()
+		const closesBeforeWatchdog = closeCalls
+		fb.msToast({ message: 'watchdog-test', duration: 40 })
+		const wdId = lastOpenedId
+		await new Promise((r) => setTimeout(r, 820))
+		assert(fb.getMsFeedbackDialogSession(wdId) == null, 'watchdog must clear wedged toast session after duration + grace')
+		assert(closeCalls > closesBeforeWatchdog, 'watchdog must invoke closeDialogPage on wedged toast')
+		fb.msHideToast()
+	} finally {
+		env.cleanup()
+	}
+
+	const fdSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog.uvue'), 'utf8')
+	assert(fdSrc.includes('isMountedAlive') && fdSrc.includes('isConnected'), 'ms-feedback-dialog must wire session.isMountedAlive with Web DOM isConnected check')
+})
+
+// 25. AN-01: Web hardware Back (popstate) guard LIFO for ms-feedback-dialog
+await test('[web-back-guard-lifo] pushMsWebBackGuard intercepts popstate to dismiss modal without popping underlying page & cleans up cleanly', async () => {
+	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	const popListeners = new Map()
+	const historyStack = [{ state: { current: '/pages/settings/index', position: 3 }, url: '#/pages/settings/index' }]
+	let historyIdx = 0
+	const dispatchPop = () => {
+		let immediateStopped = false
+		const evt = {
+			state: historyStack[historyIdx].state,
+			stopImmediatePropagation() {
+				immediateStopped = true
+			},
+		}
+		// Run capture listeners first
+		for (const [fn, capture] of [...popListeners.entries()]) {
+			if (capture) fn(evt)
+		}
+		return immediateStopped
+	}
+	globalThis.window = {
+		location: { href: 'http://127.0.0.1/#/pages/settings/index', hash: '#/pages/settings/index', pathname: '/' },
+		history: {
+			get state() {
+				return historyStack[historyIdx].state
+			},
+			pushState(state, _title, url) {
+				historyStack.splice(historyIdx + 1)
+				historyStack.push({ state, url })
+				historyIdx = historyStack.length - 1
+			},
+			back() {
+				if (historyIdx > 0) {
+					historyIdx--
+					dispatchPop()
+				}
+			},
+		},
+		addEventListener(ev, fn, opts) {
+			if (ev === 'popstate') popListeners.set(fn, opts === true || (opts && opts.capture === true))
+		},
+		removeEventListener(ev, fn) {
+			if (ev === 'popstate') popListeners.delete(fn)
+		},
+	}
+	try {
+		const bs = await env.importMod('back-stack.ts')
+		assert(typeof bs.pushMsWebBackGuard === 'function' && typeof bs.releaseMsWebBackGuard === 'function', 'back-stack.ts must export pushMsWebBackGuard & releaseMsWebBackGuard')
+
+		// 1. Hardware back dismisses open modal without popping underlying route
+		let dismissed = 0
+		bs.pushMsWebBackGuard('modal-1', () => {
+			dismissed++
+			return true
+		})
+		assert(historyIdx === 1, `expected guard state pushed (idx=1), got ${historyIdx}`)
+		assert(historyStack[1].state.current === '/pages/settings/index', 'pushMsWebBackGuard must preserve existing router history.state fields')
+		// Simulate Android Chrome hardware Back
+		historyIdx--
+		const stopped = dispatchPop()
+		assert(dismissed === 1, `hardware back must invoke modal onBack once, got ${dismissed}`)
+		assert(stopped === true, 'capture-phase popstate handler must call stopImmediatePropagation to shield Vue Router')
+		assert(historyIdx === 0 && historyStack[historyIdx].state.current === '/pages/settings/index', 'underlying page history entry must remain intact')
+		// Idempotent release after hardware back must NOT call history.back() a second time
+		bs.releaseMsWebBackGuard('modal-1')
+		assert(historyIdx === 0, 'release after popstate dismissal must not double-pop history')
+
+		// 2. Non-dismissible modal veto (returns false) re-pushes guard state
+		bs.pushMsWebBackGuard('mandatory-1', () => false)
+		assert(historyIdx === 1, 'mandatory modal should push guard')
+		historyIdx--
+		dispatchPop()
+		assert(historyIdx === 1, 'vetoed popstate must re-push guard so back cannot bypass mandatory modal')
+		// Normal programmatic close pops only the guard entry and swallows synthetic popstate
+		bs.releaseMsWebBackGuard('mandatory-1')
+		assert(historyIdx === 0, `normal release should restore historyIdx=0, got ${historyIdx}`)
+		assert(popListeners.size === 0, `popstate listener must unbind once guard stack & suppression settle, got ${popListeners.size}`)
+
+		// 3. If app already navigated to another route, release must NOT call history.back()
+		bs.pushMsWebBackGuard('modal-nav', () => true)
+		historyStack.push({ state: { current: '/pages/next/index', position: 4 }, url: '#/pages/next/index' })
+		historyIdx = historyStack.length - 1
+		bs.releaseMsWebBackGuard('modal-nav')
+		assert(historyStack[historyIdx].state.current === '/pages/next/index', 'release must not pop a newly navigated route')
+	} finally {
+		env.cleanup()
+	}
+
+	const fdSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog.uvue'), 'utf8')
+	assert(fdSrc.includes('pushMsWebBackGuard') && fdSrc.includes('releaseMsWebBackGuard'), 'ms-feedback-dialog must wire pushMsWebBackGuard / releaseMsWebBackGuard')
+})
+
+// 26. AN-02 & I-01: Emerald #059669 dark on-primary/primary-text contrast + Web visualViewport keyboard & >=16px Web inputs
+await test('[brand-emerald-on-primary-and-web-keyboard] emerald #059669 emits white on-primary & AA primary-text, keyboard.ts reads visualViewport, Web inputs >= 16px', async () => {
+	const hexToLum = (hex) => {
+		const m = String(hex || '').trim().toLowerCase().match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/)
+		assert(m != null, `invalid hex: ${hex}`)
+		const lin = [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)].map((c) => {
+			const v = c / 255
+			return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+		})
+		return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+	}
+	const ratio = (a, b) => {
+		const la = hexToLum(a)
+		const lb = hexToLum(b)
+		return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+	}
+	const brandEnv = await loadModulesForPlatform(['WEB'], [
+		'uni_modules/ms-ui/common/color.ts',
+		'uni_modules/ms-ui/common/brand.ts',
+	])
+	try {
+		const mod = await brandEnv.importMod('brand.ts')
+		const emeraldDark = mod.msBrandVars({ primary: '#059669' }, true)
+		assert(emeraldDark['--ms-color-on-primary'] === '#ffffff', `emerald #059669 on-primary must be #ffffff, got ${emeraldDark['--ms-color-on-primary']}`)
+		const ept = emeraldDark['--ms-color-primary-text']
+		const ebg = emeraldDark['--ms-color-primary-bg']
+		assert(ratio(ept, '#1c1c1e') >= 4.5 && ratio(ept, '#252528') >= 4.5 && ratio(ept, ebg) >= 4.5, `emerald dark primary-text ${ept} failed AA contrast`)
+		// Bright colors must still flip to black
+		assert(mod.msBrandVars({ primary: '#e4e4e7' }, true)['--ms-color-on-primary'] === '#000000', 'obsidian #e4e4e7 must keep #000000 on-primary')
+		assert(mod.msBrandVars({ primary: '#ffcc00' }, false)['--ms-color-on-primary'] === '#000000', 'bright yellow #ffcc00 must keep #000000 on-primary')
+	} finally {
+		brandEnv.cleanup()
+	}
+
+	// I-01 + V2-AN-02: Web visualViewport keyboard height detection (iOS Safari reports delta; Android Chrome lockstep resize reports 0)
+	const vvListeners = new Set()
+	const winResizeListeners = new Set()
+	const mockVV = {
+		height: 812,
+		width: 390,
+		offsetTop: 0,
+		addEventListener(ev, fn) {
+			if (ev === 'resize') vvListeners.add(fn)
+		},
+		removeEventListener(ev, fn) {
+			if (ev === 'resize') vvListeners.delete(fn)
+		},
+	}
+	const mockWin = {
+		innerHeight: 812,
+		visualViewport: mockVV,
+		addEventListener(ev, fn) {
+			if (ev === 'resize') winResizeListeners.add(fn)
+		},
+		removeEventListener(ev, fn) {
+			if (ev === 'resize') winResizeListeners.delete(fn)
+		},
+	}
+	globalThis.window = mockWin
+	const kbEnv = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/keyboard.ts'])
+	try {
+		const kbMod = await kbEnv.importMod('keyboard.ts')
+		const kb = kbMod.useKeyboard()
+		assert(vvListeners.size === 1, `keyboard.ts must bind visualViewport resize listener on WEB, got ${vvListeners.size}`)
+		assert(winResizeListeners.size === 1, `keyboard.ts must bind window resize listener on WEB to converge Android Chrome resizes, got ${winResizeListeners.size}`)
+		assert(kb.height.value === 0 && kb.visible.value === false, 'initial keyboard height must be 0')
+		// Address bar shrink (62px < 100px) must be ignored
+		mockVV.height = 750
+		for (const fn of vvListeners) fn()
+		assert(kb.height.value === 0 && kb.visible.value === false, `minor address-bar delta (62px) must not report keyboard, got ${kb.height.value}`)
+		// Android Chrome: window.innerHeight shrinks in lockstep with visualViewport.height -> MUST report 0 (no double-clamp!)
+		mockWin.innerHeight = 512
+		mockVV.height = 512
+		for (const fn of vvListeners) fn()
+		for (const fn of winResizeListeners) fn()
+		assert(kb.height.value === 0 && kb.visible.value === false, `Android Chrome lockstep resize must report 0 (no double-clamp), got ${kb.height.value}`)
+		// Android Chrome: vv.resize fires one tick before window.resize -> must immediately reset back to 0 when window.resize arrives
+		mockWin.innerHeight = 812
+		mockVV.height = 812
+		for (const fn of vvListeners) fn()
+		for (const fn of winResizeListeners) fn()
+		mockVV.height = 512
+		for (const fn of vvListeners) fn()
+		mockWin.innerHeight = 512
+		for (const fn of winResizeListeners) fn()
+		assert(kb.height.value === 0 && kb.visible.value === false, `Android Chrome delayed window.resize must converge keyboard height to 0, got ${kb.height.value}`)
+		// iOS Safari: non-resizing layout viewport (innerHeight stays 812) while visualViewport shrinks to 512 even with offsetTop pan
+		mockWin.innerHeight = 812
+		mockVV.height = 512
+		mockVV.offsetTop = 220
+		for (const fn of vvListeners) fn()
+		assert(kb.height.value === 300 && kb.visible.value === true, `iOS Safari non-resizing viewport must report keyboard height 300, got ${kb.height.value}`)
+		// Keyboard close while input stays focused -> immediate reset to 0
+		mockVV.height = 812
+		mockVV.offsetTop = 0
+		for (const fn of vvListeners) fn()
+		assert(kb.height.value === 0 && kb.visible.value === false, `expected keyboard reset to 0 on vv.resize close, got ${kb.height.value}`)
+	} finally {
+		kbEnv.cleanup()
+	}
+
+	for (const rel of [
+		'uni_modules/ms-ui/components/ms-input/ms-input.uvue',
+		'uni_modules/ms-ui/components/ms-textarea/ms-textarea.uvue',
+		'uni_modules/ms-ui/components/ms-search/ms-search.uvue',
+	]) {
+		const src = fs.readFileSync(path.resolve(REPO, rel), 'utf8')
+		const ctrlIdx = src.indexOf('__control {')
+		assert(ctrlIdx > 0, `${rel} missing __control rule`)
+		const ctrlSlice = src.slice(ctrlIdx, ctrlIdx + 550)
+		assert(ctrlSlice.includes('#ifdef WEB') && ctrlSlice.includes('--ms-font-lg'), `${rel} __control must enforce >=16px (--ms-font-lg) on WEB to prevent iOS Safari focus auto-zoom`)
+	}
+})
+
+// 27. B-W05/B-W06/I-17, H-03, I-06, I-16, AN-09 structural & runtime guards
+await test('[cell-page-segmented-modal-a11y-guards] cell word-wrap & note overflow, page Harmony scrollToTop, segmented label no color transition, opaque modal enter, decorative SVG a11y', async () => {
+	// B-W05 / B-W06 / I-17: ms-cell
+	const cellSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-cell/ms-cell.uvue'), 'utf8')
+	assert(!cellSrc.includes('word-break: break-all'), 'ms-cell must not use word-break: break-all (chops English words mid-word)')
+	assert(cellSrc.includes('overflow-wrap: break-word'), 'ms-cell__title must use overflow-wrap: break-word for safe wrapping')
+	const noteWrapRule = cellSrc.slice(cellSrc.indexOf('.ms-cell__note-wrap {'), cellSrc.indexOf('.ms-cell__note {'))
+	assert(noteWrapRule.includes('overflow: hidden'), 'ms-cell__note-wrap must declare overflow: hidden to prevent leftward flex overflow')
+
+	// H-03: ms-page scrollToTop HarmonyOS ArkUI frame deferral
+	const pageSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-page/ms-page.uvue'), 'utf8')
+	const stStart = pageSrc.indexOf('function scrollToTop(')
+	const stSlice = pageSrc.slice(stStart, stStart + 800)
+	assert(stSlice.includes('lastScrollY') && stSlice.includes('setTimeout'), 'ms-page scrollToTop must track lastScrollY and defer zeroing across a frame via setTimeout on APP')
+
+	// I-16: ms-segmented & ms-tabs labels must not transition color (prevents blank-white active pill flash on theme flip)
+	const segSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-segmented/ms-segmented.uvue'), 'utf8')
+	const segLabelRule = segSrc.slice(segSrc.indexOf('.ms-segmented__label {'), segSrc.indexOf('.ms-segmented__label--static'))
+	assert(!/transition-property:[^;]*\bcolor\b/.test(segLabelRule), 'ms-segmented__label must not transition color (causes blank-white flash on dark->light flip)')
+
+	// I-06: center modal cards stay opaque on enter AND never semi-transparently fade on exit (zero list bleed-through)
+	const fdSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog.uvue'), 'utf8')
+	const fdModalRule = fdSrc.slice(fdSrc.indexOf('.ms-fd__modal {'), fdSrc.indexOf('.ms-fd__modal-body'))
+	assert(!/opacity:\s*0\s*;/.test(fdModalRule), 'ms-fd__modal must not fade from opacity: 0 on enter (causes bleed-through)')
+	const fdClosingRule = fdSrc.slice(fdSrc.indexOf('.ms-fd__modal--closing {'), fdSrc.indexOf('.ms-fd__title {'))
+	assert(!/transition-property:[^;]*\bopacity\b/.test(fdClosingRule) && /transition-duration:\s*0ms/.test(fdClosingRule), 'ms-fd__modal--closing must hide instantaneously (0ms, no opacity transition) to prevent exit bleed-through')
+	const popSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-popup/ms-popup.uvue'), 'utf8')
+	const popCenterRule = popSrc.slice(popSrc.indexOf('.ms-popup--center {'), popSrc.indexOf('.ms-popup--kept-hidden'))
+	assert(!/opacity:\s*0/.test(popCenterRule), 'ms-popup--center root must not fade opacity (animate maskRef separately so modal card stays opaque on enter)')
+	const popClosingRule = popSrc.slice(popSrc.indexOf('.ms-popup__content--center-closing {'), popSrc.indexOf('.ms-popup__content--round-bottom {'))
+	assert(!/transition-property:[^;]*\bopacity\b/.test(popClosingRule) && /transition-duration:\s*0ms/.test(popClosingRule), 'ms-popup__content--center-closing must hide instantaneously (0ms, no opacity transition) to prevent exit bleed-through')
+
+	// AN-09: a11y.ts preserves alt="" & decorative SVG illustrations hide inner <img> from TalkBack / uiautomator
+	const a11yEnv = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/a11y.ts'])
+	try {
+		const a11y = await a11yEnv.importMod('a11y.ts')
+		const attrs = new Map([['alt', 'old']])
+		const fakeImg = {
+			setAttribute(k, v) { attrs.set(k, v) },
+			removeAttribute(k) { attrs.delete(k) },
+		}
+		a11y.syncMsA11y(fakeImg, { alt: '', 'aria-hidden': 'true', role: 'presentation' })
+		assert(attrs.has('alt') && attrs.get('alt') === '', `a11y.ts must preserve explicit alt="", got has=${attrs.has('alt')} val=${attrs.get('alt')}`)
+		assert(attrs.get('aria-hidden') === 'true', 'a11y.ts must set aria-hidden="true"')
+	} finally {
+		a11yEnv.cleanup()
+	}
+
+	for (const rel of [
+		'uni_modules/ms-ui/components/ms-empty/illustration-art.uvue',
+		'uni_modules/ms-svg/components/ms-svg/ms-svg.uvue',
+	]) {
+		const src = fs.readFileSync(path.resolve(REPO, rel), 'utf8')
+		assert(src.includes('syncMsWebA11ySel') && src.includes("alt: ''") && src.includes("'aria-hidden': 'true'"), `${rel} must hide decorative SVG <img> from a11y tree via syncMsWebA11ySel`)
+		const tpl = src.slice(src.indexOf('<template>'), src.indexOf('</template>'))
+		assert(!/\b(aria-[a-z-]+|role)=/.test(tpl), `${rel} template must not contain raw aria-* or role attributes (Vapor redline)`)
+	}
+})
+
+// 28. MP-01, MP-03, MP-12: mp-weixin popup visible guarantee, ms-result actions full width, ms-page refresher restore/abort
+await test('[mp-weixin-popup-result-page-guards] mp-weixin popup never wedges opacity:0, ms-result__actions width:100%, ms-page binds refresherrestore/refresherabort', async () => {
+	// MP-01: ms-popup.uvue
+	const popSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-popup/ms-popup.uvue'), 'utf8')
+	assert(popSrc.includes('ms-popup__mask--shown'), 'ms-popup must bind and style .ms-popup__mask--shown so MP-WEIXIN mask reliably reaches opacity: 1')
+	assert(!popSrc.includes('mpFadePlay'), 'ms-popup must use reactive WXSS class transition on MP-WEIXIN instead of ref-dependent mpFadePlay (prevents 3-deep opacity:0 trap)')
+	const mpShownRule = popSrc.slice(popSrc.indexOf('.ms-popup__mask--shown'), popSrc.indexOf('.ms-popup__mask--shown') + 120)
+	assert(/opacity:\s*1/.test(mpShownRule), '.ms-popup__mask--shown must declare opacity: 1')
+
+	// MP-03: ms-result.uvue
+	const resSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-result/ms-result.uvue'), 'utf8')
+	const actRule = resSrc.slice(resSrc.indexOf('.ms-result__actions {'))
+	assert(/width:\s*100%/.test(actRule), '.ms-result__actions must declare width: 100% so default-slot buttons do not collapse on mp-weixin')
+
+	// MP-12: ms-page.uvue
+	const pageSrc = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-page/ms-page.uvue'), 'utf8')
+	const emitsLine = pageSrc.match(/defineEmits\(\[[^\]]+\]\)/)?.[0] || ''
+	assert(emitsLine.includes("'refresherrestore'") && emitsLine.includes("'refresherabort'"), `ms-page defineEmits must include refresherrestore & refresherabort, got: ${emitsLine}`)
+	const restoreBinds = (pageSrc.match(/@refresherrestore=/g) || []).length
+	const abortBinds = (pageSrc.match(/@refresherabort=/g) || []).length
+	assert(restoreBinds >= 2 && abortBinds >= 2, `ms-page must bind @refresherrestore (${restoreBinds}) & @refresherabort (${abortBinds}) on both APP-ANDROID and #ifndef APP-ANDROID scroll-views`)
+})
+
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)
 if (failed > 0) {
 	process.exit(1)

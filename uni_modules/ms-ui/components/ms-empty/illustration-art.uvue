@@ -6,6 +6,7 @@
 	 * - 部件级 60fps 微动效由蒸汽原生全小写 @keyframes 驱动（reducedMotion 或 animated=false 自动静止）。
 	 */
 	import { msPrimaryHex } from '../../common/brand'
+	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
 	import { useMsConfig } from '../../common/config-context'
 	import {
 		buildMsIllustrationLayers,
@@ -51,6 +52,19 @@
 	})
 
 	const msConfig = useMsConfig()
+	const rootRef = ref<UniElement | null>(null)
+
+	function syncIllustrationA11y(): void {
+		syncMsA11y(rootRef.value, {
+			'aria-hidden': 'true',
+			role: 'presentation',
+		})
+		syncMsWebA11ySel(rootRef.value, 'uni-image, img', {
+			alt: '',
+			'aria-hidden': 'true',
+			role: 'presentation',
+		})
+	}
 
 	const effectiveDark = computed((): boolean => {
 		if (props.dark != null) {
@@ -180,10 +194,23 @@
 			height: h.toString() + 'px',
 		} as Record<string, any>
 	})
+
+	watch(
+		() => renderedLayers.value,
+		() => {
+			nextTick(() => {
+				syncIllustrationA11y()
+			})
+		},
+	)
+
+	onMounted(() => {
+		syncIllustrationA11y()
+	})
 </script>
 
 <template>
-	<view :class="rootClass" :style="boxStyle">
+	<view ref="rootRef" :class="rootClass" :style="boxStyle">
 		<view
 			v-for="item in renderedLayers"
 			:key="item.key"

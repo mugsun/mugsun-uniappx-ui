@@ -75,55 +75,14 @@
 
 			<view v-show="!loading && visibleNotes.length > 0" id="cw-feed" class="cw-feed">
 				<view class="cw-columns">
-					<view id="cw-col-left" class="cw-column">
+					<view
+						v-for="(col, colIdx) in columns"
+						:id="'cw-col-' + col.key"
+						:key="col.key"
+						:class="colIdx > 0 ? 'cw-column cw-column--next' : 'cw-column'"
+					>
 						<view
-							v-for="note in leftNotes"
-							:id="'cw-card-' + note.id"
-							:key="note.id"
-							class="cw-card"
-							hover-class="cw-press"
-							:hover-start-time="0"
-							:hover-stay-time="70"
-							@click="onOpen(note.id)"
-						>
-							<view :class="'cw-cover cw-tone--' + note.tone" :style="coverStyle(note.ratio)">
-								<image v-if="note.image.length > 0" class="cw-cover-image" :src="note.image" mode="aspectFill" />
-								<view v-else class="cw-cover-mark">
-									<ms-icon :name="note.icon" size="32" tone="inverse" :pressable="false" />
-								</view>
-								<view v-if="note.badge.length > 0" class="cw-badge">
-									<text class="cw-badge-text">{{ note.badge }}</text>
-								</view>
-							</view>
-							<text class="cw-title">{{ note.title }}</text>
-							<view class="cw-meta">
-								<view :class="'cw-face cw-tone--' + note.face">
-									<text class="cw-face-text">{{ note.initial }}</text>
-								</view>
-								<text class="cw-author">{{ note.author }}</text>
-								<view
-									:id="'cw-like-' + note.id"
-									class="cw-like"
-									hover-class="cw-press"
-									:hover-stop-propagation="true"
-									:hover-start-time="0"
-									:hover-stay-time="70"
-									@click.stop="onLike(note.id)"
-								>
-									<ms-icon
-										:name="note.liked ? 'heart-fill' : 'heart'"
-										size="sm"
-										:tone="note.liked ? 'danger' : 'secondary'"
-										:pressable="false"
-									/>
-									<text :class="note.liked ? 'cw-like-text cw-like-text--on' : 'cw-like-text'">{{ likeText(note.likes) }}</text>
-								</view>
-							</view>
-						</view>
-					</view>
-					<view id="cw-col-right" class="cw-column cw-column--next">
-						<view
-							v-for="note in rightNotes"
+							v-for="note in col.notes"
 							:id="'cw-card-' + note.id"
 							:key="note.id"
 							class="cw-card"
@@ -320,8 +279,13 @@
 	let refreshTimer = 0
 	let moreTimer = 0
 
+	const columnCount = computed((): number => {
+		return windowWidth.value >= 720 ? 3 : 2
+	})
+
 	const cardWidth = computed((): number => {
-		return (windowWidth.value - GUTTER * 2 - GAP) / 2
+		const cols = columnCount.value
+		return (windowWidth.value - GUTTER * 2 - GAP * (cols - 1)) / cols
 	})
 
 	/** 当前频道的全部内容 */
@@ -377,35 +341,34 @@
 	}
 
 	/**
-	 * 分两列：按顺序把每一条放进当前较短的一列。
-	 * 前面的条目放哪一列只看它之前的条目，翻页追加时已经排好的卡片不会换列。
+	 * 自适应分列（手机 2 列，平板 >=720px 3 列）：按顺序把每一条放进当前较短的一列，
+	 * 翻页追加时已排好的卡片不换列。
 	 */
 	const columns = computed((): NoteColumn[] => {
-		const left: Note[] = []
-		const right: Note[] = []
-		let leftHeight = 0
-		let rightHeight = 0
+		const colKeys = columnCount.value == 3 ? ['left', 'mid', 'right'] : ['left', 'right']
+		const buckets: Note[][] = []
+		const heights: number[] = []
+		for (let i = 0; i < colKeys.length; i++) {
+			buckets.push([] as Note[])
+			heights.push(0)
+		}
 		const list = visibleNotes.value
 		for (let index = 0; index < list.length; index++) {
 			const note = list[index]
-			const height = estimateHeight(note) + GAP
-			if (leftHeight <= rightHeight) {
-				left.push(note)
-				leftHeight = leftHeight + height
-			} else {
-				right.push(note)
-				rightHeight = rightHeight + height
+			let pick = 0
+			for (let c = 1; c < heights.length; c++) {
+				if (heights[c] < heights[pick]) {
+					pick = c
+				}
 			}
+			buckets[pick].push(note)
+			heights[pick] = heights[pick] + estimateHeight(note) + GAP
 		}
-		return [{ key: 'left', notes: left } as NoteColumn, { key: 'right', notes: right } as NoteColumn] as NoteColumn[]
-	})
-
-	const leftNotes = computed((): Note[] => {
-		return columns.value[0].notes
-	})
-
-	const rightNotes = computed((): Note[] => {
-		return columns.value[1].notes
+		const out: NoteColumn[] = []
+		for (let i = 0; i < colKeys.length; i++) {
+			out.push({ key: colKeys[i], notes: buckets[i] } as NoteColumn)
+		}
+		return out
 	})
 
 	/** 点赞数：上万以后写成「1.2万」 */

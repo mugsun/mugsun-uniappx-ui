@@ -1,5 +1,6 @@
 <script setup lang="ts">
 	import { bindMsA11y } from '../../common/a11y'
+	import { handleMsBackPress } from '../../common/back-stack'
 	import { getMsConfig, msNavigateBack } from '../../common/config'
 	import { msActiveDark, msPrimaryHex } from '../../common/brand'
 	import { msThemeClass } from '../../common/theme'
@@ -150,7 +151,7 @@
 		customClass: '',
 	})
 
-	const emit = defineEmits(['go-back', 'go-home', 'retry', 'scroll', 'scrolltolower', 'refresherrefresh', 'network-change'])
+	const emit = defineEmits(['go-back', 'go-home', 'retry', 'scroll', 'scrolltolower', 'refresherrefresh', 'refresherrestore', 'refresherabort', 'network-change'])
 	const msConfig = useMsConfig()
 
 	const _i18nEmptyTitle = computed((): string => msConfig.tDefault(props.emptyTitle, '暂无内容', 'emptyContent'))
@@ -352,6 +353,18 @@
 		return style
 	})
 
+	/** 无 #footer 插槽但开启 keyboardAvoid 时，在滚动/正文尾部动态垫高软键盘高度 */
+	const contentBottomSpacerStyle = computed((): Record<string, string | number> => {
+		if (!hasFooter.value && props.keyboardAvoid && kb.height.value > 0) {
+			return { height: kb.height.value.toString() + 'px' }
+		}
+		return {}
+	})
+
+	const showBodyKeyboardSpacer = computed((): boolean => {
+		return !hasFooter.value && props.keyboardAvoid && kb.height.value > 0
+	})
+
 	function onGoBack(): void {
 		armBypassNextBack()
 		emit('go-back')
@@ -376,6 +389,10 @@
 			bypassNextBack = false
 			clearBypassTimer()
 			return false
+		}
+		// 优先逐层关闭页内打开的弹层/弹窗（LIFO），全部关闭后再交由页面级 beforeBack 决定是否返回
+		if (handleMsBackPress()) {
+			return true
 		}
 		if (props.beforeBack == null) {
 			return false
@@ -415,22 +432,53 @@
 		emit('retry')
 	}
 
+	let lastScrollY = 0
+	let scrollResetTimer = -1
+
+	function clearScrollResetTimer(): void {
+		if (scrollResetTimer != -1) {
+			clearTimeout(scrollResetTimer)
+			scrollResetTimer = -1
+		}
+	}
+
 	function scrollToTop(): void {
 		if (isDestroyed) {
 			return
 		}
+		clearScrollResetTimer()
 		scrollSeq = scrollSeq + 1
 		const seq = scrollSeq
-		innerScrollTop.value = 1
+		const rawAnchor = lastScrollY > 1 ? Math.round(lastScrollY) : 1
+		const anchor = innerScrollTop.value == rawAnchor ? rawAnchor + 1 : rawAnchor
+		innerScrollTop.value = anchor
+		// #ifdef APP
+		// 鸿蒙 ArkUI / 原生 scroll-view 会合并同帧内连续两次 scroll-top 赋值导致归零失效，跨过一帧后再置 0
+		scrollResetTimer = setTimeout(() => {
+			scrollResetTimer = -1
+			if (isDestroyed || seq != scrollSeq) {
+				return
+			}
+			innerScrollTop.value = 0
+			lastScrollY = 0
+		}, 32)
+		// #endif
+		// #ifndef APP
 		nextTick(() => {
 			if (isDestroyed || seq != scrollSeq) {
 				return
 			}
 			innerScrollTop.value = 0
+			lastScrollY = 0
 		})
+		// #endif
 	}
 
 	function onScroll(event: UniScrollEvent): void {
+		const top = event != null && event.detail != null ? event.detail.scrollTop : 0
+		if (typeof top == 'number' && top >= 0) {
+			lastScrollY = top
+		}
 		emit('scroll', event)
 	}
 
@@ -440,6 +488,14 @@
 
 	function onRefresherRefresh(event: any): void {
 		emit('refresherrefresh', event)
+	}
+
+	function onRefresherRestore(event: any): void {
+		emit('refresherrestore', event)
+	}
+
+	function onRefresherAbort(event: any): void {
+		emit('refresherabort', event)
 	}
 
 	watch(
@@ -458,6 +514,7 @@
 	onBeforeUnmount(() => {
 		isDestroyed = true
 		scrollSeq = scrollSeq + 1
+		clearScrollResetTimer()
 		bypassNextBack = false
 		clearBypassTimer()
 		stopNetworkWatch()
@@ -547,12 +604,15 @@
 				@scroll="onScroll"
 				@scrolltolower="onScrollToLower"
 				@refresherrefresh="onRefresherRefresh"
+				@refresherrestore="onRefresherRestore"
+				@refresherabort="onRefresherAbort"
 			>
 				<view v-if="responsive" :style="responsiveBodyStyle">
 					<slot />
 				</view>
 				<slot v-else />
-				<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+				<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
+				<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
 			</scroll-view>
 			<!-- #endif -->
 			<!-- #ifndef APP-ANDROID -->
@@ -569,19 +629,23 @@
 				@scroll="onScroll"
 				@scrolltolower="onScrollToLower"
 				@refresherrefresh="onRefresherRefresh"
+				@refresherrestore="onRefresherRestore"
+				@refresherabort="onRefresherAbort"
 			>
 				<view v-if="responsive" :style="responsiveBodyStyle">
 					<slot />
 				</view>
 				<slot v-else />
-				<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+				<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
+				<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
 			</scroll-view>
 			<!-- #endif -->
 		</template>
 
 		<view v-else class="ms-page__body" :style="responsiveBodyStyle">
 			<slot />
-			<ms-safe-area v-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+			<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
+			<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
 		</view>
 
 		<view v-if="hasFooter" class="ms-page__footer" :style="footerWrapStyle">
@@ -604,6 +668,7 @@
 
 	@import '../../styles/theme-presets.scss';
 	@import '../../styles/scale.scss';
+	@import '../../styles/perf.scss';
 	@import '../../styles/motion.scss';
 
 	.ms-page {

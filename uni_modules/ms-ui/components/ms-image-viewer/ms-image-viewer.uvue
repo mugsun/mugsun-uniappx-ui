@@ -6,7 +6,7 @@
 	import { msNextTick } from '../../common/next-tick'
 	import IllustrationArt from '../ms-empty/illustration-art.uvue'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
 	/**
 	 * 大图预览：
@@ -472,12 +472,10 @@
 	}
 
 	// #ifdef WEB
+	const escId = 'ms-iv-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
+
 	function onWebKeyDown(evt: KeyboardEvent): void {
 		if (!rendered.value || !isOpen.value) {
-			return
-		}
-		if (evt.key == 'Escape') {
-			close()
 			return
 		}
 		if (evt.key == 'ArrowLeft') {
@@ -494,10 +492,16 @@
 			return
 		}
 		keyBound = true
+		pushMsWebEsc(escId, () => {
+			if (rendered.value && isOpen.value) {
+				close()
+			}
+		})
 		window.addEventListener('keydown', onWebKeyDown)
 	}
 
 	function unbindWebKeys(): void {
+		removeMsWebEsc(escId)
 		if (!keyBound) {
 			return
 		}

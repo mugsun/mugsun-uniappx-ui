@@ -430,14 +430,16 @@
 	onMounted(() => {
 		syncMsA11y(groupRef.value, { role: 'tablist' })
 		// #ifdef WEB
-		if (typeof ResizeObserver != 'undefined' && groupRef.value != null && (groupRef.value as any) instanceof Element) {
+		const rawGroup = groupRef.value as any
+		const groupDom = rawGroup != null && rawGroup.$el != null ? rawGroup.$el : rawGroup
+		if (typeof ResizeObserver != 'undefined' && groupDom instanceof Element) {
 			groupObserver = new ResizeObserver((entries: ResizeObserverEntry[]) => {
 				if (!isDestroyed && entries.length > 0 && entries[0].contentRect.width > 0) {
 					invalidateCache()
 					measureSlider(false, false)
 				}
 			})
-			groupObserver.observe(groupRef.value as unknown as Element)
+			groupObserver.observe(groupDom)
 		}
 		// #endif
 		clearMeasureTimer()
@@ -685,7 +687,7 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		transition-property: color, opacity;
+		transition-property: opacity;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
 	}

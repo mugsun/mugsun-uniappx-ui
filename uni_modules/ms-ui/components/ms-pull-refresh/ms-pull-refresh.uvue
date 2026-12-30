@@ -2,7 +2,6 @@
 	// #ifdef MP-WEIXIN
 	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
 	// #endif
-	import { msT } from '../../common/i18n'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y } from '../../common/a11y'
 
@@ -83,6 +82,7 @@
 	const COLLAPSE_MS = 400
 	const status = ref<string>('idle')
 	const triggered = ref<boolean>(false)
+	const tipHiding = ref<boolean>(false)
 	const pullDistance = ref<number>(0)
 	/** 程序滚动目标位置与动画开关 */
 	const innerScrollTop = ref<number>(0)
@@ -102,11 +102,11 @@
 	let lastDy = 0
 
 	const defaultTexts = computed((): Record<string, string> => ({
-		idle: msT('pullRefresh', '下拉刷新'),
-		pulling: msT('pullRefresh', '下拉刷新'),
-		loosing: msT('releaseRefresh', '释放刷新'),
-		refreshing: msT('refreshing', '正在刷新…'),
-		done: msT('refreshSuccess', '刷新完成'),
+		idle: msConfig.t('pullRefresh', '下拉刷新'),
+		pulling: msConfig.t('pullRefresh', '下拉刷新'),
+		loosing: msConfig.t('releaseRefresh', '释放刷新'),
+		refreshing: msConfig.t('refreshing', '正在刷新…'),
+		done: msConfig.t('refreshSuccess', '刷新完成'),
 	}))
 
 	const tipText = computed((): string => {
@@ -174,7 +174,14 @@
 	})
 
 	const tipClass = computed((): string => {
-		return 'ms-pull-refresh__tip ms-pull-refresh__tip--' + status.value
+		const parts: string[] = ['ms-pull-refresh__tip', 'ms-pull-refresh__tip--' + status.value]
+		if (tipHiding.value) {
+			parts.push('ms-pull-refresh__tip--hiding')
+		}
+		if (msConfig.reducedMotion.value) {
+			parts.push('ms-pull-refresh__tip--static')
+		}
+		return parts.join(' ')
 	})
 
 	const tipTextClass = computed((): string => {
@@ -186,7 +193,7 @@
 	function syncRootA11y(): void {
 		syncMsA11y(rootRef.value, {
 			role: 'region',
-			'aria-label': msT('pullRefresh', '下拉刷新'),
+			'aria-label': msConfig.t('pullRefresh', '下拉刷新'),
 			'aria-busy': isRefreshing.value ? 'true' : 'false',
 		})
 	}
@@ -315,6 +322,7 @@
 		if (dy < 1) {
 			setStatus('idle')
 		} else if (rising || status.value != 'idle') {
+			tipHiding.value = false
 			// 没到阈值就松手后，Android 在刷新区弹回去的途中还会接着发 refresherpulling（位移一路变小到 0）。
 			// idle 下位移变大才算又开始下拉，弹回途中的不算
 			setStatus(dy >= props.threshold ? 'loosing' : 'pulling')
@@ -371,13 +379,15 @@
 	/** 撑开刷新区。正在收起就先不动，收起放完时由 collapse 里的定时器撑开 */
 	function expand(): void {
 		lastProgrammaticExpandAt = Date.now()
+		tipHiding.value = false
 		if (collapseTimer == -1) {
 			triggered.value = true
 		}
 	}
 
-	/** 收起刷新区，动画放完后「刷新完成」回到 idle；这期间又开始了一轮刷新，就在放完时重新撑开 */
+	/** 收起刷新区，动画放完后「刷新完成」回到 idle；收起前先淡出文案避免回弹半截被裁切 */
 	function collapse(): void {
+		tipHiding.value = true
 		triggered.value = false
 		clearCollapseTimer()
 		collapseTimer = setTimeout(() => {
@@ -386,9 +396,11 @@
 				return
 			}
 			if (isRefreshing.value) {
+				tipHiding.value = false
 				lastProgrammaticExpandAt = Date.now()
 				triggered.value = true
 			} else if (status.value == 'done' && doneTimer == -1) {
+				tipHiding.value = false
 				setStatus('idle')
 			}
 		}, COLLAPSE_MS)
@@ -593,6 +605,18 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
+		opacity: 1;
+		transition-property: opacity;
+		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
+		transition-timing-function: $ms-motion-ease-out;
+	}
+
+	.ms-pull-refresh__tip--hiding {
+		opacity: 0;
+	}
+
+	.ms-pull-refresh__tip--static {
+		transition-duration: 0ms;
 	}
 
 	.ms-pull-refresh__tip-row {

@@ -98,7 +98,7 @@ export function buildThemeTokens(
 		primary,
 		isWeb,
 		palette: customPalette.length > 0 ? customPalette : curated,
-		surfaceBg: dark ? '#18181b' : '#ffffff',
+		surfaceBg: dark ? '#1c1c1e' : '#ffffff',
 		textPrimary: dark ? '#f4f4f5' : '#18181b',
 		textSecondary: dark ? '#a1a1aa' : '#52525b',
 		textMuted: dark ? '#71717a' : '#71717a',

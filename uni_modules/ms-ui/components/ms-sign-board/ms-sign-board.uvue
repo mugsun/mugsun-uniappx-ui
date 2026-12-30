@@ -11,6 +11,7 @@
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/component/canvas.html · create-canvas-context-async.md · canvasrenderingcontext2d.md · component/common.md#unitouch
 	 */
 	import { useMsConfig } from '../../common/config-context'
+	import { parseMsHexRgb, rgbToMsHex } from '../../common/color'
 	import { msNextTick } from '../../common/next-tick'
 	import { useMsFormField } from '../../common/form-field'
 	import { showMsToast } from '../../common/feedback'
@@ -39,6 +40,7 @@
 		penType: PenType
 		strokeWidth: number
 		strokeColor: string
+		useThemeInk: boolean
 		seed: number
 		samples: InkSample[]
 	}
@@ -77,12 +79,12 @@
 	const props = withDefaults(defineProps<Props>(), {
 		penType: 'default',
 		strokeWidth: 8,
-		strokeColor: '#000000',
+		strokeColor: '',
 		disabled: false,
 		placeholder: '请在此处签名',
 		haptic: true,
 		height: 0,
-		backgroundColor: '#ffffff',
+		backgroundColor: '',
 		transparent: false,
 		customClass: '',
 	})
@@ -123,9 +125,60 @@
 	/** 正在写的这一笔；没在写时为 null */
 	let active: InkStroke | null = null
 	let activeSamples: InkSample[] = [] as InkSample[]
+	const autoDarkPaper = computed((): boolean => {
+		return !props.transparent && props.backgroundColor.length == 0 && msConfig.isDark.value
+	})
+
+	const effectiveBackgroundColor = computed((): string => {
+		if (props.backgroundColor.length > 0) {
+			return props.backgroundColor
+		}
+		return msConfig.isDark.value ? '#1c1c1e' : '#ffffff'
+	})
+
+	function srgbLinear(channel: number): number {
+		const v = channel / 255
+		return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+	}
+
+	/** 自动暗色纸面（#1c1c1e）下防止显式深色墨水（如 #000000 / #0052d9）隐形：无彩色翻转纯白、深彩色混白提亮至 >=4.5:1 */
+	function adaptInkForSurface(rawColor: string, darkSurface: boolean): string {
+		if (!darkSurface) {
+			return rawColor
+		}
+		const rgb = parseMsHexRgb(rawColor)
+		if (rgb == null) {
+			return rawColor
+		}
+		const lum = 0.2126 * srgbLinear(rgb[0]) + 0.7152 * srgbLinear(rgb[1]) + 0.0722 * srgbLinear(rgb[2])
+		const bgLum = 0.0116
+		const cr = (Math.max(lum, bgLum) + 0.05) / (Math.min(lum, bgLum) + 0.05)
+		if (cr >= 4.5) {
+			return rawColor
+		}
+		const spread = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2])
+		if (spread <= 24) {
+			return '#ffffff'
+		}
+		const lifted = [
+			Math.round((rgb[0] * 68 + 255 * 32) / 100),
+			Math.round((rgb[1] * 68 + 255 * 32) / 100),
+			Math.round((rgb[2] * 68 + 255 * 32) / 100),
+		]
+		return rgbToMsHex(lifted)
+	}
+
+	const effectiveStrokeColor = computed((): string => {
+		if (props.strokeColor.length > 0) {
+			return adaptInkForSurface(props.strokeColor, autoDarkPaper.value)
+		}
+		return msConfig.isDark.value ? '#ffffff' : '#1d2129'
+	})
+
 	let activePenType: PenType = 'default'
 	let activeStrokeWidth = 8
-	let activeStrokeColor = '#000000'
+	let activeStrokeColor = '#1d2129'
+	let activeUseThemeInk = true
 	let activeSeed = 0
 	/** 落笔后正在测量画布位置 */
 	let measuring = false
@@ -188,7 +241,7 @@
 		if (props.transparent) {
 			return
 		}
-		c.fillStyle = props.backgroundColor.length > 0 ? props.backgroundColor : '#ffffff'
+		c.fillStyle = effectiveBackgroundColor.value
 		// #ifdef MP-WEIXIN
 		const r = Math.min(11, cssWidth / 2, cssHeight / 2)
 		if (r > 0 && cssWidth > 0 && cssHeight > 0) {
@@ -217,7 +270,7 @@
 			return
 		}
 		c.save()
-		c.fillStyle = '#6e6e73'
+		c.fillStyle = msConfig.isDark.value ? '#636366' : '#8e8e93'
 		c.font = '15px sans-serif'
 		c.textAlign = 'center'
 		c.textBaseline = 'middle'
@@ -299,13 +352,16 @@
 		// 种子只由「第几笔 + 落笔位置」决定，同样的输入画出同样的铅笔颗粒
 		const pen = resolvePenType(props.penType)
 		const width = props.strokeWidth > 0 ? props.strokeWidth : 8
-		const color = props.strokeColor.length > 0 ? props.strokeColor : STROKE
+		const useThemeInk = props.strokeColor.length == 0
+		const rawStroke = props.strokeColor.length > 0 ? props.strokeColor : STROKE
+		const color = effectiveStrokeColor.value.length > 0 ? effectiveStrokeColor.value : STROKE
 		const seed = strokes.length * 7919 + Math.floor(Math.abs(x) * 13 + Math.abs(y) * 31)
 		const ink = beginInk(pen, width, x, y, time, seed)
 		active = ink
 		activePenType = pen
 		activeStrokeWidth = width
-		activeStrokeColor = color
+		activeStrokeColor = rawStroke
+		activeUseThemeInk = useThemeInk
 		activeSeed = seed
 		activeSamples = [{ x: x, y: y, time: time } as InkSample] as InkSample[]
 		let clearedRedo = false
@@ -356,6 +412,7 @@
 			penType: activePenType,
 			strokeWidth: activeStrokeWidth,
 			strokeColor: activeStrokeColor,
+			useThemeInk: activeUseThemeInk,
 			seed: activeSeed,
 			samples: activeSamples,
 		} as StrokeRecord
@@ -371,7 +428,10 @@
 		}
 		const first = rec.samples[0]
 		const ink = beginInk(rec.penType, rec.strokeWidth, first.x, first.y, first.time, rec.seed)
-		const color = rec.strokeColor.length > 0 ? rec.strokeColor : STROKE
+		const rawStroke = rec.strokeColor.length > 0 ? rec.strokeColor : STROKE
+		const color = rec.useThemeInk
+			? (msConfig.isDark.value ? '#ffffff' : '#1d2129')
+			: adaptInkForSurface(rawStroke, autoDarkPaper.value)
 		c.fillStyle = color
 		if (ink.pen == 'pencil') {
 			c.strokeStyle = color
@@ -962,9 +1022,18 @@
 		}, instance)
 	})
 
-	watch([(): string => props.backgroundColor, (): boolean => props.transparent, (): string => displayPlaceholder.value], () => {
-		redrawAll()
-	})
+	watch(
+		[
+			(): string => effectiveBackgroundColor.value,
+			(): boolean => autoDarkPaper.value,
+			(): boolean => msConfig.isDark.value,
+			(): boolean => props.transparent,
+			(): string => displayPlaceholder.value,
+		],
+		() => {
+			redrawAll()
+		},
+	)
 
 	function syncA11y(): void {
 		syncMsA11y(rootRef.value, {
@@ -1116,10 +1185,10 @@
 		justify-content: center;
 		pointer-events: none;
 	}
-	/* 画布固定白底，提示也用固定的浅灰，不跟主题变 */
+	/* 提示文字跟随主题占位色，亮暗双态清晰柔和 */
 	.ms-sign-board__hint-text {
 		font-size: var(--ms-font-md, #{$ms-font-md});
-		color: $ms-color-placeholder;
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
 		text-align: center;
 	}
 </style>

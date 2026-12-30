@@ -4,6 +4,41 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [Unreleased]
+
+### 修复与体验优化
+
+- **暗色对比度、主题零闪烁与令牌一致性**
+  - 新增 `--ms-color-primary-text` 与提亮暗色 `--ms-color-danger-text`，
+    修复深色及品牌预设下的前景色 WCAG AA 对比度
+  - 校准 `ms-brand-on` 与 `ms-brand-primary-text` 阈值（同步
+    `brand.ts` 与 `theme-vars.scss`），修复翠绿等饱和主色暗态白字与
+    前景色对比度
+  - 注入首帧暗色预设与移除 `background-color` / `color` 慢过渡，
+    消除暗色冷启闪白及 `ms-segmented` / `ms-tabs` 切题白底闪屏
+- **弹层、命令式反馈与五端交互可靠性**
+  - `ms-feedback-dialog` 升级通栏 `0.5px` 发丝线与 Web 端 `z-index: 9999`，
+    新增挂载存活检测与看门狗自动回收，修复轻提示卡死静默
+  - 新增捕获阶段 `pushMsWebBackGuard` 与全局 LIFO `pushMsWebEsc`，
+    拦截 Android Chrome 物理返回键关闭顶层弹窗而不弹出底层页面
+  - `ms-popup` 与 `ms-feedback-dialog` 进场保持不透明、退场瞬时隐去，
+    消除居中模态框透字；小程序端改走响应式类名彻底消除模态隐形陷阱
+  - 修复 `ms-popup` 底部 `#footer` 高度裁切与 `ms-permission-banner`
+    跨实例互斥协调
+- **页面容器、表单输入与跨端渲染打磨**
+  - `ms-page` 引入 `perf.scss`、优先消费 `handleMsBackPress()`、支持无
+    `#footer` 软键盘避让，修复鸿蒙 `scrollToTop()` 合并失效并补充
+    `refresherrestore` / `refresherabort` 事件透传
+  - `useKeyboard` 补充 Web 端 `visualViewport` 实时差值监听（精确适配
+    iOS Safari 并规避 Android Chrome 双重裁切）；Web 端输入框保底
+    `16px` 避免 iOS Safari 聚焦缩放
+  - 修复 `ms-cell` 英文单词硬断与右备注向左溢出、`ms-result` 操作区
+    在小程序端塌缩、`ms-picker` 选区指示线、`ms-swipe-cell` 左缘手势
+    冲突、`ms-search` IME Esc 误关、`ms-sign-board` 暗底墨色自适应、
+    `ms-divider` 发丝线及装饰矢量图无障碍漏读问题
+  - 升级开发依赖 `playwright` 至 `^1.66.1`，补充 10 项状态机与跨端
+    回归契约守卫
+
 ## [1.1.0] - 2026-12-28
 
 ### 变更

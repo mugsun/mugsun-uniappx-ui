@@ -5,7 +5,7 @@
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
 	import { useSafeArea } from '../../common/safe-area'
-	import { useMsBackStack } from '../../common/back-stack'
+	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
 	import { useMsZIndex, useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -396,22 +396,30 @@
 		}
 	}
 
-	// #ifdef WEB
-	function onWebKeyDown(e: KeyboardEvent): void {
-		if (e.key == 'Escape' && isOpen.value) {
-			close()
+	const escId = 'ms-mp-esc-' + idSeq.toString()
+
+	function bindWebEsc(active: boolean): void {
+		if (active) {
+			pushMsWebEsc(escId, () => {
+				if (isOpen.value) {
+					close()
+				}
+			})
+		} else {
+			removeMsWebEsc(escId)
 		}
 	}
-	// #endif
 
 	watch(
 		(): boolean => isOpen.value,
 		(v: boolean) => {
 			if (v) {
 				refreshSafeArea()
+				bindWebEsc(true)
 				emit('open')
 				playEnter()
 			} else {
+				bindWebEsc(false)
 				playLeave()
 			}
 		},
@@ -439,25 +447,17 @@
 
 	onMounted(() => {
 		if (isOpen.value) {
+			bindWebEsc(true)
 			emit('open')
 			playEnter()
 		}
-		// #ifdef WEB
-		if (typeof window != 'undefined') {
-			window.addEventListener('keydown', onWebKeyDown)
-		}
-		// #endif
 	})
 
 	onBeforeUnmount(() => {
 		isDestroy = true
 		animSeq = animSeq + 1
 		clearAnimTimer()
-		// #ifdef WEB
-		if (typeof window != 'undefined') {
-			window.removeEventListener('keydown', onWebKeyDown)
-		}
-		// #endif
+		bindWebEsc(false)
 	})
 
 	defineExpose({

@@ -231,6 +231,31 @@ function ensureSystemThemeWatch(): void {
 	// #endif
 }
 
+function syncWebDocumentSurface(dark: boolean): void {
+	// #ifdef WEB
+	if (typeof document != 'undefined') {
+		const bg = dark ? navBgDark : navBgLight
+		const root = document.documentElement
+		if (root != null) {
+			root.style.backgroundColor = bg
+			root.style.colorScheme = dark ? 'dark' : 'light'
+			if (root.classList != null) {
+				if (dark) {
+					root.classList.add('ms-boot-dark')
+					root.classList.remove('ms-boot-light')
+				} else {
+					root.classList.add('ms-boot-light')
+					root.classList.remove('ms-boot-dark')
+				}
+			}
+		}
+		if (document.body != null) {
+			document.body.style.backgroundColor = bg
+		}
+	}
+	// #endif
+}
+
 function applyMode(mode: MsThemeMode): void {
 	// 仅在跟随系统（auto）时懒读取设备主题并挂载监听，避免宿主固定 light/dark 规避隐私合规前提前调用 uni.getDeviceInfo
 	if (mode == 'auto') {
@@ -239,6 +264,7 @@ function applyMode(mode: MsThemeMode): void {
 	msThemeMode.value = mode
 	msThemeDark.value = mode == 'auto' ? msSystemDark.value : mode == 'dark'
 	setMsActiveAppearance(msThemeDark.value, msFontScale.value == 'lg')
+	syncWebDocumentSurface(msThemeDark.value)
 	// #ifdef APP
 	// 框架自带的界面（操作菜单、弹窗）和 pages.json 里引用了 theme.json 的导航栏跟着应用主题走：
 	// 新页面一创建就是对的颜色，转场时不会先亮后暗
@@ -256,6 +282,7 @@ function onSystemChange(dark: boolean): void {
 		msThemeDark.value = dark
 	}
 	setMsActiveAppearance(msThemeDark.value, msFontScale.value == 'lg')
+	syncWebDocumentSurface(msThemeDark.value)
 	// 引用了 theme.json 的导航栏会被宿主按系统的亮暗重画；用户固定了亮或暗时要按实际显示的再画回来
 	syncMsNavBar()
 }
@@ -458,6 +485,7 @@ function applyNavBar(): void {
 		}
 	} catch (_e) {}
 	// #ifdef WEB
+	syncWebDocumentSurface(dark)
 	// Web SPA 命中缓存页时，getCurrentPages() 尾部可能仍指向其他页导致
 	// uni.setNavigationBarColor 未刷新当前可见的 uni-page-head；同步更新顶栏底色、字色与返回箭头描边
 	if (typeof document != 'undefined') {

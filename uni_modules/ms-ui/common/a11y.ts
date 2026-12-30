@@ -25,7 +25,7 @@ function applyMsA11yAttrs(el: any, attrs: A11yAttrMap): void {
 			}
 		} else {
 			const str = String(v)
-			if (str.length == 0) {
+			if (str.length == 0 && k != 'alt') {
 				if (typeof raw.removeAttribute == 'function') {
 					raw.removeAttribute(k)
 				}
