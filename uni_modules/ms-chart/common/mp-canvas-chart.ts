@@ -78,7 +78,8 @@ function niceStep(raw: number): number {
 }
 
 function drawGaugeOption(ctx: CanvasRenderingContext2D, cw: number, ch: number, option: Record<string, any>, tokens: MsChartThemeTokens): void {
-	const seriesArr = Array.isArray(option['series']) ? (option['series'] as Record<string, any>[]) : []
+	const series = option['series']
+	const seriesArr = Array.isArray(series) ? series : series != null ? [series] : []
 	const s0 = seriesArr.length > 0 ? seriesArr[0] : null
 	const dataArr = s0 != null && Array.isArray(s0['data']) ? (s0['data'] as Record<string, any>[]) : []
 	const d0 = dataArr.length > 0 ? dataArr[0] : null
@@ -139,12 +140,13 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 	ctx.fillRect(0, 0, cw, ch)
 
 	if (option != null && Object.keys(option).length > 0) {
-		const seriesArr = Array.isArray(option['series']) ? (option['series'] as Record<string, any>[]) : []
+		const series = option['series']
+		const seriesArr = Array.isArray(series) ? series : series != null ? [series] : []
 		if (seriesArr.length > 0 && seriesArr[0]?.['type'] == 'gauge') {
 			drawGaugeOption(ctx, cw, ch, option, tokens)
 			return hit
 		}
-		if (seriesArr.length > 0 && list.length == 0) {
+		if (seriesArr.length > 0 && seriesArr[0] != null) {
 			const s0 = seriesArr[0]
 			const optTypeRaw = String(s0['type'] ?? type)
 			const xAxisRaw = option['xAxis']
@@ -590,6 +592,8 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 			ctx.lineWidth = 2.4
 			ctx.stroke()
 
+		}
+		if (input.showSeries0) {
 			for (let i = 0; i < n; i++) {
 				ctx.beginPath()
 				ctx.arc(px[i], py[i], 3.2, 0, Math.PI * 2)
@@ -648,21 +652,21 @@ export function paintMpCanvasChart(input: MpChartDrawInput): MpHitState {
 				ctx.lineWidth = 2.2
 				ctx.stroke()
 
-				for (let i = 0; i < n1; i++) {
-					ctx.beginPath()
-					ctx.arc(px[i], py1[i], 3, 0, Math.PI * 2)
-					ctx.fillStyle = c1
-					ctx.fill()
-					ctx.strokeStyle = tokens.surfaceBg
-					ctx.lineWidth = 1.6
-					ctx.stroke()
-					if (!input.showSeries0) {
-						hit.hitX.push(px[i] - slot / 2)
-						hit.hitY.push(padT)
-						hit.hitW.push(slot)
-						hit.hitH.push(plotH)
-						hit.hitIndex.push(i)
-					}
+			}
+			for (let i = 0; i < n1; i++) {
+				ctx.beginPath()
+				ctx.arc(px[i], py1[i], 3, 0, Math.PI * 2)
+				ctx.fillStyle = c1
+				ctx.fill()
+				ctx.strokeStyle = tokens.surfaceBg
+				ctx.lineWidth = 1.6
+				ctx.stroke()
+				if (!input.showSeries0) {
+					hit.hitX.push(px[i] - slot / 2)
+					hit.hitY.push(padT)
+					hit.hitW.push(slot)
+					hit.hitH.push(plotH)
+					hit.hitIndex.push(i)
 				}
 			}
 		}

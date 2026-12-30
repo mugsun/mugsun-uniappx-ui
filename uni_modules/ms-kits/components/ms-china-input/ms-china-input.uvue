@@ -11,7 +11,6 @@
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
 	import { useMsFormField } from '../../../ms-ui/common/form-field'
 	import {
-		cleanChinaPhone,
 		formatChinaIdCard,
 		formatChinaPhone,
 		validateChinaIdCard,
@@ -163,13 +162,13 @@
 		if (effectiveMode.value == 'plate') {
 			return validateChinaPlate(v)
 		}
-		return validateChinaPhone(v)
+		return v.length == 11 && validateChinaPhone(v)
 	})
 
 	const isFullLength = computed((): boolean => {
 		const len = rawVal.value.length
 		if (effectiveMode.value == 'phone') {
-			return len >= 11
+			return len == 11
 		}
 		if (effectiveMode.value == 'idcard') {
 			return len >= 18
@@ -209,7 +208,7 @@
 				return v.slice(0, 3) + ' **** ' + v.slice(7)
 			}
 			// 聚焦编辑原生输入框时不强制插空格，避免中间编辑光标跳末尾；失焦后优雅展示 3-4-4 分段
-			return focused.value ? v : formatChinaPhone(v)
+			return focused.value || v.length > 11 ? v : formatChinaPhone(v)
 		}
 		if (effectiveMode.value == 'idcard') {
 			if (masked.value && v.length >= 14) {
@@ -244,7 +243,7 @@
 		if (props.validateTrigger == 'change') {
 			return true
 		}
-		return touched.value || isFullLength.value
+		return touched.value || isFullLength.value || (effectiveMode.value == 'phone' && rawVal.value.length > 11)
 	})
 
 	const statusTip = computed((): string => {
@@ -320,7 +319,12 @@
 	function commit(next: string): void {
 		let clean = next
 		if (effectiveMode.value == 'phone') {
-			clean = cleanChinaPhone(next)
+			clean = next.replace(/\D/g, '')
+			if (clean.startsWith('0086') && clean.length == 15) {
+				clean = clean.slice(4)
+			} else if (clean.startsWith('861') && clean.length == 13) {
+				clean = clean.slice(2)
+			}
 		} else if (effectiveMode.value == 'idcard') {
 			clean = next.toUpperCase().replace(/[^0-9X]/g, '').slice(0, 18)
 		} else {
@@ -391,7 +395,7 @@
 		}
 		masked.value = false
 		nextTick(() => {
-			inputFocus.value = true
+			if (!effectiveDisabled.value) inputFocus.value = true
 		})
 	}
 
@@ -420,7 +424,7 @@
 		if (needMount) {
 			mpKbTimer = setTimeout(() => {
 				mpKbTimer = -1
-				if (!destroyed) kbOpen.value = true
+				if (!destroyed && !effectiveDisabled.value) kbOpen.value = true
 			}, 24) as number
 		} else {
 			kbOpen.value = true
@@ -433,12 +437,14 @@
 	}
 
 	function onKbVisibleChange(vis: boolean): void {
+		if (vis && effectiveDisabled.value) return
 		// #ifdef MP-WEIXIN
 		if (!vis && mpKbTimer != -1) {
 			clearTimeout(mpKbTimer)
 			mpKbTimer = -1
 		}
 		// #endif
+		if (vis == kbOpen.value) return
 		kbOpen.value = vis
 		if (!vis) {
 			if (rawVal.value.length > 0) {
@@ -449,7 +455,24 @@
 		}
 	}
 
+	watch(effectiveDisabled, (disabled: boolean) => {
+		if (!disabled) return
+		if (focused.value || inputFocus.value) {
+			inputFocus.value = false
+			focused.value = false
+			uni.hideKeyboard()
+		}
+		// #ifdef MP-WEIXIN
+		if (mpKbTimer != -1) {
+			clearTimeout(mpKbTimer)
+			mpKbTimer = -1
+		}
+		// #endif
+		if (kbOpen.value) onKbVisibleChange(false)
+	})
+
 	function onKbUpdate(val: string): void {
+		if (effectiveDisabled.value) return
 		commit(val)
 	}
 
@@ -485,6 +508,7 @@
 	}
 
 	function onMpGetPhoneNumber(evt: any): void {
+		if (effectiveDisabled.value) return
 		emit('getphonenumber', evt)
 	}
 

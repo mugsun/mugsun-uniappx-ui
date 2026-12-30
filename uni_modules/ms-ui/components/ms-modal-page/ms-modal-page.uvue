@@ -369,7 +369,14 @@
 		}
 		if (props.beforeClose != null) {
 			closingGuard = true
-			Promise.resolve(props.beforeClose())
+			let result: boolean | Promise<boolean>
+			try {
+				result = props.beforeClose()
+			} catch (_err) {
+				closingGuard = false
+				return
+			}
+			Promise.resolve(result)
 				.then((allow: boolean) => {
 					closingGuard = false
 					if (!isDestroy && allow != false) {

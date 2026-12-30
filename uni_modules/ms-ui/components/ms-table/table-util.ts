@@ -34,9 +34,18 @@ export function readTableString(row: Record<string, any>, key: string): string {
 	return value == null ? '' : ('' + value)
 }
 
-export function resolveRowKey(row: Record<string, any>, rowKey: string, index: number): string {
-	const key = readTableString(row, rowKey)
-	return key.length > 0 ? key : '__ms_row_' + index.toString()
+const fallbackRowKeys = new WeakMap<Record<string, any>, string>()
+let nextRowId = 0
+
+export function resolveRowKey(row: Record<string, any>, rowKey: string): string {
+	const key = rowKey.length > 0 ? readTableString(row, rowKey) : ''
+	if (key.length > 0) return key
+	const cached = fallbackRowKeys.get(row)
+	if (cached != null) return cached
+	nextRowId = nextRowId + 1
+	const generated = '__ms_row_' + nextRowId.toString()
+	fallbackRowKeys.set(row, generated)
+	return generated
 }
 
 export function readTableBool(row: Record<string, any>, key: string, fallback: boolean): boolean {
@@ -298,7 +307,7 @@ export function filterCheckableKeys(data: Record<string, any>[], rowKey: string)
 	for (let i = 0; i < data.length; i++) {
 		const row = data[i]
 		if (isRowCheckable(row)) {
-			keys.push(resolveRowKey(row, rowKey, i))
+			keys.push(resolveRowKey(row, rowKey))
 		}
 	}
 	return keys

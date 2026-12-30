@@ -167,9 +167,7 @@
 	}
 
 	function commitToggle(next: boolean): void {
-		if (destroyed) {
-			return
-		}
+		if (destroyed || _effDisabled.value || props.loading) return
 		msConfig.triggerHaptic('light', props.haptic)
 		emit('update:modelValue', next)
 		emit('change', next)
@@ -177,10 +175,8 @@
 	}
 
 	async function onTap(): Promise<void> {
+		if (destroyed || !canTap.value) return
 		emit('click', props.modelValue)
-		if (!canTap.value) {
-			return
-		}
 		const next = !props.modelValue
 		const guard = props.beforeChange
 		if (guard == null) {
@@ -227,7 +223,7 @@
 	const switchRef = ref<UniElement | null>(null)
 
 	watch(
-		(): boolean => props.modelValue,
+		() => [props.modelValue, _effDisabled.value, props.loading],
 		() => {
 			// 外部受控值变更时使在途异步 beforeChange 失效，防旧结果覆盖新状态
 			toggleSeq = toggleSeq + 1

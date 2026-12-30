@@ -181,13 +181,12 @@
 	})
 	// #endif
 
-	function stageStyleFor(idx: number): Record<string, string | number> | undefined {
+	function stageStyleFor(idx: number): Record<string, string | number> {
 		// #ifdef MP-WEIXIN
-		return idx == active.value ? mpStageStyle.value : undefined
+		if (idx == active.value) return mpStageStyle.value
 		// #endif
-		// #ifndef MP-WEIXIN
-		return undefined
-		// #endif
+		// 原生端的 transform 由手势直写，样式绑定仍需提供可枚举对象。
+		return {}
 	}
 
 	function stageElId(index: number): string {
@@ -844,6 +843,15 @@
 		}
 	}
 
+	function onStageTouchCancel(): void {
+		clearSingleTapTimer()
+		lastTapTime = 0
+		gMoved = props.zoomable || props.pullToDismiss
+		gStartDist = 0
+		gStartScale = 1
+		resetTransform(false)
+	}
+
 	function onStageTouchEnd(): void {
 		if (!props.zoomable && !props.pullToDismiss) {
 			return
@@ -1238,7 +1246,7 @@
 					@touchstart="onStageTouchStart"
 					@touchmove="onStageTouchMove"
 					@touchend="onStageTouchEnd"
-					@touchcancel="onStageTouchEnd"
+					@touchcancel="onStageTouchCancel"
 				>
 					<view
 						:id="stageElId(slide.index)"

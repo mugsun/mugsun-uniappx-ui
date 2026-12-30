@@ -683,15 +683,30 @@
 
 	function onTouchCancel(): void {
 		held = false
-		finishDrag()
+		touchActive = false
+		axis = 'none'
+		moved = 0
+		velocityX = 0
+		// #ifdef WEB
+		webPointerMoved = false
+		webMouseDragging = false
+		detachWebPointer()
+		detachWebMouseWin()
+		// #endif
+		if (dragging.value) {
+			dragging.value = false
+			syncOffset(startOffset)
+			emit('dragend')
+		}
 	}
 
 	function onContentHold(): void {
-		if (!props.disabled && axis != 'none') {
+		if (props.disabled) return
+		if (axis != 'none') {
 			return
 		}
 		// #ifdef WEB
-		if (!props.disabled && webPointerMoved) {
+		if (webPointerMoved) {
 			return
 		}
 		// #endif
@@ -823,14 +838,7 @@
 		(next: boolean) => {
 			if (next) {
 				actionSeq = actionSeq + 1
-				touchActive = false
-				dragging.value = false
-				axis = 'none'
-				// #ifdef WEB
-				webMouseDragging = false
-				detachWebPointer()
-				detachWebMouseWin()
-				// #endif
+				onTouchCancel()
 				syncOffset(0)
 				releaseGroupMutex()
 			}
@@ -849,7 +857,7 @@
 		}
 		// #endif
 		measure().then(() => {
-			if (isDestroy) return
+			if (isDestroy || props.disabled) return
 			if (props.openedLeft && leftWidth.value > 0) {
 				syncOffset(leftWidth.value)
 				claimGroupMutex()
@@ -909,6 +917,7 @@
 		width: 100%;
 		min-height: 48px;
 		flex-direction: column;
+		border-radius: $ms-radius-lg;
 		overflow: hidden;
 		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}

@@ -2,6 +2,8 @@
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y } from '../../common/a11y'
+	import { msNextTick } from '../../common/next-tick'
+	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
 
 	defineOptions({
@@ -85,6 +87,8 @@
 	const msConfig = useMsConfig()
 
 	const { height: winHeight } = useWindowSize()
+	const safeArea = useSafeArea()
+	const instance = getCurrentInstance()
 	const sheetRef = ref<UniElement | null>(null)
 
 	const isOpen = computed((): boolean => {
@@ -139,18 +143,29 @@
 		return list
 	})
 
+	// 弹层由 ms-popup 统一提供底部安全区。这里只从列表可用高度中扣除，避免重复填充。
+	const headerLines = computed((): number => winHeight.value < 360 ? 1 : 2)
 	const maxScrollH = computed((): number => {
-		const cap = Math.round(winHeight.value * 0.52)
-		return cap < 336 ? Math.max(180, cap) : 336
+		const safe = safeArea.metrics.value
+		const titleH = props.title.length > 0 ? 22 * headerLines.value + 2 : 0
+		const descH = resolvedDesc.value.length > 0 ? 18 * headerLines.value : 0
+		const headerH = titleH + descH > 0 ? titleH + descH + 20 : 0
+		const footerH = props.showCancel ? 58 : 0
+		const inset = safe.bottom > 0 ? safe.bottom + 8 : 0
+		const sheetH = Math.min(560, winHeight.value - safe.top - 12)
+		// 把手 16px，顶部边线 1px。
+		const available = sheetH - 17 - headerH - footerH - inset
+		return Math.max(1, Math.min(336, Math.round(winHeight.value * 0.52), Math.floor(available)))
 	})
 
 	const useListScroll = computed((): boolean => {
 		if (props.theme == 'grid') {
-			return normalized.value.length > 8
+			const rows = Math.ceil(normalized.value.length / 4)
+			return rows > 2 || (rows > 0 && rows * 98 + 20 > maxScrollH.value)
 		}
 		let estHeight = 0
 		for (let i = 0; i < normalized.value.length; i++) {
-			estHeight = estHeight + (normalized.value[i].description.length > 0 ? 64 : 52)
+			estHeight += normalized.value[i].description.length > 0 ? 70 : 52
 		}
 		return estHeight > maxScrollH.value
 	})
@@ -195,14 +210,14 @@
 	}
 
 	function rowHoverClass(item: SheetItem): string {
-		if (item.disabled) {
+		if (item.disabled || interactionLocked.value) {
 			return 'none'
 		}
 		return 'ms-action-sheet__item--pressed'
 	}
 
 	function tileHoverClass(item: SheetItem): string {
-		if (item.disabled) {
+		if (item.disabled || interactionLocked.value) {
 			return 'none'
 		}
 		return msConfig.reducedMotion.value ? 'ms-action-sheet__tile--pressed-static' : 'ms-action-sheet__tile--pressed'
@@ -257,26 +272,65 @@
 		return 'secondary'
 	}
 
+	// 选择、取消和来自返回键/遮罩的关闭共用一把锁，避免钩子挂起时重复发事件。
+	const interactionLocked = ref(false)
+	let closeVersion = 0
+
+	function resetInteraction(): void {
+		closeVersion++
+		interactionLocked.value = false
+	}
+
+	watch((): boolean => isOpen.value, resetInteraction)
+	onBeforeUnmount(resetInteraction)
+
+	function checkClose(): boolean | Promise<boolean> {
+		interactionLocked.value = true
+		const version = closeVersion
+		const settle = (allow: boolean): boolean => {
+			if (version != closeVersion) return false
+			if (!allow) interactionLocked.value = false
+			return allow
+		}
+		try {
+			if (props.beforeClose == null) return true
+			const result = props.beforeClose()
+			if (typeof result == 'boolean') return settle(result)
+			return Promise.resolve(result).then(settle, () => settle(false))
+		} catch (_err) {
+			return settle(false)
+		}
+	}
+
 	function close(): void {
 		if (popupRef.value != null) {
 			popupRef.value!.close()
 			return
 		}
-		emit('update:visible', false)
-		emit('update:modelValue', false)
-		emit('close')
+		// 弹层引用尚未就绪时，仍需遵守相同的关闭拦截约定。
+		const version = closeVersion
+		const result = checkClose()
+		if (typeof result == 'boolean') {
+			if (result) onPopupVisible(false)
+			return
+		}
+		result.then((allow: boolean) => {
+			if (allow && version == closeVersion && isOpen.value) onPopupVisible(false)
+		})
 	}
 
 	function onSelect(item: SheetItem): void {
-		if (item.disabled) {
-			return
-		}
+		if (!isOpen.value || interactionLocked.value || item.disabled) return
+		const autoClose = props.closeOnSelect
+		interactionLocked.value = true
 		if (props.haptic) {
 			msConfig.triggerHaptic(item.tone == 'danger' ? 'medium' : 'light')
 		}
 		emit('select', item.index, item.raw)
-		if (props.closeOnSelect) {
+		if (autoClose) {
 			close()
+		} else {
+			interactionLocked.value = false
 		}
 	}
 
@@ -292,9 +346,9 @@
 		(): string => isOpen.value.toString() + '|' + props.title + '|' + msConfig.locale.value,
 		() => {
 			if (isOpen.value) {
-				nextTick(() => {
+				msNextTick(() => {
 					syncA11y()
-				})
+				}, instance)
 			}
 		},
 	)
@@ -306,6 +360,8 @@
 	})
 
 	function onCancel(): void {
+		if (!isOpen.value || interactionLocked.value) return
+		interactionLocked.value = true
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
@@ -318,6 +374,11 @@
 		emit('update:modelValue', value)
 		if (!value) {
 			emit('close')
+			// 受控父级可以保持面板打开。仅在本轮更新落定后放开重试。
+			const version = closeVersion
+			msNextTick(() => {
+				if (isOpen.value && version == closeVersion) resetInteraction()
+			}, instance)
 		}
 	}
 </script>
@@ -331,15 +392,15 @@
 		:body-padding="false"
 		:body-swipe-to-close="!useListScroll"
 		:close-on-overlay-click="effectiveOverlayClose"
-		:before-close="beforeClose"
+		:before-close="checkClose"
 		:haptic="haptic"
 		:z-index="zIndex"
 		@update:visible="onPopupVisible"
 	>
 		<view ref="sheetRef" :class="sheetClass">
 			<view v-if="title.length > 0 || resolvedDesc.length > 0" class="ms-action-sheet__desc-box">
-				<text v-if="title.length > 0" class="ms-action-sheet__title" :max-lines="2">{{ title }}</text>
-				<text v-if="resolvedDesc.length > 0" class="ms-action-sheet__desc" :max-lines="2">{{ resolvedDesc }}</text>
+				<text v-if="title.length > 0" class="ms-action-sheet__title" :max-lines="headerLines">{{ title }}</text>
+				<text v-if="resolvedDesc.length > 0" class="ms-action-sheet__desc" :max-lines="headerLines">{{ resolvedDesc }}</text>
 				<view class="ms-action-sheet__header-line" />
 			</view>
 			<scroll-view v-if="useListScroll && theme == 'list'" class="ms-action-sheet__scroll" :style="scrollStyle" direction="vertical" :show-scrollbar="false">
@@ -445,7 +506,7 @@
 			<view
 				v-if="showCancel"
 				:class="cancelClass"
-				hover-class="ms-action-sheet__cancel--pressed"
+				:hover-class="interactionLocked ? 'none' : 'ms-action-sheet__cancel--pressed'"
 				:hover-start-time="0"
 				:hover-stay-time="70"
 				@click="onCancel"
@@ -630,6 +691,7 @@
 	}
 
 	.ms-action-sheet__item--pressed {
+		opacity: $ms-opacity-pressed;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 	}
 
@@ -777,6 +839,7 @@
 	}
 
 	.ms-action-sheet__cancel--pressed {
+		opacity: $ms-opacity-pressed;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 	}
 

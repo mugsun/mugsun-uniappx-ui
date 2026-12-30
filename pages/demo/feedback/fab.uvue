@@ -66,7 +66,7 @@
 					/>
 				</view>
 				<text class="demo-fab-hint">
-					当前{{ modelExpanded ? '已展开' : '已收起' }}{{ lastMenu != 'none' && lastMenu.length > 0 ? ' · 已选择「' + lastMenu + '」' : '' }}
+					当前{{ expandState == 'open' ? '已展开' : '已收起' }}{{ lastMenu != 'none' && lastMenu.length > 0 ? ' · 已选择「' + lastMenu + '」' : '' }}
 				</text>
 			</ms-sheet>
 		</view>
@@ -96,6 +96,7 @@
 </template>
 
 <script setup lang="ts">
+	import { handleMsBackPress } from '@/uni_modules/ms-ui/common/back-stack'
 	import { msThemeClass, syncMsNavBar } from '@/uni_modules/ms-ui/common/theme'
 
 	const pageClass = computed((): string => {
@@ -105,14 +106,16 @@
 	const lastClick = ref('')
 	const baseHint = ref('点击任意悬浮按钮体验反馈')
 	const showDefaultFab = ref(false)
-	const expandState = ref('closed')
 
 	function toggleDefaultFab(): void {
 		showDefaultFab.value = !showDefaultFab.value
 		baseHint.value = showDefaultFab.value ? '已显示页面右下角默认悬浮球' : '已收起页面默认悬浮球'
 	}
 	const modelExpanded = ref(false)
-	const rightExpanded = ref(true)
+	const rightExpanded = ref(false)
+	const expandState = computed((): string => (modelExpanded.value || rightExpanded.value ? 'open' : 'closed'))
+
+	onBackPress((): boolean => handleMsBackPress())
 	const lastMenu = ref('')
 	const leftActions = [
 		{ key: 'add', text: '添加', icon: 'add-line' } as Record<string, any>,
@@ -142,7 +145,6 @@
 	}
 
 	function onExpandChange(next: boolean): void {
-		expandState.value = next ? 'open' : 'closed'
 		if (next) rightExpanded.value = false
 	}
 

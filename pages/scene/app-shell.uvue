@@ -25,7 +25,7 @@
 					</view>
 					<view class="wb-user-text">
 						<text class="wb-hello">{{ greeting }}，Mugsun</text>
-						<text class="wb-sub">华东销售部 · 今天有 {{ todos.length }} 项待办</text>
+						<text class="wb-sub">华东销售部 · 今天有 {{ pendingTodoCount }} 项待办</text>
 					</view>
 					<view
 						id="wb-bell"
@@ -288,6 +288,7 @@
 			show-cancel
 			@confirm="onCompleteTodo"
 		/>
+		<ms-feedback-host :active="pageVisible" />
 	</view>
 </template>
 
@@ -347,7 +348,9 @@
 	const GOAL_PERCENT = 82
 	/** 进度条等业绩卡进场得差不多了再开始长 */
 	const FILL_WAIT = 420
+	const TODO_COMPLETED = '已完成'
 
+	const pageVisible = ref(true)
 	const tab = ref(0)
 	const topInset = ref(getMsSafeArea().capsuleTopForBar)
 	const introDone = ref(false)
@@ -368,12 +371,6 @@
 		{ label: '新增客户', value: '36' } as WorkStat,
 		{ label: '在谈商机', value: '12' } as WorkStat,
 		{ label: '本周拜访', value: '9' } as WorkStat,
-	]
-
-	const figures: WorkFigure[] = [
-		{ label: '待办', value: 3 } as WorkFigure,
-		{ label: '本月审批', value: 12 } as WorkFigure,
-		{ label: '我的客户', value: 36 } as WorkFigure,
 	]
 
 	const apps: WorkApp[] = [
@@ -453,6 +450,23 @@
 		} as WorkChat,
 	])
 
+	const pendingTodoCount = computed((): number => {
+		let total = 0
+		const list = todos.value
+		for (let index = 0; index < list.length; index++) {
+			if (list[index].state != TODO_COMPLETED) {
+				total = total + 1
+			}
+		}
+		return total
+	})
+
+	const figures = computed((): WorkFigure[] => [
+		{ label: '待办', value: pendingTodoCount.value } as WorkFigure,
+		{ label: '本月审批', value: 12 } as WorkFigure,
+		{ label: '我的客户', value: 36 } as WorkFigure,
+	])
+
 	const unreadTotal = computed((): number => {
 		let total = 0
 		const list = chats.value
@@ -463,7 +477,7 @@
 	})
 
 	const tabItems = computed((): Record<string, any>[] => [
-		{ label: '工作台', icon: 'home-3-line' } as Record<string, any>,
+		{ label: '工作台', icon: 'home-3-line', count: pendingTodoCount.value } as Record<string, any>,
 		{ label: '消息', icon: 'chat-3-line', count: unreadTotal.value } as Record<string, any>,
 		{ label: '我的', icon: 'user-line' } as Record<string, any>,
 	])
@@ -575,19 +589,26 @@
 	}
 
 	function onTapTodo(index: number): void {
+		if (index < 0 || index >= todos.value.length) {
+			return
+		}
+		if (todos.value[index].state == TODO_COMPLETED) {
+			showMsToast('该待办已完成')
+			return
+		}
 		activeTodoIdx.value = index
 		todoModalOpen.value = true
 	}
 
 	function onCompleteTodo(): void {
 		const i = activeTodoIdx.value
-		if (i >= 0 && i < todos.value.length) {
+		if (i >= 0 && i < todos.value.length && todos.value[i].state != TODO_COMPLETED) {
 			const next = todos.value.slice()
 			const cur = next[i]
 			next[i] = {
 				title: cur.title,
 				meta: cur.meta,
-				state: '已完成',
+				state: TODO_COMPLETED,
 				theme: 'success',
 				icon: cur.icon,
 				tone: cur.tone,
@@ -636,7 +657,12 @@
 	})
 
 	onPageShow(() => {
+		pageVisible.value = true
 		syncMsNavBar()
+	})
+
+	onPageHide(() => {
+		pageVisible.value = false
 	})
 
 	onReady(() => {
@@ -725,7 +751,7 @@
 	}
 
 	.wb-press {
-		opacity: 0.6;
+		opacity: $ms-opacity-pressed;
 	}
 
 	/* —— 光晕背景：主色从顶部往下渐渐融进页面底色，高度由脚本按状态栏高度算 —— */
@@ -882,7 +908,7 @@
 	.wb-kpi--dark {
 		background-image: linear-gradient(to bottom right, $wb-kpi-dark-a, $wb-kpi-dark-b);
 		box-shadow: none;
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: $wb-kpi-dark-border;
 	}
@@ -1058,7 +1084,7 @@
 
 	.wb-app--press {
 		transform: scale(0.92);
-		opacity: 0.85;
+		opacity: $ms-opacity-pressed;
 	}
 
 	.wb-app-text {

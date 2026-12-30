@@ -7,6 +7,7 @@
 	 */
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
 	import { useMsBackStack } from '../../common/back-stack'
 	import { msNextTick } from '../../common/next-tick'
@@ -100,8 +101,10 @@
 	const instance = getCurrentInstance()
 	const slots = useSlots()
 	const winSize = useWindowSize()
+	const safeArea = useSafeArea()
+	const viewportTop = ref(0)
 	const rootRef = ref<UniElement | null>(null)
-	const cardRef = ref<UniElement | null>(null)
+	const cardBodyRef = ref<UniElement | null>(null)
 
 	const hasTitleSlot = computed((): boolean => slots['title'] != null)
 	const hasContentSlot = computed((): boolean => slots['content'] != null)
@@ -124,7 +127,9 @@
 	const measureDone = ref<boolean>(false)
 	const layerW = ref<number>(winSize.width.value)
 	const layerH = ref<number>(winSize.height.value)
-	const measuredCardH = ref<number>(176)
+	// 内容区之外有上下各 14px 内边距和 1px 边线。
+	const cardChromeH = 30
+	const measuredBodyH = ref(146)
 
 	let isDestroy = false
 	let measureSeq = 0
@@ -213,12 +218,30 @@
 	/** 目标为空或测量失败时优雅降级为居中卡片+全屏遮罩，绝不消失遮罩或停留在上一步残留位置 */
 	const useCenteredFallback = computed((): boolean => isDialog.value || !measured.value)
 
-	const cardWidthPx = computed((): number => {
-		const vw = layerW.value > 0 ? layerW.value : winSize.width.value
-		const limit = Math.max(220, vw - 24)
-		const target = useCenteredFallback.value ? 300 : 312
-		return Math.min(target, limit)
+	const cardBounds = computed(() => {
+		const safe = safeArea.metrics.value
+		const w = Math.max(1, layerW.value)
+		const h = Math.max(1, layerH.value)
+		const left = Math.min(w - 1, Math.ceil(safe.left) + 12)
+		const top = Math.min(h - 1, Math.ceil(Math.max(viewportTop.value, safe.top)) + 12)
+		const right = Math.max(left + 1, Math.floor(w - safe.right) - 12)
+		const bottom = Math.max(top + 1, Math.floor(h - safe.bottom) - 12)
+		return { left, top, right, bottom }
 	})
+
+	const cardWidthPx = computed((): number => {
+		const bounds = cardBounds.value
+		return Math.min(useCenteredFallback.value ? 300 : 312, bounds.right - bounds.left)
+	})
+
+	const cardHeightPx = computed((): number => {
+		const bounds = cardBounds.value
+		return Math.min(measuredBodyH.value + cardChromeH, bounds.bottom - bounds.top)
+	})
+
+	const bodyStyle = computed((): Record<string, string> => ({
+		height: Math.max(1, cardHeightPx.value - cardChromeH).toString() + 'px',
+	}))
 
 	const ringStyle = computed((): Record<string, string | number> => ({
 		left: ringLeft.value.toString() + 'px',
@@ -261,30 +284,34 @@
 		}
 	})
 
-	const cardPlacement = computed((): { top: number; left: number; placeAbove: boolean } => {
-		const vw = layerW.value > 0 ? layerW.value : winSize.width.value
-		const vh = layerH.value > 0 ? layerH.value : winSize.height.value
+	const cardPlacement = computed(() => {
+		const bounds = cardBounds.value
 		const cw = cardWidthPx.value
-		const ch = measuredCardH.value > 60 ? measuredCardH.value : 176
+		const ch = cardHeightPx.value
 		const targetCx = ringLeft.value + ringWidth.value / 2
-		let left = Math.round(targetCx - cw / 2)
-		if (left < 12) left = 12
-		if (left + cw > vw - 12) left = Math.max(12, vw - 12 - cw)
+		const left = Math.max(bounds.left, Math.min(Math.round(targetCx - cw / 2), bounds.right - cw))
 		const belowTop = ringTop.value + ringHeight.value + 12
-		const aboveTop = ringTop.value - ch - 12
-		let top = belowTop
-		let placeAbove = false
-		if (belowTop + ch > vh - 12 && aboveTop >= 12) {
-			top = aboveTop
-			placeAbove = true
-		} else if (belowTop + ch > vh - 12) {
-			top = Math.max(12, vh - 12 - ch)
-		}
-		return { top, left, placeAbove }
+		const aboveBottom = ringTop.value - 12
+		const below = bounds.bottom - belowTop
+		const above = aboveBottom - bounds.top
+		const placeAbove = below < ch && above > below
+		const preferred = placeAbove ? aboveBottom - ch : belowTop
+		const top = Math.max(bounds.top, Math.min(preferred, bounds.bottom - ch))
+		// 两侧空间都不足时，箭头不应指向卡片覆盖的目标。
+		const showPointer = top == preferred && cw >= 48
+		return { top, left, placeAbove, showPointer }
 	})
 
 	const cardWrapStyle = computed((): Record<string, string | number> => {
-		if (useCenteredFallback.value) return {}
+		if (useCenteredFallback.value) {
+			const bounds = cardBounds.value
+			return {
+				top: bounds.top.toString() + 'px',
+				bottom: (layerH.value - bounds.bottom).toString() + 'px',
+				left: bounds.left.toString() + 'px',
+				right: (layerW.value - bounds.right).toString() + 'px',
+			}
+		}
 		return {
 			top: cardPlacement.value.top.toString() + 'px',
 			left: cardPlacement.value.left.toString() + 'px',
@@ -330,12 +357,12 @@
 		msNextTick(() => {
 			if (isDestroy || seq != measureSeq || !visible.value) return
 			// #ifndef MP-WEIXIN
-			const cEl = cardRef.value
+			const cEl = cardBodyRef.value
 			if (cEl != null) {
 				cEl.getBoundingClientRectAsync()
 					.then((r: DOMRect) => {
-						if (!isDestroy && seq == measureSeq && r.height > 40) {
-							measuredCardH.value = Math.ceil(r.height)
+						if (!isDestroy && seq == measureSeq && r.height > 0) {
+							measuredBodyH.value = Math.ceil(r.height)
 						}
 					})
 					.catch(() => {})
@@ -345,11 +372,11 @@
 			if (instance == null || instance.proxy == null) return
 			uni.createSelectorQuery()
 				.in(instance.proxy)
-				.select('.ms-guide__card')
+				.select('.ms-guide__body')
 				.boundingClientRect()
 				.exec((ret: any) => {
-					if (!isDestroy && seq == measureSeq && Array.isArray(ret) && ret[0] != null && ret[0].height > 40) {
-						measuredCardH.value = Math.ceil(ret[0].height)
+					if (!isDestroy && seq == measureSeq && Array.isArray(ret) && ret[0] != null && ret[0].height > 0) {
+						measuredBodyH.value = Math.ceil(ret[0].height)
 					}
 				})
 		}, instance)
@@ -358,6 +385,16 @@
 	function syncWindowSize(): void {
 		layerW.value = winSize.width.value
 		layerH.value = winSize.height.value
+		// #ifdef APP-ANDROID
+		// 固定层包含 windowTop，目标查询与 pageScrollTo 使用内容区坐标。
+		viewportTop.value = 0
+		try {
+			const info = uni.getWindowInfo()
+			viewportTop.value = Math.max(0, info.windowTop ?? 0)
+			if (info.windowWidth > 0) layerW.value = Math.floor(info.windowWidth)
+			if (info.windowHeight > 0) layerH.value = Math.floor(info.windowHeight + viewportTop.value)
+		} catch (_err) {}
+		// #endif
 	}
 
 	function measureStep(index: number, attempt: number = 0): void {
@@ -389,24 +426,7 @@
 		msNextTick(() => {
 			if (isDestroy || seq != measureSeq || instance == null || instance.proxy == null) return
 			let offsetL = 0
-			let offsetT = 0
-			// #ifdef APP-ANDROID
-			try {
-				const winInfo = uni.getWindowInfo()
-				if (winInfo != null) {
-					if (typeof winInfo.windowTop == 'number' && winInfo.windowTop > 0) {
-						offsetT = -winInfo.windowTop
-					}
-					const w = typeof winInfo.windowWidth == 'number' && winInfo.windowWidth > 0 ? winInfo.windowWidth : winInfo.screenWidth
-					if (typeof w == 'number' && w > 0) {
-						layerW.value = Math.floor(w)
-					}
-					if (typeof winInfo.windowHeight == 'number' && winInfo.windowHeight > 0) {
-						layerH.value = Math.floor(winInfo.windowHeight + (winInfo.windowTop ?? 0))
-					}
-				}
-			} catch (_) {}
-			// #endif
+			let offsetT = -viewportTop.value
 			const runTargetQuery = (): void => {
 				const targetQuery = props.targetScope != null
 					? uni.createSelectorQuery().in(props.targetScope)
@@ -433,12 +453,12 @@
 					}
 					const relTop = (box.top ?? 0) - offsetT
 					const relBottom = relTop + box.height
-					const vh = layerH.value > 0 ? layerH.value : winSize.height.value
+					const bounds = cardBounds.value
 					// 目标不在可视区域时自动调用 uni.pageScrollTo 滚入视口再重测
-					if (props.autoScroll && scrolledStep != index && (relTop < 24 || relBottom > vh - 24)) {
+					if (props.autoScroll && scrolledStep != index && (relTop < bounds.top + 12 || relBottom > bounds.bottom - 12)) {
 						scrolledStep = index
 						const curScrollTop = scrollInfo != null && typeof scrollInfo.scrollTop == 'number' ? scrollInfo.scrollTop : 0
-						const targetScrollTop = Math.max(0, Math.round(curScrollTop + relTop - vh * 0.32))
+						const targetScrollTop = Math.max(0, Math.round(curScrollTop + relTop - bounds.top - (bounds.bottom - bounds.top) * 0.32))
 						try {
 							uni.pageScrollTo({ scrollTop: targetScrollTop, duration: 220 })
 						} catch (_) {}
@@ -506,23 +526,27 @@
 		setStep(step.value - 1)
 	}
 
-	function onSkip(): void {
-		if (props.haptic) msConfig.triggerHaptic('light')
+	function stopMeasuring(): void {
+		measureSeq++
 		clearTimers()
-		const at = step.value
-		step.value = -1
 		measured.value = false
 		measureDone.value = false
+		scrolledStep = -1
+	}
+
+	function onSkip(): void {
+		if (props.haptic) msConfig.triggerHaptic('light')
+		stopMeasuring()
+		const at = step.value
+		step.value = -1
 		emitCurrent(-1)
 		emit('skip', at)
 	}
 
 	function onFinish(): void {
 		if (props.haptic) msConfig.triggerHaptic('light')
-		clearTimers()
+		stopMeasuring()
 		step.value = -1
-		measured.value = false
-		measureDone.value = false
 		emitCurrent(-1)
 		emit('finish')
 	}
@@ -587,8 +611,7 @@
 			if (n >= 0) {
 				measureStep(n, 0)
 			} else {
-				measured.value = false
-				measureDone.value = false
+				stopMeasuring()
 			}
 		},
 	)
@@ -621,7 +644,7 @@
 	const stepsSig = computed((): string => {
 		const parts: string[] = []
 		for (let i = 0; i < props.steps.length; i++) {
-			parts.push(readStr(props.steps[i], 'targetId') + '|' + readStr(props.steps[i], 'title'))
+			parts.push(readStr(props.steps[i], 'targetId') + '|' + readStr(props.steps[i], 'title') + '|' + readStr(props.steps[i], 'content'))
 		}
 		return parts.join(';')
 	})
@@ -630,7 +653,10 @@
 		(): string => stepsSig.value + ':' + props.mode + ':' + winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
 		() => {
 			if (visible.value) {
+				scrolledStep = -1
 				measureStep(step.value, 0)
+			} else {
+				stopMeasuring()
 			}
 		},
 	)
@@ -663,7 +689,10 @@
 		skip: onSkip,
 		finish: onFinish,
 		refresh(): void {
-			if (visible.value) measureStep(step.value, 0)
+			if (visible.value) {
+				scrolledStep = -1
+				measureStep(step.value, 0)
+			}
 		},
 	})
 </script>
@@ -684,58 +713,62 @@
 			:class="useCenteredFallback ? 'ms-guide__card-wrap ms-guide__card-wrap--dialog' : 'ms-guide__card-wrap'"
 			:style="cardWrapStyle"
 		>
-			<view ref="cardRef" class="ms-guide__card" :style="cardBoxStyle">
+			<view class="ms-guide__card" :style="cardBoxStyle">
 				<view
-					v-if="!useCenteredFallback"
+					v-if="!useCenteredFallback && cardPlacement.showPointer"
 					:class="cardPlacement.placeAbove ? 'ms-guide__pointer ms-guide__pointer--bottom' : 'ms-guide__pointer ms-guide__pointer--top'"
 					:style="pointerStyle"
 				/>
-				<slot v-if="hasTitleSlot" name="title" :step="activeRow" :index="step" :total="total" />
-				<text v-else-if="title.length > 0" class="ms-guide__title">{{ title }}</text>
-				<slot v-if="hasContentSlot" name="content" :step="activeRow" :index="step" :total="total" />
-				<text v-else-if="content.length > 0" class="ms-guide__content">{{ content }}</text>
-				<slot
-					v-if="hasFooterSlot"
-					name="footer"
-					:step="activeRow"
-					:index="step"
-					:total="total"
-					:isFirst="isFirst"
-					:isLast="isLast"
-					:next="onNext"
-					:prev="onPrev"
-					:skip="onSkip"
-					:finish="onFinish"
-				/>
-				<view v-else class="ms-guide__footer">
-					<view class="ms-guide__footer-left">
-						<view
-							v-if="!hideSkip"
-							class="ms-guide__skip"
-							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nSkipText })"
-							hover-class="ms-guide__skip--pressed"
-							:hover-start-time="0"
-							:hover-stay-time="70"
-							@click="onSkip"
-							@keydown.enter.prevent="onSkip"
-							@keydown.space.prevent="onSkip"
-						>
-							<text class="ms-guide__skip-text">{{ _i18nSkipText }}</text>
+				<scroll-view :key="step" class="ms-guide__scroll" :style="bodyStyle" direction="vertical" :show-scrollbar="false">
+					<view ref="cardBodyRef" class="ms-guide__body">
+						<slot v-if="hasTitleSlot" name="title" :step="activeRow" :index="step" :total="total" />
+						<text v-else-if="title.length > 0" class="ms-guide__title">{{ title }}</text>
+						<slot v-if="hasContentSlot" name="content" :step="activeRow" :index="step" :total="total" />
+						<text v-else-if="content.length > 0" class="ms-guide__content">{{ content }}</text>
+						<slot
+							v-if="hasFooterSlot"
+							name="footer"
+							:step="activeRow"
+							:index="step"
+							:total="total"
+							:isFirst="isFirst"
+							:isLast="isLast"
+							:next="onNext"
+							:prev="onPrev"
+							:skip="onSkip"
+							:finish="onFinish"
+						/>
+						<view v-else class="ms-guide__footer">
+							<view class="ms-guide__footer-left">
+								<view
+									v-if="!hideSkip"
+									class="ms-guide__skip"
+									:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': _i18nSkipText })"
+									hover-class="ms-guide__skip--pressed"
+									:hover-start-time="0"
+									:hover-stay-time="70"
+									@click="onSkip"
+									@keydown.enter.prevent="onSkip"
+									@keydown.space.prevent="onSkip"
+								>
+									<text class="ms-guide__skip-text">{{ _i18nSkipText }}</text>
+								</view>
+								<text v-if="!hideCounter" class="ms-guide__counter">{{ counterText }}</text>
+							</view>
+							<view class="ms-guide__actions">
+								<view v-if="!hideBack && !isFirst" class="ms-guide__action">
+									<ms-button size="sm" variant="outline" @click="onPrev">{{ _i18nPrevText }}</ms-button>
+								</view>
+								<view v-if="!isLast" class="ms-guide__action ms-guide__action--last">
+									<ms-button size="sm" theme="primary" @click="onNext">{{ _i18nNextText }}</ms-button>
+								</view>
+								<view v-if="isLast" class="ms-guide__action ms-guide__action--last">
+									<ms-button size="sm" theme="primary" @click="onFinish">{{ _i18nFinishText }}</ms-button>
+								</view>
+							</view>
 						</view>
-						<text v-if="!hideCounter" class="ms-guide__counter">{{ counterText }}</text>
 					</view>
-					<view class="ms-guide__actions">
-						<view v-if="!hideBack && !isFirst" class="ms-guide__action">
-							<ms-button size="sm" variant="outline" @click="onPrev">{{ _i18nPrevText }}</ms-button>
-						</view>
-						<view v-if="!isLast" class="ms-guide__action ms-guide__action--last">
-							<ms-button size="sm" theme="primary" @click="onNext">{{ _i18nNextText }}</ms-button>
-						</view>
-						<view v-if="isLast" class="ms-guide__action ms-guide__action--last">
-							<ms-button size="sm" theme="primary" @click="onFinish">{{ _i18nFinishText }}</ms-button>
-						</view>
-					</view>
-				</view>
+				</scroll-view>
 			</view>
 		</view>
 	</view>
@@ -799,7 +832,18 @@
 		justify-content: center;
 	}
 
+	.ms-guide__scroll {
+		width: 100%;
+	}
+
+	.ms-guide__body {
+		width: 100%;
+		flex-shrink: 0;
+		flex-direction: column;
+	}
+
 	.ms-guide__card {
+		box-sizing: border-box;
 		position: relative;
 		padding-top: 14px;
 		padding-right: $ms-space-4;
@@ -857,6 +901,8 @@
 	}
 
 	.ms-guide__footer {
+		width: 100%;
+		flex-wrap: wrap;
 		flex-direction: row;
 		align-items: center;
 		justify-content: space-between;
@@ -912,6 +958,9 @@
 	}
 
 	.ms-guide__actions {
+		min-width: 0;
+		flex-shrink: 1;
+		flex-wrap: wrap;
 		flex-direction: row;
 		align-items: center;
 	}

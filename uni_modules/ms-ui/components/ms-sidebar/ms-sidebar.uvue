@@ -135,7 +135,7 @@
 	const innerVal = ref<SidebarValue>(propVal.value)
 
 	watch(propVal, (next: SidebarValue) => {
-		if (next != innerVal.value) {
+		if (typeof next != typeof innerVal.value || next != innerVal.value) {
 			innerVal.value = next
 		}
 	})
@@ -144,7 +144,7 @@
 		const cur = innerVal.value
 		const list = normalized.value
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].value == cur) return i
+			if (typeof list[i].value == typeof cur && list[i].value == cur) return i
 		}
 		if (typeof cur == 'number' && cur >= 0 && cur < list.length) {
 			return cur
@@ -159,9 +159,13 @@
 	function syncScrollIntoView(index: number): void {
 		if (index < 0 || index >= normalized.value.length) return
 		const target = itemElId(index)
+		if (scrollIntoView.value != target) {
+			scrollIntoView.value = target
+			return
+		}
 		scrollIntoView.value = ''
 		nextTick(() => {
-			if (!isDestroyed) scrollIntoView.value = target
+			if (!isDestroyed && activeIndex.value == index) scrollIntoView.value = target
 		})
 	}
 
@@ -187,7 +191,7 @@
 		const list = normalized.value
 		let targetIdx = -1
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].value == indexOrValue) {
+			if (typeof list[i].value == typeof indexOrValue && list[i].value == indexOrValue) {
 				targetIdx = i
 				break
 			}
@@ -196,8 +200,9 @@
 			targetIdx = indexOrValue
 		}
 		if (targetIdx >= 0 && !list[targetIdx].disabled) {
+			const reselect = targetIdx == activeIndex.value
 			innerVal.value = list[targetIdx].value
-			syncScrollIntoView(targetIdx)
+			if (reselect) syncScrollIntoView(targetIdx)
 		}
 	}
 
@@ -288,7 +293,10 @@
 	function onTap(item: SidebarItem): void {
 		if (item.disabled) return
 		emit('click', item.value, item.index)
-		if (item.index == activeIndex.value) return
+		if (item.index == activeIndex.value) {
+			syncScrollIntoView(item.index)
+			return
+		}
 		if (props.haptic) msConfig.triggerHaptic('light')
 		innerVal.value = item.value
 		emit('update:value', item.value)
@@ -351,9 +359,9 @@
 		emit('content-scroll', evt)
 	}
 
-	watch(activeIndex, (next: number) => {
-		syncScrollIntoView(next)
-	})
+	watch([activeIndex, normalized], () => {
+		syncScrollIntoView(activeIndex.value)
+	}, { flush: 'post' })
 
 	onMounted(() => {
 		syncMsA11y(railRef.value, { role: 'tablist', 'aria-orientation': 'vertical' })

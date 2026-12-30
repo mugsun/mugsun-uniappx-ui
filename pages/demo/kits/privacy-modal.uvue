@@ -51,7 +51,7 @@
 			v-model:visible="visible"
 			title="欢迎使用本应用"
 			version="2.0"
-			storage-key="ms-demo-privacy-agreed"
+			:storage-key="STORAGE_KEY"
 			@agree="onAgree"
 			@reject="onReject"
 			@link="onLink"
@@ -116,11 +116,21 @@
 		syncVersionFlag()
 	}
 
-	function resetAgreedRecord(): void {
+	function resetAgreement(): boolean {
 		try {
 			uni.removeStorageSync(STORAGE_KEY)
+			const saved = uni.getStorageSync(STORAGE_KEY)
+			return saved == null || saved == ''
 		} catch (_e) {
-			/* ignore */
+			return false
+		}
+	}
+
+	function resetAgreedRecord(): void {
+		if (!resetAgreement()) {
+			statusText.value = '清除授权记录失败，请稍后重试'
+			showMsToast(statusText.value)
+			return
 		}
 		agreedCurrent.value = false
 		statusText.value = '已清除本地授权记录，下次检查将重新弹窗'

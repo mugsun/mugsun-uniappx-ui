@@ -334,6 +334,7 @@
 					if (localTop == 0 && parent != null) {
 						try {
 							const pRect = await parent.getBoundingClientRectAsync()
+							if (isDestroy || props.anchorTop > 0) return
 							const deltaTop = Math.round(rect.top - pRect.top)
 							if (deltaTop > 0) {
 								localTop = deltaTop
@@ -388,8 +389,13 @@
 		(next: number) => {
 			if (next > 0) {
 				anchorTop.value = next
+				measured.value = true
+				evaluate()
+				return
 			}
-			evaluate()
+			anchorTop.value = 0
+			measured.value = false
+			measure()
 		},
 	)
 

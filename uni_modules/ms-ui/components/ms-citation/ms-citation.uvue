@@ -64,6 +64,8 @@
 	const summaryBtnRef = ref<UniElement | null>(null)
 	const closeBtnRef = ref<UniElement | null>(null)
 	const sheetOpen = ref(false)
+	const externalUrl = ref('')
+	let externalIndex = -1
 	const highlightIndex = ref(-1)
 	const scrollTargetId = ref('')
 	const copiedIdx = ref(-1)
@@ -112,7 +114,7 @@
 		const vh = winSize.height.value > 0 ? winSize.height.value : 667
 		const cap = Math.min(Math.max(260, Math.round(vh * 0.56)), 480)
 		const estimated = Math.max(240, list.value.length * 144 + 12)
-		const h = Math.min(cap, estimated)
+		const h = externalUrl.value.length > 0 ? cap : Math.min(cap, estimated)
 		return {
 			height: h.toString() + 'px',
 		}
@@ -142,6 +144,8 @@
 	}
 
 	function openSource(idx: number): void {
+		externalUrl.value = ''
+		externalIndex = -1
 		highlightIndex.value = idx
 		sheetOpen.value = true
 		sheetWasOpen = true
@@ -162,6 +166,8 @@
 	}
 
 	function finalizeClose(): void {
+		externalUrl.value = ''
+		externalIndex = -1
 		sheetOpen.value = false
 		scrollTargetId.value = ''
 		clearScrollTimer()
@@ -188,22 +194,43 @@
 
 	function isSafeHttpUrl(url: string): boolean {
 		const trimmed = url.trim()
-		return trimmed.startsWith('http://') || trimmed.startsWith('https://')
+		if (/[\s\\\u0000-\u001f\u007f]/.test(trimmed)) return false
+		const match = /^https?:\/\/([a-z0-9.-]+|\[[a-f0-9:]+\])(?::(\d{1,5}))?(?:[/?#]|$)/i.exec(trimmed)
+		if (match == null || match[1].startsWith('.') || match[1].includes('..')) return false
+		return match[2] == null || (Number(match[2]) > 0 && Number(match[2]) <= 65535)
 	}
 
-	function tryOpenExternal(url: string, idx: number): void {
-		const trimmed = url.trim()
+	// #ifdef APP
+	function onExternalError(): void {
+		if (destroyed || externalUrl.value.length == 0) return
+		const url = externalUrl.value
+		const idx = externalIndex
+		externalUrl.value = ''
+		externalIndex = -1
+		copyUrl(url, idx, msConfig.t('linkCopiedOpenBrowser', '已复制链接，请在浏览器打开'))
+	}
+	// #endif
+
+	function tryOpenExternal(src: CitationSource, idx: number): void {
+		const trimmed = (src.url ?? '').trim()
 		if (!isSafeHttpUrl(trimmed)) {
+			showMsToast(msConfig.t('webBlocked', '地址未在白名单，已拦截'))
 			return
 		}
+		emit('open-link', src, idx)
+		// #ifdef APP
+		externalIndex = idx
+		externalUrl.value = trimmed
+		// #endif
+		// #ifndef APP
 		// #ifdef WEB
 		try {
 			window.open(trimmed, '_blank', 'noopener,noreferrer')
 			return
 		} catch (_) {}
 		// #endif
-		// 非 Web 端无统一浏览器直开 API：优雅降级为复制链接，仅在复制成功回调里轻提示
-		copyUrl(trimmed, idx, msConfig.t('citationCopied', '已复制来源链接'))
+		copyUrl(trimmed, idx, msConfig.t('linkCopiedOpenBrowser', '已复制链接，请在浏览器打开'))
+		// #endif
 	}
 
 	function copyUrl(url: string, idx: number, toastTitle: string = ''): void {
@@ -227,6 +254,7 @@
 			fail: (err) => {
 				if (!destroyed) {
 					emit('copy-fail', err)
+					showMsToast(msConfig.t('copyFailed', '复制失败'))
 				}
 			},
 		})
@@ -238,9 +266,8 @@
 		}
 		emit('select', src, idx)
 		if (src.url != null && src.url.length > 0) {
-			if (props.openLink && isSafeHttpUrl(src.url)) {
-				emit('open-link', src, idx)
-				tryOpenExternal(src.url, idx)
+			if (props.openLink) {
+				tryOpenExternal(src, idx)
 				return
 			}
 			copyUrl(src.url, idx)
@@ -348,7 +375,8 @@
 		>
 			<view class="ms-citation__sheet">
 				<view class="ms-citation__sheet-head">
-					<text class="ms-citation__sheet-title">{{ _i18nSheetTitle }} ({{ list.length }})</text>
+					<text v-if="externalUrl.length > 0" class="ms-citation__sheet-title" :max-lines="1">{{ externalUrl }}</text>
+					<text v-else class="ms-citation__sheet-title">{{ _i18nSheetTitle }} ({{ list.length }})</text>
 					<view
 						:ref="(el: any) => { closeBtnRef = el; bindMsA11y(el, { role: 'button', tabindex: '0' }) }"
 						class="ms-citation__sheet-close"
@@ -365,7 +393,18 @@
 					</view>
 					<view class="ms-citation__sheet-head-line" flatten />
 				</view>
+				<!-- #ifdef APP -->
+				<web-view
+					v-if="externalUrl.length > 0"
+					:key="externalUrl"
+					:src="externalUrl"
+					class="ms-citation__sheet-list"
+					:style="sheetListStyle"
+					@error="onExternalError"
+				/>
+				<!-- #endif -->
 				<scroll-view
+					v-if="externalUrl.length == 0"
 					class="ms-citation__sheet-list"
 					:style="sheetListStyle"
 					direction="vertical"

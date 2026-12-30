@@ -133,7 +133,7 @@
 	let closingGuard = false
 	let closeSeq = 0
 	let bodyScrollTop = 0
-	let bodySwipeMode: 'none' | 'swipe' | 'ignore' = 'none'
+	let bodySwipeMode: 'pending' | 'swipe' | 'ignore' = 'ignore'
 	let bodyStartX = 0
 	let bodyStartY = 0
 
@@ -231,7 +231,8 @@
 		const kbHeight = effectivePlacement.value == 'bottom' && props.keyboardAvoid ? keyboard.height.value : 0
 		if (effectivePlacement.value == 'bottom' || effectivePlacement.value == 'left' || effectivePlacement.value == 'right') {
 			const baseBottom = props.safeAreaInsetBottom && insets.bottom > 0 ? insets.bottom : 0
-			const totalBottom = effectivePlacement.value == 'bottom' && kbHeight > 0 ? kbHeight : baseBottom
+			const safeBottom = effectivePlacement.value == 'bottom' && baseBottom > 0 ? baseBottom + 8 : baseBottom
+			const totalBottom = effectivePlacement.value == 'bottom' && kbHeight > 0 ? kbHeight : safeBottom
 			if (totalBottom > 0) {
 				style['padding-bottom'] = totalBottom.toString() + 'px'
 			}
@@ -449,6 +450,7 @@
 		if (!isOpen.value || closingGuard) {
 			return
 		}
+		resetBodyGesture()
 		if (props.beforeClose != null) {
 			closingGuard = true
 			closeSeq = closeSeq + 1
@@ -605,15 +607,25 @@
 		endSwipe(true)
 	}
 
+	function resetBodyGesture(): void {
+		bodyStartX = 0
+		bodyStartY = 0
+		bodySwipeMode = 'ignore'
+	}
+
 	function onBodyScroll(e: UniScrollEvent): void {
-		bodyScrollTop = e.detail.scrollTop
+		const wasScrolled = bodyScrollTop > 1
+		bodyScrollTop = Math.max(0, e.detail.scrollTop)
+		// 从正文中途滚回顶部必须重新落指，不能把剩余位移当成下拉关闭。
+		if (bodySwipeMode != 'swipe' && (wasScrolled || bodyScrollTop > 1)) resetBodyGesture()
 	}
 
 	function onBodyTouchStart(e: UniTouchEvent): void {
-		bodySwipeMode = 'none'
+		resetBodyGesture()
 		if (!canSwipeClose.value || !props.bodySwipeToClose || closingGuard || bodyScrollTop > 1 || e.touches.length == 0) {
 			return
 		}
+		bodySwipeMode = 'pending'
 		bodyStartX = e.touches[0].clientX
 		bodyStartY = e.touches[0].clientY
 	}
@@ -627,7 +639,7 @@
 		}
 		const x = e.touches[0].clientX
 		const y = e.touches[0].clientY
-		if (bodySwipeMode == 'none') {
+		if (bodySwipeMode == 'pending') {
 			const dx = x - bodyStartX
 			const dy = y - bodyStartY
 			const absX = dx < 0 ? -dx : dx
@@ -664,14 +676,14 @@
 		if (bodySwipeMode == 'swipe') {
 			endSwipe(false)
 		}
-		bodySwipeMode = 'none'
+		resetBodyGesture()
 	}
 
 	function onBodyTouchCancel(): void {
 		if (bodySwipeMode == 'swipe') {
 			endSwipe(true)
 		}
-		bodySwipeMode = 'none'
+		resetBodyGesture()
 	}
 
 	// #ifdef WEB
@@ -1000,8 +1012,10 @@
 		unbindWebMouse()
 		dragging.value = false
 		closingPending.value = false
-		bodySwipeMode = 'none'
+		resetBodyGesture()
 		bodyScrollTop = 0
+		dragStartY = 0
+		dragStartTime = 0
 		if (liveDragY != 0 && effectivePlacement.value == 'bottom') {
 			// #ifndef MP-WEIXIN
 			const el = contentRef.value

@@ -261,6 +261,7 @@
 		isPartial: boolean,
 		silent: boolean,
 	): boolean {
+		if (silent) return fieldErrors.length == 0
 		if (isPartial) {
 			const checkedNames = new Set<string>(targets.map((t: MsFormRegisteredEntry) => t.name))
 			const kept = lastErrors.filter((e: MsFormFieldError) => !checkedNames.has(e.name))
@@ -269,20 +270,18 @@
 			lastErrors = cloneErrors(fieldErrors)
 		}
 		const valid = fieldErrors.length == 0
-		if (!silent) {
-			const snapshot = cloneErrors(fieldErrors)
-			emit('validate', valid, snapshot)
-			if (valid) {
-				// 局部单字段校验通过不触发整表 submit
-				if (!isPartial) {
-					emit('submit', valid)
-				}
-			} else {
-				if (props.haptic) msConfig.triggerHaptic('medium')
-				emit('error', formatFirstErrorText(fieldErrors[0]), snapshot)
-				if (props.scrollToFirstError && firstErrorEntry != null) {
-					scrollToEntry(firstErrorEntry)
-				}
+		const snapshot = cloneErrors(fieldErrors)
+		emit('validate', valid, snapshot)
+		if (valid) {
+			// 局部单字段校验通过不触发整表 submit
+			if (!isPartial) {
+				emit('submit', valid)
+			}
+		} else {
+			if (props.haptic) msConfig.triggerHaptic('medium')
+			emit('error', formatFirstErrorText(fieldErrors[0]), snapshot)
+			if (props.scrollToFirstError && firstErrorEntry != null) {
+				scrollToEntry(firstErrorEntry)
 			}
 		}
 		return valid
@@ -315,8 +314,15 @@
 		const isPartial = names != null
 		const seq = silent ? -1 : ++validateSeq
 		const targets = resolveTargetEntries(names)
-		const messages = await Promise.all(targets.map((entry: MsFormRegisteredEntry) => entry.runAsync(silent)))
-		if (destroyed || (!silent && seq != validateSeq)) {
+		const messages = await Promise.all(targets.map(async (entry: MsFormRegisteredEntry): Promise<string> => {
+			try {
+				return await entry.runAsync(silent)
+			} catch (_e) {
+				return msConfig.t('formValidateFail', '校验不通过')
+			}
+		}))
+		// 静默校验独立返回结果，不参与提交排序。
+		if (destroyed || (!silent && !Object.is(seq, validateSeq))) {
 			return { valid: false, errors: getErrors() }
 		}
 		const errors: MsFormFieldError[] = []

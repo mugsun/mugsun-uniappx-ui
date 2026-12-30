@@ -331,6 +331,9 @@
 					</view>
 				</view>
 			</template>
+			<template #overlay>
+				<ms-feedback-host />
+			</template>
 		</ms-page>
 
 		<!-- 弹出来选的几个组件按需惰性挂载，首帧零负担 -->
@@ -841,6 +844,16 @@
 		}
 	}
 
+	function resetSmsCode(): void {
+		stopCodeTimer()
+		codeWait.value = 0
+		codeSent.value = false
+		smsCode.value = ''
+	}
+
+	// 换号时立即解绑旧验证码，不能在“一键填满”写入新验证码后才清空。
+	watch(phone, resetSmsCode, { flush: 'sync' })
+
 	function clearForm(): void {
 		fullName.value = ''
 		gender.value = 'secret'
@@ -849,7 +862,7 @@
 		regionLabel.value = ''
 		idcard.value = ''
 		phone.value = ''
-		smsCode.value = ''
+		resetSmsCode()
 		email.value = ''
 		password.value = ''
 		tradeValue.value = ''
@@ -877,9 +890,6 @@
 		verified.value = false
 		signRef.value?.clear()
 		verifyRef.value?.reset()
-		stopCodeTimer()
-		codeWait.value = 0
-		codeSent.value = false
 		idcardError.value = false
 		agreeError.value = false
 		// 表单项上的错误文案一起清掉

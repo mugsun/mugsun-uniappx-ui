@@ -410,12 +410,17 @@
 
 	function leave(): void {
 		if (stage.value == 'hidden') return
+		const cancelledBeforeEnter = waitingDelay.value
 		waitingDelay.value = false
 		const wasMidFlight = stage.value == 'entering'
 		clearTimers()
 		const seq = ++animSeq
 		const dur = msConfig.reducedMotion.value ? 0 : props.duration > 0 ? props.duration : 0
 		emit('before-leave')
+		if (cancelledBeforeEnter) {
+			finishLeave(seq)
+			return
+		}
 		stage.value = 'leaving'
 
 		// #ifdef MP-WEIXIN

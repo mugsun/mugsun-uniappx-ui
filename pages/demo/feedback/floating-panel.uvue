@@ -49,7 +49,7 @@
 								:variant="anchorPreset == 'three' ? 'solid' : 'outline'"
 								@click="useThreeAnchors"
 							>
-								三档 [110, 300, 520]
+								三档 [{{ collapsedHeight }}, 300, 520]
 							</ms-button>
 						</view>
 						<view class="demo-wrap-cell">
@@ -59,7 +59,7 @@
 								:variant="anchorPreset == 'two' ? 'solid' : 'outline'"
 								@click="useTwoAnchors"
 							>
-								两档 [110, 440]
+								两档 [{{ collapsedHeight }}, 440]
 							</ms-button>
 						</view>
 					</view>
@@ -226,8 +226,11 @@
 
 	const panelRef = ref<any>(null)
 	const anchorPreset = ref<string>('three')
-	const activeAnchors = ref<number[]>([110, 300, 520])
-	const panelHeight = ref<number>(110)
+	const collapsedHeight = 152 + Math.round(uni.getWindowInfo().safeAreaInsets?.bottom ?? 0)
+	const activeAnchors = computed((): number[] => {
+		return anchorPreset.value == 'three' ? [collapsedHeight, 300, 520] : [collapsedHeight, 440]
+	})
+	const panelHeight = ref<number>(collapsedHeight)
 	const anchorIndex = ref<number>(0)
 	const progress = ref<number>(0)
 	const headerOnly = ref<boolean>(false)
@@ -289,14 +292,14 @@
 
 	function useThreeAnchors(): void {
 		anchorPreset.value = 'three'
-		activeAnchors.value = [110, 300, 520]
+
 		dragEventLog.value = '已切换为三档方案'
 		lastClick.value = 'anchors:three'
 	}
 
 	function useTwoAnchors(): void {
 		anchorPreset.value = 'two'
-		activeAnchors.value = [110, 440]
+
 		dragEventLog.value = '已切换为两档方案'
 		lastClick.value = 'anchors:two'
 	}

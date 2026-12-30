@@ -120,6 +120,8 @@
 	const step = ref<'channel' | 'pin'>('channel')
 	const pinStageEntered = ref(false)
 	const pin = ref('')
+	const pinChannel = ref('')
+	const paymentChannel = computed((): string => step.value == 'pin' ? pinChannel.value : activeChannel.value)
 	const agreed = ref(props.defaultAgreed)
 	const submitting = ref(false)
 	let isDestroyed = false
@@ -174,6 +176,20 @@
 		return parts.join(' ')
 	})
 
+	function channelIconClass(ch: PayChannel): string {
+		if (ch.disabled == true) return ''
+		if (ch.key == 'wechat') return 'ms-pay__icon--wechat'
+		if (ch.key == 'alipay') return 'ms-pay__icon--alipay'
+		return ''
+	}
+
+	function toneForChannel(ch: PayChannel): 'tertiary' | 'primary' | 'secondary' | 'success' {
+		if (ch.disabled == true) return 'tertiary'
+		if (ch.key == 'wechat') return 'success'
+		if (ch.key == 'alipay') return 'primary'
+		return activeChannel.value == ch.key ? 'primary' : 'secondary'
+	}
+
 	function channelItemClass(ch: PayChannel): string {
 		const parts: string[] = ['ms-pay__channel']
 		if (ch.disabled == true) {
@@ -205,8 +221,12 @@
 
 	const hasAgreement = computed((): boolean => props.agreementText.length > 0)
 
+	function isChannelEnabled(key: string): boolean {
+		return key.length > 0 && channelList.value.some((c: PayChannel): boolean => c.key == key && c.disabled != true)
+	}
+
 	const canProceed = computed((): boolean => {
-		if (isBusy.value || activeChannel.value.length == 0) {
+		if (isBusy.value || !isChannelEnabled(activeChannel.value)) {
 			return false
 		}
 		if (hasAgreement.value && !agreed.value) {
@@ -244,22 +264,11 @@
 		if (next == wasShown) {
 			return
 		}
-		sessionSeq = sessionSeq + 1
-		clearPinEnterTimer()
-		pinStageEntered.value = false
 		shown.value = next
+		resetChannelStage()
 		emit('update:visible', next)
 		emit('update:modelValue', next)
-		if (next) {
-			step.value = 'channel'
-			pin.value = ''
-			submitting.value = false
-		} else {
-			step.value = 'channel'
-			pin.value = ''
-			submitting.value = false
-			emit('close')
-		}
+		if (!next) emit('close')
 	}
 
 	function onPopupVisibleUpdate(next: boolean): void {
@@ -279,7 +288,7 @@
 	}
 
 	function selectChannel(item: PayChannel): void {
-		if (item.disabled == true || isBusy.value) {
+		if (step.value != 'channel' || item.disabled == true || isBusy.value || !isChannelEnabled(item.key)) {
 			return
 		}
 		activeChannel.value = item.key
@@ -303,7 +312,7 @@
 	}
 
 	function proceedPay(): void {
-		if (!shown.value || !canProceed.value) {
+		if (!shown.value || step.value != 'channel' || !canProceed.value) {
 			if (shown.value && props.haptic) {
 				msConfig.triggerHaptic('medium')
 			}
@@ -313,6 +322,7 @@
 			msConfig.triggerHaptic('light')
 		}
 		if (props.requirePin) {
+			pinChannel.value = activeChannel.value
 			pin.value = ''
 			step.value = 'pin'
 			triggerPinEnter()
@@ -322,7 +332,7 @@
 	}
 
 	function onPinKey(key: string): void {
-		if (!shown.value || isBusy.value || pin.value.length >= 6) {
+		if (!shown.value || step.value != 'pin' || isBusy.value || pin.value.length >= 6) {
 			return
 		}
 		if (props.haptic) {
@@ -336,7 +346,7 @@
 	}
 
 	function onPinDelete(): void {
-		if (!shown.value || isBusy.value || pin.value.length == 0) {
+		if (!shown.value || step.value != 'pin' || isBusy.value || pin.value.length == 0) {
 			return
 		}
 		if (props.haptic) {
@@ -352,21 +362,31 @@
 	}
 
 	function backToChannel(): void {
-		if (isBusy.value) {
-			return
-		}
+		if (!isBusy.value) resetChannelStage()
+	}
+
+	function resetChannelStage(): void {
+		clearPin()
 		clearPinEnterTimer()
 		pinStageEntered.value = false
 		step.value = 'channel'
-		pin.value = ''
+		pinChannel.value = ''
+	}
+
+	function checkPaymentChannel(key: string): boolean {
+		if (key == paymentChannel.value && isChannelEnabled(key)) return true
+		// 先作废在途确认，再回退到可用渠道，避免把旧授权移交给新渠道。
+		resetChannelStage()
+		activeChannel.value = firstEnabledChannel(channelList.value)
+		return false
 	}
 
 	function finishPay(pinCode: string): void {
-		if (!shown.value || isBusy.value) {
+		if (isDestroyed || !shown.value || isBusy.value || !checkPaymentChannel(paymentChannel.value)) {
 			return
 		}
 		const payload: PayConfirmPayload = {
-			channel: activeChannel.value,
+			channel: paymentChannel.value,
 			amount: safeAmount.value,
 			pin: pinCode,
 		}
@@ -376,15 +396,14 @@
 			submitting.value = true
 			let beforeRes: any = null
 			try {
-				beforeRes = props.beforeConfirm(payload)
+				beforeRes = props.beforeConfirm({ ...payload })
 			} catch (_e) {
-				submitting.value = false
-				pin.value = ''
+				if (seq == sessionSeq) clearPin()
 				return
 			}
 			Promise.resolve(beforeRes)
 				.then((ok: boolean) => {
-					if (isDestroyed || seq != sessionSeq || !shown.value) {
+					if (isDestroyed || seq != sessionSeq || !shown.value || !checkPaymentChannel(payload.channel)) {
 						return
 					}
 					submitting.value = false
@@ -444,43 +463,35 @@
 	// #endif
 
 	watch(
-		(): string => channelList.value.map((c: PayChannel): string => c.key + (c.disabled == true ? ':d' : '')).join(','),
+		(): string[] => channelList.value.filter((c: PayChannel): boolean => c.disabled != true).map((c: PayChannel): string => c.key),
 		() => {
-			const current = channelList.value.find((c: PayChannel): boolean => c.key == activeChannel.value && c.disabled != true)
-			if (current == null) {
-				activeChannel.value = firstEnabledChannel(channelList.value)
-			}
+			checkPaymentChannel(paymentChannel.value)
 		},
+		{ flush: 'sync' },
 	)
+
+	watch((): boolean => props.requirePin, resetChannelStage, { flush: 'sync' })
 
 	watch(
 		(): boolean => props.visible,
 		(next: boolean) => {
 			if (next != shown.value) {
-				sessionSeq = sessionSeq + 1
-				clearPinEnterTimer()
-				pinStageEntered.value = false
 				shown.value = next
-				step.value = 'channel'
-				pin.value = ''
-				submitting.value = false
+				resetChannelStage()
 			}
 		},
+		{ flush: 'sync' },
 	)
 
 	watch(
 		(): boolean => props.modelValue,
 		(next: boolean) => {
 			if (next != shown.value) {
-				sessionSeq = sessionSeq + 1
-				clearPinEnterTimer()
-				pinStageEntered.value = false
 				shown.value = next
-				step.value = 'channel'
-				pin.value = ''
-				submitting.value = false
+				resetChannelStage()
 			}
 		},
+		{ flush: 'sync' },
 	)
 
 	watch(
@@ -516,7 +527,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
-		clearPinEnterTimer()
+		resetChannelStage()
 		// #ifdef WEB
 		removeMsWebEsc(payEscId)
 		window.removeEventListener('keydown', onWebKeydown)
@@ -597,7 +608,8 @@
 						<ms-icon
 							:name="ch.icon ?? 'bank-card-line'"
 							size="20"
-							:tone="ch.disabled == true ? 'tertiary' : activeChannel == ch.key ? 'primary' : 'secondary'"
+							:custom-class="channelIconClass(ch)"
+							:tone="toneForChannel(ch)"
 							:pressable="false"
 						/>
 						<view class="ms-pay__channel-meta">
@@ -797,6 +809,14 @@
 		border-radius: $ms-radius-md;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		overflow: hidden;
+	}
+
+	.ms-pay__icon--wechat {
+		color: #07c160;
+	}
+
+	.ms-pay__icon--alipay {
+		color: #1677ff;
 	}
 
 	.ms-pay__channel {

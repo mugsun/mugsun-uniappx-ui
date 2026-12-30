@@ -137,10 +137,11 @@
 			return ''
 		}
 		// 自动补全 xmlns，防止精简 SVG 在原生/Web 解析器报错
-		if (markup.indexOf('xmlns=') < 0) {
+		const rootTag = /<svg\b[^>]*>/i.exec(markup)?.[0] ?? ''
+		if (!/\sxmlns\s*=/i.test(rootTag)) {
 			markup = markup.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"')
 		}
-		if (mode == 'scaleToFill' && !/\bpreserveAspectRatio=/i.test(markup)) {
+		if (mode == 'scaleToFill' && !/\spreserveAspectRatio\s*=/i.test(rootTag)) {
 			markup = markup.replace(/<svg\b/i, '<svg preserveAspectRatio="none"')
 		}
 		const cleanColor = color.trim()
@@ -148,7 +149,7 @@
 			const hadCurrent = /currentcolor/i.test(markup)
 			if (hadCurrent) {
 				markup = markup.replace(/currentcolor/gi, cleanColor)
-			} else if (!/\bfill=/i.test(markup)) {
+			} else if (!/\sfill\s*=/i.test(markup)) {
 				markup = markup.replace(/<svg\b/i, '<svg fill="' + cleanColor + '"')
 			}
 		}

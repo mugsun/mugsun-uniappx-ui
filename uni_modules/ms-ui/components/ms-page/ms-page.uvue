@@ -163,8 +163,13 @@
 	const slots = useSlots()
 	const effectiveLeftArrow = computed((): boolean => (props.showBack != null ? props.showBack! : props.leftArrow))
 	const effectiveAutoBack = computed((): boolean => props.autoBack && effectiveLeftArrow.value)
-	const hasFooter = computed((): boolean => slots['footer'] != null)
+	const hasFooter = ref(slots['footer'] != null)
 	const hasNavbarRight = computed((): boolean => slots['navbar-right'] != null)
+
+	// 动态插槽切换时同步存在性，安全区为 0 时也能区分正文和 footer。
+	onBeforeUpdate(() => {
+		hasFooter.value = slots['footer'] != null
+	})
 
 	const feedbackActivators: (() => void)[] = []
 	provide('ms-page-register-feedback-host', (activator: () => void): (() => void) => {
@@ -341,17 +346,27 @@
 		return props.autoTheme ? msThemeClass(full) : full
 	})
 
-	const footerWrapStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		if (props.keyboardAvoid && kb.height.value > 0) {
-			style['padding-bottom'] = kb.height.value.toString() + 'px'
-		} else if (props.safeAreaInsetBottom && metrics.value.bottom > 0) {
-			style['padding-bottom'] = metrics.value.bottom.toString() + 'px'
-		} else {
-			style['padding-bottom'] = '0px'
-		}
-		return style
+	const footerKeyboard = computed((): number => hasFooter.value && props.keyboardAvoid ? kb.height.value : 0)
+	const footerInset = computed((): number => {
+		if (!hasFooter.value || !props.safeAreaInsetBottom || footerKeyboard.value > 0) return 0
+		return Math.max(0, metrics.value.bottom)
 	})
+	provide('msPageFooterInset', footerInset)
+	provide('msPageFooterKeyboard', footerKeyboard)
+
+	// 正文底栏自行避让手势区，最后一个底栏释放后再恢复页尾占位。
+	const bodySafeClaimCount = ref(0)
+	function claimBodyBottomSafe(active: boolean): void {
+		bodySafeClaimCount.value = Math.max(0, bodySafeClaimCount.value + (active ? 1 : -1))
+	}
+	provide('msPageBodySafe', { hasFooter, claimBodyBottomSafe })
+	const showBodySafeArea = computed((): boolean => {
+		return props.safeAreaInsetBottom && !hasFooter.value && bodySafeClaimCount.value == 0
+	})
+
+	const footerWrapStyle = computed((): Record<string, string | number> => ({
+		'padding-bottom': (footerKeyboard.value + footerInset.value).toString() + 'px',
+	}))
 
 	/** 无 #footer 插槽但开启 keyboardAvoid 时，在滚动/正文尾部动态垫高软键盘高度 */
 	const contentBottomSpacerStyle = computed((): Record<string, string | number> => {
@@ -376,23 +391,25 @@
 
 	/**
 	 * 供页面 onBackPress(options) 接入 beforeBack 拦截钩子：
-	 * - options.from == 'navigateBack' 或刚由导航栏/异步放行触发返回时立即放行（返回 false），避免重入死循环；
+	 * - 弹层优先，未命中时才放行程序化返回或导航栏/异步授权的一次返回；
 	 * - 无 beforeBack 时返回 false（不拦截系统返回）；
 	 * - beforeBack 同步返回 false 时返回 true（拦截返回）；
 	 * - beforeBack 返回 Promise 时先拦截本次系统返回，等待 Promise 结果为 true 后置位一次性放行标记并调用 msNavigateBack。
 	 */
 	function handleBackPress(options: { from?: string } | null = null): boolean {
-		if (options != null && options.from == 'navigateBack') {
-			return false
+		// 新弹层消费本次返回后，之前授权的页面返回也随之失效。
+		if (handleMsBackPress()) {
+			bypassNextBack = false
+			clearBypassTimer()
+			return true
 		}
 		if (bypassNextBack) {
 			bypassNextBack = false
 			clearBypassTimer()
 			return false
 		}
-		// 优先逐层关闭页内打开的弹层/弹窗（LIFO），全部关闭后再交由页面级 beforeBack 决定是否返回
-		if (handleMsBackPress()) {
-			return true
+		if (options != null && options.from == 'navigateBack') {
+			return false
 		}
 		if (props.beforeBack == null) {
 			return false
@@ -612,7 +629,7 @@
 				</view>
 				<slot v-else />
 				<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
-				<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+				<ms-safe-area v-else-if="showBodySafeArea" position="bottom" />
 			</scroll-view>
 			<!-- #endif -->
 			<!-- #ifndef APP-ANDROID -->
@@ -637,7 +654,7 @@
 				</view>
 				<slot v-else />
 				<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
-				<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+				<ms-safe-area v-else-if="showBodySafeArea" position="bottom" />
 			</scroll-view>
 			<!-- #endif -->
 		</template>
@@ -645,7 +662,7 @@
 		<view v-else class="ms-page__body" :style="responsiveBodyStyle">
 			<slot />
 			<view v-if="showBodyKeyboardSpacer" :style="contentBottomSpacerStyle" />
-			<ms-safe-area v-else-if="safeAreaInsetBottom && !hasFooter" position="bottom" />
+			<ms-safe-area v-else-if="showBodySafeArea" position="bottom" />
 		</view>
 
 		<view v-if="hasFooter" class="ms-page__footer" :style="footerWrapStyle">

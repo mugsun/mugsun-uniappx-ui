@@ -30,7 +30,7 @@
 					v-model="code"
 					:length="6"
 					:mask="masked"
-					:mask-delay="masked ? 400 : 0"
+					:mask-delay="0"
 					:error="hasError"
 					error-text="验证码有误，请核对后重新输入"
 					:variant="variant"
@@ -39,7 +39,7 @@
 				/>
 				<view class="demo-wrap demo-gap-t">
 					<view class="demo-wrap-cell">
-						<ms-button id="probe-otp-fill" size="sm" variant="outline" @click="fillSample">填入 246810</ms-button>
+						<ms-button id="probe-otp-fill" size="sm" variant="outline" @click="fillSample">{{ masked ? '填入示例码' : '填入 246810' }}</ms-button>
 					</view>
 					<view class="demo-wrap-cell">
 						<ms-button id="probe-otp-mask" size="sm" variant="outline" @click="toggleMask">{{ masked ? '明文显示' : '密文圆点' }}</ms-button>
@@ -54,7 +54,7 @@
 						<ms-button id="probe-otp-clear" size="sm" variant="outline" @click="clearCode">清空</ms-button>
 					</view>
 				</view>
-				<text class="demo-result">当前值：{{ code.length > 0 ? code : '空' }} · {{ statusText }}</text>
+				<text class="demo-result">当前值：{{ code.length == 0 ? '空' : (masked ? '•'.repeat(code.length) : code) }} · {{ statusText }}</text>
 			</ms-sheet>
 		</view>
 
@@ -145,7 +145,7 @@
 	}
 
 	function onComplete(val: string): void {
-		statusText.value = '填满触发校验：' + val
+		statusText.value = '已填满 ' + val.length.toString() + ' 位，触发校验'
 	}
 
 	onPageShow(() => {

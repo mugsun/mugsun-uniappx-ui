@@ -13,6 +13,7 @@
 	// #ifdef WEB
 	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
 	// #endif
+	import { useSafeArea } from '../../common/safe-area'
 	import { useKeyboard } from '../../common/keyboard'
 	import { useWindowSize } from '../../common/window'
 
@@ -323,19 +324,20 @@
 		// #endif
 	})
 
-	const sheetStyle = computed((): Record<string, string | number> => {
-		const kb = overlayKbHeight.value
-		if (kb > 0) {
-			return { paddingBottom: kb.toString() + 'px' }
-		}
-		return {}
-	})
-
 	const listStyle = computed((): Record<string, string | number> => {
 		const vh = winSize.height.value > 0 ? winSize.height.value : 667
-		const kb = overlayKbHeight.value
-		const available = Math.max(140, Math.min(320, vh - kb - 260))
-		return { height: available.toString() + 'px' }
+		// 与 $ms-picker-selected-row-h 一致，初始视口只展示完整的单选行。
+		const rowHeight = 48
+		const available = Math.min(320, vh - bottomInset.value - 260)
+		const visibleRows = Math.max(3, Math.floor(available / rowHeight))
+		return { height: (visibleRows * rowHeight).toString() + 'px' }
+	})
+
+	const safeArea = useSafeArea()
+	// 弹层只在此处计一次系统底部。覆盖式键盘已包含手势区，无需叠加。
+	const bottomInset = computed((): number => Math.max(overlayKbHeight.value, safeArea.metrics.value.bottom) + 16)
+	const sheetStyle = computed((): Record<string, string | number> => {
+		return { paddingBottom: bottomInset.value.toString() + 'px' }
 	})
 
 	const triggerClass = computed((): string => {
@@ -700,6 +702,7 @@
 			placement="bottom"
 			:body-padding="false"
 			:keyboard-avoid="false"
+			:safe-area-inset-bottom="false"
 			:z-index="zIndex"
 			:haptic="haptic"
 			:show-handle="true"

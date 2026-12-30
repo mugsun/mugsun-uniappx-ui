@@ -85,11 +85,13 @@
 	const innerFlash = ref<string>(
 		props.flash == 'on' || props.flash == 'off' || props.flash == 'torch' ? props.flash : 'auto',
 	)
-	const recording = ref(false)
+	type RecordPhase = 'idle' | 'starting' | 'stopRequested' | 'recording' | 'stopping'
+	const recordPhase = ref<RecordPhase>('idle')
+	const recording = computed((): boolean => recordPhase.value != 'idle')
 	const recordSeconds = ref(0)
 	const errorTip = ref('')
 	const maxZoom = ref(5)
-	let recordStarting = false
+	let recordSeq = 0
 	let recordTimer = -1
 	let lastScanAt = 0
 	let isDestroyed = false
@@ -264,52 +266,63 @@
 		// #endif
 	}
 
+	function resetRecording(): void {
+		recordSeq++
+		recordPhase.value = 'idle'
+		clearRecordTimer()
+		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
+		if (isDestroyed) cachedCtx = null
+		// #endif
+	}
+
+	function finishRecording(seq: number, res: any): void {
+		if (seq != recordSeq) return
+		resetRecording()
+		if (isDestroyed) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('record-complete', {
+			tempVideoPath: res?.tempVideoPath ?? '',
+			tempThumbPath: res?.tempThumbPath ?? '',
+		} as Record<string, any>)
+	}
+
 	function startRecord(): void {
+		if (isDestroyed || recordPhase.value != 'idle') return
 		errorTip.value = ''
 		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
-		if (recording.value || recordStarting) {
-			return
-		}
 		const ctx = getCameraCtx()
 		if (ctx == null) {
 			fail(msT('cameraUnavailable', '相机上下文不可用'))
 			return
 		}
-		recordStarting = true
-		ctx.startRecord({
-			success: () => {
-				recordStarting = false
-				if (isDestroyed) {
-					ctx.stopRecord({ success: () => {}, fail: () => {} })
-					return
-				}
-				recording.value = true
-				startRecordTicker()
-				if (props.haptic) {
-					msConfig.triggerHaptic('medium')
-				}
-				emit('record-start', {})
-			},
-			fail: (err) => {
-				recordStarting = false
-				recording.value = false
-				clearRecordTimer()
-				fail(err != null && err.errMsg != null ? err.errMsg : msConfig.t('cameraRecordStartFailed', '录像启动失败'))
-			},
-			timeoutCallback: (res) => {
-				recordStarting = false
-				if (isDestroyed) {
-					return
-				}
-				recording.value = false
-				clearRecordTimer()
-				const payload: Record<string, any> = {
-					tempVideoPath: res != null ? res.tempVideoPath ?? '' : '',
-					tempThumbPath: res != null ? res.tempThumbPath ?? '' : '',
-				}
-				emit('record-complete', payload)
-			},
-		})
+		const seq = ++recordSeq
+		recordPhase.value = 'starting'
+		recordSeconds.value = 0
+		const startFailed = (err: any): void => {
+			if (seq != recordSeq || (recordPhase.value != 'starting' && recordPhase.value != 'stopRequested')) return
+			resetRecording()
+			fail(err?.errMsg ?? msConfig.t('cameraRecordStartFailed', '录像启动失败'))
+		}
+		try {
+			ctx.startRecord({
+				success: () => {
+					if (seq != recordSeq || (recordPhase.value != 'starting' && recordPhase.value != 'stopRequested')) return
+					const stopRequested = recordPhase.value == 'stopRequested'
+					recordPhase.value = 'recording'
+					if (isDestroyed || stopRequested) {
+						stopRecord()
+						return
+					}
+					startRecordTicker()
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('record-start', {})
+				},
+				fail: startFailed,
+				timeoutCallback: (res) => { finishRecording(seq, res) },
+			})
+		} catch (err) {
+			startFailed(err)
+		}
 		// #endif
 		// #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN
 		fail(msConfig.t('cameraRecordUnsupported', '当前平台不支持相机录像'))
@@ -318,34 +331,37 @@
 
 	function stopRecord(): void {
 		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
-		if (!recording.value && !recordStarting) {
+		if (recordPhase.value == 'starting') {
+			recordPhase.value = 'stopRequested'
 			return
 		}
-		const ctx = getCameraCtx()
-		recordStarting = false
-		recording.value = false
-		clearRecordTimer()
+		if (recordPhase.value != 'recording') return
+		const ctx = cachedCtx
 		if (ctx == null) {
+			resetRecording()
+			fail(msT('cameraUnavailable', '相机上下文不可用'))
 			return
 		}
-		ctx.stopRecord({
-			success: (res) => {
-				if (isDestroyed) {
-					return
-				}
-				if (props.haptic) {
-					msConfig.triggerHaptic('light')
-				}
-				const payload: Record<string, any> = {
-					tempVideoPath: res != null ? res.tempVideoPath ?? '' : '',
-					tempThumbPath: res != null ? res.tempThumbPath ?? '' : '',
-				}
-				emit('record-complete', payload)
-			},
-			fail: (err) => {
-				fail(err != null && err.errMsg != null ? err.errMsg : msConfig.t('cameraRecordStopFailed', '停止录像失败'))
-			},
-		})
+		const seq = recordSeq
+		recordPhase.value = 'stopping'
+		const stopFailed = (err: any): void => {
+			if (seq != recordSeq || recordPhase.value != 'stopping') return
+			if (isDestroyed) {
+				resetRecording()
+				return
+			}
+			recordPhase.value = 'recording'
+			if (recordTimer == -1) startRecordTicker()
+			fail(err?.errMsg ?? msConfig.t('cameraRecordStopFailed', '停止录像失败'))
+		}
+		try {
+			ctx.stopRecord({
+				success: (res) => { finishRecording(seq, res) },
+				fail: stopFailed,
+			})
+		} catch (err) {
+			stopFailed(err)
+		}
 		// #endif
 	}
 
@@ -413,13 +429,12 @@
 		if (isDestroyed) {
 			return
 		}
-		recordStarting = false
-		recording.value = false
-		clearRecordTimer()
+		resetRecording()
 		emit('stop', {})
 	}
 
 	function onCameraError(evt: any): void {
+		resetRecording()
 		const rawMsg = evt != null && evt.detail != null && evt.detail.errMsg != null ? String(evt.detail.errMsg) : ''
 		if (rawMsg.length > 0 && /permission|auth|deny|denied|权限/i.test(rawMsg)) {
 			fail(msConfig.t('cameraPermissionDenied', '未获得相机权限，请在系统设置中开启'))
@@ -481,11 +496,11 @@
 		// #ifdef APP-HARMONY
 		clearHmFrameTimer()
 		// #endif
-		if (recording.value || recordStarting) {
+		if (recording.value) {
 			stopRecord()
 		}
 		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
-		cachedCtx = null
+		if (recordPhase.value != 'stopRequested') cachedCtx = null
 		// #endif
 	})
 
@@ -496,7 +511,7 @@
 		setZoom,
 		flip,
 		cycleFlash,
-		isRecording: (): boolean => recording.value,
+		isRecording: (): boolean => recordPhase.value == 'recording' || recordPhase.value == 'stopping',
 	})
 </script>
 

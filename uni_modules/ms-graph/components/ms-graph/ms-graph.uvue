@@ -167,6 +167,7 @@
 	let lastTy = 0
 	let moved = false
 	let needRelayout = true
+	let minScale = 0.15
 	let cachedDarkTheme = false
 	let readyEmitted = false
 	const exportingSnap = ref(false)
@@ -600,7 +601,7 @@
 
 	function applyFit(cw: number, ch: number): void {
 		const n = ids.length
-		if (n == 0 || !props.fitView) {
+		if (n == 0) {
 			scale = 1
 			panX = 0
 			panY = 0
@@ -625,33 +626,45 @@
 			}
 		}
 		// 树/DAG 标签置于节点正下方，左右仅需留半个标签宽；力导图标签在侧边，留固定安全边距
-		minX = minX - NODE_R
-		maxX = maxX + NODE_R
-		minY = minY - NODE_R
-		maxY = maxY + NODE_R + (props.layout == 'force' ? 20 : 34)
-		const isHierarchical = props.layout == 'tree' || props.layout == 'dagre'
-		const padX = isHierarchical ? (cw < 320 ? 32 : 38) : (cw < 320 ? 48 : 56)
-		const padTop = isHierarchical ? 20 : 24
-		let padBottom = props.showControls ? 62 : (isHierarchical ? 24 : 28)
-		// #ifdef MP-WEIXIN
-		padBottom = isHierarchical ? 24 : 28
-		// #endif
-		const bw = maxX - minX
-		const bh = maxY - minY
-		const aw = Math.max(40, cw - padX * 2)
-		const ah = Math.max(40, ch - padTop - padBottom)
-		let sx = bw > 0 ? aw / bw : 1
-		let sy = bh > 0 ? ah / bh : 1
-		scale = sx < sy ? sx : sy
-		if (scale > 1.4) {
-			scale = 1.4
-		}
-		// 下限只防除零量级塌缩：宽树（如演示 8 叶组织树内容宽约 1480）按 0.45 钳住仍出界裁切，必须放行到真实 fit 比例
-		if (scale < 0.15) {
-			scale = 0.15
-		}
+		const hierarchy = props.layout == 'tree' || props.layout == 'dagre'
 		const midX = (minX + maxX) / 2
 		const midY = (minY + maxY) / 2
+		const padX = hierarchy ? Math.min(38, cw * 0.11) : Math.min(62, cw * 0.22)
+		const padTop = hierarchy ? 24 : 26
+		let padBottom = props.showControls ? 68 : padTop
+		// #ifdef MP-WEIXIN
+		padBottom = padTop
+		// #endif
+		const aw = Math.max(1, cw - padX * 2)
+		const ah = Math.max(1, ch - padTop - padBottom)
+		minScale = 0.15
+		if (!props.fitView) {
+			scale = 1
+			let root = 0
+			for (let i = 0; i < n; i++) {
+				if (!hasIncoming(i)) {
+					root = i
+					break
+				}
+			}
+			panX = cw / 2 - (hierarchy ? px[root] : midX)
+			panY = hierarchy ? padTop - py[root] : padTop + ah / 2 - midY
+			return
+		}
+
+		const sx = maxX > minX ? aw / (maxX - minX) : 1.4
+		const sy = maxY > minY ? ah / (maxY - minY) : 1.4
+		scale = Math.min(1.4, sx, sy)
+		minScale = Math.min(minScale, scale)
+		// 宽树和深链在短轴上保留层间距，绘制和命中共用同一组坐标。
+		if (hierarchy) {
+			const stretchX = Math.max(1, Math.min(1, sx) / scale)
+			const stretchY = Math.max(1, Math.min(1, sy) / scale)
+			for (let i = 0; i < n; i++) {
+				px[i] = midX + (px[i] - midX) * stretchX
+				py[i] = midY + (py[i] - midY) * stretchY
+			}
+		}
 		panX = cw / 2 - midX * scale
 		panY = padTop + ah / 2 - midY * scale
 	}
@@ -756,6 +769,12 @@
 		// 计算层次模式节点卡片尺寸（含防重叠同层上限）
 		cardWCache = []
 		cardHCache = isHierarchical ? Math.max(26, fontPx + 15) : 28
+		if (isHierarchical) {
+			const levels = Array.from(new Set(sy)).sort((a: number, b: number): number => a - b)
+			for (let i = 1; i < levels.length; i++) {
+				cardHCache = Math.max(6, Math.min(cardHCache, levels[i] - levels[i - 1] - 4))
+			}
+		}
 		const displayLabels: string[] = []
 		const nodeAccents: string[] = []
 		for (let i = 0; i < n; i++) {
@@ -766,19 +785,19 @@
 				for (let j = 0; j < n; j++) {
 					if (i == j) continue
 					if (Math.abs(sy[j] - sy[i]) <= cardHCache) {
-						const gap = Math.abs(sx[j] - sx[i]) - 8
+						const gap = Math.abs(sx[j] - sx[i]) - 4
 						if (gap < minNeighbor) minNeighbor = gap
 					}
 				}
 				const edgeCap = Math.min(sx[i] - 6, cw - sx[i] - 6) * 2
-				const capW = Math.max(44, Math.min(116, minNeighbor, edgeCap > 36 ? edgeCap : 116))
+				const capW = Math.max(6, Math.min(116, minNeighbor, edgeCap > 0 ? edgeCap : 116))
 				const dense = capW < 58
 				const labelFs = dense ? Math.max(9.5, fontPx - 1) : fontPx
-				const padTotal = dense ? 14 : 22
-				const textClipped = clipLabel(labels[i], Math.max(24, capW - padTotal), labelFs)
+				const padTotal = capW < 44 ? 6 : dense ? 14 : 22
+				const textClipped = capW < 21 || cardHCache < fontPx + 4 ? '' : clipLabel(labels[i], capW - padTotal, labelFs)
 				displayLabels.push(textClipped)
 				const est = estimateLabelW(textClipped, labelFs) + padTotal + 2
-				cardWCache.push(Math.max(46, Math.min(capW, est)))
+				cardWCache.push(Math.min(capW, Math.max(46, est)))
 			} else {
 				displayLabels.push(labels[i])
 				cardWCache.push(0)
@@ -879,13 +898,13 @@
 				ctx.fill()
 
 				drawRoundRect(ctx, bx, by, w, h, 8)
-				if (isRoot) {
+				if (isRoot || w < 44 || displayLabels[i].length == 0) {
 					ctx.fillStyle = acc
 					ctx.fill()
 					ctx.strokeStyle = isSel ? accentColor : acc
 					ctx.lineWidth = isSel ? 2 : 1
 					ctx.stroke()
-					ctx.font = '600 ' + fontPx.toString() + 'px sans-serif'
+					ctx.font = '600 ' + (w < 58 ? Math.max(9.5, fontPx - 1) : fontPx).toString() + 'px sans-serif'
 					ctx.fillStyle = contrastOnHex(acc)
 					ctx.textAlign = 'center'
 					ctx.fillText(displayLabels[i], x, y + 0.5)
@@ -1105,22 +1124,26 @@
 	function hitNode(lx: number, ly: number): number {
 		const isHierarchical = props.layout == 'tree' || props.layout == 'dagre'
 		const rr = Math.max(16, lastDrawnR + 8)
+		let nearest = -1
+		let best = Infinity
 		for (let i = ids.length - 1; i >= 0; i--) {
 			const dx = lx - worldX(i)
 			const dy = ly - worldY(i)
 			if (isHierarchical && i < cardWCache.length && cardWCache[i] > 0) {
-				if (Math.abs(dx) <= cardWCache[i] / 2 + 6 && Math.abs(dy) <= cardHCache / 2 + 6) {
-					return i
+				const distance = dx * dx + dy * dy
+				if (distance < best && Math.abs(dx) <= cardWCache[i] / 2 + 6 && Math.abs(dy) <= cardHCache / 2 + 6) {
+					best = distance
+					nearest = i
 				}
 			} else if (dx * dx + dy * dy <= rr * rr) {
 				return i
 			}
 		}
-		return -1
+		return nearest
 	}
 
 	function setScaleAt(nextScale: number, pivotX: number, pivotY: number): void {
-		const clamped = nextScale < 0.15 ? 0.15 : nextScale > 3.5 ? 3.5 : nextScale
+		const clamped = nextScale < minScale ? minScale : nextScale > 3.5 ? 3.5 : nextScale
 		if (Math.abs(clamped - scale) < 0.001) {
 			return
 		}
@@ -1485,7 +1508,7 @@
 	function layoutKey(): string {
 		const n = props.nodes.length
 		const m = props.edges.length
-		const parts: string[] = [props.layout, props.fitView ? '1' : '0', props.height.toString(), n.toString(), m.toString()]
+		const parts: string[] = [props.layout, props.fitView ? '1' : '0', props.showControls ? '1' : '0', props.height.toString(), n.toString(), m.toString()]
 		for (let i = 0; i < n; i++) {
 			parts.push(keyPart(nodeId(i)))
 		}

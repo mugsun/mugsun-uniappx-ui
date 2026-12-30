@@ -268,7 +268,7 @@
 			}, 150)
 			modalTimer = setTimeout(() => {
 				modalTimer = -1
-				if (!destroyed && !isAgreed.value) {
+				if (!destroyed && !props.disabled && !isBusy.value && !isAgreed.value && pendingAction.value.length > 0) {
 					remindModal.value = true
 				}
 			}, 180)
@@ -285,7 +285,19 @@
 		pendingAction.value = ''
 	}
 
+	watch((): boolean => props.disabled || isBusy.value, (blocked: boolean) => {
+		if (blocked) {
+			clearTimers()
+			shakePhase.value = 0
+			closeModal()
+		}
+	})
+
 	function onModalAgree(): void {
+		if (destroyed || props.disabled || isBusy.value || !remindModal.value || pendingAction.value.length == 0) {
+			closeModal()
+			return
+		}
 		isAgreed.value = true
 		emit('update:agreed', true)
 		if (props.haptic) {
@@ -300,31 +312,33 @@
 		const act = pendingAction.value
 		remindModal.value = false
 		pendingAction.value = ''
-		if (act.length > 0) {
+		if (act.length > 0 && !props.disabled && !isBusy.value) {
 			emit(act == 'primary' ? 'primary' : 'secondary')
 		}
 	}
 
 	function onGetPhoneNumber(e: any): void {
+		if (destroyed || props.disabled || isBusy.value) return
 		isAgreed.value = true
 		emit('update:agreed', true)
 		const act = pendingAction.value
 		remindModal.value = false
 		pendingAction.value = ''
 		emit('getphonenumber', e)
-		if (act.length > 0) {
+		if (act.length > 0 && !props.disabled && !isBusy.value) {
 			emit(act == 'primary' ? 'primary' : 'secondary')
 		}
 	}
 
 	function onGetRealtimePhoneNumber(e: any): void {
+		if (destroyed || props.disabled || isBusy.value) return
 		isAgreed.value = true
 		emit('update:agreed', true)
 		const act = pendingAction.value
 		remindModal.value = false
 		pendingAction.value = ''
 		emit('getrealtimephonenumber', e)
-		if (act.length > 0) {
+		if (act.length > 0 && !props.disabled && !isBusy.value) {
 			emit(act == 'primary' ? 'primary' : 'secondary')
 		}
 	}
@@ -480,6 +494,7 @@
 							size="md"
 							:block="true"
 							:open-type="modalOpenType"
+							:disabled="disabled || isBusy"
 							@click="onModalAgree"
 							@getphonenumber="onGetPhoneNumber"
 							@getrealtimephonenumber="onGetRealtimePhoneNumber"
@@ -526,8 +541,7 @@
 
 	.ms-auth-bar__agree {
 		margin-top: $ms-space-2;
-		padding-top: 10px;
-		padding-bottom: 10px;
+		min-height: 40px;
 		border-radius: $ms-radius-sm;
 		flex-direction: row;
 		flex-wrap: wrap;
@@ -591,10 +605,8 @@
 	}
 
 	.ms-auth-bar__agree-chip {
-		padding-left: 0;
-		padding-right: 0;
-		padding-top: 6px;
-		padding-bottom: 6px;
+		min-height: 40px;
+		justify-content: center;
 		border-radius: $ms-radius-sm;
 		/* #ifdef WEB */
 		cursor: pointer;

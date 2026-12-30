@@ -373,7 +373,7 @@
 
 	const sheetStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		const bottomPad = 12 + safeMetrics.metrics.value.bottom
+		const bottomPad = 16 + Math.max(0, safeMetrics.metrics.value.bottom)
 		const dur = msConfig.motionDuration(240)
 		style['paddingBottom'] = bottomPad.toString() + 'px'
 		style['transform'] = entered.value ? 'translateY(0)' : 'translateY(100%)'
@@ -408,8 +408,34 @@
 		}
 	}
 
-	function onDelPressStart(): void {
+	let keyCancelled = false
+	let keyStartX = 0
+	let keyStartY = 0
+
+	function onKeyTouchMove(evt: UniTouchEvent): void {
+		if (evt.touches.length != 1) {
+			onKeyTouchCancel()
+			return
+		}
+		const dx = evt.touches[0].clientX - keyStartX
+		const dy = evt.touches[0].clientY - keyStartY
+		if (dx * dx + dy * dy > 100) onKeyTouchCancel()
+	}
+
+	function beginKeyTouch(evt: UniTouchEvent): void {
+		keyCancelled = false
 		stopRepeatDel()
+		if (evt.touches.length != 1) {
+			onKeyTouchCancel()
+			return
+		}
+		keyStartX = evt.touches[0].clientX
+		keyStartY = evt.touches[0].clientY
+	}
+
+	function onDelPressStart(evt: UniTouchEvent): void {
+		beginKeyTouch(evt)
+		if (keyCancelled) return
 		repeatDelFired = false
 		delDelayTimer = setTimeout(() => {
 			delDelayTimer = -1
@@ -429,9 +455,11 @@
 		stopRepeatDel()
 	}
 
-	function onDelPressCancel(): void {
+	function onKeyTouchCancel(): void {
+		keyCancelled = true
 		stopRepeatDel()
-		repeatDelFired = false
+		// 部分端取消后仍会送达 click，下一次按下时重置。
+		repeatDelFired = true
 	}
 
 	function commit(next: string): void {
@@ -440,12 +468,8 @@
 		emit('change', next)
 	}
 
-	/** 仅当普通数值输入（非 PIN/乱序验证码）时防止出现 000123 前导零 */
-	const preventLeadingZero = computed((): boolean => {
-		if (props.type != 'number') return false
-		if (props.digit) return true
-		return props.showPreview && !props.randomOrder
-	})
+	/** 只有金额模式归一化前导零，整数键盘也用于 PIN 与编号。 */
+	const preventLeadingZero = computed((): boolean => props.type == 'number' && props.digit)
 
 	function appendChar(ch: string): void {
 		const limit = limitLen()
@@ -564,17 +588,22 @@
 		},
 	)
 
-	function onKeyTouchStart(cell: KeyCell): void {
+	function onKeyTouchStart(cell: KeyCell, evt: UniTouchEvent): void {
 		if (cell.disabled) return
-		if (cell.key == 'del') onDelPressStart()
+		if (cell.key == 'del') onDelPressStart(evt)
+		else beginKeyTouch(evt)
 	}
 
 	function onKeyTouchEnd(cell: KeyCell): void {
 		if (cell.key == 'del') onDelPressEnd()
 	}
 
-	function onKeyTouchCancel(cell: KeyCell): void {
-		if (cell.key == 'del') onDelPressCancel()
+	function onKeyClick(cell: KeyCell): void {
+		if (!keyCancelled) onKey(cell)
+	}
+
+	function onConfirmClick(): void {
+		if (!keyCancelled) onConfirm()
 	}
 
 	function onKey(cell: KeyCell): void {
@@ -869,7 +898,7 @@
 
 			<view v-if="showSide" class="ms-keyboard__board ms-keyboard__board--split">
 				<view class="ms-keyboard__main">
-					<view v-for="(row, ri) in displayRows" :key="ri" class="ms-keyboard__row">
+					<view v-for="(row, ri) in displayRows" :key="ri" :class="ri == 0 ? 'ms-keyboard__row' : 'ms-keyboard__row ms-keyboard__row--gap'">
 						<view
 							v-for="(cell, ki) in row"
 							:key="ki"
@@ -877,11 +906,12 @@
 							:hover-class="cell.disabled ? 'none' : 'ms-keyboard__key--press'"
 							:hover-start-time="0"
 							:hover-stay-time="70"
-							@click="onKey(cell)"
+							@click="onKeyClick(cell)"
 							@keydown.stop="onKeyPressAction($event, () => onKey(cell))"
-							@touchstart="onKeyTouchStart(cell)"
+							@touchstart="onKeyTouchStart(cell, $event)"
+							@touchmove="onKeyTouchMove"
 							@touchend="onKeyTouchEnd(cell)"
-							@touchcancel="onKeyTouchCancel(cell)"
+							@touchcancel="onKeyTouchCancel"
 						>
 							<text :class="cell.textCls">{{ cell.label }}</text>
 						</view>
@@ -896,8 +926,9 @@
 						@click="onDel"
 						@keydown.stop="onKeyPressAction($event, doDel)"
 						@touchstart="onDelPressStart"
+						@touchmove="onKeyTouchMove"
 						@touchend="onDelPressEnd"
-						@touchcancel="onDelPressCancel"
+						@touchcancel="onKeyTouchCancel"
 					>
 						<text class="ms-keyboard__key-text ms-keyboard__key-text--dense">{{ _i18nDeleteText }}</text>
 					</view>
@@ -906,7 +937,10 @@
 						hover-class="ms-keyboard__key--press"
 						:hover-start-time="0"
 						:hover-stay-time="70"
-						@click="onConfirm"
+						@touchstart="beginKeyTouch"
+						@touchmove="onKeyTouchMove"
+						@touchcancel="onKeyTouchCancel"
+						@click="onConfirmClick"
 						@keydown.stop="onKeyPressAction($event, onConfirm)"
 					>
 						<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
@@ -915,7 +949,7 @@
 			</view>
 
 			<view v-else :class="isDenseBoard ? 'ms-keyboard__board ms-keyboard__board--dense' : 'ms-keyboard__board'">
-				<view v-for="(row, ri) in displayRows" :key="ri" class="ms-keyboard__row">
+				<view v-for="(row, ri) in displayRows" :key="ri" :class="ri == 0 ? 'ms-keyboard__row' : 'ms-keyboard__row ms-keyboard__row--gap'">
 					<view
 						v-for="(cell, ki) in row"
 						:key="ki"
@@ -923,11 +957,12 @@
 						:hover-class="cell.disabled ? 'none' : 'ms-keyboard__key--press'"
 						:hover-start-time="0"
 						:hover-stay-time="70"
-						@click="onKey(cell)"
+						@click="onKeyClick(cell)"
 						@keydown.stop="onKeyPressAction($event, () => onKey(cell))"
-						@touchstart="onKeyTouchStart(cell)"
+						@touchstart="onKeyTouchStart(cell, $event)"
+						@touchmove="onKeyTouchMove"
 						@touchend="onKeyTouchEnd(cell)"
-						@touchcancel="onKeyTouchCancel(cell)"
+						@touchcancel="onKeyTouchCancel"
 					>
 						<text :class="cell.textCls">{{ cell.label }}</text>
 					</view>
@@ -940,8 +975,9 @@
 							@click="onDel"
 							@keydown.stop="onKeyPressAction($event, doDel)"
 							@touchstart="onDelPressStart"
+							@touchmove="onKeyTouchMove"
 							@touchend="onDelPressEnd"
-							@touchcancel="onDelPressCancel"
+							@touchcancel="onKeyTouchCancel"
 						>
 							<text class="ms-keyboard__key-text ms-keyboard__key-text--dense">{{ _i18nDeleteText }}</text>
 						</view>
@@ -950,20 +986,26 @@
 							hover-class="ms-keyboard__key--press"
 							:hover-start-time="0"
 							:hover-stay-time="70"
-							@click="onConfirm"
+							@touchstart="beginKeyTouch"
+							@touchmove="onKeyTouchMove"
+							@touchcancel="onKeyTouchCancel"
+							@click="onConfirmClick"
 							@keydown.stop="onKeyPressAction($event, onConfirm)"
 						>
 							<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
 						</view>
 					</template>
 				</view>
-				<view v-if="type == 'idcard'" class="ms-keyboard__row">
+				<view v-if="type == 'idcard'" class="ms-keyboard__row ms-keyboard__row--gap">
 					<view
 						class="ms-keyboard__key ms-keyboard__key--primary ms-keyboard__key--wide"
 						hover-class="ms-keyboard__key--press"
 						:hover-start-time="0"
 						:hover-stay-time="70"
-						@click="onConfirm"
+						@touchstart="beginKeyTouch"
+						@touchmove="onKeyTouchMove"
+						@touchcancel="onKeyTouchCancel"
+						@click="onConfirmClick"
 						@keydown.stop="onKeyPressAction($event, onConfirm)"
 					>
 						<text class="ms-keyboard__key-text ms-keyboard__key-text--on">{{ _i18nConfirmText }}</text>
@@ -1024,7 +1066,7 @@
 		background-color: var(--ms-color-keyboard-bg, #{$ms-color-keyboard-bg});
 		border-top-left-radius: $ms-radius-sheet;
 		border-top-right-radius: $ms-radius-sheet;
-		border-top-width: 1px;
+		border-top-width: 0.5px;
 		border-top-style: solid;
 		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-shadow: $ms-shadow-lg;
@@ -1161,7 +1203,10 @@
 	.ms-keyboard__row {
 		flex-direction: row;
 		justify-content: center;
-		margin-bottom: $ms-keyboard-gap;
+	}
+
+	.ms-keyboard__row--gap {
+		margin-top: $ms-keyboard-gap;
 	}
 
 	.ms-keyboard__key {
@@ -1235,11 +1280,11 @@
 		width: $ms-keyboard-side-w;
 		margin-left: 0;
 		margin-right: 0;
-		margin-bottom: $ms-keyboard-gap;
 		flex: none;
 	}
 
 	.ms-keyboard__key--side-tall {
+		margin-top: $ms-keyboard-gap;
 		flex: 1;
 		height: auto;
 		min-height: $ms-keyboard-key-h * 3 + $ms-keyboard-gap * 2;

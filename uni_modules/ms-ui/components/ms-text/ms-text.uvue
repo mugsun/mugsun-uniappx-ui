@@ -15,7 +15,7 @@
 		externalClasses: ['custom-class'],
 	})
 	import { useMsConfig } from '../../common/config-context'
-	import { showMsToast } from '../../common/feedback'
+	import { showMsActionSheet, showMsToast } from '../../common/feedback'
 	import { bindMsA11y } from '../../common/a11y'
 
 	type Variant = 'default' | 'secondary' | 'tertiary' | 'primary' | 'danger' | 'success' | 'warning'
@@ -108,12 +108,14 @@
 	const instance = getCurrentInstance()
 	const copiedFlash = ref(false)
 	let copyFlashTimer = -1
+	let isDestroyed = false
 
 	const hasActionIcon = computed((): boolean => {
 		return props.showActionIcon && (props.copyable || props.call) && !hasHighlightRules.value
 	})
 
 	const actionIconName = computed((): string => {
+		if (props.copyable && props.call && !copiedFlash.value) return 'ellipsis-horizontal'
 		if (props.copyable) {
 			return copiedFlash.value ? 'checkmark' : 'copy-outline'
 		}
@@ -145,6 +147,7 @@
 	})
 
 	onBeforeUnmount(() => {
+		isDestroyed = true
 		if (copyFlashTimer != -1) {
 			clearTimeout(copyFlashTimer)
 			copyFlashTimer = -1
@@ -348,6 +351,7 @@
 			data: content,
 			showToast: false,
 			success: () => {
+				if (isDestroyed) return
 				copiedFlash.value = true
 				if (copyFlashTimer != -1) {
 					clearTimeout(copyFlashTimer)
@@ -396,10 +400,19 @@
 	}
 
 	function onClick(): void {
-		if (props.call && (props.copyText.trim().length > 0 || props.text.trim().length > 0)) {
-			doCall()
-		} else if (props.copyable && (props.copyText.length > 0 || props.text.length > 0)) {
-			doCopy()
+		const content = props.copyText.length > 0 ? props.copyText : props.text
+		if (props.copyable && props.call && content.trim().length > 0) {
+			const callLabel = msConfig.locale.value.startsWith('en') ? 'Call' : '拨打电话'
+			showMsActionSheet({
+				actions: [{ label: msConfig.t('copy', '复制') }, { label: callLabel }],
+			}).then((index: number) => {
+				if (isDestroyed || content != (props.copyText.length > 0 ? props.copyText : props.text)) return
+				if (index == 0) doCopy()
+				if (index == 1) doCall()
+			})
+		} else {
+			if (props.copyable) doCopy()
+			if (props.call) doCall()
 		}
 		emit('click')
 	}
@@ -437,6 +450,9 @@
 	<!-- #ifdef APP -->
 	<text
 		v-if="hasHighlightRules && useMaxLines"
+		hover-class="ms-text--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
 		:class="rootClass"
 		:style="clampStyle"
 		:selectable="selectable"
@@ -452,6 +468,9 @@
 	</text>
 	<text
 		v-else-if="hasHighlightRules"
+		hover-class="ms-text--pressed"
+		:hover-start-time="0"
+		:hover-stay-time="70"
 		:class="rootClass"
 		:selectable="selectable"
 		@click="onClick"

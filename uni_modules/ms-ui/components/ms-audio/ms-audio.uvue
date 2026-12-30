@@ -79,6 +79,8 @@
 	const RATES: number[] = [1.0, 1.5, 2.0]
 
 	let audioCtx: InnerAudioContext | null = null
+	let pendingSeek: number | null = null
+	let audioReady = false
 	let waveTimer = -1
 	let simTimer = -1
 	let isDestroyed = false
@@ -179,12 +181,30 @@
 	}
 
 	function destroyAudio(): void {
-		if (audioCtx != null) {
-			try {
-				audioCtx.stop()
-				audioCtx.destroy()
-			} catch (_e) {}
-			audioCtx = null
+		const ctx = audioCtx
+		audioCtx = null
+		audioReady = false
+		if (ctx == null) return
+		try { ctx.stop() } catch (_e) {}
+		try { ctx.destroy() } catch (_e) {}
+	}
+
+	function failPlayback(err: any): void {
+		destroyAudio()
+		playing.value = false
+		stopWaveAnim()
+		emit('error', err)
+	}
+
+	function applyPendingSeek(ctx: InnerAudioContext): void {
+		if (!audioReady || pendingSeek == null || ctx != audioCtx || isDestroyed) return
+		const target = ctx.duration > 0 ? Math.min(ctx.duration, pendingSeek) : pendingSeek
+		pendingSeek = null
+		try {
+			ctx.seek(target)
+			currentTime.value = target
+		} catch (err) {
+			emit('error', err)
 		}
 	}
 
@@ -193,55 +213,62 @@
 		if (audioCtx != null) return audioCtx
 		try {
 			const ctx = uni.createInnerAudioContext()
-			ctx.src = props.src
+			audioCtx = ctx
 			ctx.loop = props.loop
 			// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
 			try {
 				ctx.playbackRate = currentRate.value
 			} catch (_e) {}
 			// #endif
+			ctx.onCanplay(() => {
+				if (isDestroyed || ctx != audioCtx) return
+				audioReady = true
+				if (ctx.duration > 0) totalDuration.value = ctx.duration
+				applyPendingSeek(ctx)
+			})
 			ctx.onPlay(() => {
-				if (isDestroyed || playing.value) return
+				if (isDestroyed || ctx != audioCtx || playing.value) return
+				audioReady = true
+				applyPendingSeek(ctx)
 				playing.value = true
 				startWaveAnim()
 				emit('play')
 			})
 			ctx.onPause(() => {
-				if (isDestroyed || !playing.value) return
+				if (isDestroyed || ctx != audioCtx || !playing.value) return
 				playing.value = false
 				stopWaveAnim()
 				emit('pause')
 			})
 			ctx.onStop(() => {
-				if (isDestroyed) return
+				if (isDestroyed || ctx != audioCtx) return
 				playing.value = false
 				stopWaveAnim()
 			})
 			ctx.onTimeUpdate(() => {
-				if (isDestroyed) return
+				if (isDestroyed || ctx != audioCtx) return
 				if (ctx.duration > 0) {
 					totalDuration.value = ctx.duration
 				}
+				if (pendingSeek != null) return
 				currentTime.value = ctx.currentTime
 				emit('timeupdate', currentTime.value, totalDuration.value)
 			})
 			ctx.onEnded(() => {
-				if (isDestroyed) return
+				if (isDestroyed || ctx != audioCtx) return
 				playing.value = false
 				currentTime.value = 0
 				stopWaveAnim()
 				emit('ended')
 			})
 			ctx.onError((err: any) => {
-				if (isDestroyed) return
-				playing.value = false
-				stopWaveAnim()
-				emit('error', err)
+				if (isDestroyed || ctx != audioCtx) return
+				failPlayback(err)
 			})
-			audioCtx = ctx
-			return ctx
+			ctx.src = props.src
+			return audioCtx
 		} catch (e) {
-			emit('error', e)
+			failPlayback(e)
 			return null
 		}
 	}
@@ -282,9 +309,13 @@
 		if (props.src.length > 0) {
 			const ctx = ensureAudioCtx()
 			if (ctx != null) {
-				ctx.play()
-				return
+				try {
+					ctx.play()
+				} catch (err) {
+					if (ctx == audioCtx) failPlayback(err)
+				}
 			}
+			return
 		}
 		startSimPlayback()
 	}
@@ -304,6 +335,7 @@
 	}
 
 	function stop(): void {
+		pendingSeek = null
 		clearSimTimer()
 		if (audioCtx != null) {
 			try {
@@ -316,12 +348,12 @@
 	}
 
 	function seek(position: number): void {
+		if (isDestroyed || !Number.isFinite(position)) return
 		const clamped = Math.max(0, Math.min(totalDuration.value, position))
 		currentTime.value = clamped
-		if (audioCtx != null) {
-			try {
-				audioCtx.seek(clamped)
-			} catch (_e) {}
+		if (props.src.length > 0) {
+			pendingSeek = clamped
+			if (audioCtx != null) applyPendingSeek(audioCtx)
 		}
 		emit('seek', clamped)
 	}
@@ -446,6 +478,7 @@
 		() => {
 			stop()
 			destroyAudio()
+			totalDuration.value = props.duration > 0 ? props.duration : 12
 		},
 	)
 

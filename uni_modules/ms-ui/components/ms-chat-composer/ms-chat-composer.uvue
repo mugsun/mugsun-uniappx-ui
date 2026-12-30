@@ -156,8 +156,13 @@
 		// 仅依赖 kb.height > 0 避免 Android/iOS 上 focus/blur 与键盘事件时序错位引发闪跳
 		if (props.keyboardAvoid && kb.height.value > 0) {
 			bottomPad = kb.height.value + 8
-		} else if (props.safeAreaInsetBottom && safeBottom.value > 0) {
+		} else if (props.safeAreaInsetBottom) {
+			// #ifdef APP-ANDROID
+			bottomPad = Math.max(16, safeBottom.value) + 12
+			// #endif
+			// #ifndef APP-ANDROID
 			bottomPad = safeBottom.value + 8
+			// #endif
 		}
 		style['padding-bottom'] = bottomPad.toString() + 'px'
 		return style

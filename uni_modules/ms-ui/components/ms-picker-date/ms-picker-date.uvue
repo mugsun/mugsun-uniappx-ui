@@ -398,8 +398,34 @@
 		clampCurrentToBounds()
 	}
 
+	/** 对称读取 format 的定宽字段，字面量不作为正则解释，兼容原有 ISO 输入。 */
+	function normalizeFormattedValue(raw: string): string {
+		const value = raw.trim()
+		const tpl = props.format.trim()
+		if (tpl.length == 0 || tpl.length != value.length) return value
+		const parts = tpl.match(/YYYY|MM|DD|HH|mm|ss|./g)
+		if (parts == null) return value
+		const fields: Record<string, string> = {}
+		let pos = 0
+		for (let i = 0; i < parts.length; i++) {
+			const token = parts[i]
+			const part = value.slice(pos, pos + token.length)
+			pos += token.length
+			if (token.length == 1) {
+				if (token != part) return value
+			} else {
+				if (!/^\d+$/.test(part)) return value
+				fields[token] = part
+			}
+		}
+		const time = (fields['HH'] ?? '00') + ':' + (fields['mm'] ?? '00') + ':' + (fields['ss'] ?? '00')
+		if (isTimeOnly.value) return time
+		if (fields['YYYY'] == null) return value
+		return fields['YYYY'] + '-' + (fields['MM'] ?? '01') + '-' + (fields['DD'] ?? '01') + ' ' + time
+	}
+
 	function parseValue(): void {
-		const parsed = parseDateTuple(currentVal.value, false)
+		const parsed = parseDateTuple(normalizeFormattedValue(currentVal.value), false)
 		if (parsed == null) {
 			seedTodayDefaults()
 			return
@@ -556,6 +582,11 @@
 		return matrix
 	})
 
+	const invalidSelection = computed((): boolean => {
+		return disabledFlags.value.some((flags: boolean[], i: number): boolean =>
+			flags.length == 0 || flags[pickedIndexes.value[i]])
+	})
+
 	function joinIdx(list: number[]): string {
 		return list.join(',')
 	}
@@ -652,12 +683,14 @@
 			syncWheelWithBounce(raw, pickedIndexes.value)
 			return
 		}
-		const prevFormatted = formatted.value
 		const cols = staticColumns.value
+		// 先检查整组列，避免已写入年份后才发现月、日列为空。
+		if (cols.some((column: StaticDateColumn): boolean => column.items.length == 0)) return
+		const prevFormatted = formatted.value
 		for (let i = 0; i < raw.length && i < cols.length; i++) {
 			const column = cols[i]
 			const rawIdx = raw[i]
-			const picked = !isNaN(rawIdx) && rawIdx >= 0 && rawIdx < column.items.length ? rawIdx : 0
+			const picked = Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < column.items.length ? rawIdx : 0
 			const value = column.items[picked].value
 			if (column.type == 'year') year.value = value
 			else if (column.type == 'month') month.value = value
@@ -668,7 +701,7 @@
 		}
 		clampCurrentToBounds()
 		syncWheelWithBounce(raw, pickedIndexes.value)
-		if (formatted.value != prevFormatted) {
+		if (!invalidSelection.value && formatted.value != prevFormatted) {
 			if (props.haptic) msConfig.triggerHaptic('light')
 			emit('pick', formatted.value)
 			emit('change', formatted.value)
@@ -677,12 +710,12 @@
 	}
 
 	function goToday(): void {
-		if (_effDisabled.value) return
+		if (_effDisabled.value || staticColumns.value.some((column: StaticDateColumn): boolean => column.items.length == 0)) return
 		const prev = formatted.value
 		seedTodayDefaults()
 		syncWheelImmediate()
 		if (props.haptic) msConfig.triggerHaptic('light')
-		if (formatted.value != prev) {
+		if (!invalidSelection.value && formatted.value != prev) {
 			emit('pick', formatted.value)
 			emit('change', formatted.value)
 		_formField.notifyChange()
@@ -709,7 +742,7 @@
 	}
 
 	function onConfirm(): void {
-		if (_effDisabled.value || rolling.value) return
+		if (_effDisabled.value || rolling.value || invalidSelection.value) return
 		if (props.haptic) msConfig.triggerHaptic('light')
 		emit('update:value', formatted.value)
 		emit('update:modelValue', formatted.value)
@@ -785,6 +818,8 @@
 		(): string =>
 			props.mode +
 			'|' +
+			props.format +
+			'|' +
 			props.startYear.toString() +
 			'|' +
 			props.endYear.toString() +
@@ -799,6 +834,11 @@
 			syncWheelImmediate()
 		},
 	)
+
+	watch(() => props.filter, () => {
+		clampCurrentToBounds()
+		syncWheelImmediate()
+	})
 
 	onMounted(() => {
 		isDestroy = false
@@ -881,7 +921,7 @@
 				:disabled-flags="disabledFlags"
 				:item-height="itemHeight"
 				:visible-item-count="effectiveVisibleCount"
-				:rolling="rolling"
+				:rolling="rolling || invalidSelection"
 				@pick-start="onPickStart"
 				@pick-end="onPickEnd"
 				@pick-change="onPickChange"
@@ -906,7 +946,7 @@
 			:disabled-flags="disabledFlags"
 			:item-height="itemHeight"
 			:visible-item-count="effectiveVisibleCount"
-			:rolling="rolling"
+			:rolling="rolling || invalidSelection"
 			@pick-start="onPickStart"
 			@pick-end="onPickEnd"
 			@pick-change="onPickChange"

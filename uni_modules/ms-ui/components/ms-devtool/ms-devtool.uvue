@@ -10,6 +10,7 @@
 	})
 
 	import { isMsConsentGranted, onMsConsentGranted } from '../../common/consent'
+	import { useMsBackStack } from '../../common/back-stack'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
@@ -118,6 +119,10 @@
 	let unsubscribeConsent: (() => void) | null = null
 
 	const isOpen = computed((): boolean => innerOpen.value)
+	const drawerOpen = computed((): boolean => props.floating && isOpen.value)
+	useMsBackStack(drawerOpen, () => {
+		if (drawerOpen.value) toggle()
+	})
 
 	watch(
 		(): boolean | null => props.modelValue,
@@ -338,8 +343,12 @@
 	const drawerStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		style['width'] = sheetMaxWidth.value
-		style['padding-bottom'] = (12 + safeBottomInset.value).toString() + 'px'
 		return style
+	})
+
+	const actionsStyle = computed((): Record<string, string> => {
+		const inset = props.floating ? safeBottomInset.value : 0
+		return { 'padding-bottom': (inset + 12).toString() + 'px' }
 	})
 
 	const rootClass = computed((): string => {
@@ -382,6 +391,15 @@
 			'x'
 	}
 
+	function storagePreview(key: string): string {
+		// 敏感键不取值。嵌套对象与序列化数据先整体检查，再截断预览。
+		const sensitive = /token|password|passwd|pwd|secret|credential|authorization|auth|session|cookie|api[-_ ]?key|private[-_ ]?key|access[-_ ]?key|phone|mobile|email|id[-_ ]?card|密码|密钥|手机号|身份证/i
+		if (sensitive.test(key)) return '••••'
+		const text = stringifySafe(uni.getStorageSync(key))
+		if (sensitive.test(text) || /bearer\s+|[\w.+-]+@[\w.-]+\.\w+|1[3-9]\d{9}/i.test(text)) return '••••'
+		return text.length > 48 ? text.substring(0, 48) + '…' : text
+	}
+
 	function refreshStorage(): void {
 		try {
 			const info = uni.getStorageInfoSync()
@@ -394,9 +412,7 @@
 				const k = keys[i]
 				let preview = '—'
 				try {
-					const val = uni.getStorageSync(k)
-					const s = stringifySafe(val)
-					preview = s.length > 48 ? s.substring(0, 48) + '…' : s
+					preview = storagePreview(k)
 				} catch (_err) {
 					preview = '—'
 				}
@@ -801,7 +817,7 @@
 		</view>
 		<view v-if="floating && isOpen" class="ms-devtool-drawer-mask" @click="toggle" @touchmove.stop.prevent="onMaskTouchMove" />
 		<view v-if="!floating || isOpen" :class="floating ? 'ms-devtool-drawer-shell' : 'ms-devtool-inline-shell'">
-			<view :class="floating ? 'ms-devtool-drawer' : 'ms-devtool-inline-inner'" :style="floating ? drawerStyle : undefined">
+			<view :class="floating ? 'ms-devtool-drawer' : 'ms-devtool-inline-inner'" :style="floating ? drawerStyle : {}">
 				<view v-if="floating" class="ms-devtool-drawer__grabber" />
 				<view ref="rootRef" :class="rootClass">
 					<view
@@ -975,7 +991,7 @@
 						</scroll-view>
 						<!-- #endif -->
 
-						<view class="ms-devtool__actions">
+						<view class="ms-devtool__actions" :style="actionsStyle">
 							<view class="ms-devtool__actions-line" flatten />
 							<view
 								v-if="showCopy"

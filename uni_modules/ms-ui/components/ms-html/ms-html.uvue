@@ -427,7 +427,8 @@
 		const out: string[] = []
 		for (let i = 0; i < lines.length; i++) {
 			const line = lines[i]
-			out.push(line.length > 0 ? line.replace(/ /g, '\u00A0') : '\u00A0')
+			const expanded = line.replace(/\t/g, '    ')
+			out.push(expanded.length > 0 ? expanded.replace(/ {2,}|^ /g, (spaces: string): string => '\u00A0'.repeat(spaces.length)) : '\u00A0')
 		}
 		return out
 	}
@@ -560,17 +561,15 @@
 							<text :class="copiedCodeIdx == bi ? 'ms-html__code-copy-text ms-html__code-copy-text--ok' : 'ms-html__code-copy-text'">{{ copiedCodeIdx == bi ? msT('copied', '已复制') : msT('copy', '复制') }}</text>
 						</view>
 					</view>
-					<scroll-view class="ms-html__code-scroll" direction="horizontal" :show-scrollbar="false" :bounces="false">
-						<view class="ms-html__code-lines">
-							<text
-								v-for="(codeLine, cli) in splitCodeLines(block.text)"
-								:key="cli"
-								class="ms-html__code-text"
-								:selectable="selectable"
-								>{{ codeLine }}</text
-							>
-						</view>
-					</scroll-view>
+					<view class="ms-html__code-lines">
+						<text
+							v-for="(codeLine, cli) in splitCodeLines(block.text)"
+							:key="cli"
+							class="ms-html__code-text"
+							:selectable="selectable"
+							>{{ codeLine }}</text
+						>
+					</view>
 				</view>
 
 				<view
@@ -975,22 +974,18 @@
 		color: var(--ms-color-success-text, #{$ms-color-success-text});
 	}
 
-	.ms-html__code-scroll {
-		width: 100%;
-	}
-
 	.ms-html__code-lines {
+		width: 100%;
 		flex-direction: column;
-		align-self: flex-start;
-		flex-shrink: 0;
 	}
 
 	.ms-html__code-text {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		line-height: 1.55;
 		color: var(--ms-color-text, #{$ms-color-text});
-		white-space: nowrap;
-		flex-shrink: 0;
+		width: 100%;
+		white-space: normal;
+		word-break: break-all;
 	}
 
 	.ms-html__img-wrap {

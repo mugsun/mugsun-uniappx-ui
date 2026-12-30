@@ -6,6 +6,7 @@
  * 3. 若两者皆不可用，优雅降级为系统 uni.showToast / showModal / showActionSheet / showLoading，零配置可用。
  */
 
+import { computed, nextTick, ref, watch } from 'vue'
 import { msT } from './i18n'
 import { msHaptic } from './haptic'
 
@@ -16,6 +17,49 @@ export type MsToastOptions = {
 	type?: MsToastType
 	duration?: number
 	mask?: boolean
+}
+
+// 两种弹窗共用正文测量。首帧和无法取得布局高度的平台按显式换行与字宽预估。
+export function useMsModalTextHeight(content: () => string, viewportWidth: () => number) {
+	const bodyText = ref<{ readonly offsetHeight: number } | null>(null)
+	const measured = ref(0)
+	// #ifndef MP-WEIXIN
+	watch(
+		() => [bodyText.value, content(), viewportWidth()],
+		() => {
+			nextTick(() => {
+				const el = bodyText.value
+				measured.value = el != null ? el.offsetHeight : 0
+			})
+		},
+	)
+	// #endif
+	const textHeight = computed((): number => {
+		const text = content()
+		if (text.length == 0) return 0
+		if (measured.value > 0) return measured.value
+		// 304px 卡片，左右各 20px 内边距和 1px 边框；正文字号 14px，行高约 22px。
+		const width = Math.min(304, Math.max(240, viewportWidth() - 48)) - 42
+		let lines = 1
+		let used = 0
+		for (let i = 0; i < text.length; i++) {
+			const code = text.charCodeAt(i)
+			if (code == 10 || code == 13) {
+				if (code == 13 && text.charCodeAt(i + 1) == 10) i++
+				lines++
+				used = 0
+			} else {
+				const advance = code <= 255 ? 7 : 14
+				if (used + advance > width) {
+					lines++
+					used = 0
+				}
+				used += advance
+			}
+		}
+		return lines * 22
+	})
+	return { bodyText, textHeight }
 }
 
 export type MsModalOptions = {
@@ -566,17 +610,23 @@ export function msActionSheet(opts: MsActionSheetOptions): Promise<number> {
 				return
 			}
 			const itemList: string[] = []
+			// 原生列表只接受文本，保留禁用项的位置并将其点击映射为取消。
+			const sourceIndexes: number[] = []
 			const maxNative = safeActions.length > 6 ? 6 : safeActions.length
 			for (let i = 0; i < maxNative; i++) {
 				const item = safeActions[i]
-				itemList.push(item != null && item.label != null ? String(item.label) : '')
+				const disabled = item == null || item.disabled == true
+				const label = item != null && item.label != null ? String(item.label) : ''
+				itemList.push(disabled ? label + '（' + msT('devtoolUnavailable', '不可用') + '）' : label)
+				sourceIndexes.push(disabled ? -1 : i)
 			}
 			try {
 				uni.showActionSheet({
 					title: safeOpts.title != null ? safeOpts.title! : '',
 					itemList: itemList,
 					success: (res) => {
-						resolve(res != null && typeof res.tapIndex == 'number' ? res.tapIndex : -1)
+						const index = res != null && typeof res.tapIndex == 'number' ? res.tapIndex : -1
+						resolve(sourceIndexes[index] ?? -1)
 					},
 					fail: () => {
 						resolve(-1)

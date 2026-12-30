@@ -279,11 +279,19 @@
 		const payload: Record<string, any> = {}
 		payload['index'] = index
 		if (hasCustomOption.value) {
-			payload['label'] = rawParams != null && rawParams['name'] != null ? String(rawParams['name']) : ''
-			payload['value'] = rawParams != null && rawParams['value'] != null ? rawParams['value'] : 0
-			if (rawParams != null && rawParams['seriesName'] != null) {
-				payload['seriesName'] = String(rawParams['seriesName'])
-			}
+			const option = effectiveOption.value
+			const series = option?.['series']
+			const seriesIndex = rawParams?.['seriesIndex'] ?? 0
+			const item = Array.isArray(series) ? series[seriesIndex] : series
+			const axis = option?.['xAxis']
+			const xAxis = Array.isArray(axis) ? axis[0] : axis
+			const data = rawParams != null && rawParams['data'] != null ? rawParams['data'] : item?.['data']?.[index]
+			const row = data != null && typeof data == 'object' && !Array.isArray(data) ? data : null
+			const value = row != null ? row['value'] : data
+			payload['label'] = String(rawParams?.['name'] ?? row?.['name'] ?? row?.['label'] ?? xAxis?.['data']?.[index] ?? '')
+			payload['value'] = value ?? rawParams?.['value'] ?? 0
+			const seriesName = rawParams?.['seriesName'] ?? item?.['name']
+			if (seriesName != null) payload['seriesName'] = String(seriesName)
 			if (props.showTip && payload['label'].length > 0) {
 				tipText.value = payload['label'] + ' ' + String(payload['value'])
 			}

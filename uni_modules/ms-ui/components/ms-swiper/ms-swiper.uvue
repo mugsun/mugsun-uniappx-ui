@@ -32,7 +32,7 @@
 		/** 当前项下标（兼容默认 v-model） */
 		modelValue?: number | null
 		/** 当前项下标 */
-		current?: number
+		current?: number | null
 		/** 轮播高度（px），蒸汽禁百分比高度 */
 		height?: number
 		/** 自动播放 */
@@ -64,7 +64,7 @@
 	const props = withDefaults(defineProps<Props>(), {
 		items: (): any[] => [] as any[],
 		modelValue: null,
-		current: 0,
+		current: null,
 		height: 160,
 		autoplay: false,
 		interval: 3000,
@@ -218,12 +218,25 @@
 		return parts.join(' ')
 	})
 
-	const propIndex = computed((): number => {
-		return props.modelValue != null ? props.modelValue! : props.current
+	const failedImages = ref<string[]>([])
+
+	function hasImage(item: SwiperSlide): boolean {
+		return item.image.length > 0 && failedImages.value[item.index] != item.image
+	}
+
+	function onImageError(item: SwiperSlide): void {
+		if (isDestroy || normalized.value[item.index]?.image != item.image) return
+		failedImages.value[item.index] = item.image
+	}
+
+	watch(normalized, () => {
+		failedImages.value = []
 	})
 
+	const propIndex = computed((): number => props.modelValue ?? props.current ?? 0)
+
 	function clampIndex(idx: number, total: number): number {
-		if (total <= 0) {
+		if (total <= 0 || !Number.isFinite(idx)) {
 			return 0
 		}
 		if (idx < 0) {
@@ -232,7 +245,7 @@
 		if (idx > total - 1) {
 			return total - 1
 		}
-		return idx
+		return Math.floor(idx)
 	}
 
 	const active = ref(clampIndex(propIndex.value, normalized.value.length))
@@ -354,12 +367,12 @@
 			msConfig.triggerHaptic('light')
 		}
 		emit('click', item.index)
-		if (props.preview && item.image.length > 0) {
+		if (props.preview && hasImage(item)) {
 			const urls: string[] = []
 			let currentUrlIdx = 0
 			for (let i = 0; i < normalized.value.length; i++) {
 				const img = normalized.value[i].image
-				if (img.length > 0) {
+				if (hasImage(normalized.value[i])) {
 					if (i == item.index) {
 						currentUrlIdx = urls.length
 					}
@@ -519,11 +532,14 @@
 	watch(
 		(): number => normalized.value.length,
 		(len: number) => {
-			const clamped = clampIndex(active.value, len)
+			const requested = props.modelValue ?? props.current ?? active.value
+			const clamped = clampIndex(requested, len)
 			if (clamped != active.value) {
 				active.value = clamped
-				emit('update:current', clamped)
-				emit('update:modelValue', clamped)
+				if (props.modelValue == null && props.current == null) {
+					emit('update:current', clamped)
+					emit('update:modelValue', clamped)
+				}
 			}
 		},
 	)
@@ -564,13 +580,15 @@
 				<view :class="slideClass(item)" @click="onSlideTap(item)">
 					<slot name="item" :item="item.raw" :index="item.index" :active="item.index == active">
 						<ms-image
-							v-if="item.image.length > 0"
+							v-if="hasImage(item)"
+							:key="item.image"
+							@error="onImageError(item)"
 							:src="item.image"
 							width="100%"
 							:height="imageHeight"
 						/>
 						<!-- 有图时文案叠在图底部暗条上，不占位挤压图片（绝对定位叠层不加 flatten，防 iOS 蒸汽沉底） -->
-						<view v-if="item.image.length > 0 && item.label.length > 0" :class="captionClass">
+						<view v-if="hasImage(item) && item.label.length > 0" :class="captionClass">
 							<!-- #ifdef APP -->
 							<text class="ms-swiper__caption-text" :max-lines="1">{{ item.label }}</text>
 							<!-- #endif -->
@@ -578,8 +596,8 @@
 							<text class="ms-swiper__caption-text">{{ item.label }}</text>
 							<!-- #endif -->
 						</view>
-						<text v-else-if="item.label.length > 0" :class="labelClass(item)">
-							{{ item.label }}
+						<text v-else-if="!hasImage(item) && (item.label.length > 0 || item.image.length > 0)" :class="labelClass(item)">
+							{{ item.label.length > 0 ? item.label : msT('imageLoadFailed', '图片加载失败') }}
 						</text>
 					</slot>
 				</view>

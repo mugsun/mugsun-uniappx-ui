@@ -106,10 +106,13 @@
 
 	const normalizedAnchors = computed((): number[] => {
 		const maxH = maxViewportHeight.value
+		const inset = props.safeAreaInsetBottom ? safeBottom.value : 0
+		const header = hasHeaderSlot.value ? 76 : props.title.length > 0 ? 60 : 28
+		const collapsed = header + 80 + inset
 		const rawList: number[] =
 			props.anchors.length > 0
 				? props.anchors.slice()
-				: [100, Math.round(windowHeight.value * 0.48), Math.round(windowHeight.value * 0.8)]
+				: [collapsed, Math.max(collapsed, Math.round(windowHeight.value * 0.48)), Math.max(collapsed, Math.round(windowHeight.value * 0.8))]
 
 		const clamped: number[] = []
 		for (let i = 0; i < rawList.length; i++) {
@@ -126,7 +129,7 @@
 			}
 		}
 		if (unique.length == 0) {
-			unique.push(100)
+			unique.push(Math.min(collapsed, maxH))
 		}
 		return unique
 	})
@@ -178,6 +181,8 @@
 	const currentAnchorIndex = ref<number>(nearestAnchorIndex(currentHeight.value))
 	const dragging = ref<boolean>(false)
 	const transitionEnabled = ref<boolean>(true)
+	const scrollRef = ref<UniElement | null>(null)
+	const scrollTopTarget = ref(0)
 	let innerScrollTop = 0
 
 	let dragMode: DragMode = 'none'
@@ -254,9 +259,8 @@
 		style['z-index'] = props.zIndex.toString()
 		const dur = dragging.value || !transitionEnabled.value ? 0 : msConfig.motionDuration(props.duration)
 		style['transition-duration'] = dur.toString() + 'ms'
-		if (extraSafe > 0) {
-			style['padding-bottom'] = extraSafe.toString() + 'px'
-		}
+		const hiddenHeight = dragging.value ? 0 : Math.max(0, ty)
+		style['padding-bottom'] = (extraSafe + hiddenHeight).toString() + 'px'
 		if (isWide.value) {
 			const w = parseInt(sheetMaxWidth.value, 10)
 			const panelW = !isNaN(w) && w > 0 ? w : 520
@@ -267,29 +271,6 @@
 		return style
 	})
 
-	/** 非最高档静止态下按可见内容区裁剪高度（扣除手柄与底部安全区），确保最低停靠档内容绝不侵入 Home 安全区或露出半截裁切字符 */
-	const bodyStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		const extraSafe = props.safeAreaInsetBottom && safeBottom.value > 0 ? safeBottom.value : 0
-		if (!dragging.value && currentHeight.value < maxAnchor.value - 1) {
-			const headerReserve = hasHeaderSlot.value ? 76 : props.title.length > 0 ? 58 : 28
-			const rawAvail = Math.round(currentHeight.value - headerReserve - extraSafe)
-			const avail = rawAvail < 18 ? 0 : rawAvail
-			if (extraSafe > 0 || avail == 0) {
-				style['max-height'] = avail.toString() + 'px'
-			}
-		}
-		return style
-	})
-
-	/** 底部占位垫高：覆盖中间档位的 translateY 偏移（safeBottom 已计入容器 padding-bottom，避免双倍留白） */
-	const scrollSpacerStyle = computed((): Record<string, string | number> => {
-		const offset = computePanelTranslateY(currentHeight.value)
-		const total = (offset > 0 ? Math.round(offset) : 0) + 16
-		const style: Record<string, string | number> = {}
-		style['height'] = total.toString() + 'px'
-		return style
-	})
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-floating-panel']
@@ -320,6 +301,23 @@
 		currentHeight.value = rounded
 		liveHeight = rounded
 		currentAnchorIndex.value = targetIdx
+		if (!dragging.value && !canInnerScroll.value && innerScrollTop > 0) {
+			const previousTop = innerScrollTop
+			innerScrollTop = 0
+			// #ifndef MP-WEIXIN
+			const scroll = scrollRef.value
+			if (scroll != null) {
+				scroll.scrollTop = 0
+			} else {
+			// #endif
+				scrollTopTarget.value = previousTop
+				nextTick(() => {
+					scrollTopTarget.value = 0
+				})
+			// #ifndef MP-WEIXIN
+			}
+			// #endif
+		}
 		// #ifndef MP-WEIXIN
 		const el = panelRef.value
 		if (el != null && el.style != null) {
@@ -377,7 +375,7 @@
 	}
 
 	function beginDrag(clientX: number, clientY: number, isHeader: boolean): void {
-		if (props.disabled) {
+		if (props.disabled || pointerActive) {
 			return
 		}
 		if (!isHeader && !props.contentDraggable) {
@@ -478,7 +476,7 @@
 		return nearestAnchorIndex(liveHeight > 0 ? liveHeight : currentHeight.value)
 	}
 
-	function endDrag(): void {
+	function endDrag(cancelled: boolean = false): void {
 		if (!pointerActive) {
 			return
 		}
@@ -493,10 +491,11 @@
 			currentHeight.value = Math.round(liveHeight * 10) / 10
 		}
 		dragging.value = false
-		const targetIdx = resolveTargetAnchorOnRelease()
-		const targetH = normalizedAnchors.value[targetIdx]
+		const targetIdx = cancelled ? clampIndex(startAnchorIndex) : resolveTargetAnchorOnRelease()
+		const targetH = cancelled ? Math.min(maxAnchor.value, Math.max(minAnchor.value, startHeight)) : normalizedAnchors.value[targetIdx]
+		velocityY = 0
 		applyHeightWithSync(targetH, targetIdx, true)
-		if (targetIdx != startAnchorIndex && props.haptic) {
+		if (!cancelled && targetIdx != startAnchorIndex && props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
 		emit('drag-end', {
@@ -543,6 +542,17 @@
 	function onTouchEnd(): void {
 		endDrag()
 	}
+
+	function onTouchCancel(): void {
+		// #ifdef WEB
+		mouseDragging = false
+		// #endif
+		endDrag(true)
+	}
+
+	watch((): boolean => props.disabled, (disabled: boolean) => {
+		if (disabled) onTouchCancel()
+	})
 
 	function onInnerScroll(event: UniScrollEvent): void {
 		innerScrollTop = event.detail.scrollTop
@@ -637,7 +647,7 @@
 	)
 
 	watch(
-		(): string => props.anchors.join(','),
+		(): string => normalizedAnchors.value.join(','),
 		() => {
 			const idx = clampIndex(currentAnchorIndex.value)
 			const target = normalizedAnchors.value[idx]
@@ -732,7 +742,7 @@
 			@touchstart="onHeaderTouchStart"
 			@touchmove="onTouchMove"
 			@touchend="onTouchEnd"
-			@touchcancel="onTouchEnd"
+			@touchcancel="onTouchCancel"
 			@mousedown="onHeaderMouseDown"
 			@keydown.up.prevent="onHeaderKeyDown"
 			@keydown.down.prevent="onHeaderKeyDown"
@@ -750,22 +760,22 @@
 
 		<view
 			class="ms-floating-panel__body"
-			:style="bodyStyle"
 			@touchstart="onContentTouchStart"
 			@touchmove="onTouchMove"
 			@touchend="onTouchEnd"
-			@touchcancel="onTouchEnd"
+			@touchcancel="onTouchCancel"
 			@mousedown="onContentMouseDown"
 		>
 			<scroll-view
+				ref="scrollRef"
 				class="ms-floating-panel__scroll"
+				:scroll-top="scrollTopTarget"
 				:direction="canInnerScroll ? 'vertical' : 'none'"
 				:show-scrollbar="false"
 				:bounces="false"
 				@scroll="onInnerScroll"
 			>
 				<slot :height="Math.round(currentHeight)" :anchor-index="currentAnchorIndex" :scrollable="canInnerScroll" />
-				<view class="ms-floating-panel__spacer" :style="scrollSpacerStyle" />
 			</scroll-view>
 		</view>
 	</view>
@@ -786,7 +796,7 @@
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
 		border-top-left-radius: $ms-radius-sheet;
 		border-top-right-radius: $ms-radius-sheet;
-		border-top-width: 1px;
+		border-top-width: 0.5px;
 		border-top-style: solid;
 		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		box-shadow: $ms-shadow-lg;
@@ -797,6 +807,7 @@
 
 	.ms-floating-panel--flat-shadow {
 		box-shadow: none;
+		border-top-color: var(--ms-color-border, #{$ms-color-border});
 	}
 
 	.ms-floating-panel__header {
@@ -880,8 +891,4 @@
 		width: 100%;
 	}
 
-	.ms-floating-panel__spacer {
-		width: 100%;
-		flex-shrink: 0;
-	}
 </style>

@@ -159,6 +159,7 @@
 	const loadedVer = ref<number>(0)
 	const loadingIds = ref<string[]>([])
 	let loadGen = 0
+	const pendingLoads = new Map<string, number>()
 	let unmounted = false
 
 	const isFolderControlled = computed((): boolean => {
@@ -453,21 +454,25 @@
 				return
 			}
 			loadingIds.value = addUnique(loadingIds.value, row.id)
-			const gen = loadGen
+			const gen = ++loadGen
 			const targetId = row.id
-			const parentWasChecked = row.checked
+			pendingLoads.set(targetId, gen)
 			loader!(row.node, targetId)
 				.then((children: Record<string, any>[]) => {
+					if (unmounted || pendingLoads.get(targetId) != gen) return
+					pendingLoads.delete(targetId)
 					loadingIds.value = removeId(loadingIds.value, targetId)
-					if (unmounted || gen != loadGen) return
 					const safeList = Array.isArray(children) ? children : ([] as Record<string, any>[])
 					loadedMap.set(targetId, safeList)
 					loadedVer.value = loadedVer.value + 1
 					if (safeList.length > 0) {
 						emitFolder(applyAccordionExpand(openIds.value, targetId))
-						if (props.parentLink && parentWasChecked) {
+						if (
+							props.parentLink && props.checkable && !props.disabled && !props.disabledParent &&
+							currentVal.value.indexOf(targetId) >= 0
+						) {
 							const loadedNode = findNode(props.list, targetId, props.idKey, loadedMap, props.childrenKey)
-							if (loadedNode != null) {
+							if (loadedNode != null && loadedNode['disabled'] != true) {
 								const desc = allDescendantIds(loadedNode, props.idKey, loadedMap, props.childrenKey)
 								if (desc.length > 0) {
 									const set = new Set<string>(currentVal.value)
@@ -486,8 +491,9 @@
 					}
 				})
 				.catch((err: any) => {
+					if (unmounted || pendingLoads.get(targetId) != gen) return
+					pendingLoads.delete(targetId)
 					loadingIds.value = removeId(loadingIds.value, targetId)
-					if (unmounted || gen != loadGen) return
 					emit('load-error', {
 						id: targetId,
 						message: readErrorMessage(err),
@@ -595,11 +601,12 @@
 	}
 
 	function clearLoadedCache(id?: string): void {
-		loadGen = loadGen + 1
 		if (id != null && id.length > 0) {
+			pendingLoads.delete(id)
 			loadedMap.delete(id)
 			loadingIds.value = removeId(loadingIds.value, id)
 		} else {
+			pendingLoads.clear()
 			loadedMap.clear()
 			loadingIds.value = [] as string[]
 		}
@@ -610,7 +617,7 @@
 	watch(
 		() => props.list,
 		() => {
-			loadGen = loadGen + 1
+			pendingLoads.clear()
 			loadedMap.clear()
 			loadingIds.value = [] as string[]
 			loadedVer.value = loadedVer.value + 1
@@ -659,7 +666,7 @@
 
 	onBeforeUnmount(() => {
 		unmounted = true
-		loadGen = loadGen + 1
+		pendingLoads.clear()
 		// #ifdef APP-HARMONY
 		if (hmTreeTimer != -1) {
 			clearTimeout(hmTreeTimer)

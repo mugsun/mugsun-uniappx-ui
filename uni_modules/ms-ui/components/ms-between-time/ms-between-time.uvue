@@ -327,7 +327,15 @@
 		return 0
 	}
 
-	const activeParts = computed((): MsDateParts => (activeTab.value == 'start' ? draftStart.value : draftEnd.value))
+	// 草稿允许倒序，编辑端由当前标签决定。
+	const editingStart = computed((): boolean => Object.is(activeTab.value, 'start'))
+	const activeParts = computed((): MsDateParts => (editingStart.value ? draftStart.value : draftEnd.value))
+
+	function updateActiveParts(parts: MsDateParts): void {
+		if (editingStart.value) draftStart.value = parts
+		else draftEnd.value = parts
+		orderCorrected.value = false
+	}
 
 	/** 静态列集合：与 activeParts 彻底解耦，滚动单列零对象重建 */
 	const staticColumns = computed((): BetweenStaticColumn[] => {
@@ -449,6 +457,7 @@
 	}
 
 	function onPickChange(event: UniPickerViewChangeEvent): void {
+		if (isDestroy || (props.usePopup && !innerVisible.value)) return
 		const raw = event.detail.value.slice()
 		if (effectiveDisabled.value) {
 			syncWheelWithBounce(raw, pickerIndexes.value)
@@ -459,7 +468,7 @@
 		const cols = staticColumns.value
 		for (let i = 0; i < raw.length && i < cols.length; i++) {
 			const col = cols[i]
-			const idx = raw[i] >= 0 && raw[i] < col.items.length ? raw[i] : 0
+			const idx = Number.isInteger(raw[i]) && raw[i] >= 0 && raw[i] < col.items.length ? raw[i] : 0
 			const val = col.items[idx].value
 			if (col.type == 'year') base.year = val
 			else if (col.type == 'month') base.month = val
@@ -469,12 +478,7 @@
 			else if (col.type == 'second') base.second = val
 		}
 		const clamped = clampParts(base, bounds.value.min, bounds.value.max)
-		if (activeTab.value == 'start') {
-			draftStart.value = clamped
-		} else {
-			draftEnd.value = clamped
-		}
-		orderCorrected.value = false
+		updateActiveParts(clamped)
 		syncWheelWithBounce(raw, pickerIndexes.value)
 		if (formatDateTime(clamped, props.mode, props.format) != prevText) {
 			if (props.haptic) msConfig.triggerHaptic('light')
@@ -484,7 +488,10 @@
 
 	function onTabTap(tab: ActiveTab): void {
 		if (effectiveDisabled.value) return
-		if (activeTab.value != tab && props.haptic) msConfig.triggerHaptic('light')
+		if (activeTab.value == tab) return
+		// 键控面板切换后旧滚轮卸载，其惯性回调不能再修改新端点。
+		onPickEnd()
+		if (props.haptic) msConfig.triggerHaptic('light')
 		activeTab.value = tab
 		syncWheelImmediate()
 	}
@@ -528,9 +535,7 @@
 			base.second = dt.getUTCSeconds()
 		}
 		const clamped = clampParts(base, bounds.value.min, bounds.value.max)
-		if (activeTab.value == 'start') draftStart.value = clamped
-		else draftEnd.value = clamped
-		orderCorrected.value = false
+		updateActiveParts(clamped)
 		syncWheelImmediate()
 		if (formatDateTime(clamped, props.mode, props.format) != prevText) {
 			if (props.haptic) msConfig.triggerHaptic('light')
@@ -820,6 +825,7 @@
 			@closed="onPopupClosed"
 		>
 			<MsBetweenTimePanel
+				:key="activeTab"
 				:inline="false"
 				:disabled="effectiveDisabled"
 				:form-item-disabled="false"
@@ -861,10 +867,13 @@
 				@clear="clear"
 				@step-wheel="onWheelStep"
 			/>
+			<!-- 有底部安全区时弹层已额外留出 8px，操作栏再补 8px。 -->
+			<view class="ms-between-time__bottom-gap" />
 		</ms-popup>
 
 		<MsBetweenTimePanel
 			v-else
+			:key="activeTab"
 			:inline="true"
 			:disabled="effectiveDisabled"
 			:form-item-disabled="formField.formItemDisabled.value"
@@ -911,6 +920,11 @@
 
 <style lang="scss">
 	@import '../../styles/tokens-core.scss';
+
+	.ms-between-time__bottom-gap {
+		height: 8px;
+		flex-shrink: 0;
+	}
 
 	.ms-between-time-root {
 		width: 100%;

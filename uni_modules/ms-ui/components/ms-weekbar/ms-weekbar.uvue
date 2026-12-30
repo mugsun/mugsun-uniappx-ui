@@ -375,7 +375,7 @@
 
 
 	function onDay(day: WeekDay): void {
-		if (effectiveDisabled.value || day.outside || day.dayDisabled) {
+		if (isDayOff(day)) {
 			return
 		}
 		if (Date.now() - lastSwipeAt < 250) {
@@ -425,24 +425,20 @@
 		weekStart.value = startOfWeek(weekStart.value, normalizedFirstDay())
 	})
 
+	function isTodayOff(key: number): boolean {
+		return effectiveDisabled.value || key < startKey.value || key > endKey.value || disabledSet.value.has(key)
+	}
+
+	const todayOff = computed((): boolean => isTodayOff(dateKey(new Date())))
+
 	function toToday(): void {
-		if (effectiveDisabled.value) {
-			return
-		}
 		const today = new Date()
 		const tk = dateKey(today)
-		const outside = tk < startKey.value || tk > endKey.value
-		const banned = disabledSet.value.has(tk)
-		if (outside) {
-			return
-		}
+		if (isTodayOff(tk)) return
 		const prevWeekKey = dateKey(weekStart.value)
 		weekStart.value = startOfWeek(today, normalizedFirstDay())
 		if (dateKey(weekStart.value) != prevWeekKey) {
 			emitWeek()
-		}
-		if (banned) {
-			return
 		}
 		selectedKey.value = tk
 		if (props.haptic) {
@@ -547,9 +543,9 @@
 			<text class="ms-weekbar__month-text" flatten>{{ monthTitle }}</text>
 			<view
 				v-if="showTodayBtn && !effectiveDisabled"
-				class="ms-weekbar__today-btn"
-				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': todayLabel })"
-				hover-class="ms-weekbar__action--pressed"
+				:class="todayOff ? 'ms-weekbar__today-btn ms-weekbar__today-btn--off' : 'ms-weekbar__today-btn'"
+				:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: todayOff ? -1 : 0, 'aria-label': todayLabel, 'aria-disabled': todayOff ? 'true' : 'false' })"
+				:hover-class="actionHoverClass(todayOff)"
 				:hover-start-time="0"
 				:hover-stay-time="70"
 				@click="toToday"
@@ -593,7 +589,7 @@
 					@keydown.left.prevent="onDayArrow(dayIdx, -1)"
 					@keydown.right.prevent="onDayArrow(dayIdx, 1)"
 				>
-					<slot name="day" :day="day" :selected="!effectiveDisabled && day.key == selectedKey">
+					<slot name="day" :day="day" :selected="isDaySelected(day)">
 						<text :class="isNarrow ? 'ms-weekbar__name ms-weekbar__name--narrow' : 'ms-weekbar__name'" flatten>{{ day.name }}</text>
 						<view :class="chipClass(day)">
 							<text :class="dateClass(day)" flatten>{{ day.label }}</text>
@@ -697,6 +693,10 @@
 		outline-offset: -2px;
 	}
 	/* #endif */
+
+	.ms-weekbar__today-btn--off {
+		opacity: $ms-opacity-disabled;
+	}
 
 	.ms-weekbar__today-text {
 		font-size: var(--ms-font-sm, #{$ms-font-sm});

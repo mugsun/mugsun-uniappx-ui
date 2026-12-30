@@ -2,6 +2,7 @@
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { useMsModalTextHeight } from '../../common/feedback'
 	import { useWindowSize } from '../../common/window'
 
 	/**
@@ -111,7 +112,8 @@
 
 	const emit = defineEmits(['update:visible', 'update:modelValue', 'update:inputValue', 'confirm', 'cancel', 'close'])
 	const slots = useSlots()
-	const { height: winHeight } = useWindowSize()
+	const { width: winWidth, height: winHeight } = useWindowSize()
+	const { bodyText, textHeight } = useMsModalTextHeight((): string => props.content, (): number => winWidth.value)
 	const modalRef = ref<UniElement | null>(null)
 	const innerLoading = ref<boolean>(false)
 	const draftInput = ref<string>(props.inputValue)
@@ -156,17 +158,17 @@
 		return props.confirmLoading || innerLoading.value
 	})
 
+	const contentLimit = computed((): number => {
+		const cap = Math.max(140, Math.round(winHeight.value * 0.45))
+		return props.maxContentHeight > 0 ? Math.min(props.maxContentHeight, cap) : cap
+	})
+
 	const useScroll = computed((): boolean => {
-		return props.scrollable || props.content.length > 160
+		return props.scrollable || textHeight.value > contentLimit.value
 	})
 
 	const scrollStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		const cap = Math.max(140, Math.round(winHeight.value * 0.45))
-		const h = props.maxContentHeight > 0 && props.maxContentHeight < cap ? props.maxContentHeight : cap
-		// Android 蒸汽 scroll-view 需显式 height 才能内部滚动且严格裁切
-		style['height'] = h.toString() + 'px'
-		return style
+		return { height: contentLimit.value.toString() + 'px' }
 	})
 
 	const isFlushFooter = computed((): boolean => {
@@ -493,7 +495,7 @@
 			<view :class="modalMainClass">
 				<text v-if="title.length > 0" :class="titleClass">{{ title }}</text>
 				<scroll-view v-if="useScroll" class="ms-modal__scroll" direction="vertical" :show-scrollbar="false" :style="scrollStyle">
-					<text v-if="content.length > 0" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
+					<text v-if="content.length > 0" ref="bodyText" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
 					<view v-if="editable" class="ms-modal__prompt">
 						<ms-input
 							:model-value="draftInput"
@@ -509,7 +511,7 @@
 					</view>
 				</scroll-view>
 				<view v-else class="ms-modal__body">
-					<text v-if="content.length > 0" class="ms-modal__content">{{ content }}</text>
+					<text v-if="content.length > 0" ref="bodyText" class="ms-modal__content">{{ content }}</text>
 					<view v-if="editable" class="ms-modal__prompt">
 						<ms-input
 							:model-value="draftInput"

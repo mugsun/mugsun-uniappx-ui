@@ -98,20 +98,6 @@
 	const lastClick = ref('none')
 	let loadTimer = -1
 
-	function finishLoad(hasMore: boolean): void {
-		const inst = listRef.value as any
-		if (inst != null && inst.complete != null) {
-			inst.complete(hasMore)
-		}
-	}
-
-	function failLoad(): void {
-		const inst = listRef.value as any
-		if (inst != null && inst.fail != null) {
-			inst.fail()
-		}
-	}
-
 	function callReload(): void {
 		const inst = listRef.value as any
 		if (inst != null && inst.reload != null) {
@@ -119,7 +105,11 @@
 		}
 	}
 
-	function onLoadPage(page: number, pageSize: number): void {
+	function onLoadPage(
+		page: number,
+		pageSize: number,
+		request: { done: (hasMore: boolean) => void; fail: () => void },
+): void {
 		if (loadTimer != -1) {
 			clearTimeout(loadTimer)
 			loadTimer = -1
@@ -128,14 +118,14 @@
 			loadTimer = -1
 			if (mockMode.value == 'empty') {
 				rows.value = [] as DemoRow[]
-				finishLoad(false)
+				request.done(false)
 				lastClick.value = 'empty'
 				return
 			}
 			if (mockMode.value == 'error') {
 				mockMode.value = 'normal'
 				rows.value = [] as DemoRow[]
-				failLoad()
+				request.fail()
 				lastClick.value = 'error'
 				return
 			}
@@ -151,7 +141,7 @@
 				} as DemoRow)
 			}
 			rows.value = page == 1 ? batch : rows.value.concat(batch)
-			finishLoad(page < 3)
+			request.done(page < 3)
 			lastClick.value = 'page:' + page.toString() + ':' + rows.value.length.toString()
 		}, 180)
 	}
@@ -163,11 +153,13 @@
 
 	function onSimulateEmpty(): void {
 		mockMode.value = 'empty'
+		rows.value = []
 		callReload()
 	}
 
 	function onSimulateError(): void {
 		mockMode.value = 'error'
+		rows.value = []
 		callReload()
 	}
 

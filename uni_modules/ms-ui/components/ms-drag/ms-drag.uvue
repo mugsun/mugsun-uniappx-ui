@@ -143,6 +143,11 @@
 		// #endif
 		style['width'] = resolvedW > 0 ? resolvedW.toString() + 'px' : (100 / cols).toString() + '%'
 		style['height'] = resolvedH.toString() + 'px'
+		// Android 5.39 在首帧即覆盖子项的 transform 过渡，包括尚未注册的子项。
+		// #ifdef APP-ANDROID
+		style['transition-property'] = 'none'
+		style['transition-duration'] = '0ms'
+		// #endif
 		style['left'] = '0px'
 		style['top'] = '0px'
 		if (child == null) {
@@ -168,7 +173,10 @@
 	function pushChildStyle(child: DragChild): void {
 		const r = ensureChildStyleRef(child.id)
 		r.value = buildChildStyle(child)
-		applyDirectChildTransform(child)
+		// 仅拖动项落位时校正直写位置（原槽位未变时，响应式 diff 可能跳过 transform）。
+		if (dragging.value && child.id == activeId.value && child.zIndex == 1) {
+			applyDirectChildTransform(child)
+		}
 	}
 
 	function applySlot(child: DragChild, orderIndex: number): void {
@@ -358,9 +366,6 @@
 		const child = childMap.get(id)
 		if (child != null) {
 			child.el = el
-			if (!dragging.value || id != activeId.value) {
-				applyDirectChildTransform(child)
-			}
 		}
 	}
 
@@ -383,7 +388,10 @@
 	}
 
 	function applyDirectChildTransform(child: DragChild): boolean {
+		// Android 仅由子项响应式样式写入位置，取消、落位也走同一条路径。
+		// #ifndef APP-ANDROID
 		// #ifndef MP-WEIXIN
+		if (!dragging.value || child.id != activeId.value) return false
 		const el = child.el
 		if (el != null && el.style != null) {
 			const cols = props.col > 0 ? props.col : 1
@@ -404,6 +412,7 @@
 			)
 			return true
 		}
+		// #endif
 		// #endif
 		return false
 	}
@@ -754,14 +763,18 @@
 		}
 	}
 
+	function finishDrag(): void {
+		dragging.value = false
+		activeId.value = ''
+		lastDragEndAt = Date.now()
+		emit('end')
+	}
+
 	function endDrag(): void {
 		clearEdgeScrollTimer()
 		if (!dragging.value) {
 			return
 		}
-		const id = activeId.value
-		const activeOrder = orderIds.value.indexOf(id)
-		const child = childMap.get(id)
 		for (let i = 0; i < orderIds.value.length; i++) {
 			const item = childMap.get(orderIds.value[i])
 			if (item != null) {
@@ -769,16 +782,9 @@
 				item.zIndex = 1
 			}
 		}
-		if (child != null && activeOrder >= 0) {
-			child.zIndex = 1
-			applySlot(child, activeOrder)
-			pushChildStyle(child)
-		}
+		// 一次全量落位同时覆盖当前项，避免对同一节点重复同步。
 		reflowExcept('')
-		dragging.value = false
-		activeId.value = ''
-		lastDragEndAt = Date.now()
-		emit('end')
+		finishDrag()
 		if (changedDuringDrag) {
 			const snapshot = buildBijectiveSnapshot()
 			workList.value = snapshot.slice(0)
@@ -874,6 +880,22 @@
 		}
 		moveDrag(t.clientX, t.clientY)
 		// #endif
+	}
+
+	function onTouchCancel(): void {
+		webPending = false
+		// #ifdef WEB
+		webMouseDown = false
+		// #endif
+		clearPressTimer()
+		clearEdgeScrollTimer()
+		if (!dragging.value) return
+		// 预排仅改动 orderIds 和 workList，子项 order 在正常松手时才提交。
+		workList.value = dragOriginList.slice(0)
+		dragOriginList = []
+		changedDuringDrag = false
+		rebuildOrderIds()
+		finishDrag()
 	}
 
 	function onTouchEnd(_evt: UniTouchEvent): void {
@@ -1085,7 +1107,7 @@
 		@touchstart="onTouchStart"
 		@touchmove.stop="onTouchMove"
 		@touchend="onTouchEnd"
-		@touchcancel="onTouchEnd"
+		@touchcancel="onTouchCancel"
 		@mousedown="onWebMouseDown"
 	>
 		<slot />

@@ -126,7 +126,12 @@
 	const instance = getCurrentInstance()
 	const slots = useSlots()
 	const ARROW_SIZE = 6
-	const SAFE_MARGIN = 8
+	const SAFE_MARGIN = 12
+	const availableWidth = computed((): number => {
+		const viewport = winWRef.value > 0 ? winWRef.value : 375
+		return Math.max(1, Math.floor(viewport - SAFE_MARGIN * 2))
+	})
+	const bubbleMaxWidth = computed((): number => Math.min(props.maxWidth > 0 ? props.maxWidth : 240, availableWidth.value))
 	const EXIT_MS = 140
 	const idPrefix = 'mspo' + Math.floor(Math.random() * 100000000).toString()
 
@@ -274,9 +279,7 @@
 		style['opacity'] = phase.value == 'open' ? '1' : '0'
 		// #endif
 		if (phase.value == 'measure') {
-			const vw = winWRef.value > 0 ? winWRef.value : 375
-			const measureW = Math.max(240, vw - SAFE_MARGIN * 2)
-			style['width'] = measureW.toString() + 'px'
+			style['width'] = availableWidth.value.toString() + 'px'
 		} else if (fixedWidth.value > 0) {
 			style['width'] = fixedWidth.value.toString() + 'px'
 		}
@@ -324,8 +327,9 @@
 
 	const bubbleStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		if (props.maxWidth > 0) {
-			style['max-width'] = props.maxWidth.toString() + 'px'
+		style['max-width'] = bubbleMaxWidth.value.toString() + 'px'
+		if (hasActions.value && bubbleMaxWidth.value < 136) {
+			style['min-width'] = bubbleMaxWidth.value.toString() + 'px'
 		}
 		// #ifdef APP-HARMONY
 		if (!hasActions.value && slots['content'] == null && props.content.length > 0) {
@@ -333,7 +337,7 @@
 			for (let i = 0; i < props.content.length; i++) {
 				units = units + (props.content.charCodeAt(i) > 255 ? 2 : 1)
 			}
-			const maxW = props.maxWidth > 0 ? props.maxWidth : 240
+			const maxW = bubbleMaxWidth.value
 			const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
 			style['width'] = estW.toString() + 'px'
 		}
@@ -343,10 +347,7 @@
 
 	const contentStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		if (props.maxWidth > 0) {
-			const innerMax = props.maxWidth - 24
-			style['max-width'] = (innerMax > 80 ? innerMax : 80).toString() + 'px'
-		}
+		style['max-width'] = Math.max(1, bubbleMaxWidth.value - 24).toString() + 'px'
 		return style
 	})
 
@@ -524,7 +525,7 @@
 					}
 					// 若极少数平台首帧测量仍返 0，按内容与最大宽兜底估算，绝不退化成 2px 错位条
 					if (popW <= 0 || popH <= 0) {
-						const maxW = props.maxWidth > 0 ? props.maxWidth : 240
+						const maxW = bubbleMaxWidth.value
 						if (hasActions.value) {
 							popW = popW > 0 ? popW : Math.min(maxW, 152)
 							popH = popH > 0 ? popH : actionRows.value.length * 44 + 8
@@ -587,15 +588,10 @@
 					} else if (align.value == 'end') {
 						rawLeft = trigRight - popW
 					}
-					const maxLeft = winW - SAFE_MARGIN - popW
-					let clampedLeft = rawLeft
-					if (maxLeft < SAFE_MARGIN) {
-						clampedLeft = SAFE_MARGIN
-					} else if (clampedLeft < SAFE_MARGIN) {
-						clampedLeft = SAFE_MARGIN
-					} else if (clampedLeft > maxLeft) {
-						clampedLeft = maxLeft
-					}
+					// 将取整和防折行余量计入最终宽度，定位、箭头与渲染共用同一边界。
+					const layerWidth = Math.min(Math.ceil(popW + 2), Math.max(1, Math.floor(winW - SAFE_MARGIN * 2)))
+					const maxLeft = Math.floor(winW - SAFE_MARGIN - layerWidth)
+					const clampedLeft = Math.max(SAFE_MARGIN, Math.min(Math.round(rawLeft), maxLeft))
 
 					// 3. 垂直坐标定位（Web 端 fixed 相对浏览器视口顶沿，需加回 windowTop 导航栏高）
 					let calcTop = finalTop ? trigTop - gap - totalH : trigBottom + gap
@@ -612,8 +608,8 @@
 					// 4. 动态箭头中心追踪触发器中点（即使气泡被钳位，箭头依然对准按钮）
 					const trigCenterX = trigLeft + trigW / 2
 					const rawArrowCenter = trigCenterX - clampedLeft
-					const cornerMin = popW > 28 ? 14 : popW / 2
-					const cornerMax = popW > 28 ? popW - 14 : popW / 2
+					const cornerMin = layerWidth > 28 ? 14 : layerWidth / 2
+					const cornerMax = layerWidth - cornerMin
 					let clampedArrowCenter = rawArrowCenter
 					if (clampedArrowCenter < cornerMin) {
 						clampedArrowCenter = cornerMin
@@ -623,7 +619,7 @@
 
 					posLeft.value = clampedLeft
 					posTop.value = fixedTop
-					fixedWidth.value = Math.ceil(popW + 2)
+					fixedWidth.value = layerWidth
 					originX.value = clampedArrowCenter
 					arrowLeft.value = clampedArrowCenter - ARROW_SIZE
 
@@ -1128,12 +1124,15 @@
 		justify-content: center;
 	}
 
+	$ms-color-danger-text-dark: #ff8a87;
+
 	.ms-popover__bubble--dark {
 		background-color: $ms-popover-dark-bg;
 		border-width: 1px;
 		border-style: solid;
 		border-color: $ms-popover-dark-border;
-		--ms-color-danger: #{$ms-color-ghost-danger};
+		--ms-color-danger: #{$ms-color-danger-text-dark};
+		--ms-color-danger-text: #{$ms-color-danger-text-dark};
 	}
 
 	.ms-popover__bubble--light {
@@ -1296,7 +1295,7 @@
 	}
 
 	.ms-popover__action-text--danger-dark {
-		color: $ms-color-ghost-danger;
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	/* 箭头用纯 border 绘制，与气泡边缘重叠 1px 消除高分屏接缝 */

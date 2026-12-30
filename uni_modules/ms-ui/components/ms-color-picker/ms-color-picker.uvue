@@ -101,6 +101,9 @@
 	let hueBarLeft = 0
 	let hueBarWidth = 0
 	let hueDragging = false
+	let hueStart = 0
+	let rgbStart: number[] = []
+	let hueSeq = 0
 	let pendingTapX = -1
 	let pendingTapCommit = false
 	let isDestroy = false
@@ -355,20 +358,22 @@
 		if (nextHue != hue.value) {
 			hue.value = nextHue
 			syncRgbFromHsl()
-			commit(emitChange)
-		} else if (emitChange) {
-			commit(true)
 		}
+		// 触摸滑动只更新预览，松手再通知受控值及表单。
+		if (emitChange || !hueDragging) commit(emitChange)
 	}
 
 	function onHueTouchStart(e: UniTouchEvent): void {
-		if (effectiveDisabled.value || e.touches.length == 0) return
+		if (effectiveDisabled.value || e.touches.length != 1 || hueDragging) return
+		hueStart = hue.value
+		rgbStart = [red.value, green.value, blue.value]
+		const seq = ++hueSeq
 		hueDragging = true
 		pendingTapX = e.touches[0].clientX
 		pendingTapCommit = false
 		if (props.haptic) msConfig.triggerHaptic('light')
 		measureHueBar(() => {
-			if (hueBarWidth <= 0) return
+			if (seq != hueSeq || effectiveDisabled.value || hueBarWidth <= 0) return
 			if (hueDragging && pendingTapX >= 0) {
 				applyHueClientX(pendingTapX, false)
 			} else if (pendingTapCommit && pendingTapX >= 0) {
@@ -391,6 +396,10 @@
 
 	function onHueTouchEnd(e: UniTouchEvent): void {
 		if (!hueDragging) return
+		if (effectiveDisabled.value) {
+			onHueTouchCancel()
+			return
+		}
 		hueDragging = false
 		const endX = e.changedTouches.length > 0 ? e.changedTouches[0].clientX : pendingTapX
 		if (hueBarWidth > 0 && endX >= 0) {
@@ -406,14 +415,6 @@
 			pendingTapCommit = false
 			commit(true)
 		}
-	}
-
-	function onHueTouchCancel(): void {
-		if (!hueDragging) return
-		hueDragging = false
-		pendingTapX = -1
-		pendingTapCommit = false
-		commit(true)
 	}
 
 	// #ifdef WEB
@@ -478,8 +479,22 @@
 		formField.notifyBlur()
 	}
 
-	function onColorInput(e: UniInputEvent): void {
-		inputDraft.value = e.detail.value
+	const inputMaxLength = computed((): number => {
+		if (props.format == 'hex8') return 9
+		if (props.format == 'hex') return props.enableAlpha ? 9 : 7
+		return -1
+	})
+
+	function onColorInput(e: UniInputEvent): string {
+		const raw = e.detail.value
+		const limit = inputMaxLength.value
+		if (limit > 0 && raw.length > 0) {
+			const digits = raw.replace(/[^a-fA-F0-9]/g, '').slice(0, limit - 1)
+			inputDraft.value = '#' + digits
+		} else {
+			inputDraft.value = raw
+		}
+		return inputDraft.value
 	}
 
 	function onColorInputFocus(): void {
@@ -489,7 +504,9 @@
 	function commitColorInput(): void {
 		inputFocused.value = false
 		const raw = inputDraft.value.trim()
-		if (isValidColorString(raw)) {
+		const len = raw.length
+		const hexLengthOK = len == 4 || len == 7 || (inputMaxLength.value == 9 && (len == 5 || len == 9))
+		if ((inputMaxLength.value < 0 || (raw.startsWith('#') && hexLengthOK)) && isValidColorString(raw)) {
 			applyInput(raw, true)
 			commit(true)
 		} else {
@@ -550,6 +567,7 @@
 		(): string => props.modelValue,
 		(next: string) => {
 			if (next == currentOutput.value) return
+			if (hueDragging || pendingTapCommit) onHueTouchCancel()
 			applyInput(next, true)
 			if (!inputFocused.value) {
 				inputDraft.value = currentOutput.value
@@ -668,6 +686,19 @@
 		// #endif
 	})
 
+	function onHueTouchCancel(): void {
+		if (!hueDragging && !pendingTapCommit) return
+		hueSeq++
+		hueDragging = false
+		pendingTapX = -1
+		pendingTapCommit = false
+		hue.value = hueStart
+		red.value = rgbStart[0]
+		green.value = rgbStart[1]
+		blue.value = rgbStart[2]
+		paintHueThumbDirect(hueStart)
+	}
+
 	defineExpose({
 		getHex(): string {
 			return currentHex.value
@@ -702,6 +733,7 @@
 				:class="msConfig.reducedMotion.value ? 'ms-color-picker__input ms-color-picker__input--static' : 'ms-color-picker__input'"
 				type="text"
 				:value="inputDraft"
+				:maxlength="inputMaxLength"
 				:placeholder="inputPlaceholder"
 				:placeholder-style="inputPlaceholderStyle"
 				:adjust-position="true"
@@ -783,7 +815,7 @@
 				<view
 					ref="hueBarRef"
 					class="ms-color-picker__hue-bar"
-					@touchstart="onHueTouchStart"
+					@touchstart.stop="onHueTouchStart"
 					@touchmove.stop.prevent="onHueTouchMove"
 					@touchend="onHueTouchEnd"
 					@touchcancel="onHueTouchCancel"
@@ -1178,6 +1210,9 @@
 	}
 
 	.ms-color-picker__hue-bar {
+		/* #ifdef WEB */
+		touch-action: none;
+		/* #endif */
 		width: 100%;
 		height: 40px;
 		border-radius: $ms-radius-sm;

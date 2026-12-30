@@ -546,6 +546,12 @@
 		emit('validate', msg)
 	}
 
+	function evaluateAsync(trigger: 'submit' | 'blur' | 'change', builtin: boolean): Promise<string> {
+		// 规则引擎向调用方保留 rejection。组件入口统一转为校验失败，静默调用仅返回结果。
+		return evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, trigger, builtin)
+			.catch((): string => msConfig.t('formValidateFail', '校验不通过'))
+	}
+
 	function validate(options?: ValidateOptions): string {
 		const silent = options != null && options.silent == true
 		if (!silent) validateSeq = validateSeq + 1
@@ -557,9 +563,9 @@
 	async function validateAsync(options?: ValidateOptions): Promise<string> {
 		const silent = options != null && options.silent == true
 		const seq = silent ? -1 : ++validateSeq
-		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'submit', true)
+		const msg = await evaluateAsync('submit', true)
 		if (destroyed) return msg
-		if (!silent && seq == validateSeq) applyValidateUi(msg)
+		if (!silent && Object.is(seq, validateSeq)) applyValidateUi(msg)
 		return msg
 	}
 
@@ -576,9 +582,9 @@
 		const runBlurRules = hasTriggerRules(effectiveRules.value, 'blur')
 		if (!runBlurRules && !hasBuiltinRules.value) return ''
 		const seq = ++validateSeq
-		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'blur', hasBuiltinRules.value)
+		const msg = await evaluateAsync('blur', hasBuiltinRules.value)
 		if (destroyed) return msg
-		if (seq == validateSeq) applyValidateUi(msg)
+		if (Object.is(seq, validateSeq)) applyValidateUi(msg)
 		return msg
 	}
 
@@ -596,9 +602,9 @@
 			return ''
 		}
 		const seq = ++validateSeq
-		const msg = await evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'change', false)
+		const msg = await evaluateAsync('change', false)
 		if (destroyed) return msg
-		if (seq == validateSeq) applyValidateUi(msg)
+		if (Object.is(seq, validateSeq)) applyValidateUi(msg)
 		return msg
 	}
 
@@ -671,6 +677,7 @@
 	watch(
 		(): string => props.errorMessage,
 		(message: string) => {
+			validateSeq++
 			if (message.length > 0) showErrorText(message)
 			else hideErrorText()
 		},
@@ -680,6 +687,7 @@
 	watch(
 		(): string => formValueToRawString(effectiveValue.value),
 		() => {
+			validateSeq++
 			if (props.errorMessage.length > 0) return
 			const needRevalidate = error.value.length > 0
 			const hasChange = hasTriggerRules(effectiveRules.value, 'change')
@@ -692,8 +700,8 @@
 					validateAsync()
 				} else if (hasTriggerRules(effectiveRules.value, 'change')) {
 					const seq = ++validateSeq
-					evaluateFormItemAsync(buildRuleConfig(), effectiveRules.value, 'change', hasBuiltinRules.value).then((msg: string) => {
-						if (!destroyed && seq == validateSeq) applyValidateUi(msg)
+					evaluateAsync('change', hasBuiltinRules.value).then((msg: string) => {
+						if (!destroyed && Object.is(seq, validateSeq)) applyValidateUi(msg)
 					})
 				}
 			}, 180)

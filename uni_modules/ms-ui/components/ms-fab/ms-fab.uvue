@@ -5,6 +5,7 @@
 	 * 支持结构化 actions 快捷菜单、可选遮罩与点外部收起、主图标展开旋转反馈、120Hz 可拖拽吸边与微信 open-type 透传。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { useMsBackStack } from '../../common/back-stack'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { getMsSafeArea } from '../../common/safe-area'
@@ -154,6 +155,10 @@
 	const FADE_MS = 200
 
 	const hasExpandable = computed((): boolean => props.expandable || props.actions.length > 0)
+	const menuOpen = computed((): boolean => hasExpandable.value && open.value)
+	useMsBackStack(menuOpen, () => {
+		if (menuOpen.value) setExpanded(false, true)
+	})
 	const isPill = computed((): boolean => props.text.length > 0)
 	const resolvedPos = computed((): Position => {
 		return props.placement.length > 0 ? (props.placement as Position) : props.position

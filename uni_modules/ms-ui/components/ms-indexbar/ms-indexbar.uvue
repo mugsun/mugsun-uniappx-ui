@@ -315,10 +315,25 @@
 	})
 
 	/** 预建各组起始偏移表，onListScroll 用 O(log G) 二分查找彻底取代 O(N) 扫描 */
+	const anchorSize = computed((): number => props.showAnchor ? (props.anchorHeight > 0 ? props.anchorHeight : 30) : 1)
+	const rowSize = computed((): number => props.itemHeight > 0 ? props.itemHeight : 44)
+	const tailHeight = computed((): number => {
+		const list = groups.value
+		if (list.length < 2) return 0
+		const last = list[list.length - 1]
+		return Math.max(0, props.height - anchorSize.value - last.rows.length * rowSize.value)
+	})
+	const tailStyle = computed((): Record<string, string | number> => ({
+		height: tailHeight.value.toString() + 'px',
+		'flex-shrink': 0,
+	}))
+	const rowStyle = computed((): Record<string, string | number> => ({ 'min-height': rowSize.value.toString() + 'px' }))
+	const anchorStyle = computed((): Record<string, string | number> => ({ 'min-height': anchorSize.value.toString() + 'px' }))
+
 	const groupOffsets = computed((): GroupOffset[] => {
 		const out: GroupOffset[] = []
-		const anchorPart = props.showAnchor ? (props.anchorHeight > 0 ? props.anchorHeight : 30) : 1
-		const rowPart = props.itemHeight > 0 ? props.itemHeight : 44
+		const anchorPart = anchorSize.value
+		const rowPart = rowSize.value
 		let offset = topHeight.value
 		const list = groups.value
 		for (let i = 0; i < list.length; i++) {
@@ -404,6 +419,12 @@
 	})
 
 	/** 侧栏键高按实测高度自适应缩放：键少时保持精致 20px，26 字母自动压至 ~13px 零裁切 */
+	const longestKey = computed((): number => {
+		let length = 1
+		for (const item of keys.value) length = Math.max(length, item.label.length)
+		return length
+	})
+
 	const effectiveKeySize = computed((): number => {
 		const count = keys.value.length
 		if (count <= 0) {
@@ -411,21 +432,34 @@
 		}
 		const availH = Math.max(120, (barHeight.value > 0 ? barHeight.value : props.height) - 8)
 		const fit = Math.floor(availH / count)
-		if (fit >= 20) return 20
-		if (fit < 11) return 11
-		return fit
+		const limit = longestKey.value > 1 ? 32 : 20
+		return Math.max(11, Math.min(limit, fit))
 	})
+
+	const keyWidth = computed((): number => {
+		if (longestKey.value == 1) return effectiveKeySize.value
+		return Math.min(56, longestKey.value * 14 + 12)
+	})
+	const railWidth = computed((): number => Math.max(24, keyWidth.value + 8))
+	const railStyle = computed((): Record<string, string | number> => ({
+		width: railWidth.value.toString() + 'px',
+		height: props.height.toString() + 'px',
+	}))
 
 	const keyItemStyle = computed((): Record<string, string | number> => {
 		const s = effectiveKeySize.value
 		return {
-			width: s.toString() + 'px',
+			width: keyWidth.value.toString() + 'px',
 			height: s.toString() + 'px',
 		}
 	})
 
 	const keyFontStyle = computed((): Record<string, string | number> => {
 		const s = effectiveKeySize.value
+		if (longestKey.value > 3) {
+			const fs = Math.max(9, Math.min(12, s - 3, Math.floor((keyWidth.value - 4) / longestKey.value)))
+			return { 'font-size': fs.toString() + 'px' }
+		}
 		if (s >= 18) return {}
 		if (s >= 15) {
 			return {
@@ -446,6 +480,8 @@
 
 	const tipStyle = computed((): Record<string, string | number> => ({
 		transform: 'translateY(' + tipTop.value.toString() + 'px)',
+		right: (railWidth.value + 12).toString() + 'px',
+		width: Math.min(160, Math.max(48, activeKeyLabel.value.length * 28 + 16)).toString() + 'px',
 	}))
 
 	function groupAnchorId(groupIndex: number): string {
@@ -547,7 +583,9 @@
 		return true
 	}
 
+	let topMeasureSeq = 0
 	async function measureTop(): Promise<void> {
+		const seq = ++topMeasureSeq
 		if (!hasTopSlot.value) {
 			topHeight.value = 0
 			return
@@ -560,7 +598,7 @@
 				.in(instance.proxy)
 				.select('.ms-indexbar__top')
 				.boundingClientRect((rect: any) => {
-					if (!isDestroy && rect != null && rect.height != null) {
+					if (!isDestroy && seq == topMeasureSeq && rect != null && rect.height != null) {
 						topHeight.value = (rect.height as number) > 0 ? (rect.height as number) : 0
 					}
 					resolve()
@@ -574,7 +612,7 @@
 		if (el == null) return
 		try {
 			const rect = await el.getBoundingClientRectAsync()
-			if (!isDestroy) {
+			if (!isDestroy && seq == topMeasureSeq) {
 				topHeight.value = rect.height > 0 ? rect.height : 0
 			}
 		} catch (_e) {}
@@ -634,13 +672,14 @@
 		// #endif
 	}
 
-	function keyAt(clientY: number): IndexKey | null {
+	function keyAt(clientY: number, clamp: boolean = false): IndexKey | null {
 		const list = keys.value
 		if (list.length == 0 || barHeight.value <= 0) return null
 		const keySize = effectiveKeySize.value
 		const used = keySize * list.length
 		const inset = barHeight.value > used ? (barHeight.value - used) / 2 : 0
 		let pos = Math.floor((clientY - barTop.value - inset) / keySize)
+		if (!clamp && (pos < 0 || pos >= list.length)) return null
 		if (pos < 0) pos = 0
 		if (pos > list.length - 1) pos = list.length - 1
 		positionTipAt(pos)
@@ -661,6 +700,7 @@
 
 	function onKeyTap(item: IndexKey, pos: number): void {
 		if (Date.now() - touchPickAt < CLICK_AFTER_TOUCH_MS) return
+		touchSeq++
 		positionTipAt(pos)
 		pick(item)
 		showTipBubble()
@@ -668,9 +708,10 @@
 	}
 
 	function pickByTouch(always: boolean): void {
-		const hit = keyAt(touchY)
+		const hit = keyAt(touchY, touchPicked)
 		if (hit == null) return
-		if (always || hit.key != activeKey.value) {
+		if (!touchPicked && dragging.value) showTipBubble()
+		if (always || !touchPicked || hit.key != activeKey.value) {
 			touchPicked = true
 			touchPickAt = Date.now()
 			pick(hit)
@@ -690,10 +731,6 @@
 		touchY = event.touches[0].clientY
 		touchSeq = touchSeq + 1
 		const seq = touchSeq
-		if (barHeight.value > 0) {
-			keyAt(touchY)
-		}
-		showTipBubble()
 		measure().then(() => {
 			if (isDestroy || seq != touchSeq) return
 			barMeasured = true
@@ -712,6 +749,11 @@
 		if (barMeasured) {
 			pickByTouch(false)
 		}
+	}
+
+	function onBarTouchCancel(): void {
+		touchSeq++
+		onBarTouchEnd()
 	}
 
 	function onBarTouchEnd(): void {
@@ -737,7 +779,7 @@
 		touchY = evt.clientY
 		touchSeq = touchSeq + 1
 		const seq = touchSeq
-		showTipBubble()
+		touchPicked = false
 		detachWebBarWin()
 		window.addEventListener('mousemove', onWebBarMouseMove)
 		window.addEventListener('mouseup', onWebBarMouseUp)
@@ -762,7 +804,7 @@
 		webBarDragging = false
 		dragging.value = false
 		detachWebBarWin()
-		touchPickAt = Date.now()
+		if (touchPicked) touchPickAt = Date.now()
 		scheduleHideTip()
 	}
 	// #endif
@@ -856,22 +898,52 @@
 	defineExpose({ scrollToIndex, getCurrent })
 
 	function syncCurrent(): void {
-		if (props.current.length > 0) {
+		if (props.current.length > 0 && findGroupAnchorId(props.current).length > 0) {
 			activeKey.value = props.current
-			return
-		}
-		const list = keys.value
-		if (list.length > 0 && activeKey.value.length == 0) {
-			activeKey.value = list[0].key
+		} else if (findGroupAnchorId(activeKey.value).length == 0 || activeKey.value.length == 0) {
+			activeKey.value = groups.value.length > 0 ? groups.value[0].index : ''
 		}
 	}
+
+	function refreshGroups(): void {
+		const seq = ++jumpSeq
+		topMeasureSeq++
+		touchSeq++
+		clearSuppressTimer()
+		suppressScroll.value = false
+		scrollTarget.value = ''
+		barMeasured = false
+		syncCurrent()
+		msNextTick(() => {
+			if (isDestroy || seq != jumpSeq) return
+			measure()
+			measureTop().then(() => {
+				if (isDestroy || seq != jumpSeq) return
+				if (groups.value.length == 0 || activeKey.value == groups.value[0].index) {
+					// #ifdef MP-WEIXIN || APP
+					scrollTopVal.value = 0
+					// #endif
+					if (groups.value.length > 0 && !hasTopSlot.value) {
+						jumpTo(activeKey.value)
+					} else {
+						jumpScrollTop.value = 0
+					}
+					return
+				}
+				jumpTo(activeKey.value)
+			})
+		}, instance)
+	}
+
+	watch(() => props.items, refreshGroups)
+	watch([anchorSize, rowSize, () => props.height], refreshGroups)
 
 	watch(
 		(): string => props.current,
 		(next: string) => {
 			const external = next.length > 0 && next != activeKey.value
 			syncCurrent()
-			if (external) {
+			if (external && next == activeKey.value) {
 				jumpTo(next)
 			}
 		},
@@ -895,7 +967,6 @@
 	onMounted(() => {
 		syncCurrent()
 		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msConfig.t('a11yIndexbar', '索引列表') })
-		measure()
 		// #ifdef WEB
 		const rawEl = barRef.value as any
 		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
@@ -904,13 +975,14 @@
 			attachedBarDom.addEventListener('mousedown', onWebBarMouseDown)
 		}
 		// #endif
+		measure()
 		msNextTick(() => {
 			if (isDestroy) return
-			measureTop()
-			const firstKey = groups.value.length > 0 ? groups.value[0].index : ''
-			if (props.current.length > 0 && props.current != firstKey) {
-				jumpTo(props.current)
-			}
+			const seq = jumpSeq
+			measureTop().then(() => {
+				if (isDestroy || seq != jumpSeq || groups.value.length == 0) return
+				if (activeKey.value != groups.value[0].index) jumpTo(activeKey.value)
+			})
 		}, instance)
 	})
 
@@ -969,7 +1041,7 @@
 						:push-pinned-header="true"
 					>
 						<sticky-header :id="groupAnchorId(group.groupIndex)">
-							<view class="ms-indexbar__anchor">
+							<view class="ms-indexbar__anchor" :style="anchorStyle">
 								<slot
 									name="header"
 									:index="group.index"
@@ -987,7 +1059,7 @@
 							:type="2"
 						>
 							<view
-								:class="rowClass(row)"
+								:class="rowClass(row)" :style="rowStyle"
 								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: row.disabled ? -1 : 0, 'aria-disabled': row.disabled ? 'true' : 'false' })"
 								:hover-class="rowHoverClass(row)"
 								:hover-start-time="0"
@@ -1011,7 +1083,7 @@
 				<template v-else>
 					<template v-for="group in groups" :key="group.groupIndex">
 						<list-item :id="groupAnchorId(group.groupIndex)" :type="3">
-							<view v-if="showAnchor" class="ms-indexbar__anchor">
+							<view v-if="showAnchor" class="ms-indexbar__anchor" :style="anchorStyle">
 								<slot
 									name="header"
 									:index="group.index"
@@ -1030,7 +1102,7 @@
 							:type="2"
 						>
 							<view
-								:class="rowClass(row)"
+								:class="rowClass(row)" :style="rowStyle"
 								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: row.disabled ? -1 : 0, 'aria-disabled': row.disabled ? 'true' : 'false' })"
 								:hover-class="rowHoverClass(row)"
 								:hover-start-time="0"
@@ -1051,10 +1123,13 @@
 						</list-item>
 					</template>
 				</template>
+				<list-item v-if="tailHeight > 0" :type="4">
+					<view :style="tailStyle" />
+				</list-item>
 			</list-view>
 			<!-- #ifdef APP -->
 			<view v-if="showAndroidStickyBar && topVisibleGroup != null" class="ms-indexbar__sticky-overlay">
-				<view class="ms-indexbar__anchor">
+				<view class="ms-indexbar__anchor" :style="anchorStyle">
 					<slot
 						name="header"
 						:index="topVisibleGroup.index"
@@ -1086,7 +1161,7 @@
 					<view
 						v-if="showAnchor"
 						:id="groupAnchorId(group.groupIndex)"
-						class="ms-indexbar__anchor"
+						class="ms-indexbar__anchor" :style="anchorStyle"
 					>
 						<slot
 							name="header"
@@ -1106,7 +1181,7 @@
 					<view
 						v-for="row in group.rows"
 						:key="row.rowIndex"
-						:class="rowClass(row)"
+						:class="rowClass(row)" :style="rowStyle"
 						:hover-class="rowHoverClass(row)"
 						:hover-start-time="0"
 						:hover-stay-time="100"
@@ -1123,9 +1198,10 @@
 						<view class="ms-indexbar__row-line" />
 					</view>
 				</view>
+				<view v-if="tailHeight > 0" :style="tailStyle" />
 			</scroll-view>
 			<view v-if="showMpStickyBar && topVisibleGroup != null" class="ms-indexbar__sticky-overlay">
-				<view class="ms-indexbar__anchor">
+				<view class="ms-indexbar__anchor" :style="anchorStyle">
 					<slot
 						name="header"
 						:index="topVisibleGroup.index"
@@ -1144,11 +1220,11 @@
 			v-if="!isEmpty"
 			ref="barRef"
 			class="ms-indexbar__bar"
-			:style="rootStyle"
+			:style="railStyle"
 			@touchstart="onBarTouchStart"
 			@touchmove.stop="onBarTouchMove"
 			@touchend="onBarTouchEnd"
-			@touchcancel="onBarTouchEnd"
+			@touchcancel="onBarTouchCancel"
 		>
 			<view
 				v-for="(item, keyIdx) in keys"
@@ -1181,7 +1257,7 @@
 		width: 100%;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		border-radius: $ms-radius-md;
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
 		overflow: hidden;

@@ -233,10 +233,10 @@
 		return item.disabled || props.disabled
 	}
 
-	function applyToggle(item: CollapsePanelItem): void {
+	function applyToggle(item: CollapsePanelItem, nextOpen: boolean): void {
+		if (isExpanded(item) == nextOpen || isDisabled(item)) return
 		userInteracted = true
-		const opened = isExpanded(item)
-		if (opened) {
+		if (!nextOpen) {
 			commitExpanded(removeKey(expanded.value, item.name))
 			return
 		}
@@ -249,23 +249,24 @@
 		commitExpanded(next)
 	}
 
-	function onToggle(item: CollapsePanelItem): void {
-		if (isDisabled(item)) return
+	async function onToggle(item: CollapsePanelItem): Promise<void> {
+		if (isDestroy || isDisabled(item)) return
+		const seq = ++changeSeq
+		const nextOpen = !isExpanded(item)
 		if (props.haptic) msConfig.triggerHaptic('light')
 		emit('click', item.name, item.index)
-		const nextOpen = !isExpanded(item)
 		if (props.beforeChange != null) {
-			const seq = ++changeSeq
-			Promise.resolve(props.beforeChange(item.name, nextOpen))
-				.then((allow) => {
-					if (!isDestroy && seq == changeSeq && allow != false) {
-						applyToggle(item)
-					}
-				})
-				.catch(() => {})
-			return
+			try {
+				const allow = await props.beforeChange(item.name, nextOpen)
+				if (allow == false) return
+			} catch (_err) {
+				return
+			}
 		}
-		applyToggle(item)
+		if (isDestroy || seq != changeSeq) return
+		const target = normalized.value[item.index]
+		if (target == null || target.raw != item.raw || !sameKey(target.name, item.name)) return
+		applyToggle(target, nextOpen)
 	}
 
 	function toggle(key: CollapseKey): void {
@@ -280,6 +281,7 @@
 
 	function expandAll(): void {
 		if (props.disabled) return
+		changeSeq = changeSeq + 1
 		userInteracted = true
 		const all: CollapseKey[] = []
 		for (let i = 0; i < normalized.value.length; i++) {
@@ -292,13 +294,19 @@
 
 	function collapseAll(): void {
 		if (props.disabled) return
+		changeSeq = changeSeq + 1
 		userInteracted = true
 		commitExpanded([] as CollapseKey[])
 	}
 
+	watch([() => props.disabled, () => props.accordion, () => props.beforeChange], () => {
+		changeSeq = changeSeq + 1
+	})
+
 	watch(
 		(): string => serializeKeys(externalVal.value),
 		(nextSig: string) => {
+			changeSeq = changeSeq + 1
 			if (!isControlled.value) return
 			const converged = convergeAccordion(externalVal.value)
 			if (serializeKeys(converged) == serializeKeys(expanded.value)) return

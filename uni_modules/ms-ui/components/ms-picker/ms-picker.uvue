@@ -173,6 +173,11 @@
 		return list
 	})
 
+	const isEmpty = computed((): boolean => {
+		return columns.value.length == 0 || columns.value.some((col: PickerColumn): boolean =>
+			!col.items.some((item: PickerOption): boolean => !item.disabled))
+	})
+	const confirmDisabled = computed((): boolean => _effDisabled.value || isEmpty.value)
 	const draft = ref<number[]>([] as number[])
 	/** 绑定给 picker-view 的独立数组：当非法/禁用项回弹到原下标时先写原始值再 nextTick 写回，确保滚轮视觉不卡死 */
 	const wheelValue = ref<number[]>([] as number[])
@@ -205,7 +210,7 @@
 			const before = i < prev.length ? prev[i] : picked
 			const items = columns.value[i].items
 			const size = items.length
-			if (isNaN(picked) || picked < 0 || picked >= size) {
+			if (!Number.isInteger(picked) || picked < 0 || picked >= size) {
 				next.push(nearestEnabledIndex(items, 0, false))
 			} else {
 				next.push(nearestEnabledIndex(items, picked, picked < before))
@@ -283,7 +288,7 @@
 
 	const currentLabel = computed((): string => labelsOf(draft.value))
 	const displayLabel = computed((): string => {
-		if (currentVal.value.length == 0) {
+		if (isEmpty.value || currentVal.value.length == 0) {
 			return ''
 		}
 		return labelsOf(normalizeValue())
@@ -331,7 +336,14 @@
 			: 'ms-picker__label ms-picker__label--idle'
 	}
 
+	function stopPicking(): void {
+		clearPickTimer()
+		isPicking.value = false
+		pendingConfirm.value = false
+	}
+
 	function setPanelVisible(open: boolean): void {
+		if (!open) stopPicking()
 		innerVisible.value = open
 		emit('update:visible', open)
 		if (!open) {
@@ -354,6 +366,7 @@
 	}
 
 	function onPickChange(event: UniPickerViewChangeEvent): void {
+		if (isEmpty.value || (props.usePopup && !innerVisible.value)) return
 		const raw = event.detail.value.slice()
 		if (_effDisabled.value) {
 			const locked = normalizeValue()
@@ -415,6 +428,7 @@
 	}
 
 	function onPickStart(): void {
+		if (confirmDisabled.value || (props.usePopup && !innerVisible.value)) return
 		isPicking.value = true
 		armPickWatchdog()
 	}
@@ -424,46 +438,33 @@
 		isPicking.value = false
 		if (pendingConfirm.value) {
 			pendingConfirm.value = false
-			commitConfirm()
+			onConfirm()
 		}
-	}
-
-	function commitConfirm(): void {
-		if (_effDisabled.value) {
-			return
-		}
-		if (props.haptic) {
-			msConfig.triggerHaptic('light')
-		}
-		const committed = draft.value.slice()
-		emit('update:value', committed)
-		emit('update:modelValue', committed)
-		emit('confirm', committed, labelsOf(committed))
-		_formField.notifyChange()
-		close()
 	}
 
 	function onCancel(): void {
 		if (_effDisabled.value) {
 			return
 		}
-		clearPickTimer()
-		isPicking.value = false
-		pendingConfirm.value = false
+		stopPicking()
 		syncDraft()
 		emit('cancel')
 		close()
 	}
 
 	function onConfirm(): void {
-		if (_effDisabled.value) {
-			return
-		}
+		if (_effDisabled.value || isEmpty.value || (props.usePopup && !innerVisible.value)) return
 		if (isPicking.value) {
 			pendingConfirm.value = true
 			return
 		}
-		commitConfirm()
+		const committed = clampIndexes(draft.value)
+		if (props.haptic) msConfig.triggerHaptic('light')
+		emit('update:value', committed)
+		emit('update:modelValue', committed)
+		emit('confirm', committed, labelsOf(committed))
+		_formField.notifyChange()
+		close()
 	}
 
 	const wheelMounted = ref(false)
@@ -498,9 +499,7 @@
 
 	function onPopupVisible(open: boolean): void {
 		if (!open) {
-			clearPickTimer()
-			isPicking.value = false
-			pendingConfirm.value = false
+			stopPicking()
 			if (innerVisible.value) {
 				syncDraft()
 				setPanelVisible(false)
@@ -536,6 +535,7 @@
 				emit('update:visible', false)
 				return
 			}
+			if (!shown) stopPicking()
 			innerVisible.value = shown
 			if (shown) {
 				syncDraft()
@@ -561,6 +561,7 @@
 			return sig
 		},
 		() => {
+			stopPicking()
 			const next = clampIndexes(draft.value)
 			draft.value = next
 			wheelValue.value = next.slice()
@@ -615,6 +616,9 @@
 		<view
 			v-if="usePopup"
 			:class="triggerClass"
+			:hover-class="_effDisabled ? 'none' : 'ms-picker__trigger--pressed'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
 			@click="onTriggerTap"
 			@keydown.enter.prevent="onTriggerTap"
 			@keydown.space.prevent="onTriggerTap"
@@ -658,9 +662,9 @@
 					</view>
 					<text v-if="title.length > 0" class="ms-picker__title" :max-lines="1">{{ title }}</text>
 					<view
-						:class="actionWrapClass"
-						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
-						:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+						:class="isEmpty ? 'ms-picker__action-wrap ms-picker__action-wrap--disabled' : actionWrapClass"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: confirmDisabled ? -1 : 0, 'aria-disabled': confirmDisabled ? 'true' : 'false' })"
+						:hover-class="confirmDisabled ? '' : 'ms-picker__action-wrap--pressed'"
 						:hover-start-time="0"
 						:hover-stay-time="70"
 						@click="onConfirm"
@@ -671,7 +675,7 @@
 					</view>
 					<view class="ms-picker__header-border" />
 				</view>
-				<view v-if="columns.length == 0" class="ms-picker__empty" :style="viewStyle">
+				<view v-if="isEmpty" class="ms-picker__empty" :style="viewStyle">
 					<text class="ms-picker__empty-text">{{ _i18nEmptyText }}</text>
 				</view>
 				<picker-view
@@ -714,9 +718,9 @@
 				</view>
 				<text v-if="title.length > 0" class="ms-picker__title" :max-lines="1">{{ title }}</text>
 				<view
-					:class="actionWrapClass"
-					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: _effDisabled ? -1 : 0, 'aria-disabled': _effDisabled ? 'true' : 'false' })"
-					:hover-class="_effDisabled ? '' : 'ms-picker__action-wrap--pressed'"
+					:class="isEmpty ? 'ms-picker__action-wrap ms-picker__action-wrap--disabled' : actionWrapClass"
+					:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: confirmDisabled ? -1 : 0, 'aria-disabled': confirmDisabled ? 'true' : 'false' })"
+					:hover-class="confirmDisabled ? '' : 'ms-picker__action-wrap--pressed'"
 					:hover-start-time="0"
 					:hover-stay-time="70"
 					@click="onConfirm"
@@ -727,7 +731,7 @@
 				</view>
 				<view class="ms-picker__header-border" />
 			</view>
-			<view v-if="columns.length == 0" class="ms-picker__empty" :style="viewStyle">
+			<view v-if="isEmpty" class="ms-picker__empty" :style="viewStyle">
 				<text class="ms-picker__empty-text">{{ _i18nEmptyText }}</text>
 			</view>
 			<view v-else class="ms-picker__wheel-wrap">
@@ -789,6 +793,10 @@
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
+	}
+
+	.ms-picker__trigger--pressed {
+		opacity: $ms-opacity-pressed;
 	}
 
 	.ms-picker__trigger--disabled {
@@ -874,6 +882,7 @@
 	}
 
 	.ms-picker__action-wrap--disabled {
+		opacity: $ms-opacity-disabled;
 		/* #ifdef WEB */
 		cursor: not-allowed;
 		/* #endif */

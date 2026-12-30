@@ -78,7 +78,7 @@
 					</view>
 				</view>
 				<text id="demo-perm-custom-status" class="demo-result">
-					受控状态：{{ customVisible ? '展示中（按 Esc 或点右上角可关闭）' : '已隐藏' }}
+					受控状态：{{ customVisible ? visibleHint : '已隐藏' }}
 				</text>
 				<ms-permission-banner
 					v-model:visible="customVisible"
@@ -99,6 +99,10 @@
 	const pageClass = computed((): string => msThemeClass('demo-page'))
 	const bannerRef = ref<any>(null)
 	const customVisible = ref(false)
+	let visibleHint = '展示中（点右上角可关闭）'
+	// #ifdef WEB
+	visibleHint = '展示中（按 Esc 或点右上角可关闭）'
+	// #endif
 	const demoLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
 	const statusText = ref('点击上方按钮预览顶部用途浮层')
 

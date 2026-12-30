@@ -83,9 +83,30 @@
 	const slots = useSlots()
 	const boxRef = ref<UniElement | null>(null)
 	const BAR_INNER_HEIGHT = 54
+	const BASE_PADDING = 7
+	const GESTURE_PADDING = 12
 	const measuredHeight = ref<number>(0)
+	const pageFooterPadding = inject('msPageFooterInset', computed((): number => 0))
+	const pageFooterKeyboard = inject('msPageFooterKeyboard', computed((): number => 0))
+	const pageBodySafe = inject<{
+		hasFooter: Ref<boolean>
+		claimBodyBottomSafe: (active: boolean) => void
+	} | null>('msPageBodySafe', null)
+	let bodySafeClaimed = false
 	let isDestroyed = false
 	let measureSeq = 0
+
+	function syncBodySafeClaim(active: boolean): void {
+		if (pageBodySafe == null || active == bodySafeClaimed) return
+		bodySafeClaimed = active
+		pageBodySafe.claimBodyBottomSafe(active)
+	}
+
+	watch(
+		(): boolean => pageBodySafe != null && !pageBodySafe.hasFooter.value && props.visible && props.safeAreaInsetBottom,
+		syncBodySafeClaim,
+		{ immediate: true, flush: 'sync' },
+	)
 
 	const hasLeftSlot = computed((): boolean => slots['left'] != null)
 
@@ -109,10 +130,8 @@
 	})
 
 	const bottomLift = computed((): number => {
-		if (props.fixed && props.keyboardAvoid && kb.height.value > 0) {
-			return kb.height.value
-		}
-		return 0
+		if (!props.fixed) return 0
+		return Math.max(pageFooterKeyboard.value, props.keyboardAvoid ? kb.height.value : 0)
 	})
 
 	const resolvedAriaLabel = computed((): string => {
@@ -137,10 +156,18 @@
 		return parts.join(' ')
 	})
 
+	const bottomPadding = computed((): number => {
+		const covered = pageFooterPadding.value
+		if (bottomLift.value > 0 || pageFooterKeyboard.value > 0) return BASE_PADDING
+		const gap = (props.fixed || covered > 0) && safeBottom.value > 0 ? GESTURE_PADDING : BASE_PADDING
+		// 固定栏相对视口定位，只有流内栏能直接使用宿主的下内边距。
+		const inset = props.fixed ? safeBottom.value : Math.max(0, safeBottom.value - covered)
+		return inset + gap
+	})
+
 	const barStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		const padBottom = bottomLift.value > 0 ? 7 : 7 + safeBottom.value
-		style['padding-bottom'] = padBottom.toString() + 'px'
+		style['padding-bottom'] = bottomPadding.value.toString() + 'px'
 		if (props.fixed) {
 			style['z-index'] = props.zIndex.toString()
 			style['bottom'] = bottomLift.value.toString() + 'px'
@@ -160,14 +187,16 @@
 	})
 
 	const placeholderStyle = computed((): Record<string, string | number> => {
-		const total = measuredHeight.value > 0 ? measuredHeight.value : BAR_INNER_HEIGHT + safeBottom.value
+		// 占位跟随文档流，只扣除父子共同计入的安全区，不扣键盘抬升距离。
+		const covered = bottomLift.value > 0 ? 0 : Math.min(pageFooterPadding.value, safeBottom.value)
+		const total = Math.max(0, getHeight() - covered)
 		return {
 			height: Math.ceil(total).toString() + 'px',
 		} as Record<string, any>
 	})
 
 	function getHeight(): number {
-		return measuredHeight.value > 0 ? measuredHeight.value : BAR_INNER_HEIGHT + safeBottom.value
+		return measuredHeight.value > 0 ? measuredHeight.value : BAR_INNER_HEIGHT - BASE_PADDING + bottomPadding.value
 	}
 
 	function measureBar(): void {
@@ -232,7 +261,9 @@
 			'x' +
 			winHeight.value.toString() +
 			'|' +
-			safeBottom.value.toString() +
+			metrics.value.bottom.toString() + '|' + kb.height.value.toString() + '|' +
+			(props.visible ? '1' : '0') + '|' + (props.fixed ? '1' : '0') + '|' +
+			bottomPadding.value.toString() +
 			'|' +
 			props.primaryText +
 			'|' +
@@ -274,6 +305,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
+		syncBodySafeClaim(false)
 	})
 
 	defineExpose({

@@ -90,6 +90,7 @@
 	let copyTimer = -1
 	let copySeq = 0
 	let previewTimer = -1
+	let documentSeq = 0
 	const innerValue = ref(props.modelValue)
 	const previewValue = ref(props.modelValue)
 	const targetCursor = ref(-1)
@@ -307,15 +308,18 @@
 	function insertAt(before: string, after: string, blockLine: boolean): void {
 		const src = innerValue.value
 		const at = safeCursorIndex(src.length)
-		let head = src.substring(0, at)
-		const tail = src.substring(at)
-		if (blockLine && head.length > 0 && head.substring(head.length - 1) != '\n') {
-			head = head + '\n'
+		const head = src.slice(0, at)
+		const prefix = blockLine && at > 0 && !head.endsWith('\n') ? '\n' : ''
+		let insertion = prefix + before + after
+		if (props.maxlength > 0) {
+			const room = props.maxlength - src.length
+			if (room <= 0) return
+			insertion = insertion.slice(0, room)
+			if (/[\uD800-\uDBFF]$/.test(insertion)) insertion = insertion.slice(0, -1)
 		}
-		const next = head + before + after + tail
-		const nextPos = head.length + before.length + after.length
-		emitValue(next, true)
-		scheduleCursor(nextPos)
+		if (insertion.length == 0 || insertion == prefix) return
+		emitValue(head + insertion + src.slice(at), true)
+		scheduleCursor(at + insertion.length)
 	}
 
 	function undo(): void {
@@ -388,11 +392,12 @@
 	}
 
 	function handleInsertImage(): void {
+		const seq = documentSeq
 		if (props.onChooseImage != null) {
 			props
 				.onChooseImage()
 				.then((url: string) => {
-					if (!isDestroyed && url.length > 0) {
+					if (!isDestroyed && !props.readOnly && seq == documentSeq && url.length > 0) {
 						insertAt('![' + msConfig.t('edImage', '图片') + '](', url + ')', true)
 					}
 				})
@@ -402,7 +407,7 @@
 		uni.chooseImage({
 			count: 1,
 			success: (res) => {
-				if (isDestroyed) {
+				if (isDestroyed || props.readOnly || seq != documentSeq) {
 					return
 				}
 				const paths = res.tempFilePaths
@@ -411,7 +416,7 @@
 				}
 			},
 			fail: (err) => {
-				if (isDestroyed) {
+				if (isDestroyed || props.readOnly || seq != documentSeq) {
 					return
 				}
 				const msg = err != null && err.errMsg != null ? String(err.errMsg).toLowerCase() : ''
@@ -550,11 +555,16 @@
 		(): string => props.modelValue,
 		(next: string) => {
 			if (next != innerValue.value) {
+				documentSeq++
+				undoStack.value = []
+				redoStack.value = []
+				if (previewTimer != -1) {
+					clearTimeout(previewTimer)
+					previewTimer = -1
+				}
 				innerValue.value = next
 				previewValue.value = next
-				if (cursor > next.length) {
-					cursor = next.length
-				}
+				scheduleCursor(next.length)
 			}
 		},
 	)

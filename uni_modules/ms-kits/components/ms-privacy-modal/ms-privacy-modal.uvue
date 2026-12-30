@@ -124,7 +124,6 @@
 		return innerShown.value
 	})
 
-	let allowDismiss = false
 	let agreeHandledSeq = 0
 	let lastAgreeAt = 0
 	let lastRejectAt = 0
@@ -212,21 +211,15 @@
 
 	function syncVisible(next: boolean): void {
 		if (!next) {
-			allowDismiss = true
 			mpPrivacyForced.value = false
 		}
 		innerShown.value = next
 		emit('update:visible', next)
 		emit('update:modelValue', next)
-		if (!next) {
-			nextTick(() => {
-				allowDismiss = false
-			})
-		}
 	}
 
-	function blockBypassDismiss(): boolean {
-		return allowDismiss
+	function canDismiss(): boolean {
+		return props.showReject
 	}
 
 	function commitAgree(): void {
@@ -284,7 +277,7 @@
 	}
 
 	function onReject(): void {
-		if (!shown.value) {
+		if (!props.showReject || !shown.value) {
 			return
 		}
 		const now = Date.now()
@@ -459,8 +452,9 @@
 		:round="true"
 		:z-index="zIndex"
 		:close-on-overlay-click="false"
-		:close-on-back="false"
-		:before-close="blockBypassDismiss"
+		:close-on-back="showReject"
+		:before-close="canDismiss"
+		@close="onReject"
 		@open="measureAndroidBody"
 	>
 		<view ref="dialogRef" :class="rootClass">

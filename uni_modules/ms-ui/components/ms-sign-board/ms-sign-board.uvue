@@ -381,6 +381,7 @@
 		paint(c, ink, shapes)
 		touched.value = true
 		emit('start')
+		formField.notifyChange()
 		if (clearedRedo) {
 			emitHistoryChange()
 		}
@@ -420,6 +421,7 @@
 		activeSamples = [] as InkSample[]
 		emit('end')
 		emitHistoryChange()
+		formField.notifyBlur()
 	}
 
 	function replayStroke(c: CanvasRenderingContext2D, rec: StrokeRecord): void {
@@ -580,8 +582,6 @@
 			return
 		}
 		endStroke()
-		formField.notifyChange()
-		formField.notifyBlur()
 	}
 
 	/** cite: component/common.md#unitouch —— identifier 在同一根手指的所有事件里保持一致 */
@@ -713,7 +713,7 @@
 	}
 
 	function isEmpty(): boolean {
-		return strokes.length == 0
+		return !touched.value
 	}
 
 	function getImage(): Record<string, any> {

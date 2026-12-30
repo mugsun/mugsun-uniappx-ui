@@ -130,6 +130,7 @@
 	const innerFocused = ref(props.autoFocus && !_effDisabled.value && !props.disableInput)
 	const pending = ref(false)
 	let destroyed = false
+	let changeSeq = 0
 
 	const safeCursorSpacing = computed((): number => {
 		return props.cursorSpacing > 0 ? props.cursorSpacing : 0
@@ -242,6 +243,8 @@
 	}
 
 	function syncFromProp(next: number): void {
+		changeSeq++
+		pending.value = false
 		const bounded = clamp(round(next))
 		current.value = bounded
 		inputText.value = formatValue(bounded)
@@ -262,6 +265,10 @@
 	}
 
 	function apply(next: number): void {
+		if (destroyed || _effDisabled.value || pending.value) {
+			inputText.value = formatValue(current.value)
+			return
+		}
 		const bounded = clamp(round(next))
 		if (bounded == current.value) {
 			inputText.value = formatValue(bounded)
@@ -270,10 +277,6 @@
 		const guard = props.beforeChange
 		if (guard == null) {
 			commitValue(bounded)
-			return
-		}
-		if (pending.value) {
-			inputText.value = formatValue(current.value)
 			return
 		}
 		let ret: boolean | Promise<boolean> = false
@@ -297,10 +300,11 @@
 			}
 			return
 		}
+		const seq = ++changeSeq
 		pending.value = true
 		;(ret as Promise<boolean>)
 			.then((ok: boolean) => {
-				if (destroyed) {
+				if (destroyed || _effDisabled.value || seq != changeSeq) {
 					return
 				}
 				if (ok == true) {
@@ -313,7 +317,7 @@
 				}
 			})
 			.catch(() => {
-				if (!destroyed) {
+				if (!destroyed && seq == changeSeq) {
 					if (props.haptic) {
 						msConfig.triggerHaptic('medium')
 					}
@@ -321,7 +325,7 @@
 				}
 			})
 			.finally(() => {
-				if (!destroyed) {
+				if (!destroyed && seq == changeSeq) {
 					pending.value = false
 				}
 			})
@@ -414,7 +418,7 @@
 	 * 触达边界（含 autoHideMinus 卸载减号）立即停止连发，不触发多余越界提示。
 	 */
 	function startHold(dir: string, evt: UniTouchEvent): void {
-		if (!props.longPress || _effDisabled.value || evt.changedTouches.length == 0) {
+		if (!props.longPress || _effDisabled.value || pending.value || evt.changedTouches.length == 0) {
 			return
 		}
 		clearHold(true)
@@ -456,8 +460,15 @@
 		const dx = t.clientX - holdX
 		const dy = t.clientY - holdY
 		if (dx * dx + dy * dy > HOLD_SLOP * HOLD_SLOP) {
-			clearHold(true)
+			// 拖离后手指仍可能停留，补发 click 的保护窗口从实际松手时算。
+			clearHold()
+			holdStepped = true
 		}
+	}
+
+	function onHoldCancel(): void {
+		clearHold(true)
+		holdEndAt = Date.now()
 	}
 
 	function onHoldEnd(): void {
@@ -629,6 +640,7 @@
 		(): boolean => _effDisabled.value || props.disableInput,
 		(blocked: boolean) => {
 			if (blocked) {
+				syncFromProp(current.value)
 				clearHold(true)
 				blur()
 			}
@@ -663,9 +675,9 @@
 			@touchstart.stop="onMinusStart"
 			@touchmove="onHoldMove"
 			@touchend.stop="onHoldEnd"
-			@touchcancel.stop="onHoldEnd"
+			@touchcancel.stop="onHoldCancel"
 		>
-			<view :class="minusClass">
+			<view :class="minusClass" :hover-start-time="0">
 				<ms-icon name="remove" :size="signSize" :pressable="false" />
 			</view>
 		</view>
@@ -699,9 +711,9 @@
 			@touchstart.stop="onPlusStart"
 			@touchmove="onHoldMove"
 			@touchend.stop="onHoldEnd"
-			@touchcancel.stop="onHoldEnd"
+			@touchcancel.stop="onHoldCancel"
 		>
-			<view :class="plusClass">
+			<view :class="plusClass" :hover-start-time="0">
 				<ms-icon name="add" :size="signSize" :pressable="false" />
 			</view>
 		</view>
@@ -785,7 +797,7 @@
 		flex-shrink: 0;
 		border-radius: $ms-radius-pill;
 		background-color: var(--ms-color-fill, #{$ms-color-fill});
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: transparent;
 		box-sizing: border-box;
@@ -798,7 +810,7 @@
 	}
 	.ms-stepper__btn--outline {
 		background-color: transparent;
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
 	}
@@ -844,7 +856,7 @@
 		color: var(--ms-color-text, #{$ms-color-text});
 		caret-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: transparent;
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: transparent;
 		border-radius: $ms-radius-sm;

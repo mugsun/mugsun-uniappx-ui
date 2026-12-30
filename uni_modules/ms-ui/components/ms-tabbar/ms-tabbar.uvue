@@ -132,7 +132,7 @@
 			const rawName = row['name']
 			list.push({
 				label: readString(row, 'label'),
-				name: rawName != null && rawName != '' ? (rawName as string | number) : i,
+				name: typeof rawName == 'number' || (typeof rawName == 'string' && rawName.length > 0) ? rawName : i,
 				icon: readString(row, 'icon'),
 				activeIcon: readString(row, 'activeIcon'),
 				badge: readString(row, 'badge'),
@@ -155,11 +155,23 @@
 		return innerVal.value
 	})
 
+	function invalidateChange(): void {
+		changeSeq++
+	}
+
+	watch(currentVal, invalidateChange, { flush: 'sync' })
+	watch(normalized, invalidateChange, { flush: 'sync' })
+
+	function isCurrentChange(seq: number): boolean {
+		return !isDestroyed && Object.is(seq, changeSeq)
+	}
+
 	const activeIndex = computed((): number => {
 		const cur = currentVal.value
 		const list = normalized.value
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].name == cur) return i
+			const name = list[i].name
+			if (typeof name == typeof cur && name == cur) return i
 		}
 		if (typeof cur == 'number' && cur >= 0 && cur < list.length) {
 			return cur
@@ -337,17 +349,6 @@
 		return [-10, 3] as number[]
 	}
 
-	function navigateIfRoute(item: TabbarItem): void {
-		if (!props.route || item.pagePath.length == 0) return
-		const url = item.pagePath.startsWith('/') ? item.pagePath : '/' + item.pagePath
-		uni.switchTab({
-			url,
-			fail: () => {
-				uni.navigateTo({ url, fail: () => {} })
-			},
-		})
-	}
-
 	function commitSelect(item: TabbarItem, isDouble: boolean): void {
 		const outVal = item.name
 		if (props.haptic && !isDouble) {
@@ -359,11 +360,11 @@
 		emit('update:value', outVal)
 		emit('update:modelValue', outVal)
 		emit('change', outVal)
-		navigateIfRoute(item)
 	}
 
-	function onTap(item: TabbarItem): void {
+	async function onTap(item: TabbarItem): Promise<void> {
 		if (item.disabled) return
+		const seq = ++changeSeq
 		const now = Date.now()
 		const isDouble = item.index == lastTapIndex && now - lastTapTime <= DOUBLE_TAP_MS
 		lastTapIndex = item.index
@@ -376,17 +377,28 @@
 		}
 		if (item.index == activeIndex.value) return
 		if (props.beforeChange != null) {
-			const seq = ++changeSeq
-			Promise.resolve(props.beforeChange(item.name, item))
-				.then((allow) => {
-					if (!isDestroyed && seq == changeSeq && allow != false) {
-						commitSelect(item, isDouble)
-					}
-				})
-				.catch(() => {})
+			try {
+				const allow = await props.beforeChange(item.name, item)
+				if (!isCurrentChange(seq) || !allow) return
+			} catch (_err) {
+				return
+			}
+		}
+		if (!props.route || item.pagePath.length == 0) {
+			commitSelect(item, isDouble)
 			return
 		}
-		commitSelect(item, isDouble)
+		const url = item.pagePath.startsWith('/') ? item.pagePath : '/' + item.pagePath
+		const success = (): void => {
+			if (isCurrentChange(seq)) commitSelect(item, isDouble)
+		}
+		uni.switchTab({
+			url,
+			success,
+			fail: () => {
+				if (isCurrentChange(seq)) uni.navigateTo({ url, success, fail: () => {} })
+			},
+		})
 	}
 
 	const leftItems = computed((): TabbarItem[] => {

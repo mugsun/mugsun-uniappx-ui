@@ -242,12 +242,12 @@
 							:hover-stay-time="70"
 							@click="onPickPreset(item.key)"
 						>
-							<view :class="'home-swatch-dot home-swatch-dot--' + item.key">
+							<view :class="'home-swatch-dot home-swatch-dot--' + item.key + (msThemeDark ? '-dark' : '')">
 								<ms-icon
 									v-if="currentPreset == item.key"
 									name="checkmark"
 									size="xs"
-									tone="inverse"
+									tone="on-primary"
 									:pressable="false"
 								/>
 							</view>
@@ -278,6 +278,7 @@
 				</view>
 			</view>
 		</ms-popup>
+		<ms-feedback-host :active="pageVisible" />
 	</view>
 </template>
 
@@ -293,6 +294,7 @@
 		msBrandPresetLabel,
 		msFontScale,
 		msThemeClass,
+		msThemeDark,
 		msThemeMode,
 		setMsBrandPreset,
 		setMsFontScale,
@@ -373,6 +375,7 @@
 	const scrollTopTarget = ref(0)
 	const scrolled = ref(false)
 	const showAppearance = ref(false)
+	const pageVisible = ref(true)
 	const introDone = ref(false)
 	let introTimer = 0
 
@@ -626,7 +629,12 @@
 	})
 
 	onPageShow(() => {
+		pageVisible.value = true
 		syncMsNavBar()
+	})
+
+	onPageHide(() => {
+		pageVisible.value = false
 	})
 
 	onReady(() => {
@@ -682,10 +690,13 @@
 	$home-teal-glow: 0 3px 6px rgba(15, 118, 110, 0.2);
 
 	/* 品牌气质色块演示色：仅作外观面板的色卡预览 */
-	$home-preset-default: #006ee6;
-	$home-preset-obsidian: #27272a;
-	$home-preset-wechat: #07c160;
-	$home-preset-indigo: #5b5bd6;
+	$home-preset-default: $ms-color-primary;
+	$home-preset-default-dark: #0a74e6;
+	$home-preset-obsidian: #18181b;
+	$home-preset-obsidian-dark: #e4e4e7;
+	$home-preset-wechat: #04823f;
+	$home-preset-indigo: #5050d0;
+	$home-preset-indigo-dark: #5b5bd6;
 
 	$home-gutter: $ms-space-4;
 
@@ -704,7 +715,7 @@
 	}
 
 	.home-press {
-		opacity: 0.6;
+		opacity: $ms-opacity-pressed;
 	}
 
 	/* —— 独立安全区吸顶顶栏 —— */
@@ -897,6 +908,7 @@
 	/* —— 分类标签：紧贴搜索框吸顶 —— */
 	.home-chips {
 		flex-direction: row;
+		margin-left: $home-gutter;
 		height: 44px;
 	}
 
@@ -904,7 +916,6 @@
 		flex-direction: row;
 		align-items: center;
 		height: 44px;
-		padding-left: $home-gutter;
 		padding-right: $ms-space-2;
 	}
 
@@ -1105,7 +1116,7 @@
 
 	.home-card--press {
 		transform: scale(0.97);
-		opacity: 0.86;
+		opacity: $ms-opacity-pressed;
 	}
 
 	/* 图标块带投影，这一行四周的留白就是给投影留的 */
@@ -1267,6 +1278,7 @@
 	/* —— 外观与偏好设置弹层 —— */
 	.home-sheet {
 		flex-direction: column;
+		padding-bottom: $ms-space-4;
 	}
 
 	.home-sheet-block {
@@ -1302,7 +1314,7 @@
 		justify-content: center;
 		border-radius: $ms-radius-md;
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
-		border-width: 1.5px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: transparent;
 		/* #ifdef WEB */
@@ -1330,11 +1342,24 @@
 
 	.home-swatch-dot--obsidian {
 		background-color: $home-preset-obsidian;
-		border-width: 1.5px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
 	}
 
+	.home-swatch-dot--default-dark {
+		background-color: $home-preset-default-dark;
+	}
+
+	.home-swatch-dot--obsidian-dark {
+		background-color: $home-preset-obsidian-dark;
+	}
+
+	.home-swatch-dot--indigo-dark {
+		background-color: $home-preset-indigo-dark;
+	}
+
+	.home-swatch-dot--wechat-dark,
 	.home-swatch-dot--wechat {
 		background-color: $home-preset-wechat;
 	}

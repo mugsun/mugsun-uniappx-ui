@@ -36,6 +36,7 @@
 		tips?: string
 		/** 是否可一键清空 */
 		clearable?: boolean
+		clearTrigger?: 'focus' | 'always'
 		/** 是否禁用 */
 		disabled?: boolean
 		/** 是否只读 */
@@ -90,6 +91,7 @@
 		status: 'default',
 		tips: '',
 		clearable: false,
+		clearTrigger: 'focus',
 		disabled: false,
 		readonly: false,
 		maxlength: -1,
@@ -261,8 +263,29 @@
 		return props.indicator && props.maxlength >= 0
 	})
 
+	const clearKeepAlive = ref(false)
+	let clearBlurTimer = -1
+
+	function stopClearDelay(): void {
+		if (clearBlurTimer >= 0) clearTimeout(clearBlurTimer)
+		clearBlurTimer = -1
+		clearKeepAlive.value = false
+	}
+
+	function keepClearForClick(): void {
+		stopClearDelay()
+		if (!showClear.value || props.clearTrigger != 'focus') return
+		// blur 可能先于清除按钮的 click 到达。
+		clearKeepAlive.value = true
+		clearBlurTimer = setTimeout(() => {
+			clearBlurTimer = -1
+			clearKeepAlive.value = false
+		}, 120)
+	}
+
 	const showClear = computed((): boolean => {
 		return props.clearable && !effectiveDisabled.value && !effectiveReadonly.value && innerValue.value.length > 0
+			&& (props.clearTrigger == 'always' || isFocused.value || clearKeepAlive.value)
 	})
 
 	const showFooter = computed((): boolean => {
@@ -293,6 +316,7 @@
 	}
 
 	function onFocus(evt: UniTextareaFocusEvent): void {
+		stopClearDelay()
 		isFocused.value = true
 		focused.value = true
 		emit('focus', evt)
@@ -307,6 +331,7 @@
 	})
 
 	function onBlur(evt: UniTextareaBlurEvent): void {
+		keepClearForClick()
 		isFocused.value = false
 		focused.value = false
 		let didTrim = false
@@ -346,6 +371,7 @@
 	}
 
 	function blur(): void {
+		stopClearDelay()
 		const wasFocused = focused.value || isFocused.value
 		focused.value = false
 		isFocused.value = false
@@ -430,6 +456,9 @@
 		if (props.focus) {
 			focus()
 		}
+	})
+	onBeforeUnmount(() => {
+		stopClearDelay()
 	})
 </script>
 
@@ -704,8 +733,8 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
-		min-width: 32px;
-		min-height: 32px;
+		min-width: 36px;
+		min-height: 36px;
 		padding-left: $ms-space-1;
 		padding-right: $ms-space-1;
 		margin-right: $ms-space-1;

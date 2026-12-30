@@ -683,6 +683,11 @@
 		moveDrag(t.clientX, t.clientY != null ? t.clientY : 0)
 	}
 
+	function onTouchCancel(): void {
+		if (!dragging.value) return
+		reset()
+	}
+
 	function onTouchEnd(evt: UniTouchEvent): void {
 		if (activeTouchId != null && evt.changedTouches != null && evt.changedTouches.length > 0) {
 			const hit = findTrackedTouch(evt.changedTouches as any[])
@@ -855,7 +860,7 @@
 				@touchstart="onTouchStart"
 				@touchmove.stop="onTouchMove"
 				@touchend="onTouchEnd"
-				@touchcancel="onTouchEnd"
+				@touchcancel="onTouchCancel"
 			>
 				<view
 					:class="thumbInnerClass"

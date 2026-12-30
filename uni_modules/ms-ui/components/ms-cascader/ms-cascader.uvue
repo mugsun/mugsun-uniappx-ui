@@ -139,7 +139,7 @@
 	const _i18nFieldPlaceholder = computed((): string => msConfig.tDefault(props.fieldPlaceholder, '请选择', 'select'))
 	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
 
-	const innerVisible = ref<boolean>(props.visible)
+	const innerVisible = ref<boolean>(props.visible && !_effDisabled.value)
 	const lazyCache = new Map<string, Record<string, any>[]>()
 	const lazyVersion = ref<number>(0)
 	const lazyLoading = ref<boolean>(false)
@@ -147,7 +147,6 @@
 	let lazySeq = 0
 	let isDestroy = false
 
-	const isPopupOpen = computed((): boolean => (props.fieldLabel.length > 0 ? innerVisible.value : props.visible))
 	const currentVal = computed((): string => (props.modelValue != null ? props.modelValue! : props.value))
 
 	const index = computed((): CascaderIndex => {
@@ -189,7 +188,27 @@
 		return picked.value.length > 0
 	})
 
+	function canInteract(): boolean {
+		return !isDestroy && !_effDisabled.value && (!props.usePopup || innerVisible.value)
+	}
+
+	function cancelLazyLoad(): void {
+		lazySeq++
+		lazyLoading.value = false
+	}
+
+	function validPath(path: string[]): boolean {
+		let parent = ''
+		for (let i = 0; i < path.length; i++) {
+			const item = index.value.nodeMap.get(path[i])
+			if (item == null || item.disabled || item.parent != parent) return false
+			parent = item.value
+		}
+		return path.length > 0
+	}
+
 	function syncFromProps(): void {
+		cancelLazyLoad()
 		if (props.multiple) {
 			selectedValues.value = props.values.slice()
 			if (props.values.length > 0) {
@@ -249,7 +268,7 @@
 					value: h.value,
 					label: h.pathText,
 					pathText: h.pathText,
-					disabled: h.disabled,
+					disabled: h.disabled || !validPath(findCascaderPath(idx, h.value)),
 					hasChildren: false,
 					chosen: !props.multiple && picked.value.length > 0 && picked.value[picked.value.length - 1] == h.value,
 					selected: props.multiple && stats.selectedSet.has(h.value),
@@ -291,10 +310,11 @@
 	}
 
 	function closePanel(resetDraft: boolean): void {
-		if (!props.usePopup) return
+		if (!props.usePopup || !innerVisible.value) return
+		innerVisible.value = false
 		searchKeyword.value = ''
 		if (resetDraft) syncFromProps()
-		innerVisible.value = false
+		else cancelLazyLoad()
 		emit('update:visible', false)
 		emit('close')
 	}
@@ -315,7 +335,9 @@
 	}
 
 	function commitSingle(path: string[]): void {
-		const leaf = path.length == 0 ? '' : path[path.length - 1]
+		if (!canInteract() || !validPath(path)) return
+		const leaf = path[path.length - 1]
+		if (!props.checkStrictly && hasCascaderChildren(index.value, leaf, props.lazyLoad != null)) return
 		emit('update:value', leaf)
 		emit('update:modelValue', leaf)
 		emit('change', leaf, formatCascaderPath(index.value, path))
@@ -351,7 +373,8 @@
 	}
 
 	function clear(): void {
-		if (_effDisabled.value) return
+		if (_effDisabled.value || isDestroy) return
+		cancelLazyLoad()
 		if (props.haptic) msConfig.triggerHaptic('light')
 		if (props.multiple) {
 			selectedValues.value = [] as string[]
@@ -369,102 +392,86 @@
 	}
 
 	function onToggleCheck(value: string): void {
-		if (_effDisabled.value) return
+		if (!canInteract() || !validPath(findCascaderPath(index.value, value))) return
 		const node = index.value.nodeMap.get(value)
 		if (node == null || node.disabled) return
 		emit('pick', node.value, node.label, stepIndex.value)
 		toggleMultiValue(node.value)
 	}
 
-	function loadChildrenIfNeeded(node: CascaderNode, nextStep: number): boolean {
-		if (props.lazyLoad == null || node.isLeaf) return false
-		if (getCascaderChildren(index.value, node.value).length > 0 || lazyCache.has(node.value)) return false
+	async function enterBranch(node: CascaderNode, path: string[]): Promise<void> {
+		const load = props.lazyLoad
+		if (load == null || node.isLeaf || getCascaderChildren(index.value, node.value).length > 0) {
+			stepIndex.value = path.length
+			return
+		}
 		const seq = ++lazySeq
 		lazyLoading.value = true
-		Promise.resolve(props.lazyLoad(node, nextStep))
-			.then((kids) => {
-				if (isDestroy || seq != lazySeq) return
-				lazyLoading.value = false
-				const arr = Array.isArray(kids) ? kids : ([] as Record<string, any>[])
-				lazyCache.set(node.value, arr)
-				lazyVersion.value = lazyVersion.value + 1
-				if (arr.length > 0) {
-					stepIndex.value = nextStep
-				} else if (!props.multiple && !props.checkStrictly) {
-					commitSingle(picked.value)
-				}
-			})
-			.catch(() => {
-				if (!isDestroy && seq == lazySeq) lazyLoading.value = false
-			})
-		return true
+		let kids: Record<string, any>[]
+		try {
+			kids = await load(node, path.length)
+		} catch (_err) {
+			// 保留当前级，允许重新点击加载。
+			return
+		} finally {
+			if (seq == lazySeq) lazyLoading.value = false
+		}
+		if (seq != lazySeq || !canInteract() || !Array.isArray(kids)) return
+		lazyCache.set(node.value, kids)
+		lazyVersion.value++
+		if (kids.length > 0) {
+			stepIndex.value = path.length
+		} else if (!props.checkStrictly) {
+			// 空数组将本次请求的节点确认为叶子，不能提交之后被改写的草稿。
+			if (props.multiple) toggleMultiValue(node.value)
+			else commitSingle(path)
+		}
 	}
 
 	function onPick(value: string): void {
-		if (_effDisabled.value) return
+		if (!canInteract()) return
 		const idx = index.value
 		const item = idx.nodeMap.get(value)
 		if (item == null || item.disabled) return
-		const searchingNow = props.searchable && searchKeyword.value.trim().length > 0
-		if (searchingNow) {
-			const fullPath = findCascaderPath(idx, item.value)
+		const path = findCascaderPath(idx, value)
+		if (!validPath(path)) return
+		cancelLazyLoad()
+		const hasChild = hasCascaderChildren(idx, value, props.lazyLoad != null)
+		if (props.searchable && searchKeyword.value.trim().length > 0) {
 			searchKeyword.value = ''
-			if (props.multiple) {
-				toggleMultiValue(item.value)
-				return
-			}
-			picked.value = fullPath
-			stepIndex.value = Math.max(0, fullPath.length - 1)
-			emit('pick', item.value, item.label, stepIndex.value)
-			if (!props.checkStrictly) commitSingle(fullPath)
+			// 多选叶子只切换勾选，保留搜索前的浏览层级。
+			if (!props.multiple || hasChild) stepIndex.value = path.length - 1
+		}
+		emit('pick', item.value, item.label, path.length - 1)
+		if (!canInteract()) return
+		if (props.multiple && !hasChild) {
+			toggleMultiValue(value)
 			return
 		}
-
-		const lazyMode = props.lazyLoad != null
-		const hasChild = hasCascaderChildren(idx, item.value, lazyMode)
-		if (props.multiple) {
-			emit('pick', item.value, item.label, stepIndex.value)
-			if (hasChild) {
-				const path = picked.value.slice(0, stepIndex.value)
-				path.push(item.value)
-				picked.value = path
-				if (!loadChildrenIfNeeded(item, path.length)) {
-					stepIndex.value = path.length
-				}
-				if (props.haptic) msConfig.triggerHaptic('light')
-				return
-			}
-			toggleMultiValue(item.value)
-			return
-		}
-
-		const path = picked.value.slice(0, stepIndex.value)
-		path.push(item.value)
 		picked.value = path
 		if (props.haptic) msConfig.triggerHaptic('light')
-		emit('pick', item.value, item.label, stepIndex.value)
 		if (hasChild) {
-			if (!loadChildrenIfNeeded(item, path.length)) {
-				stepIndex.value = path.length
-			}
-			return
+			enterBranch(item, path)
+		} else if (!props.checkStrictly) {
+			commitSingle(path)
 		}
-		// 单选 + checkStrictly=true 时，叶子节点与父级保持一致：高亮等待点头部「确定」提交
-		if (props.checkStrictly) {
-			return
-		}
-		commitSingle(path)
 	}
 
 	function onStepTap(target: number): void {
-		if (target <= picked.value.length) {
-			if (target != stepIndex.value && props.haptic) msConfig.triggerHaptic('light')
-			stepIndex.value = target
-		}
+		if (!canInteract() || target < 0 || target >= steps.value.length) return
+		// 下一步占位在懒加载结束前还没有可展示的列表。
+		if (target > 0 && getCascaderChildren(index.value, picked.value[target - 1]).length == 0) return
+		cancelLazyLoad()
+		if (target != stepIndex.value && props.haptic) msConfig.triggerHaptic('light')
+		stepIndex.value = target
 	}
 
 	function onConfirm(): void {
-		if (_effDisabled.value) return
+		if (!canInteract() || lazyLoading.value || index.value.nodeMap.size == 0) return
+		if (props.multiple) {
+			if (selectedValues.value.length == 0 && props.values.length == 0) return
+			if (selectedValues.value.some((v: string): boolean => !validPath(findCascaderPath(index.value, v)))) return
+		} else if (!validPath(picked.value)) return
 		if (props.haptic) msConfig.triggerHaptic('light')
 		if (props.multiple) {
 			commitMultiple(true)
@@ -474,6 +481,8 @@
 	}
 
 	function onSearchInput(val: string): void {
+		if (!canInteract()) return
+		if (val != searchKeyword.value) cancelLazyLoad()
 		searchKeyword.value = val
 	}
 
@@ -486,21 +495,30 @@
 				return
 			}
 			innerVisible.value = shown
-			if (shown) syncFromProps()
+			if (!shown) searchKeyword.value = ''
+			syncFromProps()
 		},
 	)
 
+	watch(() => _effDisabled.value, (blocked: boolean) => {
+		if (!blocked) return
+		if (props.usePopup && innerVisible.value) closePanel(true)
+		else cancelLazyLoad()
+	})
+
 	/** 深度响应 options 引用或内容变更，清掉陈旧懒加载缓存并不再漏掉中间节点改动 */
 	watch(
-		() => props.options,
+		() => [props.options, props.fieldNames, props.lazyLoad],
 		() => {
+			cancelLazyLoad()
 			if (lazyCache.size > 0) {
 				lazyCache.clear()
 				lazyVersion.value = lazyVersion.value + 1
 			}
 			if (
 				!props.usePopup ||
-				!isPopupOpen.value ||
+				!innerVisible.value ||
+				(picked.value.length > 0 && !validPath(picked.value)) ||
 				(picked.value.length == 0 && (currentVal.value.length > 0 || props.values.length > 0))
 			) {
 				syncFromProps()
@@ -512,14 +530,14 @@
 	watch(
 		(): string => currentVal.value,
 		() => {
-			if (!props.multiple && (!props.usePopup || !isPopupOpen.value)) syncFromProps()
+			if (!props.multiple && (!props.usePopup || !innerVisible.value)) syncFromProps()
 		},
 	)
 
 	watch(
 		(): string => props.values.join(','),
 		() => {
-			if (props.multiple && (!props.usePopup || !isPopupOpen.value)) syncFromProps()
+			if (props.multiple && (!props.usePopup || !innerVisible.value)) syncFromProps()
 		},
 	)
 
@@ -535,7 +553,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
-		lazySeq = lazySeq + 1
+		cancelLazyLoad()
 	})
 
 	const { height: winHeight } = useWindowSize()
@@ -573,7 +591,7 @@
 		/>
 		<ms-popup
 			v-if="usePopup"
-			:visible="isPopupOpen"
+			:visible="innerVisible"
 			placement="bottom"
 			:body-padding="false"
 			:z-index="zIndex"

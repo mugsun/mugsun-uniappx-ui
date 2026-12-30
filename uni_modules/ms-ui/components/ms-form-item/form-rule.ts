@@ -3,7 +3,7 @@
  * 支持任意表单值类型（string / number / boolean / array / null）、严格手机号/邮箱/数字校验、
  * rule="number" 数值区间对比与中英双语提示（联动 common/i18n）。
  */
-import { msT, msTF } from '../../common/i18n'
+import { getMsLocale, msT, msTF } from '../../common/i18n'
 import type { MsFormRule as PublicMsFormRule, MsFormRuleTrigger } from '../../types/index'
 
 /** 旧入口保留校验参数的 any 上下文，字段类型和返回值仍由公共定义维护。 */
@@ -79,6 +79,7 @@ function testPattern(pattern: RegExp | string, raw: string): boolean {
 			return true
 		}
 	}
+	pattern.lastIndex = 0
 	return pattern.test(raw)
 }
 
@@ -218,10 +219,19 @@ export function evaluateFormItemSync(
 		const staticErr = checkStaticRule(rule, cfg.value, cfg.label, numericRule)
 		if (staticErr.length > 0) return staticErr
 		if (rule.validator != null) {
-			const res = rule.validator(cfg.value)
-			if (!isPromiseLike(res)) {
+			try {
+				const res = rule.validator(cfg.value)
+				if (isPromiseLike(res)) {
+					// 同步调用无法等待结果，但仍须接住本次调用产生的拒绝。
+					Promise.resolve(res).catch(() => false)
+					return getMsLocale() == 'en-US'
+						? 'Use validateAsync() for asynchronous rules.'
+						: '异步规则请使用 validateAsync() 校验'
+				}
 				const err = interpretValidatorResult(res as boolean | string, rule, cfg.label)
 				if (err.length > 0) return err
+			} catch (_e) {
+				return fallbackRuleMsg(rule, msT('formValidateFail', '校验不通过'))
 			}
 		}
 	}

@@ -134,6 +134,7 @@
 				</view>
 			</view>
 		</ms-pull-refresh>
+		<ms-feedback-host />
 	</view>
 </template>
 
@@ -274,10 +275,8 @@
 	/** 窗口宽度：算卡片宽度用，onReady 里取真实值 */
 	const { width: windowWidth, refresh: refreshWin } = useWindowSize()
 
-	let firstTimer = 0
-	let switchTimer = 0
-	let refreshTimer = 0
-	let moreTimer = 0
+	let requestSeq = 0
+	let requestTimer = 0
 
 	const columnCount = computed((): number => {
 		return windowWidth.value >= 720 ? 3 : 2
@@ -435,19 +434,36 @@
 		notes.value = list
 	}
 
-	function clearSwitchTimer(): void {
-		if (switchTimer != 0) {
-			clearTimeout(switchTimer)
-			switchTimer = 0
+	// 首屏、换频道、刷新和翻页共用一份列表。即使切回原频道，旧回包也不能再写入。
+	function cancelRequest(): void {
+		requestSeq = requestSeq + 1
+		if (requestTimer != 0) {
+			clearTimeout(requestTimer)
+			requestTimer = 0
 		}
+		loading.value = false
+		loadingMore.value = false
+		refreshing.value = false
 	}
 
-	function clearMoreTimer(): void {
-		if (moreTimer != 0) {
-			clearTimeout(moreTimer)
-			moreTimer = 0
-		}
-		loadingMore.value = false
+	function request(delay: number, complete: () => void): void {
+		const seq = requestSeq
+		requestTimer = setTimeout(() => {
+			if (seq != requestSeq) {
+				return
+			}
+			requestTimer = 0
+			complete()
+		}, delay)
+	}
+
+	function loadChannel(delay: number): void {
+		cancelRequest()
+		pageCount.value = 1
+		loading.value = true
+		request(delay, () => {
+			loading.value = false
+		})
 	}
 
 	/** 换频道：回到第一页，先出占位卡再出内容 */
@@ -455,15 +471,8 @@
 		if (index == tabIndex.value) {
 			return
 		}
-		clearSwitchTimer()
-		clearMoreTimer()
 		tabIndex.value = index
-		pageCount.value = 1
-		loading.value = true
-		switchTimer = setTimeout(() => {
-			switchTimer = 0
-			loading.value = false
-		}, SWITCH_MS)
+		loadChannel(SWITCH_MS)
 	}
 
 	function onTabChange(index: number): void {
@@ -476,9 +485,9 @@
 
 	/** 下拉刷新：示例里把当前频道最后几条换到最前面，当作新内容 */
 	function onRefresh(): void {
-		clearMoreTimer()
-		refreshTimer = setTimeout(() => {
-			refreshTimer = 0
+		cancelRequest()
+		refreshing.value = true
+		request(REFRESH_MS, () => {
 			const pool = channelNotes.value
 			if (pool.length <= REFRESH_STEP) {
 				refreshing.value = false
@@ -506,7 +515,7 @@
 			pageCount.value = 1
 			refreshing.value = false
 			tip('更新了 ' + REFRESH_STEP + ' 条内容')
-		}, REFRESH_MS)
+		})
 	}
 
 	/** 滚到底、或者点列表尾：再翻一页 */
@@ -514,12 +523,12 @@
 		if (loading.value || loadingMore.value || refreshing.value || !hasMore.value) {
 			return
 		}
+		cancelRequest()
 		loadingMore.value = true
-		moreTimer = setTimeout(() => {
-			moreTimer = 0
+		request(MORE_MS, () => {
 			pageCount.value = pageCount.value + 1
 			loadingMore.value = false
-		}, MORE_MS)
+		})
 	}
 
 	onPageShow(() => {
@@ -528,23 +537,13 @@
 
 	onReady(() => {
 		refreshWin()
-		firstTimer = setTimeout(() => {
-			firstTimer = 0
-			loading.value = false
-		}, FIRST_MS)
+		if (requestSeq == 0) {
+			loadChannel(FIRST_MS)
+		}
 	})
 
 	onUnload(() => {
-		if (firstTimer != 0) {
-			clearTimeout(firstTimer)
-			firstTimer = 0
-		}
-		if (refreshTimer != 0) {
-			clearTimeout(refreshTimer)
-			refreshTimer = 0
-		}
-		clearSwitchTimer()
-		clearMoreTimer()
+		cancelRequest()
 	})
 </script>
 
@@ -583,7 +582,7 @@
 	}
 
 	.cw-press {
-		opacity: 0.82;
+		opacity: $ms-opacity-pressed;
 	}
 
 	/* —— 顶部：搜索入口、发布、频道 —— */

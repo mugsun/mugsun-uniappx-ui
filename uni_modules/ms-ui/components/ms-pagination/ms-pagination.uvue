@@ -250,13 +250,14 @@
 		}
 
 		const half = Math.floor(effectiveMid / 2)
+		const step = Math.max(2, effectiveMid)
 		const edgeWindow = slotCount - 2
 
 		if (cur <= edgeWindow - 1) {
 			for (let i = 1; i <= edgeWindow; i++) {
 				list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
 			}
-			const fastForward = Math.min(pages, cur + Math.max(2, effectiveMid))
+			const fastForward = Math.min(pages - 1, Math.max(edgeWindow + 1, cur + step))
 			list.push(buildDerivedItem('el-next', '···', fastForward, true))
 			list.push(buildDerivedItem('p-' + pages.toString(), pages.toString(), pages, false))
 			return list
@@ -264,7 +265,7 @@
 
 		if (cur >= pages - edgeWindow + 2) {
 			list.push(buildDerivedItem('p-1', '1', 1, false))
-			const fastBack = Math.max(1, cur - Math.max(2, effectiveMid))
+			const fastBack = Math.max(2, Math.min(pages - edgeWindow, cur - step))
 			list.push(buildDerivedItem('el-prev', '···', fastBack, true))
 			for (let i = pages - edgeWindow + 1; i <= pages; i++) {
 				list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
@@ -274,13 +275,13 @@
 
 		// 中间态：[1, ···, cur-half .. cur+half, ···, pages] — 恒定 slotCount 枚
 		list.push(buildDerivedItem('p-1', '1', 1, false))
-		list.push(buildDerivedItem('el-prev', '···', Math.max(1, cur - Math.max(2, effectiveMid)), true))
+		list.push(buildDerivedItem('el-prev', '···', Math.max(2, cur - step), true))
 		const start = cur - half
 		const end = start + effectiveMid - 1
 		for (let i = start; i <= end; i++) {
 			list.push(buildDerivedItem('p-' + i.toString(), i.toString(), i, false))
 		}
-		list.push(buildDerivedItem('el-next', '···', Math.min(pages, cur + Math.max(2, effectiveMid)), true))
+		list.push(buildDerivedItem('el-next', '···', Math.min(pages - 1, cur + step), true))
 		list.push(buildDerivedItem('p-' + pages.toString(), pages.toString(), pages, false))
 		return list
 	})

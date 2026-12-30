@@ -421,20 +421,26 @@
 	}
 
 	function start(): void {
-		if (status.value == 'running') return
-		if (remain.value <= 0) {
-			remain.value = resolveDuration()
-		}
-		if (remain.value <= 0) {
-			if (status.value != 'finished') {
-				status.value = 'finished'
+		if (isDestroy || status.value == 'running') return
+		if (Number.isFinite(props.targetTime) && props.targetTime > 0) {
+			endAt = props.targetTime
+			const left = endAt - Date.now()
+			if (left <= 0) {
+				if (status.value != 'finished') finishNow()
+				return
 			}
-			return
+			remain.value = left
+		} else {
+			if (remain.value <= 0) remain.value = resolveDuration()
+			if (remain.value <= 0) {
+				status.value = 'finished'
+				return
+			}
+			endAt = Date.now() + remain.value
 		}
 		status.value = 'running'
-		endAt = Date.now() + remain.value
 		emit('start')
-		scheduleNextTick(remain.value)
+		if (status.value == 'running') scheduleNextTick(remain.value)
 	}
 
 	function pause(): void {

@@ -166,7 +166,7 @@
 		}
 		// #endif
 		if (props.saveOnBlur && !isBlocked.value && keyword.value.trim().length > 0) {
-			commitSingle(keyword.value, false)
+			commitDraft(false)
 		}
 		isFocused.value = false
 		focused.value = false
@@ -216,7 +216,8 @@
 	const showCountBadge = computed((): boolean => props.showCount && props.maxCount > 0)
 	const showClearAll = computed((): boolean => props.clearable && !isBlocked.value && (tags.value.length > 0 || keyword.value.length > 0))
 	const countText = computed((): string => tags.value.length.toString() + '/' + props.maxCount.toString())
-	const safeMaxLength = computed((): number => (props.maxLength > 0 ? props.maxLength : -1))
+	// 批量输入需先完整接收原文，再按单个标签执行长度限制。
+	const safeMaxLength = computed((): number => (props.separators.length == 0 && props.maxLength > 0 ? props.maxLength : -1))
 	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
 
 	const tagSnapshot = computed((): string[] => tags.value.slice())
@@ -311,7 +312,7 @@
 		if (!props.allowDuplicate && tags.value.indexOf(word) >= 0) {
 			if (props.haptic) msConfig.triggerHaptic('medium')
 			emit('duplicate', word)
-			syncNativeInputText('', raw)
+			if (!hasRemainder) syncNativeInputText('', raw)
 			if (keepFocus) focused.value = true
 			return 'duplicate'
 		}
@@ -327,18 +328,25 @@
 		return 'added'
 	}
 
+	let hasRemainder = false
+
 	function onInput(e: UniInputEvent): string {
-		const raw = e.detail.value
+		if (isBlocked.value) return keyword.value
+		return processDraft(e.detail.value)
+	}
+
+	function processDraft(raw: string): string {
+		hasRemainder = false
 		if (props.separators.length > 0 && raw.length > 0) {
-			let hasSep = false
+			let delimiter = ''
 			for (let i = 0; i < props.separators.length; i++) {
 				const sep = props.separators[i]
 				if (sep.length > 0 && raw.indexOf(sep) >= 0) {
-					hasSep = true
+					delimiter = sep
 					break
 				}
 			}
-			if (hasSep) {
+			if (delimiter.length > 0) {
 				let pieces: string[] = [raw]
 				for (let i = 0; i < props.separators.length; i++) {
 					const sep = props.separators[i]
@@ -363,12 +371,13 @@
 							hitExceed = true
 							emit('exceed', props.maxCount)
 						}
-						rejected.push(piece)
+						rejected.push(pieces[j].trim())
 						continue
 					}
 					if (!props.allowDuplicate && next.indexOf(piece) >= 0) {
 						hitDup = true
 						emit('duplicate', piece)
+						rejected.push(pieces[j].trim())
 						continue
 					}
 					next.push(piece)
@@ -382,15 +391,28 @@
 				} else if ((hitExceed || hitDup) && props.haptic) {
 					msConfig.triggerHaptic('medium')
 				}
-				// 未被接收片段直接取首段文本，避免用空格重拼再次命中空格分隔符
-				const leftover = rejected.length > 0 ? rejected[0] : ''
+				// 保留原顺序和可再次拆分的分隔符，避免失焦时把余项拼成一个标签。
+				const leftover = rejected.join(delimiter)
+				hasRemainder = rejected.length > 0
 				syncNativeInputText(leftover, raw)
 				return leftover
 			}
 		}
-		keyword.value = raw
-		inputBindVal.value = raw
-		return raw
+		const value = trimToMaxLength(raw)
+		syncNativeInputText(value, raw)
+		return value
+	}
+
+	function commitDraft(keepFocus: boolean): void {
+		if (isBlocked.value) return
+		if (hasRemainder) {
+			if (!keepFocus) return
+			if (props.separators.some((sep: string): boolean => sep.length > 0 && keyword.value.includes(sep))) {
+				processDraft(keyword.value)
+				return
+			}
+		}
+		if (commitSingle(keyword.value, keepFocus) == 'added') hasRemainder = false
 	}
 
 	function onConfirm(): void {
@@ -399,7 +421,7 @@
 			keyword.value = attachedInputEl.value
 		}
 		// #endif
-		commitSingle(keyword.value, true)
+		commitDraft(true)
 	}
 
 	function onKeyboardHeightChange(e: UniInputKeyboardHeightChangeEvent): void {
@@ -407,7 +429,7 @@
 	}
 
 	function onButtonTap(): void {
-		commitSingle(keyword.value, true)
+		commitDraft(true)
 	}
 
 	function onRemove(index: number): void {
@@ -472,6 +494,7 @@
 	)
 
 	function clear(): void {
+		hasRemainder = false
 		if (isBlocked.value) return
 		if (tags.value.length == 0 && keyword.value.length == 0) return
 		if (props.haptic) msConfig.triggerHaptic('light')

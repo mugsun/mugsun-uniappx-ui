@@ -75,14 +75,16 @@
 
 	const { width: winWidth, height: winHeight, isWide, sheetMaxWidth } = useWindowSize()
 	const rootRef = ref<UniElement | null>(null)
-	const activeVisible = computed((): boolean => (props.modelValue != null ? props.modelValue : props.visible))
-	const shown = ref(activeVisible.value)
+	const activeVisible = computed((): boolean => props.visible || props.modelValue == true)
+	let requestedOpen = false
+	let transitionSeq = 0
+	const shown = ref(false)
 	const effectiveZIndex = useMsZIndex(
 		(): number => props.zIndex,
 		(): boolean => shown.value,
 		20,
 	)
-	const rendered = ref(activeVisible.value)
+	const rendered = ref(false)
 	const activeTitle = ref(_i18nTitle.value)
 	const activeDesc = ref(_i18nDesc.value)
 	const activePerms = ref<string[]>([])
@@ -133,16 +135,7 @@
 		}
 	}
 
-	const hostClass = computed((): string => {
-		return rendered.value
-			? 'ms-perm-banner-host ms-perm-banner-host--open'
-			: 'ms-perm-banner-host ms-perm-banner-host--closed'
-	})
-
 	const hostStyle = computed((): Record<string, any> => {
-		if (!rendered.value) {
-			return {}
-		}
 		return {
 			top: topOffset.value.toString() + 'px',
 			'z-index': effectiveZIndex.value.toString(),
@@ -278,7 +271,10 @@
 		openBanner()
 	}
 
-	function openBanner(): void {
+	function openBanner(notify: boolean = true): void {
+		if (destroyed) return
+		requestedOpen = true
+		const seq = ++transitionSeq
 		registerActiveBanner(bannerId, () => {
 			hide()
 		})
@@ -290,25 +286,27 @@
 		// #ifdef APP-ANDROID || MP-WEIXIN
 		enterTimer = setTimeout(() => {
 			enterTimer = -1
-			if (!destroyed) {
+			if (!destroyed && seq == transitionSeq) {
 				shown.value = true
 			}
 		}, 20) as number
 		// #endif
 		// #ifndef APP-ANDROID || MP-WEIXIN
 		nextTick(() => {
-			if (!destroyed) {
+			if (!destroyed && seq == transitionSeq) {
 				shown.value = true
 			}
 		})
 		// #endif
-		emit('update:visible', true)
-		emit('update:modelValue', true)
+		if (notify) {
+			emit('update:visible', true)
+			emit('update:modelValue', true)
+		}
 		emit('show', { title: activeTitle.value, desc: activeDesc.value })
 		if (props.autoHideMs > 0) {
 			autoHideTimer = setTimeout(() => {
 				autoHideTimer = -1
-				if (!destroyed) {
+				if (!destroyed && seq == transitionSeq) {
 					hide()
 				}
 			}, props.autoHideMs) as number
@@ -316,16 +314,25 @@
 	}
 
 	function hide(): void {
+		closeBanner(true)
+	}
+
+	function closeBanner(notify: boolean): void {
+		transitionSeq++
 		unregisterActiveBanner(bannerId)
 		removeMsWebEsc(bannerId)
 		if (delayTimer != -1) {
 			clearTimeout(delayTimer)
 			delayTimer = -1
 		}
+		if (!requestedOpen) return
+		requestedOpen = false
 		clearHideTimers()
 		shown.value = false
-		emit('update:visible', false)
-		emit('update:modelValue', false)
+		if (notify) {
+			emit('update:visible', false)
+			emit('update:modelValue', false)
+		}
 		emit('hide')
 		const unmountDelay = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(220) + 40
 		if (unmountDelay == 0) {
@@ -334,7 +341,7 @@
 		}
 		hideTimer = setTimeout(() => {
 			hideTimer = -1
-			if (!destroyed && !shown.value) {
+			if (!destroyed && !requestedOpen) {
 				rendered.value = false
 			}
 		}, unmountDelay) as number
@@ -407,53 +414,20 @@
 	}
 	// #endif
 
-	watch(
-		(): boolean => activeVisible.value,
-		(next: boolean) => {
-			if (next) {
-				clearHideTimers()
-				registerActiveBanner(bannerId, () => {
-					hide()
-				})
-				pushMsWebEsc(bannerId, () => {
-					hide()
-				})
-				refreshTopOffset()
-				rendered.value = true
-				// #ifdef APP-ANDROID || MP-WEIXIN
-				enterTimer = setTimeout(() => {
-					enterTimer = -1
-					if (!destroyed) {
-						shown.value = true
-					}
-				}, 20) as number
-				// #endif
-				// #ifndef APP-ANDROID || MP-WEIXIN
-				nextTick(() => {
-					if (!destroyed) {
-						shown.value = true
-					}
-				})
-				// #endif
-			} else if (shown.value || rendered.value) {
-				unregisterActiveBanner(bannerId)
-				removeMsWebEsc(bannerId)
-				shown.value = false
-				clearHideTimers()
-				const closeDur = msConfig.reducedMotion.value ? 0 : msConfig.motionDuration(220) + 40
-				if (closeDur <= 0) {
-					rendered.value = false
-				} else {
-					hideTimer = setTimeout(() => {
-						hideTimer = -1
-						if (!destroyed && !shown.value) {
-							rendered.value = false
-						}
-					}, closeDur) as number
-				}
-			}
-		},
-	)
+	function syncVisibility(next: boolean): void {
+		if (next == requestedOpen) return
+		if (!next) {
+			closeBanner(false)
+			return
+		}
+		clearHideTimers()
+		activePerms.value = []
+		activeTitle.value = _i18nTitle.value
+		activeDesc.value = _i18nDesc.value
+		openBanner(false)
+	}
+
+	watch(activeVisible, syncVisibility)
 
 	watch(
 		(): boolean => props.autoListen,
@@ -507,14 +481,7 @@
 	onMounted(() => {
 		refreshTopOffset()
 		applyA11y()
-		if (activeVisible.value) {
-			registerActiveBanner(bannerId, () => {
-				hide()
-			})
-			pushMsWebEsc(bannerId, () => {
-				hide()
-			})
-		}
+		syncVisibility(activeVisible.value)
 		// #ifdef APP-ANDROID
 		startAndroidListener()
 		// #endif
@@ -538,8 +505,8 @@
 </script>
 
 <template>
-	<view :class="hostClass" :style="hostStyle">
-		<view v-if="rendered" ref="rootRef" :class="rootClass" :style="wrapStyle">
+	<view v-if="rendered" class="ms-perm-banner-host" :style="hostStyle">
+		<view ref="rootRef" :class="rootClass" :style="wrapStyle">
 			<view :class="cardClass" :style="cardStyle">
 				<view class="ms-perm-banner__head">
 					<view :class="iconChipClass">
@@ -574,24 +541,12 @@
 
 	.ms-perm-banner-host {
 		position: fixed;
-		left: 0;
+		left: $ms-space-4;
+		right: $ms-space-4;
 		top: 0;
 		flex-direction: column;
 		align-items: center;
-	}
-
-	.ms-perm-banner-host--closed {
-		width: 0;
-		height: 0;
-		overflow: hidden;
-		pointer-events: none;
-	}
-
-	.ms-perm-banner-host--open {
-		left: $ms-space-4;
-		right: $ms-space-4;
 		overflow: visible;
-		pointer-events: auto;
 	}
 
 	.ms-perm-banner {

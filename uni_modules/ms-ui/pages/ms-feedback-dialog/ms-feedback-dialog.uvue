@@ -1,15 +1,15 @@
 <template>
 	<view ref="rootRef" :class="rootClass">
-		<view v-if="kind != 'toast' || toastMask" :class="maskClass" @click="onMaskTap" @touchmove.stop.prevent="onNoop" />
+		<view v-if="kind != 'toast' || toastMask" :class="maskClass" :style="motionStyle" @click="onMaskTap" @touchmove.stop.prevent="onNoop" />
 
 		<!-- 1. 顶层模态对话框 -->
 		<view v-if="kind == 'modal'" :class="modalCardClass" :style="modalBoxStyle">
 			<view :class="modalLayout == 'vertical' ? 'ms-fd__modal-body ms-fd__modal-body--vertical' : 'ms-fd__modal-body'">
 				<text v-if="modalTitle.length > 0" class="ms-fd__title">{{ modalTitle }}</text>
-				<scroll-view v-if="modalContent.length > 160" class="ms-fd__scroll" direction="vertical" :show-scrollbar="false">
-					<text class="ms-fd__content ms-fd__content--left">{{ modalContent }}</text>
+				<scroll-view v-if="textHeight > contentLimit" class="ms-fd__scroll" :style="scrollStyle" direction="vertical" :show-scrollbar="false">
+					<text ref="bodyText" class="ms-fd__content ms-fd__content--left">{{ modalContent }}</text>
 				</scroll-view>
-				<text v-else-if="modalContent.length > 0" class="ms-fd__content">{{ modalContent }}</text>
+				<text v-else-if="modalContent.length > 0" ref="bodyText" class="ms-fd__content">{{ modalContent }}</text>
 			</view>
 			<view v-if="modalLayout == 'vertical'" :class="modalFooterClass">
 				<view :class="modalConfirmClass">
@@ -115,7 +115,7 @@
 		</view>
 
 		<!-- 3. 顶层阻断加载 -->
-		<view v-else-if="kind == 'loading'" :class="loadingCardClass">
+		<view v-else-if="kind == 'loading'" :class="loadingCardClass" :style="motionStyle">
 			<ms-loading size="lg" tone="inverse" :text="loadingMessage" />
 		</view>
 
@@ -142,6 +142,7 @@
 		closeMsFeedbackDialogSession,
 		dismissOrphanMsFeedbackDialogPage,
 		getMsFeedbackDialogSession,
+		useMsModalTextHeight,
 	} from '../../common/feedback'
 	import {
 		handleMsBackPress,
@@ -179,6 +180,9 @@
 
 	const modalTitle = ref<string>('')
 	const modalContent = ref<string>('')
+	const { bodyText, textHeight } = useMsModalTextHeight((): string => modalContent.value, (): number => winSize.width.value)
+	const contentLimit = computed((): number => Math.min(240, Math.max(140, Math.round(winSize.height.value * 0.45))))
+	const scrollStyle = computed((): Record<string, string> => ({ height: contentLimit.value.toString() + 'px' }))
 	const modalConfirmText = ref<string>('')
 	const modalCancelText = ref<string>('')
 	const modalShowCancel = ref<boolean>(true)
@@ -209,6 +213,11 @@
 			parts.push('ms-fd--passthrough')
 		}
 		return msThemeClass(parts.join(' '))
+	})
+
+	const motionStyle = computed((): Record<string, string> => {
+		if (msConfig.reducedMotion.value) return { 'transition-duration': '0ms' }
+		return {}
 	})
 
 	const maskClass = computed((): string => {
@@ -283,6 +292,7 @@
 
 	const sheetSafeStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
+		if (msConfig.reducedMotion.value) style['transition-duration'] = '0ms'
 		const bottomInset = computeDialogBottomInset()
 		if (bottomInset > 0) {
 			style['padding-bottom'] = bottomInset.toString() + 'px'
@@ -345,10 +355,12 @@
 		}
 		// #endif
 		clearTimers()
+		// 等待遮罩和卡片中较慢的一项。无蒙层的轻提示只等自身退场。
+		const duration = kind.value == 'action-sheet' ? 240 : kind.value == 'toast' && !toastMask.value ? 160 : 180
 		exitTimer = setTimeout(() => {
 			exitTimer = -1
 			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
-		}, 160)
+		}, msConfig.reducedMotion.value ? 0 : duration)
 	}
 
 	function onNoop(): void {}
@@ -439,8 +451,7 @@
 			return
 		}
 		if (closing.value) {
-			clearTimers()
-			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
+			evt.preventDefault()
 			return
 		}
 		if (kind.value == 'loading') {
@@ -596,9 +607,7 @@
 
 	onBackPress((): boolean => {
 		if (closing.value) {
-			clearTimers()
-			closeMsFeedbackDialogSession(sessionId.value, pendingModalResult, pendingSheetResult)
-			return false
+			return exitTimer != -1
 		}
 		if (kind.value == 'loading') {
 			return true
@@ -706,7 +715,7 @@
 		opacity: 1;
 		transform: scale(0.94);
 		transition-property: transform;
-		transition-duration: 160ms;
+		transition-duration: 180ms;
 		transition-timing-function: ease-out;
 	}
 
@@ -741,7 +750,6 @@
 	}
 
 	.ms-fd__scroll {
-		height: 240px;
 		width: 100%;
 		overflow: hidden;
 	}
@@ -1008,6 +1016,8 @@
 		transform: scale(1);
 	}
 
+	$ms-toast-pill-bg: rgba(28, 28, 30, 0.86);
+
 	.ms-fd__toast {
 		position: relative;
 		pointer-events: auto;
@@ -1015,13 +1025,11 @@
 		align-items: center;
 		justify-content: center;
 		max-width: 280px;
-		padding: 11px 18px;
-		border-radius: $ms-radius-lg;
-		border-width: 1px;
-		border-style: solid;
-		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		padding: $ms-space-2 $ms-space-4;
+		border-radius: $ms-radius-pill;
+		--ms-toast-bg: #{$ms-toast-pill-bg};
 		background-color: var(--ms-toast-bg, #{$ms-toast-bg});
-		box-shadow: $ms-shadow-lg;
+		box-shadow: 0 3px 10px rgba(0, 0, 0, 0.14);
 		opacity: 0;
 		transform: scale(0.94);
 		transition-property: opacity, transform;

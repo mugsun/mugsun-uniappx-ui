@@ -32,6 +32,7 @@
 		label: string
 		value: string
 		disabled: boolean
+		checked: boolean
 		index: number
 	}
 
@@ -192,6 +193,7 @@
 					label: s,
 					value: s,
 					disabled: false,
+					checked: false,
 					index: i,
 				} as DropdownOption)
 				continue
@@ -202,6 +204,7 @@
 				label: readString(row, 'label'),
 				value: readString(row, 'value'),
 				disabled: readBoolean(row, 'disabled'),
+				checked: readBoolean(row, 'checked'),
 				index: i,
 			} as DropdownOption)
 		}
@@ -525,7 +528,7 @@
 					const targetVal = existing[v]
 					let found = false
 					for (let k = 0; k < allOpts.length; k++) {
-						if (allOpts[k].menu == mIdx && allOpts[k].value == targetVal) {
+						if (allOpts[k].menu == mIdx && allOpts[k].value == targetVal && !allOpts[k].disabled) {
 							found = true
 							break
 						}
@@ -541,16 +544,9 @@
 		next.forEach((vals: string[], key: number) => {
 			hadSelection.set(key, preserveExisting && vals.length > 0)
 		})
-		for (let i = 0; i < props.options.length; i++) {
-			const rawOpt = props.options[i]
-			if (rawOpt == null || typeof rawOpt == 'string') {
-				continue
-			}
-			const row = rawOpt as Record<string, any>
-			if (!readBoolean(row, 'checked')) {
-				continue
-			}
-			const mIdx = readNumber(row, 'menu', 0)
+		for (const option of normalizedOptions.value) {
+			if (!option.checked || option.disabled) continue
+			const mIdx = option.menu
 			if (hadSelection.get(mIdx) == true) {
 				continue
 			}
@@ -559,7 +555,7 @@
 				bucket = [] as string[]
 				next.set(mIdx, bucket)
 			}
-			const val = readString(row, 'value')
+			const val = option.value
 			if (bucket.indexOf(val) < 0) {
 				bucket.push(val)
 			}
@@ -603,26 +599,19 @@
 		return list
 	})
 
+	const enabledValues = computed((): Set<string> => {
+		const values = new Set<string>()
+		for (const option of activeOptions.value) {
+			if (!option.disabled) values.add(option.value)
+		}
+		return values
+	})
+
 	const draftEmpty = computed((): boolean => draft.value.length == 0)
-
-	const overlayStyle = computed((): Record<string, string | number> => {
-		return {
-			top: overlayTopPx.value.toString() + 'px',
-			'z-index': effectiveZIndex.value.toString(),
-		} as Record<string, any>
-	})
-
-	const scrollMaxStyle = computed((): Record<string, string | number> => {
-		// 实测多选底栏总高：上/下 padding 12px + md 按钮 42px + 1px 顶线 = 67px（取 68px 整）
-		const footerH = activeMultiple.value ? 68 : 0
-		const avail = Math.max(120, winSize.height.value - overlayTopPx.value - footerH - 24)
-		const cap = props.height > 120 ? props.height : 280
-		const h = avail < cap ? avail : cap
-		return { maxHeight: h.toString() + 'px' } as Record<string, any>
-	})
 
 	const panelClass = computed((): string => {
 		const parts: string[] = ['ms-dropdown__panel']
+		if (openUp.value) parts.push('ms-dropdown__panel--up')
 		if (panelSlidIn.value) {
 			parts.push('ms-dropdown__panel--shown')
 		}
@@ -787,10 +776,36 @@
 		})
 	}
 
+	const footerH = computed((): number => activeMultiple.value && !hasCustomPanelSlot.value ? 68 : 0)
+	const barTopPx = computed((): number => Math.max(0, overlayTopPx.value - 44))
+	const below = computed((): number => Math.max(0, winSize.height.value - overlayTopPx.value))
+	const openUp = computed((): boolean => {
+		return below.value < footerH.value + 120 + 24 && barTopPx.value > below.value
+	})
+	const overlayStyle = computed((): Record<string, string | number> => {
+		const style: Record<string, string | number> = { 'z-index': effectiveZIndex.value.toString() }
+		if (openUp.value) {
+			style['bottom'] = Math.max(0, winSize.height.value - barTopPx.value).toString() + 'px'
+			if (showClickMask.value) style['top'] = '0px'
+			style['justify-content'] = 'flex-end'
+		} else {
+			style['top'] = overlayTopPx.value.toString() + 'px'
+		}
+		return style
+	})
+
+	const scrollMaxStyle = computed((): Record<string, string | number> => {
+		const space = openUp.value ? barTopPx.value : below.value
+		const avail = Math.max(0, space - footerH.value - 24)
+		const cap = props.height > 0 ? props.height : 280
+		return { maxHeight: Math.min(avail, cap).toString() + 'px' }
+	})
+
 	const isClosing = ref(false)
 
 	function close(): void {
 		if (activeIndex.value < 0 && !overlayMounted.value) {
+			animSeq++
 			return
 		}
 		if (isClosing.value || hideTimer != -1) {
@@ -801,12 +816,13 @@
 		animSeq = animSeq + 1
 		const seq = animSeq
 		const finalize = (): void => {
-			clearHideTimer()
-			if (isDestroyed || seq != animSeq) {
+			if (isDestroyed || seq != animSeq || !isClosing.value) {
 				return
 			}
+			clearHideTimer()
 			isClosing.value = false
 			activeIndex.value = -1
+			draft.value = [] as string[]
 			panelSlidIn.value = false
 			overlayMounted.value = false
 			if (index >= 0) {
@@ -817,10 +833,8 @@
 			animateOpacity(maskElId(), 1, 0, null)
 		}
 		// #ifdef MP-WEIXIN
-		const started = animateOpacity(panelElId(), 1, 0, finalize)
-		if (!started) {
-			finalize()
-		}
+		// 节点未挂载时 animateOpacity 会直接执行回调。
+		animateOpacity(panelElId(), 1, 0, finalize)
 		// #endif
 		// #ifndef MP-WEIXIN
 		animateOpacity(panelElId(), 1, 0, null)
@@ -845,6 +859,11 @@
 			if (isDestroyed || seq != animSeq) {
 				return
 			}
+			const current = normalizedMenus.value.find((item: DropdownMenu): boolean => item.index == menu.index)
+			if (current == null || current.disabled) {
+				if (wasClosing) close()
+				return
+			}
 			overlayTopPx.value = topPx
 			activeIndex.value = menu.index
 			overlayMounted.value = true
@@ -853,7 +872,7 @@
 				if (isDestroyed || !overlayMounted.value || seq != animSeq || isClosing.value || hideTimer != -1) {
 					return
 				}
-				syncMsA11y(panelRef.value, { role: 'listbox', 'aria-label': menu.label })
+				syncMsA11y(panelRef.value, { role: 'listbox', 'aria-label': current.label })
 				if (!wasMounted || wasClosing) {
 					if (props.showOverlay) {
 						animateOpacity(maskElId(), 0, 1, null)
@@ -886,14 +905,36 @@
 		emit('update:modelValue', toModelMatrix(next))
 	}
 
+	function editableMenu(): DropdownMenu | null {
+		if (isDestroyed || !overlayMounted.value || isClosing.value || hideTimer != -1) return null
+		const menu = activeMenu.value
+		if (menu == null || menu.disabled) {
+			draft.value = [] as string[]
+			close()
+			return null
+		}
+		return menu
+	}
+
+	function pruneDraft(): boolean {
+		const values = draft.value.filter((value: string): boolean => enabledValues.value.has(value))
+		if (values.length == draft.value.length) return true
+		draft.value = values
+		// 选项全部失效不等于用户主动清空，不能把空数组提交给宿主。
+		if (values.length > 0) return true
+		close()
+		return false
+	}
+
 	function onSelect(option: DropdownOption): void {
-		if (option.disabled || isClosing.value || hideTimer != -1) {
+		const menu = editableMenu()
+		if (menu == null || option.menu != menu.index || option.disabled || !enabledValues.value.has(option.value)) {
 			return
 		}
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
-		if (activeMultiple.value) {
+		if (menu.multiple) {
 			const next: string[] = []
 			let removed = false
 			for (let i = 0; i < draft.value.length; i++) {
@@ -916,10 +957,9 @@
 	}
 
 	function onConfirm(): void {
-		const index = activeIndex.value
-		if (index < 0 || isClosing.value || hideTimer != -1) {
-			return
-		}
+		const menu = editableMenu()
+		if (menu == null || !menu.multiple || !pruneDraft()) return
+		const index = menu.index
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
@@ -931,15 +971,13 @@
 	}
 
 	function onReset(): void {
-		const index = activeIndex.value
-		if (index < 0 || isClosing.value || hideTimer != -1) {
-			return
-		}
+		const menu = editableMenu()
+		if (menu == null || !menu.multiple) return
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
 		draft.value = [] as string[]
-		emit('reset', index)
+		emit('reset', menu.index)
 	}
 
 	function onMaskClick(): void {
@@ -1001,35 +1039,17 @@
 	})
 
 	watch(
-		(): string => {
-			if (props.modelValue != null) {
-				return 'mv:' + JSON.stringify(props.modelValue)
-			}
-			const mSig = normalizedMenus.value.map((m: DropdownMenu): string => m.index.toString()).join(',')
-			const oParts: string[] = []
-			for (let i = 0; i < props.options.length; i++) {
-				const raw = props.options[i]
-				if (raw == null) {
-					continue
-				}
-				if (typeof raw == 'string') {
-					oParts.push(raw as string)
-				} else {
-					const row = raw as Record<string, any>
-					oParts.push(
-						readNumber(row, 'menu', 0).toString() +
-							':' +
-							readString(row, 'value') +
-							':' +
-							(readBoolean(row, 'checked') ? '1' : '0'),
-					)
-				}
-			}
-			return 'm:' + mSig + '|o:' + oParts.join('|')
-		},
+		(): string => JSON.stringify([props.modelValue, normalizedMenus.value, normalizedOptions.value]),
 		() => {
 			initSelection(props.modelValue == null)
+			if (overlayMounted.value) {
+				// 外部值只同步已提交的选择，打开中的草稿只剔除失效项。
+				if (editableMenu() != null) pruneDraft()
+				return
+			}
+			draft.value = [] as string[]
 		},
+		{ flush: 'sync' },
 	)
 
 	onMounted(() => {
@@ -1306,7 +1326,7 @@
 		flex-direction: column;
 		width: 100%;
 		background-color: var(--ms-color-bg-elevated, #{$ms-color-bg-elevated});
-		border-bottom-width: 1px;
+		border-bottom-width: 0.5px;
 		border-bottom-style: solid;
 		border-bottom-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
 		border-bottom-left-radius: $ms-radius-md;
@@ -1329,6 +1349,17 @@
 	}
 
 	/* #ifdef MP-WEIXIN || APP-HARMONY */
+	.ms-dropdown__panel--up {
+		border-bottom-width: 0;
+		border-top-width: 0.5px;
+		border-top-style: solid;
+		border-top-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		border-top-left-radius: $ms-radius-md;
+		border-top-right-radius: $ms-radius-md;
+		border-bottom-left-radius: 0;
+		border-bottom-right-radius: 0;
+	}
+
 	.ms-dropdown__panel--shown {
 		transform: translateY(0px);
 	}

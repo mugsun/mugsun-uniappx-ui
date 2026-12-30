@@ -142,7 +142,15 @@
 		</scroll-view>
 
 		<!-- 筛选面板：里面改的是草稿，点「查看」才生效，关掉就作废 -->
-		<ms-popup :visible="panelOpen" placement="bottom" title="筛选" close-btn :body-swipe-to-close="false" @update:visible="onPanelVisible">
+		<ms-popup
+			:visible="panelOpen"
+			placement="bottom"
+			title="筛选"
+			close-btn
+			:safe-area-inset-bottom="true"
+			:body-swipe-to-close="false"
+			@update:visible="onPanelVisible"
+		>
 			<scroll-view id="fp-panel" class="fp-panel" direction="vertical" :style="panelStyle" :show-scrollbar="false" :bounces="false">
 				<text class="fp-panel-caption fp-panel-caption--first">状态</text>
 				<view class="fp-chips">
@@ -212,6 +220,7 @@
 				</view>
 			</template>
 		</ms-popup>
+		<ms-feedback-host />
 	</view>
 </template>
 
@@ -270,7 +279,7 @@
 	 */
 	const PANEL_CONTENT = 352
 	const PANEL_RATIO = 0.56
-	const PANEL_ROOM = 380
+	const PANEL_ROOM = 372 // 操作栏额外的 8px 从滚动区预算扣除
 
 	function makeTicket(
 		id: string,
@@ -474,9 +483,9 @@
 		if (height > PANEL_CONTENT) {
 			height = PANEL_CONTENT
 		}
-		if (height > PANEL_ROOM - safeBottom.value) {
-			height = PANEL_ROOM - safeBottom.value
-		}
+		// ms-popup 自己垫安全区及 8px 间距，页面只为它们预留高度。
+		const popupInset = safeBottom.value > 0 ? safeBottom.value + 8 : 0
+		height = Math.min(height, PANEL_ROOM - popupInset)
 		const style: Record<string, any> = {}
 		style['height'] = height + 'px'
 		return style
@@ -649,7 +658,7 @@
 	}
 
 	.fp-press {
-		opacity: 0.6;
+		opacity: $ms-opacity-pressed;
 	}
 
 	/* —— 顶部：排序栏和快捷条件 —— */
@@ -1022,6 +1031,7 @@
 	.fp-panel-foot {
 		flex-direction: row;
 		align-items: center;
+		padding-bottom: $ms-space-2;
 	}
 
 	.fp-panel-side {

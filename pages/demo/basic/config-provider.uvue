@@ -98,7 +98,17 @@
 							<ms-text bold size="lg">局部暗色卡片</ms-text>
 							<ms-text variant="secondary" size="sm">独立于页面亮暗模式，子组件自动切换暗色</ms-text>
 							<view class="demo-dark-gap">
+								<!-- #ifdef WEB -->
 								<ms-input v-model="keyword" placeholder="暗色输入框" clearable />
+								<!-- #endif -->
+								<!-- #ifndef WEB -->
+								<view class="demo-dark-control">
+									<ms-input v-model="keyword" aria-label="暗色输入框" clearable />
+									<view v-if="keyword.length == 0" class="demo-dark-hint">
+										<text class="demo-dark-hint-text">暗色输入框</text>
+									</view>
+								</view>
+								<!-- #endif -->
 							</view>
 							<view class="demo-dark-gap">
 								<ms-button block>确定</ms-button>
@@ -203,11 +213,12 @@
 	const outerVars = computed((): Record<string, any> => brandOf('#5856d6', '#5e5ce6'))
 	const innerVars = computed((): Record<string, any> => brandOf('#d61f45', '#d61f45'))
 	const darkBrandVars: Record<string, any> = msBrandVars({ primary: '#5e5ce6' }, true)
+	darkBrandVars['--ms-color-placeholder'] = '#b8bcc4'
 	const heroVars: Record<string, any> = { 'color-text': '#ffffff', 'color-text-secondary': '#ffffff' }
 
 	const keyword = ref('')
 	const lastClick = ref('none')
-	const stateText = ref('已生效 5 项变量（切换色卡实时更新）')
+	const stateText = ref('已生效 ' + Object.keys(brandVars.value).length.toString() + ' 项变量（切换色卡实时更新）')
 	let changeTimes = 0
 
 	const ctxLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
@@ -308,7 +319,7 @@
 
 	.demo-dark-wrap {
 		border-radius: $ms-radius-md;
-		border-width: 1px;
+		border-width: 0.5px;
 		border-style: solid;
 		border-color: var(--ms-color-border, #{$ms-color-border});
 		overflow: hidden;
@@ -316,6 +327,24 @@
 
 	.demo-dark-body {
 		padding: $ms-space-4;
+	}
+
+	.demo-dark-control {
+		position: relative;
+	}
+
+	.demo-dark-hint {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		left: $ms-input-padding-h;
+		justify-content: center;
+		pointer-events: none;
+	}
+
+	.demo-dark-hint-text {
+		color: var(--ms-color-placeholder, #{$ms-color-placeholder});
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
 	}
 
 	.demo-dark-gap {

@@ -95,6 +95,7 @@
 	const statusKind = ref('idle')
 	const currentUrl = ref('')
 	let loadTimeoutTimer = -1
+	let loadSeq = 0
 	let isDestroyed = false
 	// #ifdef APP-HARMONY
 	const hmFrameNudge = ref(false)
@@ -119,6 +120,7 @@
 	}
 
 	function clearLoadTimeout(): void {
+		loadSeq++
 		if (loadTimeoutTimer != -1) {
 			clearTimeout(loadTimeoutTimer)
 			loadTimeoutTimer = -1
@@ -129,12 +131,15 @@
 		clearLoadTimeout()
 		// #ifdef WEB
 		if (props.loadTimeout > 0) {
+			const seq = loadSeq
+			const url = safeSrc.value
 			loadTimeoutTimer = setTimeout(() => {
+				if (isDestroyed || seq != loadSeq || url != safeSrc.value) return
 				loadTimeoutTimer = -1
-				if (!isDestroyed && statusKind.value == 'loading') {
+				if (statusKind.value == 'loading') {
 					statusKind.value = 'error'
 					statusText.value = msConfig.t('webviewTimeout', '页面加载超时（可能受目标站点嵌入限制）')
-					emit('error', { errMsg: 'load timeout', url: safeSrc.value })
+					emit('error', { errMsg: 'load timeout', url: url })
 				}
 			}, props.loadTimeout)
 		}
@@ -289,15 +294,13 @@
 	)
 
 	watch(
-		(): boolean => props.allowAnyHost,
+		(): string => JSON.stringify([props.allowAnyHost, props.allowHosts]),
 		() => {
-			applySrcState(props.src)
-		},
-	)
-
-	watch(
-		(): string => props.allowHosts.join(','),
-		() => {
+			if (statusKind.value == 'loaded' && hasSrc.value && isSrcAllowed(currentUrl.value)) {
+				clearLoadTimeout()
+				return
+			}
+			if (statusKind.value == 'loaded' && hasSrc.value) reloadKey.value++
 			applySrcState(props.src)
 		},
 	)
@@ -341,7 +344,7 @@
 	})
 
 	function onLoad(event: UniWebViewLoadEvent): void {
-		if (isDestroyed) {
+		if (isDestroyed || !hasSrc.value) {
 			return
 		}
 		clearLoadTimeout()
@@ -358,7 +361,7 @@
 	}
 
 	function onError(event: UniWebViewErrorEvent): void {
-		if (isDestroyed) {
+		if (isDestroyed || !hasSrc.value) {
 			return
 		}
 		clearLoadTimeout()

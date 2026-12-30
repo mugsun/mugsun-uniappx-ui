@@ -91,13 +91,12 @@
 		return null
 	})
 
-	const startIdx = (): number => {
-		const ext = externalCurrent.value
-		if (ext != null && props.list.length > 0 && ext >= 0 && ext < props.list.length) return ext
-		return 0
+	function clampIndex(index: number, count: number): number {
+		if (count <= 0 || !Number.isFinite(index)) return 0
+		return Math.max(0, Math.min(count - 1, Math.floor(index)))
 	}
 
-	const active = ref(startIdx())
+	const active = ref(clampIndex(externalCurrent.value ?? 0, props.list.length))
 	const logicalActive = ref(active.value)
 	const leavingIndex = ref(-1)
 	const lastDir = ref<1 | -1>(1)
@@ -150,11 +149,26 @@
 		return props.duration >= 0 ? props.duration : 0
 	})
 
+	const failedImages = ref<string[]>([])
+
+	function hasImage(item: SlideRow): boolean {
+		return item.image.length > 0 && failedImages.value[item.index] != item.image
+	}
+
+	function onImageError(item: SlideRow): void {
+		if (isDestroy || slides.value[item.index]?.image != item.image) return
+		failedImages.value[item.index] = item.image
+	}
+
+	watch(slides, () => {
+		failedImages.value = []
+	})
+
 	const activeIsPlain = computed((): boolean => {
 		const list = slides.value
 		if (list.length == 0 || active.value < 0 || active.value >= list.length) return false
 		const cur = list[active.value]
-		return cur.image.length == 0 && cur.color.length == 0
+		return !hasImage(cur) && cur.color.length == 0
 	})
 
 	const rootClass = computed((): string => {
@@ -209,7 +223,7 @@
 	}
 
 	function labelClass(item: SlideRow): string {
-		if (item.image.length == 0 && item.color.length == 0) {
+		if (!hasImage(item) && item.color.length == 0) {
 			return 'ms-swiper-fx__label ms-swiper-fx__label--plain'
 		}
 		return 'ms-swiper-fx__label ms-swiper-fx__label--tinted'
@@ -242,10 +256,14 @@
 		transSeq = transSeq + 1
 		const seq = transSeq
 		logicalActive.value = nextIdx
-		emit('update:current', nextIdx)
-		emit('update:modelValue', nextIdx)
 		if (emitChange) {
+			emit('update:current', nextIdx)
+			emit('update:modelValue', nextIdx)
 			emit('change', nextIdx)
+		}
+		if (nextIdx == active.value) {
+			prepIndex.value = -1
+			return
 		}
 		const incomingSide: 'prev' | 'next' = dir >= 0 ? 'next' : 'prev'
 		const needPrep = props.effect != 'fade' && safeDuration.value > 0 && currentRestingSide(nextIdx) != incomingSide
@@ -450,10 +468,10 @@
 		if (Date.now() - lastDragEndAt < CLICK_SWALLOW_MS) return
 		if (item.index != active.value) return
 		if (props.haptic) msConfig.triggerHaptic('light')
-		if (props.previewable && item.image.length > 0) {
+		if (props.previewable && hasImage(item)) {
 			const urls: string[] = []
 			for (let i = 0; i < slides.value.length; i++) {
-				if (slides.value[i].image.length > 0) urls.push(slides.value[i].image)
+				if (hasImage(slides.value[i])) urls.push(slides.value[i].image)
 			}
 			if (urls.length > 0) {
 				uni.previewImage({ current: item.image, urls })
@@ -466,7 +484,7 @@
 		(): number | null => externalCurrent.value,
 		(n: number | null) => {
 			if (n != null && n != logicalActive.value) {
-				goTo(n, false)
+				goTo(clampIndex(n, slides.value.length), false)
 			}
 		},
 	)
@@ -481,17 +499,17 @@
 	watch(
 		(): number => slides.value.length,
 		(len: number) => {
+			transSeq = transSeq + 1
 			clearPrepTimer()
 			prepIndex.value = -1
-			if (len == 0) {
-				active.value = 0
-				logicalActive.value = 0
-				leavingIndex.value = -1
-			} else if (logicalActive.value >= len) {
-				active.value = len - 1
-				logicalActive.value = len - 1
-				emit('update:current', active.value)
-				emit('update:modelValue', active.value)
+			leavingIndex.value = -1
+			const previous = logicalActive.value
+			const target = clampIndex(externalCurrent.value ?? previous, len)
+			active.value = target
+			logicalActive.value = target
+			if (externalCurrent.value == null && target != previous) {
+				emit('update:current', target)
+				emit('update:modelValue', target)
 			}
 			setupAuto()
 		},
@@ -602,14 +620,18 @@
 					:active="item.index == active"
 				>
 					<image
-						v-if="item.image.length > 0"
+						v-if="hasImage(item)"
+						:key="item.image"
+						@error="onImageError(item)"
 						class="ms-swiper-fx__img"
 						:src="item.image"
 						mode="aspectFill"
 						lazy-load
 					/>
-					<view v-if="item.image.length > 0 && item.label.length > 0" class="ms-swiper-fx__scrim" />
-					<text v-if="item.label.length > 0" :class="labelClass(item)">{{ item.label }}</text>
+					<view v-if="hasImage(item) && item.label.length > 0" class="ms-swiper-fx__scrim" />
+					<text v-if="item.label.length > 0 || (!hasImage(item) && item.image.length > 0)" :class="labelClass(item)">
+						{{ item.label.length > 0 ? item.label : msConfig.t('imageLoadFailed', '图片加载失败') }}
+					</text>
 				</slot>
 			</view>
 		</view>

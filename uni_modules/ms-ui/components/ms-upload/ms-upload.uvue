@@ -161,12 +161,13 @@
 	let uidSeed = 0
 	let isDestroyed = false
 	const activeTasks = new Map<string, ActiveUploadHandle>()
-	const preparingUids = new Set<string>()
+	const preparingGeneration = new Map<string, number>()
+	let nextGeneration = 0
 	const pendingQueue: string[] = []
 	const lastProgressAt = new Map<string, number>()
 	const lastProgressPct = new Map<string, number>()
 	let lastCommittedList: Record<string, any>[] | null = null
-	/** 响应式版本号：驱动 activeTasks/preparingUids 变更时上传中取消/删除按钮即时渲染 */
+	/** 响应式版本号：驱动 activeTasks/preparingGeneration 变更时上传中取消/删除按钮即时渲染 */
 	const activeTaskVersion = ref(0)
 
 	function nextUid(): string {
@@ -284,9 +285,9 @@
 					cleanedOrphan = true
 				}
 			})
-			preparingUids.forEach((uid) => {
+			preparingGeneration.forEach((_generation, uid) => {
 				if (!liveUids.has(uid)) {
-					preparingUids.delete(uid)
+					preparingGeneration.delete(uid)
 					cleanedOrphan = true
 				}
 			})
@@ -491,6 +492,7 @@
 
 	function statusText(item: UploadItem): string {
 		if (item.status == 'failed') {
+			if (_effDisabled.value) return msConfig.t('loadFailed', '加载失败')
 			return msConfig.t('uploadRetryShort', '点此重试')
 		}
 		if (item.percent >= 0) {
@@ -506,8 +508,13 @@
 
 	const pendingLabel = computed((): string => msConfig.t('uploadPending', '待上传'))
 
+	function canTapTile(item: UploadItem): boolean {
+		return !_effDisabled.value || (props.preview && item.status != 'failed')
+	}
+
 	function tileAriaLabel(item: UploadItem): string {
 		if (item.status == 'failed') {
+			if (_effDisabled.value) return statusText(item)
 			return msConfig.t('clickToRetry', '点击重试')
 		}
 		if (item.name.length > 0) {
@@ -529,7 +536,7 @@
 			return (
 				_ver >= 0 &&
 				item.uid.length > 0 &&
-				(activeTasks.has(item.uid) || preparingUids.has(item.uid) || pendingQueue.indexOf(item.uid) >= 0)
+				(activeTasks.has(item.uid) || preparingGeneration.has(item.uid) || pendingQueue.indexOf(item.uid) >= 0)
 			)
 		}
 		return true
@@ -578,7 +585,7 @@
 			return
 		}
 		const limit = safeConcurrency()
-		while (activeTasks.size + preparingUids.size < limit && pendingQueue.length > 0) {
+		while (activeTasks.size + preparingGeneration.size < limit && pendingQueue.length > 0) {
 			const uid = pendingQueue.shift()!
 			const idx = findIndexByUid(uid)
 			if (idx < 0) {
@@ -596,7 +603,7 @@
 		if (isDestroyed || !hasUploader()) {
 			return
 		}
-		if (!activeTasks.has(uid) && !preparingUids.has(uid) && pendingQueue.indexOf(uid) < 0) {
+		if (!activeTasks.has(uid) && !preparingGeneration.has(uid) && pendingQueue.indexOf(uid) < 0) {
 			pendingQueue.push(uid)
 			activeTaskVersion.value = activeTaskVersion.value + 1
 		}
@@ -617,20 +624,25 @@
 			if (prevTask != null) {
 				prevTask.abort()
 			}
-			let taskRef: ActiveUploadHandle | null = null
+			let requestTask: ActiveUploadHandle | null = null
+			let cancelRequested = false
+			const taskRef: ActiveUploadHandle = {
+				abort: () => {
+					cancelRequested = true
+					if (requestTask != null) {
+						try {
+							requestTask.abort()
+						} catch (_e) {}
+					}
+				},
+			}
+			// 请求钩子可能在返回句柄前同步触发重试。
+			const attachTask = (task: ActiveUploadHandle): void => {
+				requestTask = task
+				if (cancelRequested) taskRef.abort()
+			}
+			setActiveTask(uid, taskRef)
 			if (props.customRequest != null) {
-				let customAbort: (() => void) | null = null
-				const handle: ActiveUploadHandle = {
-					abort: () => {
-						if (customAbort != null) {
-							try {
-								customAbort()
-							} catch (_e) {}
-						}
-					},
-				}
-				taskRef = handle
-				setActiveTask(uid, handle)
 				let ret: any = null
 				try {
 					ret = props.customRequest({
@@ -709,23 +721,11 @@
 					return
 				}
 				if (ret != null && typeof ret.abort == 'function') {
-					customAbort = ret.abort
+					attachTask(ret)
 				}
 				return
 			}
-			// 先登记占位 handle，彻底消灭 uni.uploadFile 同步触发 fail/success 时泄漏并发槽位竞态
 			let nativeTask: any = null
-			const handle: ActiveUploadHandle = {
-				abort: () => {
-					if (nativeTask != null && typeof nativeTask.abort == 'function') {
-						try {
-							nativeTask.abort()
-						} catch (_e) {}
-					}
-				},
-			}
-			taskRef = handle
-			setActiveTask(uid, handle)
 			try {
 				nativeTask = uni.uploadFile({
 					url: props.action,
@@ -737,7 +737,6 @@
 						if (isDestroyed || activeTasks.get(uid) != taskRef) {
 							return
 						}
-						deleteActiveTask(uid)
 						let ok = res.statusCode >= 200 && res.statusCode < 300
 						let finalUrl = ''
 						let failMsg = ''
@@ -760,6 +759,8 @@
 								failMsg = msConfig.t('uploadParseFail', '响应解析失败')
 							}
 						}
+						if (isDestroyed || activeTasks.get(uid) != taskRef) return
+						deleteActiveTask(uid)
 						const patch: Record<string, any> = {}
 						patch['status'] = ok ? 'done' : 'failed'
 						patch['percent'] = ok ? 100 : 0
@@ -823,6 +824,8 @@
 				}
 				return
 			}
+			if (nativeTask != null && typeof nativeTask.abort == 'function') attachTask(nativeTask)
+			if (isDestroyed || activeTasks.get(uid) != taskRef) return
 			if (nativeTask != null && typeof nativeTask.onProgressUpdate == 'function') {
 				nativeTask.onProgressUpdate((ev: any) => {
 					if (isDestroyed || activeTasks.get(uid) != taskRef) {
@@ -843,47 +846,29 @@
 			}
 		}
 
-		if (props.beforeUpload != null) {
-			preparingUids.add(uid)
-			activeTaskVersion.value = activeTaskVersion.value + 1
-			let beforeRes: any = null
-			try {
-				beforeRes = props.beforeUpload(cloneRow(row))
-			} catch (_e) {
-				const stillReserved = preparingUids.delete(uid)
-				activeTaskVersion.value = activeTaskVersion.value + 1
-				if (!isDestroyed && stillReserved) {
-					patchItemByUid(uid, { status: 'failed', percent: 0 })
-				}
-				pumpQueue()
-				return
-			}
-			Promise.resolve(beforeRes)
-				.then((allow: boolean) => {
-					const stillReserved = preparingUids.delete(uid)
-					activeTaskVersion.value = activeTaskVersion.value + 1
-					if (isDestroyed || !stillReserved) {
-						pumpQueue()
-						return
-					}
-					if (!allow) {
-						patchItemByUid(uid, { status: 'failed', percent: 0 })
-						pumpQueue()
-						return
-					}
-					startRealUpload()
-				})
-				.catch(() => {
-					const stillReserved = preparingUids.delete(uid)
-					activeTaskVersion.value = activeTaskVersion.value + 1
-					if (!isDestroyed && stillReserved) {
-						patchItemByUid(uid, { status: 'failed', percent: 0 })
-					}
-					pumpQueue()
-				})
+		if (props.beforeUpload == null) {
+			startRealUpload()
 			return
 		}
-		startRealUpload()
+		const generation = ++nextGeneration
+		preparingGeneration.set(uid, generation)
+		activeTaskVersion.value = activeTaskVersion.value + 1
+		const finishValidation = (allow: boolean): void => {
+			if (isDestroyed || preparingGeneration.get(uid) != generation) return
+			preparingGeneration.delete(uid)
+			activeTaskVersion.value = activeTaskVersion.value + 1
+			if (allow) {
+				startRealUpload()
+			} else {
+				patchItemByUid(uid, { status: 'failed', percent: 0 })
+				pumpQueue()
+			}
+		}
+		try {
+			Promise.resolve(props.beforeUpload(cloneRow(row))).then(finishValidation, () => finishValidation(false))
+		} catch (_e) {
+			finishValidation(false)
+		}
 	}
 
 	function retry(index: number): void {
@@ -891,9 +876,14 @@
 			return
 		}
 		const curStatus = readString(innerList.value[index], 'status', 'done')
-		if (curStatus == 'loading' || curStatus == 'done') {
+		if (curStatus == 'done' || isDestroyed) {
 			return
 		}
+		const uid = readString(innerList.value[index], '_msUid', '')
+		removeFromQueue(uid)
+		if (preparingGeneration.delete(uid)) activeTaskVersion.value = activeTaskVersion.value + 1
+		const previous = deleteActiveTask(uid)
+		if (previous != null) previous.abort()
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
@@ -901,13 +891,10 @@
 		if (!hasUploader()) {
 			return
 		}
-		const next = cloneArray(innerList.value)
-		const target = next[index]
-		const uid = readString(target, '_msUid', nextUid())
-		target['_msUid'] = uid
-		target['status'] = 'loading'
-		target['percent'] = 0
-		commitList(next)
+		if (patchItemByUid(uid, { status: 'loading', percent: 0 }) < 0) {
+			pumpQueue()
+			return
+		}
 		enqueueUpload(uid)
 	}
 
@@ -919,7 +906,7 @@
 			}
 			const uid = readString(src[index], '_msUid', '')
 			const wasQueued = removeFromQueue(uid)
-			const wasPreparing = preparingUids.delete(uid)
+			const wasPreparing = preparingGeneration.delete(uid)
 			const task = uid.length > 0 ? deleteActiveTask(uid) : null
 			if (task != null) {
 				task.abort()
@@ -935,10 +922,10 @@
 		while (pendingQueue.length > 0) {
 			abortedUids.push(pendingQueue.shift()!)
 		}
-		preparingUids.forEach((uid) => {
+		preparingGeneration.forEach((_generation, uid) => {
 			abortedUids.push(uid)
 		})
-		preparingUids.clear()
+		preparingGeneration.clear()
 		const tasksToAbort: ActiveUploadHandle[] = []
 		activeTasks.forEach((task, uid) => {
 			abortedUids.push(uid)
@@ -998,8 +985,9 @@
 	}
 
 	function onTileTap(item: UploadItem): void {
+		if (item.status == 'failed' && _effDisabled.value) return
 		emit('click', item.index)
-		if (item.status == 'failed' && !_effDisabled.value) {
+		if (item.status == 'failed') {
 			retry(item.index)
 			return
 		}
@@ -1035,7 +1023,7 @@
 	function performRemove(item: UploadItem): void {
 		if (item.uid.length > 0) {
 			removeFromQueue(item.uid)
-			const wasPrep = preparingUids.delete(item.uid)
+			const wasPrep = preparingGeneration.delete(item.uid)
 			const task = deleteActiveTask(item.uid)
 			if (task != null) {
 				try {
@@ -1297,7 +1285,7 @@
 	onBeforeUnmount(() => {
 		isDestroyed = true
 		pendingQueue.length = 0
-		preparingUids.clear()
+		preparingGeneration.clear()
 		const tasksToAbort: ActiveUploadHandle[] = []
 		activeTasks.forEach((task) => {
 			tasksToAbort.push(task)
@@ -1326,8 +1314,8 @@
 							<view
 								:class="itemClass(slot.item)"
 								:style="tileBoxStyle"
-								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: preview || !_effDisabled ? 0 : -1, 'aria-label': tileAriaLabel(slot.item) })"
-								:hover-class="preview || !_effDisabled ? 'ms-upload__box--pressed' : 'none'"
+								:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: canTapTile(slot.item) ? 0 : -1, 'aria-label': tileAriaLabel(slot.item) })"
+								:hover-class="canTapTile(slot.item) ? 'ms-upload__box--pressed' : 'none'"
 								:hover-start-time="0"
 								:hover-stay-time="70"
 								@click="onTileTap(slot.item)"

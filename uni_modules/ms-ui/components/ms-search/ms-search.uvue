@@ -41,6 +41,7 @@
 		center?: boolean
 		/** 是否可清空 */
 		clearable?: boolean
+		clearTrigger?: 'focus' | 'always'
 		/** 是否禁用 */
 		disabled?: boolean
 		/** 是否只读 */
@@ -85,6 +86,7 @@
 		actionVisibility: 'focus',
 		center: false,
 		clearable: true,
+		clearTrigger: 'focus',
 		disabled: false,
 		readonly: false,
 		maxlength: -1,
@@ -350,8 +352,29 @@
 
 	const showLeftIcon = computed((): boolean => props.leftIcon.length > 0)
 
+	const clearKeepAlive = ref(false)
+	let clearBlurTimer = -1
+
+	function stopClearDelay(): void {
+		if (clearBlurTimer >= 0) clearTimeout(clearBlurTimer)
+		clearBlurTimer = -1
+		clearKeepAlive.value = false
+	}
+
+	function keepClearForClick(): void {
+		stopClearDelay()
+		if (!showClear.value || props.clearTrigger != 'focus') return
+		// blur 可能先于清除按钮的 click 到达。
+		clearKeepAlive.value = true
+		clearBlurTimer = setTimeout(() => {
+			clearBlurTimer = -1
+			clearKeepAlive.value = false
+		}, 120)
+	}
+
 	const showClear = computed((): boolean => {
 		return props.clearable && !effectiveDisabled.value && !effectiveReadonly.value && innerValue.value.length > 0
+			&& (props.clearTrigger == 'always' || isFocused.value || clearKeepAlive.value)
 	})
 
 	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
@@ -487,6 +510,7 @@
 	}
 
 	function onFocus(evt: UniInputFocusEvent): void {
+		stopClearDelay()
 		clearBlurDelay()
 		actionKeepAlive.value = false
 		isFocused.value = true
@@ -495,6 +519,7 @@
 	}
 
 	function onBlur(evt: UniInputBlurEvent): void {
+		keepClearForClick()
 		isFocused.value = false
 		focused.value = false
 		if (props.actionVisibility == 'focus' || props.historyShowMode == 'focus') {
@@ -585,6 +610,7 @@
 	}
 
 	function blur(): void {
+		stopClearDelay()
 		const wasFocused = focused.value || isFocused.value
 		focused.value = false
 		isFocused.value = false
@@ -688,6 +714,7 @@
 	onBeforeUnmount(() => {
 		isDestroy = true
 		clearClearFade()
+		stopClearDelay()
 		clearBlurDelay()
 		clearDebounce()
 	})
@@ -991,8 +1018,8 @@
 	.ms-search__clear {
 		margin-left: $ms-space-2;
 		margin-right: -4px;
-		width: 32px;
-		height: 32px;
+		width: 36px;
+		height: 36px;
 		border-radius: $ms-radius-pill;
 		/* #ifdef WEB */
 		cursor: pointer;

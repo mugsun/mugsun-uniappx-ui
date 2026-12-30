@@ -643,6 +643,11 @@
 					emit('disabled-range', [s, e])
 					return
 				}
+				if (props.maxDays > 0 && diffDaysInclusive(s, e) > props.maxDays) {
+					if (props.haptic) msConfig.triggerHaptic('medium')
+					emit('overlimit', props.maxDays)
+					return
+				}
 				nextDraft = [s, e]
 			} else {
 				nextDraft = [valid[0]]

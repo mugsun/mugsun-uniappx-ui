@@ -254,17 +254,15 @@
 		return columnSource.value.length - 1
 	})
 
+	const resolvedPath = computed((): string[] => {
+		return columnSource.value.map((list, level) => {
+			const picked = pickNode(list, level)
+			return picked != null ? readString(picked, props.valueKey) : ''
+		})
+	})
+
 	function resolvedPathAt(level: number): string {
-		const cur = pathAt(level)
-		if (cur.length > 0) return cur
-		const source = columnSource.value
-		if (level >= 0 && level < source.length) {
-			const picked = pickNode(source[level], level)
-			if (picked != null) {
-				return readString(picked, props.valueKey)
-			}
-		}
-		return ''
+		return resolvedPath.value[level] ?? ''
 	}
 
 	function buildParentPrefix(level: number): string {
@@ -495,6 +493,8 @@
 
 	function onItemTap(col: TreeSelectCol, item: TreeSelectItem): void {
 		if (item.disabled || formField.formDisabled.value || formField.formReadonly.value) return
+		const source = columnSource.value[col.level]
+		if (source == null || source.indexOf(item.node) < 0 || readBoolean(item.node, 'disabled')) return
 		if (props.haptic) msConfig.triggerHaptic('light')
 
 		const isLeafTap = readChildren(item.node).length == 0

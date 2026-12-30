@@ -218,11 +218,13 @@
 		if (refreshingJustStarted) {
 			nextTick(() => {
 				if (!isDestroy && activeRefreshSeq == curRefreshSeq) {
+					activeRefreshSeq = 0
 					refreshing.value = false
 				}
 			})
 			return
 		}
+		activeRefreshSeq = 0
 		refreshing.value = false
 	}
 
@@ -271,6 +273,9 @@
 
 	/** 强制从第 1 页重刷（支持筛选切换时抢占旧请求，通过 requestSeq 自动丢弃过期响应） */
 	function reload(force: boolean = true): void {
+		if (isDestroy || (!force && status.value == 'loading')) return
+		activeRefreshSeq = 0
+		endRefreshing()
 		triggerLoad(1, force, false)
 	}
 
@@ -445,6 +450,7 @@
 		<view class="ms-list-page__body">
 			<list-view
 				v-if="hasItemSlot"
+				v-show="!isEmpty && !isFirstError"
 				ref="scrollRef"
 				class="ms-list-page__scroll"
 				direction="vertical"
@@ -506,6 +512,7 @@
 			</list-view>
 			<list-view
 				v-else
+				v-show="!isEmpty && !isFirstError"
 				ref="scrollRef"
 				class="ms-list-page__scroll"
 				direction="vertical"

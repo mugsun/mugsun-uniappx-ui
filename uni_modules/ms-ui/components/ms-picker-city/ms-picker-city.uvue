@@ -141,6 +141,7 @@
 	/** 兼容扁平 { value, label, parent } 与嵌套 { value, label, children } 树，并一次性建 O(1) Map 索引 */
 	const childrenMap = computed((): Map<string, RegionNode[]> => {
 		const map = new Map<string, RegionNode[]>()
+		const disabledParents = new Set<string>()
 		const appendNode = (parent: string, value: string, label: string): void => {
 			if (value.length == 0) {
 				return
@@ -162,6 +163,10 @@
 				const label = readString(row, 'label').length > 0 ? readString(row, 'label') : readString(row, 'name')
 				const explicitParent = row['parent'] != null ? String(row['parent']) : ''
 				const parent = inheritedParent.length > 0 ? inheritedParent : explicitParent
+				if (row['disabled'] == true) {
+					disabledParents.add(parent)
+					continue
+				}
 				appendNode(parent, val, label)
 				const kids = row['children']
 				if (Array.isArray(kids) && kids.length > 0) {
@@ -176,6 +181,18 @@
 			}
 		} else {
 			walkTree(props.options!, '')
+			// 只裁掉下一级全部禁用的分支。无下级的普通叶子仍可作为末级。
+			if (disabledParents.size > 0) {
+				const prune = (parent: string, level: number): boolean => {
+					const rows = map.get(parent)
+					if (rows == null) return !disabledParents.has(parent)
+					if (level >= depth.value) return true
+					const valid = rows.filter((row: RegionNode): boolean => prune(row.value, level + 1))
+					map.set(parent, valid)
+					return valid.length > 0
+				}
+				prune('', 1)
+			}
 		}
 		return map
 	})
@@ -252,6 +269,7 @@
 	}
 
 	function syncDraft(): void {
+		pendingConfirm = false
 		draft.value = indexesFromValues(currentVal.value)
 	}
 
@@ -302,6 +320,7 @@
 	}
 
 	function onPickStart(): void {
+		if (isEmpty.value || (props.usePopup && !innerVisible.value)) return
 		if (_effDisabled.value) {
 			return
 		}
@@ -320,11 +339,12 @@
 		picking.value = false
 		if (pendingConfirm) {
 			pendingConfirm = false
-			onConfirm()
+			if (!isDestroyed && (!props.usePopup || innerVisible.value)) onConfirm()
 		}
 	}
 
 	function onPickChange(event: UniPickerViewChangeEvent): void {
+		if (isEmpty.value || (props.usePopup && !innerVisible.value)) return
 		if (_effDisabled.value) {
 			syncWheelWithBounce(indexesFromValues(currentVal.value))
 			return
@@ -409,16 +429,12 @@
 	}
 
 	function onConfirm(): void {
-		if (_effDisabled.value) {
+		if (isDestroyed || _effDisabled.value || isEmpty.value || (props.usePopup && !innerVisible.value)) {
 			return
 		}
 		if (picking.value) {
 			// 惯性滚轮尚未落稳时延迟至 pickend 自动提交，防止错配旧省/新市
 			pendingConfirm = true
-			return
-		}
-		if (isEmpty.value) {
-			close()
 			return
 		}
 		if (props.haptic) {
@@ -476,6 +492,11 @@
 				innerVisible.value = false
 				emit('update:visible', false)
 				return
+			}
+			if (!shown) {
+				clearPickTimer()
+				picking.value = false
+				pendingConfirm = false
 			}
 			innerVisible.value = shown
 			if (shown) {

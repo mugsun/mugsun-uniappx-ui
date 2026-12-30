@@ -125,7 +125,7 @@
 			const rawName = row['name']
 			list.push({
 				label: readString(row, 'label'),
-				name: rawName != null && rawName != '' ? (rawName as string | number) : i,
+				name: typeof rawName == 'number' || (typeof rawName == 'string' && rawName.length > 0) ? rawName : i,
 				icon: readString(row, 'icon'),
 				activeIcon: readString(row, 'activeIcon'),
 				badge: readString(row, 'badge'),
@@ -153,11 +153,23 @@
 		return innerVal.value
 	})
 
+	function invalidateChange(): void {
+		changeSeq++
+	}
+
+	watch(currentVal, invalidateChange, { flush: 'sync' })
+	watch(normalized, invalidateChange, { flush: 'sync' })
+
+	function isCurrentChange(seq: number): boolean {
+		return !isDestroyed && Object.is(seq, changeSeq)
+	}
+
 	const activeIndex = computed((): number => {
 		const cur = currentVal.value
 		const list = normalized.value
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].name == cur) return i
+			const name = list[i].name
+			if (typeof name == typeof cur && name == cur) return i
 		}
 		if (typeof cur == 'number' && cur >= 0 && cur < list.length) {
 			return cur
@@ -367,30 +379,27 @@
 		}
 	}
 
-	function onTapItem(item: TabNavItem): void {
+	async function onTapItem(item: TabNavItem): Promise<void> {
 		if (item.disabled) return
+		const seq = ++changeSeq
 		emit('click', item.name)
 		if (item.index == activeIndex.value) {
 			snapBarBack()
 			return
 		}
 		if (props.beforeChange != null) {
-			const seq = ++changeSeq
-			Promise.resolve(props.beforeChange(item.name, item))
-				.then((allow) => {
-					if (isDestroyed || seq != changeSeq) return
-					if (allow != false) {
-						commitSelect(item)
-					} else {
-						snapBarBack()
-					}
-				})
-				.catch(() => {
-					if (!isDestroyed && seq == changeSeq) {
-						snapBarBack()
-					}
-				})
-			return
+			let allow = false
+			try {
+				allow = await props.beforeChange(item.name, item)
+			} catch (_err) {
+				if (isCurrentChange(seq)) snapBarBack()
+				return
+			}
+			if (!isCurrentChange(seq)) return
+			if (!allow) {
+				snapBarBack()
+				return
+			}
 		}
 		commitSelect(item)
 	}
@@ -545,6 +554,7 @@
 					<slot name="tab" :item="sp.item" :index="sp.index" :active="sp.active" />
 				</template>
 			</MsTabsNav>
+			<view class="ms-tabs__scroll-end" />
 		</scroll-view>
 
 		<MsTabsNav
@@ -606,6 +616,12 @@
 		/* #ifdef MP-WEIXIN */
 		height: auto;
 		/* #endif */
+	}
+
+	.ms-tabs__scroll-end {
+		width: $ms-space-4;
+		height: 1px;
+		flex-shrink: 0;
 	}
 
 	.ms-tabs__panel {
