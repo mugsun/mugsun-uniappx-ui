@@ -126,3 +126,70 @@ export function ifdefStackCovers(importStack, callStack) {
 export function normalizePosix(p) {
 	return p.split(path.sep).join('/')
 }
+
+/** 提取组件入口 defineExpose 对象的公开名称，生成器与源码同步门禁共用。 */
+export function exposedMethodNames(scripts) {
+	const names = new Set()
+	for (const { ast } of scripts) {
+		walkBabelAst(ast, (node) => {
+			if (node.type !== 'CallExpression' || node.callee?.name !== 'defineExpose') return
+			const obj = node.arguments[0]
+			if (obj?.type !== 'ObjectExpression') return
+			for (const prop of obj.properties) {
+				if (prop.type !== 'ObjectProperty' && prop.type !== 'ObjectMethod') continue
+				const name = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value
+				if (name) names.add(name)
+			}
+		})
+	}
+	return [...names].sort()
+}
+
+/** 递归展开本组件中实际使用的子模板，跨目录的引用由目标组件包提供。 */
+export function templateDependencies(entry, getParsed) {
+	const root = path.dirname(entry) + path.sep
+	// uni_modules/<包>/components/<组件>/，同时覆盖同包和跨包相对导入。
+	const modules = path.resolve(root, '../../..')
+	const self = path.basename(entry, '.uvue')
+	const seen = new Set()
+	const deps = new Set()
+	function visit(file) {
+		if (seen.has(file)) return
+		seen.add(file)
+		const { scripts, template } = getParsed(file)
+		const local = new Map()
+		for (const { ast } of scripts) {
+			for (const stmt of ast.program.body) {
+				if (stmt.type !== 'ImportDeclaration' || stmt.importKind === 'type') continue
+				const src = stmt.source.value
+				if (!src.startsWith('.') || !src.endsWith('.uvue')) continue
+				const child = path.resolve(path.dirname(file), src)
+				for (const spec of stmt.specifiers) {
+					if (spec.importKind === 'type') continue
+					const name = spec.local.name
+					local.set(name, child)
+					local.set(name.replace(/\B([A-Z])/g, '-$1').toLowerCase(), child)
+				}
+			}
+		}
+		walkTemplateAst(template?.ast, (node) => {
+			if (node.type !== 1) return
+			const child = local.get(node.tag)
+			if (!child) {
+				if (node.tag.startsWith('ms-') && node.tag !== self) deps.add(node.tag)
+			} else if (child.startsWith(root)) {
+				visit(child)
+			} else {
+				const rel = normalizePosix(path.relative(modules, child))
+				const owner = rel.match(/^ms-[^/]+\/components\/(ms-[^/]+)\//)?.[1]
+				if (owner && owner !== self) deps.add(owner)
+			}
+		})
+	}
+	visit(entry)
+	return {
+		registryDependencies: [...deps].sort(),
+		// 纯文本聊天无需安装扩展。可选依赖仍保留在完整模板边集中。
+		optionalDependencies: self === 'ms-chat' && deps.has('ms-markdown') ? ['ms-markdown'] : undefined,
+	}
+}

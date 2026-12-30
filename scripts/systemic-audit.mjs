@@ -57,10 +57,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
 	buildIfdefLineStacks,
+	exposedMethodNames,
 	ifdefStackCovers,
 	normalizePosix,
 	parseTsAst,
 	parseUvueSfc,
+	templateDependencies,
 	walkBabelAst,
 	walkTemplateAst,
 } from './lib/ast-loader.mjs'
@@ -1165,14 +1167,15 @@ if (ruleActive('AiAssetsSync', enableAiSync)) {
 		}
 	}
 	// 计算真实组件总数（uni_modules/ms-*/components/ms-*/ms-*.uvue）
-	const realCompNames = new Set()
+	const entries = new Map()
 	for (const f of uvueFiles) {
 		const rel = normalizePosix(path.relative(ROOT, f))
 		const m = rel.match(/^uni_modules\/ms-[^/]+\/components\/(ms-[^/]+)\/(ms-[^/]+)\.uvue$/)
-		if (m && m[1] === m[2]) realCompNames.add(m[1])
+		if (m && m[1] === m[2]) entries.set(m[1], f)
 	}
-	const expectedMin = Math.max(realCompNames.size, 1)
+	const expectedMin = Math.max(entries.size, 1)
 
+	const indexedMethods = new Map()
 	const idxPath = path.join(ROOT, 'uni_modules/ms-ui/llms-index.json')
 	if (fs.existsSync(idxPath)) {
 		const bytes = fs.statSync(idxPath).size
@@ -1187,17 +1190,17 @@ if (ruleActive('AiAssetsSync', enableAiSync)) {
 		try {
 			const data = JSON.parse(fs.readFileSync(idxPath, 'utf8'))
 			const list = Array.isArray(data.components) ? data.components : []
-			const idxNames = new Set(list.map((c) => c.n || c.name))
-			if (idxNames.size < expectedMin) {
+			for (const c of list) indexedMethods.set(c.n || c.name, c.x ?? '')
+			if (indexedMethods.size < expectedMin) {
 				fail(
 					'AiAssetsSync',
 					'uni_modules/ms-ui/llms-index.json:1',
-					`llms-index.json 组件数滞后（${idxNames.size} < ${expectedMin}）`,
+					`llms-index.json 组件数滞后（${indexedMethods.size} < ${expectedMin}）`,
 					'运行 node scripts/gen-ai-assets.mjs 重新同步全部组件',
 				)
 			}
-			for (const name of realCompNames) {
-				if (!idxNames.has(name)) {
+			for (const name of entries.keys()) {
+				if (!indexedMethods.has(name)) {
 					fail(
 						'AiAssetsSync',
 						'uni_modules/ms-ui/llms-index.json:1',
@@ -1215,15 +1218,35 @@ if (ruleActive('AiAssetsSync', enableAiSync)) {
 	if (fs.existsSync(regPath)) {
 		try {
 			const reg = JSON.parse(fs.readFileSync(regPath, 'utf8'))
-			const regNames = new Set((reg.items ?? []).map((x) => x.name))
-			for (const name of realCompNames) {
-				if (!regNames.has(name)) {
+			const byName = new Map((reg.items ?? []).map((x) => [x.name, x]))
+			for (const [name, file] of entries) {
+				const item = byName.get(name)
+				if (!item) {
 					fail(
 						'AiAssetsSync',
 						'uni_modules/ms-ui/registry.json:1',
 						`registry.json 遗漏组件 ${name}`,
 						'运行 node scripts/gen-ai-assets.mjs 重新同步组件注册表',
 					)
+					continue
+				}
+				const { registryDependencies: deps, optionalDependencies: optional = [] } =
+					templateDependencies(file, (f) => parsedCache.get(f))
+				if (
+					JSON.stringify(item.registryDependencies) !== JSON.stringify(deps) ||
+					JSON.stringify(item.optionalDependencies ?? []) !== JSON.stringify(optional)
+				) {
+					fail('AiAssetsSync', 'uni_modules/ms-ui/registry.json:1',
+						`${name} 模板依赖应为 [${deps}]，可选 [${optional}]`, '运行 node scripts/gen-ai-assets.mjs')
+				}
+				const methods = exposedMethodNames(parsedCache.get(file).scripts)
+				if (JSON.stringify(item.expose ?? []) !== JSON.stringify(methods)) {
+					fail('AiAssetsSync', 'uni_modules/ms-ui/registry.json:1',
+						`${name} 的 expose 与源码 defineExpose 不一致，应为 [${methods}]`, '运行 node scripts/gen-ai-assets.mjs')
+				}
+				if (indexedMethods.has(name) && indexedMethods.get(name) !== (item.expose ?? []).join(',')) {
+					fail('AiAssetsSync', 'uni_modules/ms-ui/llms-index.json:1',
+						`${name} 的 x 与 registry.json expose 不一致`, '运行 node scripts/gen-ai-assets.mjs')
 				}
 			}
 		} catch (err) {
@@ -1236,7 +1259,7 @@ if (ruleActive('AiAssetsSync', enableAiSync)) {
 		try {
 			const wt = JSON.parse(fs.readFileSync(wtPath, 'utf8'))
 			const wtNames = new Set((wt.contributions?.html?.elements ?? []).map((x) => x.name))
-			for (const name of realCompNames) {
+			for (const name of entries.keys()) {
 				if (!wtNames.has(name)) {
 					fail(
 						'AiAssetsSync',

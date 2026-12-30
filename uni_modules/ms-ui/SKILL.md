@@ -22,7 +22,7 @@ description: Downstream consumer integration guide for ms-ui (uni-app x Vapor mo
 ### `main.ts` (Recommended)
 
 ```ts
-import { setupMsUI, grantMsConsent } from '@/uni_modules/ms-ui'
+import { setupMsUI, grantMsConsent, revokeMsConsent } from '@/uni_modules/ms-ui'
 
 setupMsUI({
 	preset: 'obsidian',       // 'default' | 'obsidian' | 'wechat' | 'indigo'
@@ -36,6 +36,7 @@ setupMsUI({
 
 // Call once user accepts privacy policy:
 // grantMsConsent()
+// revokeMsConsent() resets in-memory UI consent on withdrawal.
 ```
 
 ### `pages.json` (Optional — Global Top-Level Dialogs)
@@ -90,4 +91,4 @@ Run the zero-dependency doctor script against your app root before shipping:
 node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .
 ```
 
-For full component lookup, inspect `llms-index.json` (<= 30 KB), `llms.txt`, or `llms-full.txt` in `uni_modules/ms-ui/`.
+Use `llms-index.json` for lookup. Its `p` and `e` fields are previews. The comma-separated `x` field lists all exposed method names, matching `registry.json` → `items[].expose`. See `llms-full.txt` for all props and events and each component's `LLM.md` for usage.

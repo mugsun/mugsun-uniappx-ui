@@ -201,6 +201,62 @@ const cases = [
 		},
 	},
 	{
+		name: 'AiAssetsSync catches missing dependencies of rendered nested panels',
+		rule: 'AiAssetsSync',
+		mustMatch: 'ms-chat 模板依赖应为 [ms-icon,ms-markdown]，可选 [ms-markdown]',
+		files: {
+			'uni_modules/ms-ui/components/ms-chat/ms-chat.uvue': `<script setup lang="ts">
+import ChatRow from './row.uvue'
+import Unused from './unused.uvue'
+import type { Shape } from './types.uvue'
+</script><template><ChatRow /><!-- <Unused /><ms-ignore /> --></template>`,
+			'uni_modules/ms-ui/components/ms-chat/row.uvue': `<script setup lang="ts">import InnerView from './inner.uvue'</script>
+<template><ms-icon /><inner-view /></template>`,
+			'uni_modules/ms-ui/components/ms-chat/inner.uvue': '<template><ms-icon /><ms-markdown /></template>',
+			'uni_modules/ms-ui/components/ms-chat/unused.uvue': '<template><ms-unused /></template>',
+			'uni_modules/ms-ui/registry.json': '{"items":[{"name":"ms-chat","registryDependencies":[]}]}',
+		},
+	},
+	{
+		name: 'AiAssetsSync catches missing owners of sibling and cross-module subcomponents',
+		rule: 'AiAssetsSync',
+		mustMatch: 'ms-image 模板依赖应为 [ms-empty,ms-panel]',
+		files: {
+			'uni_modules/ms-ui/components/ms-image/ms-image.uvue': `<script setup lang="ts">
+import Art from '../ms-empty/illustration-art.uvue'
+import SheetPanel from '../../../ms-kits/components/ms-panel/inner.uvue'
+import Unused from '../ms-unused/unused.uvue'
+import type { OnlyType } from '../ms-types/types.uvue'
+</script><template><Art /><sheet-panel /><!-- <Unused /> --></template>`,
+			'uni_modules/ms-ui/components/ms-empty/illustration-art.uvue': '<template><view /></template>',
+			'uni_modules/ms-kits/components/ms-panel/inner.uvue': '<template><view /></template>',
+			'uni_modules/ms-ui/registry.json': '{"items":[{"name":"ms-image","registryDependencies":[]}]}',
+		},
+	},
+	{
+		name: 'AiAssetsSync catches synchronized stale registry and index against defineExpose',
+		rule: 'AiAssetsSync',
+		mustMatch: 'ms-form 的 expose 与源码 defineExpose 不一致，应为 [validate,validateAsync]',
+		files: {
+			'uni_modules/ms-ui/components/ms-form/ms-form.uvue': `<script setup lang="ts">
+function validate() {}
+defineExpose({ validate, async validateAsync() {} })
+</script><template><view /></template>`,
+			'uni_modules/ms-ui/registry.json': '{"items":[{"name":"ms-form","registryDependencies":[],"expose":["validate"]}]}',
+			'uni_modules/ms-ui/llms-index.json': '{"components":[{"n":"ms-form","x":"validate"}]}',
+		},
+	},
+	{
+		name: 'AiAssetsSync catches a truncated method index',
+		rule: 'AiAssetsSync',
+		mustMatch: 'ms-form 的 x 与 registry.json expose 不一致',
+		files: {
+			'uni_modules/ms-ui/components/ms-form/ms-form.uvue': '<template><view /></template>',
+			'uni_modules/ms-ui/registry.json': '{"items":[{"name":"ms-form","registryDependencies":[],"expose":["validate","validateAsync"]}]}',
+			'uni_modules/ms-ui/llms-index.json': '{"components":[{"n":"ms-form","x":"validate"}]}',
+		},
+	},
+	{
 		name: 'MpToastIconLength catches feedback.ts missing MP >7 CJK char downgrade guard',
 		rule: 'MpToastIconLength',
 		mustMatch: '自动降级',

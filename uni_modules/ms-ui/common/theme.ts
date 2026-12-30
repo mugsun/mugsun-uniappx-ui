@@ -10,14 +10,14 @@
  * 微信小程序要在 manifest.json 的 mp-weixin 节点里开 darkmode，微信才会把主题告诉小程序。
  */
 import { nextTick, ref } from 'vue'
-import { setMsActiveAppearance, setMsActivePrimary } from './brand'
+import { msActiveThemeMode, setMsActiveAppearance, setMsActivePrimary, type MsThemeMode } from './brand'
 import { isMsConsentGranted, onMsConsentGranted } from './consent'
 import { msT } from './i18n'
 import { isMsReducedMotion, msReducedMotion } from './motion'
 import { getMsPerfTier, msPerfTier } from './perf-tier'
 
 /** auto 跟随系统，light 固定亮色，dark 固定暗色 */
-export type MsThemeMode = 'auto' | 'light' | 'dark'
+export type { MsThemeMode }
 
 /** 品牌气质预设：default 默认系统蓝，obsidian 极简黑曜石，wechat 微信生态绿，indigo 现代靛蓝 */
 export type MsBrandPreset = 'default' | 'obsidian' | 'wechat' | 'indigo'
@@ -56,10 +56,11 @@ let navBgDark = '#000000'
 
 let started = false
 let systemThemeWatched = false
+let systemThemeNeedsRead = true
 let consentHookBound = false
 
 /** 用户选的模式。只读：要改用 setMsTheme() */
-export const msThemeMode = ref<MsThemeMode>('auto')
+export const msThemeMode = msActiveThemeMode
 
 /** 现在实际显示的是不是暗色（模式是 auto 时等于系统的亮暗）。只读 */
 export const msThemeDark = ref<boolean>(false)
@@ -183,24 +184,24 @@ function syncPresetPrimary(preset: MsBrandPreset): void {
 }
 
 function ensureSystemThemeWatch(): void {
-	if (systemThemeWatched) {
-		return
+	if (!consentHookBound) {
+		consentHookBound = true
+		onMsConsentGranted(() => {
+			// 撤回期间可能错过变化。固定模式只标记缓存过期，切回 auto 时再读。
+			systemThemeNeedsRead = true
+			if (started && msThemeMode.value == 'auto') {
+				applyMode('auto')
+				syncMsNavBar()
+			}
+		})
 	}
-	if (!isMsConsentGranted()) {
-		// 未获隐私授权前严禁调用 uni.getDeviceInfo / uni.getAppBaseInfo 及系统主题监听
-		if (!consentHookBound) {
-			consentHookBound = true
-			onMsConsentGranted(() => {
-				if (started && msThemeMode.value == 'auto') {
-					applyMode('auto')
-					syncMsNavBar()
-				}
-			})
-		}
-		return
+	if (!isMsConsentGranted()) return
+	if (systemThemeNeedsRead) {
+		msSystemDark.value = readSystemDark()
+		systemThemeNeedsRead = false
 	}
+	if (systemThemeWatched) return
 	systemThemeWatched = true
-	msSystemDark.value = readSystemDark()
 	// #ifdef APP
 	try {
 		if (typeof uni != 'undefined' && typeof uni.onOsThemeChange == 'function') {
@@ -277,6 +278,7 @@ function applyMode(mode: MsThemeMode): void {
 }
 
 function onSystemChange(dark: boolean): void {
+	if (!isMsConsentGranted()) return
 	msSystemDark.value = dark
 	if (msThemeMode.value == 'auto') {
 		msThemeDark.value = dark

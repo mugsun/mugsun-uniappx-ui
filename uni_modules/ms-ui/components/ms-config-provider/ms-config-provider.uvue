@@ -1,7 +1,7 @@
 <script setup lang="ts">
-	import { msActiveDark, msBrandVars } from '../../common/brand'
+	import { msActiveDark, msActiveThemeMode, msBrandVars } from '../../common/brand'
 	import { parseMsHexRgb } from '../../common/color'
-	import { isMsConsentGranted, onMsConsentGranted } from '../../common/consent'
+	import { isMsConsentGranted } from '../../common/consent'
 	import { isMsReducedMotion, msReducedMotion } from '../../common/motion'
 	import { getMsPerfTier, msPerfTier, type MsPerfTier } from '../../common/perf-tier'
 	import { attachMsThemeObserver } from '../../common/theme-observer'
@@ -95,9 +95,7 @@
 	const parentConfig = inject<ComputedRef<MsConfigContext> | null>('msConfig', null)
 	const rootRef = ref<UniElement | null>(null)
 	const hostDark = ref(false)
-	let hostWatchAttached = false
 	let isDestroyed = false
-	let unsubscribeConsent: (() => void) | null = null
 	let stopThemeObserver: (() => void) | null = null
 
 	// #ifdef WEB
@@ -155,12 +153,13 @@
 			if (lum != null) {
 				return lum < 0.45
 			}
+			if (!isMsConsentGranted()) return hostDark.value
 			if (window.matchMedia != null && window.matchMedia('(prefers-color-scheme: dark)').matches) return true
 		} catch (_e) {}
 		return false
 		// #endif
 		// #ifdef APP
-		if (!isMsConsentGranted()) return false
+		if (!isMsConsentGranted()) return hostDark.value
 		try {
 			const base = uni.getAppBaseInfo() as Record<string, any>
 			if (base != null && base['appTheme'] == 'dark') return true
@@ -172,7 +171,7 @@
 		}
 		// #endif
 		// #ifdef MP-WEIXIN
-		if (!isMsConsentGranted()) return false
+		if (!isMsConsentGranted()) return hostDark.value
 		try {
 			const base = uni.getAppBaseInfo() as Record<string, any>
 			return base != null && (base['theme'] == 'dark' || base['hostTheme'] == 'dark')
@@ -182,14 +181,6 @@
 		// #endif
 	}
 
-	function refreshHostDark(): void {
-		if (isDestroyed) return
-		const next = detectHostDark()
-		if (next != hostDark.value) {
-			hostDark.value = next
-		}
-	}
-
 	const normTheme = computed((): ThemeMode => {
 		if (props.theme == 'dark' || props.theme == 'light') {
 			return props.theme
@@ -197,12 +188,24 @@
 		return 'inherit'
 	})
 
+	const followsHost = computed((): boolean => {
+		return parentConfig == null && normTheme.value == 'inherit' && msActiveThemeMode.value == 'auto'
+	})
+
+	function refreshHostDark(): void {
+		if (isDestroyed || !followsHost.value) return
+		const next = detectHostDark()
+		if (next != hostDark.value) {
+			hostDark.value = next
+		}
+	}
+
 	/** 最终是否处于暗色上下文：显式 dark/light 优先，inherit 依次继承父 Provider / 宿主页面主题 */
 	const effectiveDark = computed((): boolean => {
 		if (normTheme.value == 'dark') return true
 		if (normTheme.value == 'light') return false
 		if (parentConfig != null) return parentConfig.value.isDark
-		return msActiveDark.value || hostDark.value
+		return msActiveDark.value || (followsHost.value && hostDark.value)
 	})
 
 	const effectivePerfTier = computed((): MsPerfTier => {
@@ -376,47 +379,29 @@
 		},
 	)
 
-	function ensureHostWatch(): void {
-		if (isDestroyed || hostWatchAttached || normTheme.value != 'inherit' || parentConfig != null) {
-			return
-		}
-		// #ifndef WEB
-		if (!isMsConsentGranted()) {
-			if (unsubscribeConsent == null) {
-				unsubscribeConsent = onMsConsentGranted(() => {
-					if (!isDestroyed && normTheme.value == 'inherit' && parentConfig == null) {
-						ensureHostWatch()
-					}
-				})
+	function syncHostWatch(): void {
+		if (isDestroyed) return
+		if (!followsHost.value) {
+			if (stopThemeObserver != null) {
+				stopThemeObserver()
+				stopThemeObserver = null
 			}
 			return
 		}
-		// #endif
-		hostWatchAttached = true
+		if (stopThemeObserver != null) return
 		refreshHostDark()
-		stopThemeObserver = attachMsThemeObserver(rootRef, () => refreshHostDark(), { skipSelf: true })
+		stopThemeObserver = attachMsThemeObserver(rootRef, refreshHostDark, { skipSelf: true })
 	}
 
-	watch(
-		(): ThemeMode => normTheme.value,
-		(next: ThemeMode) => {
-			if (next == 'inherit') {
-				ensureHostWatch()
-			}
-		},
-	)
+	watch(followsHost, syncHostWatch)
 
 	onMounted(() => {
-		ensureHostWatch()
+		syncHostWatch()
 		lastFingerprint = computeFingerprint()
 	})
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
-		if (unsubscribeConsent != null) {
-			unsubscribeConsent()
-			unsubscribeConsent = null
-		}
 		if (stopThemeObserver != null) {
 			stopThemeObserver()
 			stopThemeObserver = null

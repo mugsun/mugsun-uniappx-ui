@@ -97,6 +97,11 @@ const gates = [
 		cmd: 'node',
 		args: ['tests/contracts/state-machine-properties.mjs'],
 	},
+	{
+		name: '10. tsc-contracts (TypeScript strict public API contracts)',
+		cmd: process.platform === 'win32' ? 'node_modules/.bin/tsc.cmd' : 'node_modules/.bin/tsc',
+		args: ['--noEmit', '-p', 'tsconfig.contracts.json'],
+	},
 ]
 
 let failed = 0

@@ -4,23 +4,16 @@
  * rule="number" 数值区间对比与中英双语提示（联动 common/i18n）。
  */
 import { msT, msTF } from '../../common/i18n'
+import type { MsFormRule as PublicMsFormRule, MsFormRuleTrigger } from '../../types/index'
 
-export type MsFormRuleTrigger = 'change' | 'blur' | 'submit'
+/** 旧入口保留校验参数的 any 上下文，字段类型和返回值仍由公共定义维护。 */
+export type MsFormRule<T = any> = PublicMsFormRule<T>
+export type { MsFormRuleTrigger }
 
 let formItemUidSeed = 0
 export function nextFormItemUid(): number {
 	formItemUidSeed = formItemUidSeed + 1
 	return formItemUidSeed
-}
-
-export type MsFormRule = {
-	required?: boolean
-	pattern?: RegExp | string
-	min?: number
-	max?: number
-	message?: string
-	trigger?: MsFormRuleTrigger
-	validator?: (value: any) => boolean | string | Promise<boolean | string>
 }
 
 export type MsFormBuiltinConfig = {

@@ -54,10 +54,8 @@ export function useMsConfig(): MsConfigConsumer {
 	const injected = inject<ComputedRef<MsConfigContext> | null>('msConfig', null)
 
 	const isDark = computed((): boolean => {
-		if (injected != null && injected.value.theme != 'inherit') {
-			return injected.value.isDark
-		}
-		return msActiveDark.value
+		// Provider 已解析继承链和宿主主题，画布等消费端也要跟随其再授权刷新。
+		return injected != null ? injected.value.isDark : msActiveDark.value
 	})
 
 	const size = computed((): string => {

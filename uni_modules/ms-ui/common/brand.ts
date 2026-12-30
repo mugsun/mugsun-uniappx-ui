@@ -105,6 +105,9 @@ export function msBrandVars(colors: MsBrandColors | null, dark: boolean = false)
 /** 运行时当前生效品牌主色与外观态（供 Canvas / Webview / placeholder-style 等非 CSS 变量通道读取，组件无需引入 theme.ts） */
 export const msPrimaryLight = ref<string>('#006ee6')
 export const msPrimaryDark = ref<string>('#0a74e6')
+export type MsThemeMode = 'auto' | 'light' | 'dark'
+/** 与 theme.ts 的 msThemeMode 共享状态，供顶层容器区分固定亮色和系统亮色。 */
+export const msActiveThemeMode = ref<MsThemeMode>('auto')
 export const msActiveDark = ref<boolean>(false)
 export const msActiveFontScaleLg = ref<boolean>(false)
 

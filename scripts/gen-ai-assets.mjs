@@ -12,7 +12,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { normalizePosix, parseTsAst, parseUvueSfc, walkBabelAst, walkTemplateAst } from './lib/ast-loader.mjs'
+import { exposedMethodNames, normalizePosix, parseTsAst, parseUvueSfc, templateDependencies, walkBabelAst, walkTemplateAst } from './lib/ast-loader.mjs'
 
 const ROOT = path.resolve(process.argv[2] ?? '.')
 const UNI_MODS = path.join(ROOT, 'uni_modules')
@@ -156,7 +156,7 @@ function loadExportedSimpleTypes(filePath) {
 		const decl = stmt.type === 'ExportNamedDeclaration' ? stmt.declaration : stmt
 		if (decl?.type === 'TSTypeAliasDeclaration' && decl.id?.type === 'Identifier') {
 			const name = decl.id.name
-			if (name !== 'Props' && decl.typeAnnotation?.type !== 'TSTypeLiteral') {
+			if (name !== 'Props' && !decl.typeParameters && decl.typeAnnotation?.type !== 'TSTypeLiteral') {
 				const raw = code
 					.slice(decl.typeAnnotation.start, decl.typeAnnotation.end)
 					.replace(/\s+/g, ' ')
@@ -195,6 +195,8 @@ function sanitizeTypeStr(raw, localTypes) {
 		.replace(/\bUniPointerEvent\b/g, 'any')
 		.replace(/\bUniElement\b/g, 'any')
 	const known = new Set([
+		'MsChatMessageInput',
+		'MsFormRule',
 		'Record',
 		'Array',
 		'Promise',
@@ -276,7 +278,7 @@ function extractComponentInfo(entry, catalogMeta) {
 		if (decl?.type === 'TSTypeAliasDeclaration' && decl.id?.type === 'Identifier') {
 			const name = decl.id.name
 			typeNodeByName.set(name, decl.typeAnnotation)
-			if (name !== 'Props' && decl.typeAnnotation?.type !== 'TSTypeLiteral') {
+			if (name !== 'Props' && !decl.typeParameters && decl.typeAnnotation?.type !== 'TSTypeLiteral') {
 				const raw = scriptCode
 					.slice(decl.typeAnnotation.start, decl.typeAnnotation.end)
 					.replace(/\s+/g, ' ')
@@ -295,7 +297,6 @@ function extractComponentInfo(entry, catalogMeta) {
 	const props = []
 	const defaultsMap = new Map()
 	const events = new Set()
-	const expose = new Set()
 	const commonDeps = new Set()
 
 	walkBabelAst(ast, (node) => {
@@ -374,36 +375,25 @@ function extractComponentInfo(entry, catalogMeta) {
 				}
 			}
 		}
-
-		if (calleeName === 'defineExpose' && node.arguments[0]?.type === 'ObjectExpression') {
-			for (const p of node.arguments[0].properties ?? []) {
-				if (p.type === 'ObjectProperty' || p.type === 'ObjectMethod') {
-					const k = p.key?.type === 'Identifier' ? p.key.name : p.key?.value
-					if (k) expose.add(k)
-				}
-			}
-		}
 	})
 
 	for (const p of props) {
 		if (defaultsMap.has(p.name)) p.default = defaultsMap.get(p.name)
 	}
 
-	// 4. Slots & child ms-* dependencies from Template AST
+	// 4. 插槽只看入口，依赖则包含已渲染的内部模板。
 	const slots = new Set()
-	const childComps = new Set()
-	if (descriptor.template?.ast) {
-		walkTemplateAst(descriptor.template.ast, (node) => {
-			if (node.type === 1) {
-				if (node.tag === 'slot') {
-					const nameProp = (node.props ?? []).find((p) => p.type === 6 && p.name === 'name')
-					slots.add(nameProp?.value?.content || 'default')
-				} else if (node.tag && node.tag.startsWith('ms-') && node.tag !== entry.name) {
-					childComps.add(node.tag)
-				}
-			}
-		})
-	}
+	walkTemplateAst(descriptor.template?.ast, (node) => {
+		if (node.type !== 1 || node.tag !== 'slot') return
+		const nameProp = node.props.find((p) => p.type === 6 && p.name === 'name')
+		slots.add(nameProp?.value?.content || 'default')
+	})
+	const dependencies = templateDependencies(entry.uvuePath, (file) => {
+		if (file === entry.uvuePath) return { template: descriptor.template, scripts: [{ ast }] }
+		const { descriptor: child } = parseUvueSfc(fs.readFileSync(file, 'utf8'), file)
+		const scripts = [child.script, child.scriptSetup].filter(Boolean).map((s) => ({ ast: parseTsAst(s.content) }))
+		return { template: child.template, scripts }
+	})
 
 	// 5. Files inside component folder
 	const files = fs
@@ -437,8 +427,8 @@ function extractComponentInfo(entry, catalogMeta) {
 		props,
 		events: [...events].sort(),
 		slots: [...slots].sort(),
-		expose: [...expose].sort(),
-		registryDependencies: [...childComps].sort(),
+		expose: exposedMethodNames([{ ast }]),
+		...dependencies,
 		commonDeps: [...commonDeps].sort(),
 	}
 }
@@ -454,7 +444,8 @@ const indexPayload = {
 	version: PKG_VERSION,
 	count: all.length,
 	packages: modules,
-	setup: "import { setupMsUI, grantMsConsent } from '@/uni_modules/ms-ui'",
+	setup: "import { setupMsUI, grantMsConsent, revokeMsConsent } from '@/uni_modules/ms-ui'",
+	fields: { p: 'up to 6 props', e: 'up to 5 events', x: 'all exposed method names (registry.json items[].expose)' },
 	docs: {
 		llms: 'uni_modules/ms-ui/llms.txt',
 		full: 'uni_modules/ms-ui/llms-full.txt',
@@ -475,7 +466,7 @@ const indexPayload = {
 		}
 		if (c.module !== 'ms-ui') row.m = c.module
 		if (c.events.length > 0) row.e = c.events.slice(0, 5).join(',')
-		if (c.expose.length > 0) row.x = c.expose.slice(0, 5).join(',')
+		if (c.expose.length > 0) row.x = c.expose.join(',')
 		return row
 	}),
 }
@@ -508,9 +499,9 @@ const llmsTxtLines = [
 	'## Machine-Readable Docs',
 	'',
 	'- [AI Skill Guide](./SKILL.md): Consumer setup, Vapor redlines, privacy consent, and migration checklist',
-	'- [Compact JSON Index](./llms-index.json): <= 30 KB index of all ' + all.length + ' components',
+	'- [Compact JSON Index](./llms-index.json): <= 30 KB for ' + all.length + ' components. Partial props/events (p/e), all exposed method names (x).',
 	'- [Full API Reference](./llms-full.txt): Complete props, events, slots, and exposed methods',
-	'- [Component Registry](./registry.json): File list and component dependency graph',
+	'- [Component Registry](./registry.json): Files, exposed methods and template dependencies (including owners of imported subcomponents). optionalDependencies is a subset of registryDependencies.',
 	'- [TypeScript Declarations](./types/components.d.ts): GlobalComponents props and defineExpose methods',
 	'- [IDE Web-Types](./web-types.json): HBuilderX / JetBrains template completion',
 	'',
@@ -570,6 +561,7 @@ const registry = {
 		description: c.description,
 		files: c.files,
 		registryDependencies: c.registryDependencies,
+		optionalDependencies: c.optionalDependencies,
 		events: c.events,
 		slots: c.slots,
 		expose: c.expose,
@@ -600,6 +592,7 @@ const dtsLines = [
 	` * 覆盖全部 ${all.length} 个组件（ms-ui 及可选 ms-* 套件），含完整 props、emits、slots 与 defineExpose 实例方法。`,
 	' */',
 	"import type { DefineComponent } from 'vue'",
+	"import type { MsChatMessageInput, MsFormRule } from './index'",
 	'',
 	"declare module 'vue' {",
 	'  export interface GlobalComponents {',

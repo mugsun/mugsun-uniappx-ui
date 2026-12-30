@@ -6,7 +6,7 @@
 
 | 名 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| messages | `Record<string, any>[]` | `[]` | 见消息字段 |
+| messages | `MsChatMessageInput[]` | `[]` | 兼容已有 `Record<string, any>[]`，见消息字段 |
 | layout | `string` | `both` | `both` / `left` |
 | variant | `string` | `base` | `base` / `outline` / `text` |
 | reverse | `boolean` | `false` | 倒序渲染 |
@@ -21,12 +21,25 @@
 
 ### 消息字段
 
-`role` / `text` / `format`（`text`|`markdown`）/ `name` / `avatar` / `datetime` / `status`（``|`pending`|`error`|`streaming`）/ `thinking` / `id`
+```ts
+import type { MsChatMessageInput } from '@/uni_modules/ms-ui'
+
+const messages: MsChatMessageInput[] = [
+	{ id: 'a1', role: 'assistant', text: '你好', datetime: '10:30', format: 'text', status: '' },
+]
+```
+
+- 旧 `MsChatMessage` 仍要求字符串 `id`、`content` 和 `user`、`assistant`、`system` 三种角色之一，可直接传入。
+- `role` 可选值为 `user`、`assistant`、`system`、`tool`。后两种按提示文本展示。建议传稳定的 `id`（字符串或数字）。
+- `text` 为正文，`datetime` 为时间。可另传 `name`、`avatar`、`thinking`、`image` 和 `images`。图片或等待中的消息可以省略正文。
+- `format` 默认为 `text`。使用 `markdown` 时请安装可选包 `ms-markdown`。状态 `status` 可为 `pending`、`error`、`streaming`，正常显示时可省略、传空串或 `done`。
+- 仅当对应新字段为 `null` 或 `undefined` 时，才回退读取 `content`、`time`、`markdown: true`、`streaming: true`。显式空串可清空正文、时间或流式状态。`thinkingDone` 仅保留类型兼容。
 
 `status='streaming'` 且 `format='markdown'` 时自动向 `ms-markdown` 透传流式光标，且流式输出期间自动隐藏底部操作栏；代码块与复制按钮内置 `showToast: false` 剪贴板写入与 1.8s 内联「已复制」状态反馈；思考折叠、复制与赞踩状态均按稳定消息键（`id` 优先）隔离。
 
 ## emits
 
+- `message-click`、`message-longpress` 和 `action` 返回原始数字或字符串 `id`，缺省返回空串。数字 `1` 与字符串 `"1"` 分别保存状态。同类型 ID 需唯一，未传 ID 或传空串时按对象身份区分，前插历史消息时请保留原对象。
 - `message-click` · `retry` · `action`（`index`/`name`/`text`/`id`）· `thinking-toggle`（`index`/`collapsed`）
 
 ## expose
@@ -35,4 +48,4 @@
 
 ## 配套 AI 组件
 
-发送底栏见 `ms-chat-composer`，深度思考折叠块见 `ms-thinking`，快捷提示词/追问胶囊见 `ms-prompts`。Markdown 仅助手气泡；用户气泡强制纯文本。
+发送底栏见 `ms-chat-composer`，深度思考折叠块见 `ms-thinking`，快捷提示词/追问胶囊见 `ms-prompts`。用户和助手气泡都按 `format` 显示，错误状态优先显示重试提示。

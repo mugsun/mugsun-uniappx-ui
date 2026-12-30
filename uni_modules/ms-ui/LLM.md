@@ -1,6 +1,6 @@
 # ms-ui (`uni_modules/ms-ui`) — uni-app x 蒸汽模式 UI 组件库
 
-> **版本地板**：HBuilderX ≥ 5.38（推荐 ≥ 5.39），标准 TypeScript (`<script setup lang="ts">`)，纯消费 CSS 变量令牌，零商业原生插件依赖，零敏感权限污染；已完成 Web / 微信小程序 / Android / iOS / HarmonyOS 6.0+ 五端蒸汽实测认证。
+> **版本地板与运行时**：HBuilderX ≥ 5.38（推荐 ≥ 5.39），uni-app x **蒸汽字节码模式 + 标准 TypeScript**（`vapor-render-target: "bytecode"`、`vapor-default-script-lang: "ts"`；按需使用 `WeakMap` 与标准 TS 泛型，不适用于非字节码纯原生 UTS 转译），纯消费 CSS 变量令牌，零商业原生插件依赖，零敏感权限污染；已完成 Web / 微信小程序 / Android / iOS / HarmonyOS 6.0+ 五端蒸汽实测认证。
 
 ## 30 秒零配置接入
 
@@ -15,7 +15,7 @@
 ### 2. 在 `main.ts` 可选调用 `setupMsUI`
 
 ```ts
-import { setupMsUI, grantMsConsent } from '@/uni_modules/ms-ui'
+import { setupMsUI, grantMsConsent, revokeMsConsent } from '@/uni_modules/ms-ui'
 
 setupMsUI({
 	preset: 'default',       // 'default' | 'obsidian' | 'wechat' | 'indigo'
@@ -27,6 +27,8 @@ setupMsUI({
 	consentGranted: true,    // 设为 false 可在隐私同意前阻断全部设备/系统主题采集，同意后调 grantMsConsent()
 })
 ```
+
+用户撤回时调用 `revokeMsConsent()`（等同于 `setMsConsentGranted(false)`）同步复位 UI 内存授权。宿主负责清理持久授权、网络与推送监听。再次同意时调用 `grantMsConsent()`。
 
 ### 3. 在页面使用 `<ms-page>` v2
 
@@ -60,6 +62,8 @@ setupMsUI({
 ## AI-Native 分发资产与一键体检
 
 - **机器检索入口**：`llms.txt` · `llms-index.json`（≤ 30 KB，151 组件全覆盖）· `llms-full.txt` · `registry.json` · `SKILL.md`
+- **方法查询**　`llms-index.json` 的 `p`、`e` 分别最多列出 6 个属性和 5 个事件。`x` 列出全部公开方法名，以逗号分隔，无方法时省略。完整名单与 `registry.json` 的 `items[].expose` 一致，参数和返回值见组件文档。
+- **模板依赖**　`registryDependencies` 包括内部模板引用及跨目录子组件的所属组件，`optionalDependencies` 是其中按需安装的子集。例如 `ms-chat` 仅渲染 Markdown 正文时需要 `ms-markdown`。
 - **IDE 类型补全**：`types/components.d.ts`（含 `defineExpose` 实例方法）· `web-types.json`
 - **下游工程体检**：`node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .`
 - **单组件文档**：`uni_modules/ms-ui/components/ms-<name>/LLM.md`

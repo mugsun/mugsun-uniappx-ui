@@ -6,6 +6,7 @@
  */
 import {
 	grantMsConsent,
+	revokeMsConsent,
 	isMsConsentGranted,
 	msConsentGranted,
 	setMsConsentGranted,
@@ -235,7 +236,7 @@ export function msNavigateBack(fallbackUrl: string = ''): void {
 	uni.reLaunch({ url: target })
 }
 
-export { grantMsConsent, isMsConsentGranted, msConsentGranted, setMsConsentGranted }
+export { grantMsConsent, revokeMsConsent, isMsConsentGranted, msConsentGranted, setMsConsentGranted }
 export {
 	isMsReducedMotion,
 	msMotionDuration,

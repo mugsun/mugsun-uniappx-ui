@@ -7,6 +7,7 @@
 	import { msActiveDark, msPrimaryHex } from '../../common/brand'
 	import MsChatRow from './chat-row.uvue'
 	import type { ChatRowData } from './chat-row.uvue'
+	import type { MsChatMessageInput } from '../../types/index'
 
 	/**
 	 * 对话消息列表（蒸汽模式）：
@@ -24,8 +25,8 @@
 	})
 
 	type Props = {
-		/** 消息列表 */
-		messages?: Record<string, any>[]
+		/** 消息列表，推荐使用 MsChatMessageInput，兼容已有业务记录 */
+		messages?: MsChatMessageInput[] | Record<string, any>[]
 		/** 气泡布局：both（左右双侧）/ left（全左） */
 		layout?: string
 		/** 样式变体：base / outline / text */
@@ -63,7 +64,7 @@
 	}
 
 	const props = withDefaults(defineProps<Props>(), {
-		messages: (): Record<string, any>[] => [] as Record<string, any>[],
+		messages: (): MsChatMessageInput[] => [],
 		layout: 'both',
 		variant: 'base',
 		reverse: false,
@@ -184,6 +185,16 @@
 		return '' + v!
 	}
 
+	// 新字段显式传空串也应生效。气泡与流式滚动共用同一套旧字段回退。
+	function messageText(src: Record<string, any>): string {
+		return str(src, src['text'] == null ? 'content' : 'text')
+	}
+
+	function messageStatus(src: Record<string, any>): string {
+		if (src['status'] == null && src['streaming'] == true) return 'streaming'
+		return str(src, 'status')
+	}
+
 	function extractImages(src: Record<string, any>): string[] {
 		const out: string[] = []
 		const imgs = src['images']
@@ -200,11 +211,12 @@
 		return out
 	}
 
-	function stableRowKey(src: Record<string, any>, idStr: string): string {
-		if (idStr.length > 0) return idStr
+	function stableRowKey(src: Record<string, any>, id: string | number): string {
+		if (typeof id == 'number') return 'n:' + id.toString()
+		if (id.length > 0) return 's:' + id
 		let k = fallbackKeyMap.get(src)
 		if (k == null) {
-			k = 'anon-' + (fallbackKeySeq++).toString()
+			k = 'a:' + (fallbackKeySeq++).toString()
 			fallbackKeyMap.set(src, k)
 		}
 		return k
@@ -220,22 +232,19 @@
 			if (role != 'assistant' && role != 'system' && role != 'tool') {
 				role = 'user'
 			}
-			let format = str(src, 'format')
-			if (format != 'markdown') {
-				format = 'text'
-			}
-			const idStr = str(src, 'id')
+			const markdown = src['format'] == null ? src['markdown'] == true : src['format'] == 'markdown'
+			const id = typeof src.id == 'number' ? src.id : str(src, 'id')
 			out.push({
 				index: at,
-				key: stableRowKey(src, idStr),
-				id: idStr,
+				key: stableRowKey(src, id),
+				id,
 				role,
-				text: str(src, 'text'),
-				format,
+				text: messageText(src),
+				format: markdown ? 'markdown' : 'text',
 				name: str(src, 'name'),
 				avatar: str(src, 'avatar'),
-				datetime: str(src, 'datetime'),
-				status: str(src, 'status'),
+				datetime: str(src, src['datetime'] == null ? 'time' : 'datetime'),
+				status: messageStatus(src),
 				thinking: str(src, 'thinking'),
 				images: extractImages(src),
 				raw: src,
@@ -539,11 +548,11 @@
 		return (
 			n.toString() +
 			':' +
-			str(latest, 'text').length.toString() +
+			messageText(latest).length.toString() +
 			':' +
 			str(latest, 'thinking').length.toString() +
 			':' +
-			str(latest, 'status')
+			messageStatus(latest)
 		)
 	})
 

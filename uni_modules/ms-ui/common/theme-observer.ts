@@ -5,6 +5,7 @@
  * - MP：监听 uni.onHostThemeChange（数值 ID）或降级 uni.onThemeChange。
  */
 import type { Ref } from 'vue'
+import { isMsConsentGranted, onMsConsentGranted } from './consent'
 
 export type MsThemeObserveOptions = {
 	observeStyle?: boolean
@@ -17,10 +18,10 @@ export function attachMsThemeObserver(
 	opts?: MsThemeObserveOptions,
 ): () => void {
 	let stopped = false
-	const fire = (payload?: any): void => {
-		if (!stopped) {
-			onChange(payload)
-		}
+	// 本地 class / style 始终可观察。系统监听推迟至首次授权，撤回时静默，重新授权后补一次刷新。
+	let systemAttached = false
+	const fireSystem = (payload?: any): void => {
+		if (!stopped && isMsConsentGranted()) onChange(payload)
 	}
 
 	// #ifdef WEB
@@ -37,7 +38,9 @@ export function attachMsThemeObserver(
 						? rawEl
 						: null
 			const attrs = opts != null && opts.observeStyle == true ? ['class', 'style'] : ['class']
-			webObs = new MutationObserver(() => fire(null))
+			webObs = new MutationObserver(() => {
+				if (!stopped) onChange(null)
+			})
 			let cur: HTMLElement | null = opts != null && opts.skipSelf == true ? (domEl != null ? domEl.parentElement : null) : domEl
 			let hops = 0
 			while (cur != null && hops < 24) {
@@ -49,54 +52,74 @@ export function attachMsThemeObserver(
 				webObs.observe(document.documentElement, { attributes: true, attributeFilter: attrs })
 			}
 		}
-		if (typeof window != 'undefined' && typeof window.matchMedia == 'function') {
-			webMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-			webMediaHandler = (ev: any) => fire(ev)
-			if (webMediaQuery != null && typeof webMediaQuery.addEventListener == 'function') {
-				webMediaQuery.addEventListener('change', webMediaHandler)
-			}
-		}
 	} catch (_e) {}
 	// #endif
-
 	// #ifdef APP
 	let appOsThemeId: number | null = null
 	let appThemeId: number | null = null
-	try {
-		if (typeof uni != 'undefined') {
-			if (typeof uni.onOsThemeChange == 'function') {
-				const osId = uni.onOsThemeChange((res: any) => fire(res))
-				appOsThemeId = typeof osId == 'number' ? osId : null
-			}
-			if (typeof (uni as any).onAppThemeChange == 'function') {
-				const appId = (uni as any).onAppThemeChange((res: any) => fire(res))
-				appThemeId = typeof appId == 'number' ? appId : null
-			}
-		}
-	} catch (_e) {}
 	// #endif
-
 	// #ifdef MP
 	let mpHostThemeId: number | null = null
 	let mpThemeCb: ((res: any) => void) | null = null
-	try {
-		if (typeof uni != 'undefined') {
-			mpThemeCb = (res: any) => fire(res)
-			if (typeof (uni as any).onHostThemeChange == 'function') {
-				const hostId = (uni as any).onHostThemeChange(mpThemeCb)
-				mpHostThemeId = typeof hostId == 'number' ? hostId : null
-			} else if (typeof uni.onThemeChange == 'function') {
-				uni.onThemeChange(mpThemeCb)
-			}
-		}
-	} catch (_e) {}
 	// #endif
+
+	function attachSystem(): void {
+		if (stopped || systemAttached || !isMsConsentGranted()) return
+		systemAttached = true
+		// #ifdef WEB
+		try {
+			if (typeof window != 'undefined' && typeof window.matchMedia == 'function') {
+				webMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+				webMediaHandler = (ev: any) => fireSystem(ev)
+				if (webMediaQuery != null && typeof webMediaQuery.addEventListener == 'function') {
+					webMediaQuery.addEventListener('change', webMediaHandler)
+				}
+			}
+		} catch (_e) {}
+		// #endif
+
+		// #ifdef APP
+		try {
+			if (typeof uni != 'undefined') {
+				if (typeof uni.onOsThemeChange == 'function') {
+					const osId = uni.onOsThemeChange((res: any) => fireSystem(res))
+					appOsThemeId = typeof osId == 'number' ? osId : null
+				}
+				if (typeof (uni as any).onAppThemeChange == 'function') {
+					const appId = (uni as any).onAppThemeChange((res: any) => fireSystem(res))
+					appThemeId = typeof appId == 'number' ? appId : null
+				}
+			}
+		} catch (_e) {}
+		// #endif
+
+		// #ifdef MP
+		try {
+			if (typeof uni != 'undefined') {
+				mpThemeCb = (res: any) => fireSystem(res)
+				if (typeof (uni as any).onHostThemeChange == 'function') {
+					const hostId = (uni as any).onHostThemeChange(mpThemeCb)
+					mpHostThemeId = typeof hostId == 'number' ? hostId : null
+				} else if (typeof uni.onThemeChange == 'function') {
+					uni.onThemeChange(mpThemeCb)
+				}
+			}
+		} catch (_e) {}
+		// #endif
+	}
+
+	attachSystem()
+	const unsubscribeConsent = onMsConsentGranted(() => {
+		attachSystem()
+		fireSystem()
+	})
 
 	return (): void => {
 		if (stopped) {
 			return
 		}
 		stopped = true
+		unsubscribeConsent()
 		// #ifdef WEB
 		if (webObs != null) {
 			try {

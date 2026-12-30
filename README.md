@@ -164,7 +164,7 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
 | 随包资产 | 用途 |
 | --- | --- |
 | [`uni_modules/ms-ui/llms.txt`](./uni_modules/ms-ui/llms.txt) | 151 个组件速查索引与接入规范入口 |
-| [`uni_modules/ms-ui/llms-index.json`](./uni_modules/ms-ui/llms-index.json) | ≤ 30 KB 轻量结构化组件索引，低 Token 检索 |
+| [`uni_modules/ms-ui/llms-index.json`](./uni_modules/ms-ui/llms-index.json) | ≤ 30 KB 轻量组件索引，`p/e` 为属性和事件摘要，`x` 为完整公开方法名列表 |
 | [`uni_modules/ms-ui/llms-full.txt`](./uni_modules/ms-ui/llms-full.txt) | 全量 Props、Events、Slots 与 `defineExpose` API 手册 |
 | [`uni_modules/ms-ui/registry.json`](./uni_modules/ms-ui/registry.json) | 151 个组件源码路径、模块归属与组件依赖图 |
 | [`uni_modules/ms-ui/SKILL.md`](./uni_modules/ms-ui/SKILL.md) | 面向下游应用的蒸汽模式集成与红线指南 |
@@ -262,7 +262,7 @@ flowchart LR
 | **4 套预设 + 局部换肤** | 内置 `default` / `obsidian` / `wechat` / `indigo` 4 套品牌预设；`<ms-config-provider>` 支持暗页嵌亮卡、亮页嵌暗卡及局部品牌色派生 |
 | **WCAG AA 与无障碍** | 语义色板遵循 WCAG AA 对比度；内置 `.ms-scale-lg` 适老化大字模式、纯 JS 减动效运行时（`.ms-reduced-motion`）与语义无障碍属性绑定 |
 | **自适应稳帧引擎** | `perf-tier` 按设备档位与实时帧率自动切换 `high` / `balanced` / `low`，低端机自动剥离高开销模糊与阴影 |
-| **隐私前置门禁** | `setupMsUI({ consentGranted: false })` 在用户同意隐私政策前阻断设备与系统信息读取，同意后调用 `grantMsConsent()` 立即恢复 |
+| **隐私前置门禁** | `setupMsUI({ consentGranted: false })` 在同意前阻断设备与系统信息读取。同意后调用 `grantMsConsent()`，撤回时调用 `revokeMsConsent()` 复位 UI 内存授权 |
 | **离线图标与多语言** | 内置 Remix Icon 4.6.0（Apache-2.0）388 个离线命名图标与 16 场景双色 SVG 插画；内置 `zh-CN` / `en-US` 并支持 `registerMsMessages()` 扩展任意语种 |
 
 覆写全局品牌主色只需几行样式：
@@ -283,11 +283,11 @@ page {
 
 - **Agent Skill 一键接入**：安装 [mugsun-skills](https://github.com/mugsun/mugsun-skills) 中的 [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md)（或直接复制本仓 [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) 至项目的 `.agents/skills/`、`.claude/skills/` 或 `.cursor/skills/`），AI 编程助手即可自动遵循蒸汽模式规范、精准检索 151 个组件 API 并调用 `ms-ui-doctor.mjs` 体检。
 - **结构化 AI 索引**：在线文档提供 [uniappx/llms.txt](https://mugsun.com/uniappx/llms.txt) 与 [llms-full.txt](https://mugsun.com/uniappx/llms-full.txt)，核心包随包附带 `llms-index.json`（≤ 30 KB）与 `registry.json`。
-- **TypeScript 模板补全**：在业务工程 `tsconfig.json` 的 `include` 中添加 `"uni_modules/ms-ui/types/components.d.ts"`（或在 `App.uvue` 引入 `@/uni_modules/ms-ui`），即可获得全部 151 个组件的属性、事件、插槽与 `defineExpose` 方法提示。
+- **TypeScript 模板补全与蒸汽字节码说明**：在业务工程 `tsconfig.json` 的 `include` 中添加 `"uni_modules/ms-ui/types/components.d.ts"`（或在 `App.uvue` 引入 `@/uni_modules/ms-ui`），即可获得全部 151 个组件的属性、事件、插槽与 `defineExpose` 方法提示。本库面向 uni-app x **蒸汽字节码模式 + 标准 TypeScript**（`vapor-render-target: "bytecode"`, `vapor-default-script-lang: "ts"`），内部按需使用 `WeakMap` 与标准 TS 泛型，不面向非字节码纯原生 UTS 转译模式。
 
 ## 本地运行与质量门禁
 
-本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 12 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、`peer-copy-check`（`--ci` 模式无对标目录时跳过）、Changelog 校验、四端录屏门禁自测与状态机属性证明）：
+本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 13 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、`peer-copy-check`（`--ci` 模式无对标目录时跳过）、Changelog 校验、四端录屏门禁自测、状态机属性证明与 `tsconfig.contracts.json` 严格 TypeScript 契约校验）：
 
 ```bash
 npm install

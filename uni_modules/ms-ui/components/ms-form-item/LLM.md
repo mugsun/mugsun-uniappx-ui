@@ -18,7 +18,9 @@
 - `min?: number` / `max?: number`：字符长度上下限
 - `message?: string`：失败提示文案
 - `trigger?: 'change' | 'blur' | 'submit'`：触发时机，默认 `'submit'`；`'change'` 在 `value` 变化时即检，`'blur'` 经 `triggerBlur()` 或子控件注入 `'msFormItemBlur'` 触发
-- `validator?: (value: string) => boolean | string | Promise<boolean | string>`：同步或异步自定义校验器（返回 `true` 或 `''` 通过；返回 `false` 取 `rule.message` 或兜底文案；返回非空字符串直接作错误文案）
+- `validator?(value: unknown): boolean | string | Promise<boolean | string>`。返回 `true` 或 `''` 通过，返回 `false` 取 `rule.message` 或兜底文案，返回非空字符串直接作错误文案。异步规则使用 `await validateAsync()`，同步 `validate()` 不等待 Promise。
+
+从 `@/uni_modules/ms-ui` 导入 `MsFormRule` 和 `MsFormRuleTrigger`，表单及表单项共用同一规则类型。公共入口默认字段值为 `unknown`，指定 `MsFormRule<string>` 后可直接写 `validator: value => value.trim().length > 0`。旧内部路径默认保留 `any` 推断。
 
 校验顺序与边界：
 1. `errorMessage`（外部错误最高优）→ 快捷属性（`required` → `rule` → `min`/`max`）→ `rules` 按声明顺序串行短路

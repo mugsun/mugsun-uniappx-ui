@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+### 修复
+
+- 增加 `revokeMsConsent()` 复位 UI 授权，撤回期间忽略系统主题通知并门控监听
+- 再授权时刷新主题，固定模式切回自动时补读系统设置并联动 `ms-config-provider`
+- 保留 `MsChatMessage`，新增 `MsChatMessageInput`，隔离数字、字符串与匿名消息键
+- 表单公共规则 `MsFormRule<T>` 统一支持泛型与异步校验，兼容旧路径字段推断
+- 补齐 `registry.json` 跨目录/内部模板依赖并标明 `ms-chat` 可选 `ms-markdown`
+- `llms-index.json` 输出完整公开方法名并由 `AiAssetsSync` 双向校验源码一致
+
+### 工程与质量
+
+- 新增 `tsconfig.contracts.json` 并将严格 TypeScript 公开 API 契约校验接入 `verify-all`
+- 补充 `WeakMap`/泛型面向蒸汽字节码模式运行时说明
 - 升级 CI 工作流 `actions/setup-node` 至 `v7.2.0`（SHA 钉死）
 
 ## [1.1.2] - 2026-12-30

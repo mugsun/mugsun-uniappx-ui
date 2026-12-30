@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { asyncRule, fromLegacy, fromPublic, messages, readLegacy } from './public-api.ts'
 
 const REPO = process.cwd()
 
@@ -44,7 +45,9 @@ async function loadModulesForPlatform(platforms, files) {
 export function ref(v) { return { value: v } }
 export function computed(fn) { return { get value() { return fn() } } }
 export function reactive(v) { return v }
-export function inject(_k, d) { return d }
+const context = new Map()
+export function provide(k, v) { context.set(k, v) }
+export function inject(k, d) { return context.has(k) ? context.get(k) : d }
 export function watch(src, cb, opts) { if (opts && opts.immediate) cb(typeof src === 'function' ? src() : src.value, undefined); return () => {} }
 export function nextTick(fn) { if (fn) fn(); return Promise.resolve() }
 export function getCurrentInstance() { return null }
@@ -60,11 +63,17 @@ export function onUnmounted() {}
 		code = preprocessIfdef(code, pset)
 		code = code.replace(/from 'vue'/g, "from './vue-stub.mjs'")
 		code = code.replace(/from '\.\/([a-z0-9-]+)'/g, "from './$1.ts'")
+		code = code.replace(/from '\.\.\/\.\.\/common\/([a-z0-9-]+)'/g, "from './$1.ts'")
 		code = code.replace(/from '\.\.\/\.\.\/ms-ui\/common\/([a-z0-9-]+)'/g, "from './$1.ts'")
 		fs.writeFileSync(path.join(tmp, base), code)
 	}
 	return {
 		importMod: (name) => import(pathToFileURL(path.join(tmp, name)).href),
+		importSnippet: (code) => {
+			const file = path.join(tmp, 'snippet.ts')
+			fs.writeFileSync(file, code)
+			return import(pathToFileURL(file).href)
+		},
 		cleanup: () => fs.rmSync(tmp, { recursive: true, force: true }),
 	}
 }
@@ -83,6 +92,7 @@ const COMMON_FILES = [
 	'uni_modules/ms-ui/common/config.ts',
 	'uni_modules/ms-ui/common/perf-tier.ts',
 	'uni_modules/ms-ui/common/theme.ts',
+	'uni_modules/ms-ui/common/theme-observer.ts',
 	'uni_modules/ms-ui/common/feedback.ts',
 	'uni_modules/ms-ui/common/svg-src.ts',
 	'uni_modules/ms-ui/common/back-stack.ts',
@@ -245,6 +255,329 @@ await test('[perf-tier] maxDurationMs expiry & stale stop handle must not kill c
 		stopA() // stale handle from expired A
 		assert(pt.msPerfFpsMonitoring.value === true, 'Stale stopA() killed active Monitor C')
 		stopC()
+	} finally {
+		env.cleanup()
+	}
+})
+
+await test('[consent] revoke is idempotent, silences theme events and allows a single regrant', async () => {
+	let reads = 0, bindings = 0, grants = 0, notify
+	globalThis.uni = {
+		getDeviceInfo() { return { osTheme: ++reads === 1 ? 'light' : 'dark' } },
+		onOsThemeChange(fn) { bindings++; notify = fn },
+	}
+	const env = await loadModulesForPlatform(['APP'], COMMON_FILES)
+	try {
+		const api = await env.importMod('config.ts')
+		const consent = await env.importMod('consent.ts')
+		const theme = await env.importMod('theme.ts')
+		assert(api.isMsConsentGranted(), 'default must remain granted')
+		theme.setupMsTheme()
+		const off = consent.onMsConsentGranted(() => grants++)
+		api.revokeMsConsent()
+		api.revokeMsConsent()
+		assert(!api.msConsentGranted.value && !consent.isMsConsentGranted(), 'UI flag still granted')
+		notify({ osTheme: 'dark' })
+		assert(!theme.msThemeDark.value && grants === 0 && reads === 1, 'theme changed during withdrawal')
+		api.grantMsConsent()
+		api.grantMsConsent()
+		assert(theme.msThemeDark.value && reads === 2 && bindings === 1 && grants === 1, 'duplicate or missing reactivation')
+		off()
+		api.setMsConsentGranted(false)
+		api.setMsConsentGranted(true)
+		assert(grants === 1 && bindings === 1, 'unsubscribed or duplicate callback fired')
+	} finally {
+		env.cleanup()
+	}
+})
+
+for (const platform of ['APP', 'WEB', 'MP']) {
+	await test(`[theme:${platform}] fixed regrant defers one fresh read until auto`, async () => {
+		let mode = 'light', reads = 0, bindings = 0, notify
+		const read = () => { reads++; return { osTheme: mode, hostTheme: mode } }
+		const bind = fn => { bindings++; notify = fn }
+		globalThis.uni = { getDeviceInfo: read, getAppBaseInfo: read, onOsThemeChange: bind, onHostThemeChange: bind }
+		const env = await loadModulesForPlatform([platform], COMMON_FILES)
+		try {
+			const api = await env.importMod('consent.ts')
+			const theme = await env.importMod('theme.ts')
+			theme.setupMsTheme()
+			assert(reads === 1 && bindings === 1 && !theme.msThemeDark.value, 'initial theme')
+			theme.setMsTheme('light')
+			api.revokeMsConsent()
+			mode = 'dark'
+			notify({ osTheme: mode, hostTheme: mode })
+			api.grantMsConsent()
+			api.grantMsConsent()
+			assert(reads === 1 && !theme.msSystemDark.value && !theme.msThemeDark.value, 'fixed theme probed or changed')
+			theme.setMsTheme('auto')
+			theme.setMsTheme('auto')
+			assert(theme.msThemeDark.value && reads === 2 && bindings === 1, 'stale theme or duplicate binding')
+			api.revokeMsConsent()
+			mode = 'light'
+			api.grantMsConsent()
+			assert(!theme.msThemeDark.value && reads === 3 && bindings === 1, 'auto regrant missed light theme')
+		} finally {
+			env.cleanup()
+		}
+	})
+}
+
+for (const platform of ['APP', 'WEB', 'MP', 'MP-fallback']) {
+	await test(`[theme-observer:${platform}] consent gates system events and preserves local mutations`, async () => {
+		const handlers = []
+		const removed = []
+		const bind = fn => handlers.push(fn)
+		const off = id => removed.push(id)
+		let mutate, disconnected = false, changes = 0, queries = 0
+		globalThis.uni = {
+			onOsThemeChange: bind, onAppThemeChange: bind, offOsThemeChange: off, offAppThemeChange: off,
+			onHostThemeChange: platform === 'MP-fallback' ? undefined : bind, offHostThemeChange: off,
+			onThemeChange: bind, offThemeChange: off,
+		}
+		const prevObs = globalThis.MutationObserver
+		globalThis.MutationObserver = class {
+			constructor(fn) { mutate = fn }
+			observe() {}
+			disconnect() { disconnected = true }
+		}
+		globalThis.window = {
+			matchMedia() {
+				queries++
+				return { addEventListener: (_, fn) => bind(fn), removeEventListener: (_, fn) => off(fn) }
+			},
+		}
+		const env = await loadModulesForPlatform([platform.split('-')[0]], COMMON_FILES)
+		try {
+			const api = await env.importMod('consent.ts')
+			const { attachMsThemeObserver } = await env.importMod('theme-observer.ts')
+			api.revokeMsConsent()
+			const stop = attachMsThemeObserver({ value: null }, () => changes++, { observeStyle: true })
+			assert(handlers.length === 0 && queries === 0, 'system subscription before consent')
+			if (platform === 'WEB') {
+				mutate()
+				assert(changes === 1, 'lost local mutations before consent')
+				changes = 0
+			}
+			api.grantMsConsent()
+			const count = platform === 'APP' ? 2 : 1
+			assert(handlers.length === count && changes === 1, 'initial grant did not bind and refresh')
+			for (const fn of handlers) fn({})
+			assert(changes === count + 1, 'authorized event ignored')
+			api.revokeMsConsent()
+			changes = 0
+			for (const fn of handlers) fn({})
+			assert(changes === 0, 'system event dispatched after revoke')
+			if (platform === 'WEB') {
+				mutate()
+				assert(changes === 1, 'local mutation lost during revoke')
+				changes = 0
+			}
+			api.grantMsConsent()
+			api.grantMsConsent()
+			assert(changes === 1 && handlers.length === count, 'missing refresh or duplicate rebind')
+			stop()
+			stop()
+			assert(removed.length === count, 'cleanup count')
+			if (platform === 'WEB' || platform === 'MP-fallback') {
+				assert(removed[0] === handlers[0], 'wrong callback removed')
+			} else {
+				assert(removed.every((id, i) => id === i + 1), 'wrong numeric listener ID')
+			}
+			if (platform === 'WEB') {
+				assert(disconnected && queries === 1, 'media query or local observer lifecycle')
+				mutate()
+			}
+			api.revokeMsConsent()
+			api.grantMsConsent()
+			for (const fn of handlers) fn({})
+			assert(changes === 1 && handlers.length === count, 'stopped observer reactivated')
+		} finally {
+			if (prevObs === undefined) delete globalThis.MutationObserver
+			else globalThis.MutationObserver = prevObs
+			env.cleanup()
+		}
+	})
+}
+
+await test('[ms-config-provider] mounted inherit provider and consumers resync after regrant', async () => {
+	let mode = 'dark', listener, reads = 0
+	globalThis.uni = {
+		getAppBaseInfo() { reads++; return { appTheme: 'auto' } },
+		getDeviceInfo() { return { osTheme: mode } },
+		onOsThemeChange(fn) { listener = fn; return 7 },
+	}
+	const env = await loadModulesForPlatform(['APP'], COMMON_FILES)
+	try {
+		const api = await env.importMod('consent.ts')
+		const source = fs.readFileSync('uni_modules/ms-ui/components/ms-config-provider/ms-config-provider.uvue', 'utf8')
+		const script = preprocessIfdef(source.split('<script setup lang="ts">')[1].split('</script>')[0], new Set(['APP']))
+		const provider = await env.importSnippet(`
+			import { computed, ref, inject, provide, watch, onMounted } from './vue-stub.mjs'
+			const defineOptions = () => {}, defineProps = () => ({}), defineEmits = () => () => {}
+			const withDefaults = (_, defaults) => defaults
+			export let stop, methods
+			const onBeforeUnmount = fn => { stop = fn }
+			const defineExpose = obj => { methods = obj }
+			${script.replace(/from '\.\.\/\.\.\/common\/([a-z-]+)'/g, "from './$1.ts'")}
+		`)
+		const { useMsConfig } = await env.importMod('config-context.ts')
+		const config = useMsConfig()
+		const dark = () => provider.methods.getConfig().isDark
+		assert(dark() && config.isDark.value, 'initial inherited dark theme lost')
+		api.revokeMsConsent()
+		mode = 'light'
+		listener({ osTheme: mode })
+		assert(dark() && config.isDark.value && reads === 1, 'theme changed while revoked')
+		api.grantMsConsent()
+		assert(!dark() && !config.isDark.value && reads === 2, 'provider missed refresh')
+		mode = 'dark'
+		listener({ osTheme: mode })
+		assert(dark() && config.isDark.value, 'authorized update missed')
+		const theme = await env.importMod('theme.ts')
+		theme.setupMsTheme({ defaultMode: 'light' })
+		assert(!dark() && !config.isDark.value, 'inherited host overrode fixed light mode')
+		provider.stop()
+		api.revokeMsConsent()
+		api.grantMsConsent()
+		assert(reads === 3, 'unmounted provider still reading host')
+	} finally {
+		env.cleanup()
+	}
+})
+
+await test('[ms-chat] public messages, legacy fallbacks, explicit empty fields and stream key', async () => {
+	const src = fs.readFileSync('uni_modules/ms-ui/components/ms-chat/ms-chat.uvue', 'utf8')
+	const env = await loadModulesForPlatform([], [])
+	try {
+		// 只运行行归一化与滚动监听，不加载任何扩展包。
+		const stream = src.match(/const streamWatchKey = computed\([\s\S]*?^\s*\}\)/m)
+		assert(stream, 'streamWatchKey missing')
+		const { read } = await env.importSnippet(`
+			import { computed } from './vue-stub.mjs'
+			export function read(props: any) {
+				${src.slice(src.indexOf('const fallbackKeyMap'), src.indexOf('const openThinking'))}
+				${src.slice(src.indexOf('function str('), src.indexOf('const actionList'))}
+				${stream[0]}
+				return [rows.value, streamWatchKey.value]
+			}
+		`)
+		const [rows, key] = read({ messages })
+		const [plain, rich, tool, mixed, old] = rows
+		assert(plain.text === '你好' && plain.datetime === '09:00' && plain.format === 'text' && plain.images.length === 1, 'plain row')
+		assert(rich.text === '**新**' && rich.format === 'markdown' && rich.status === 'streaming', 'Markdown stream')
+		assert(tool.role === 'tool' && tool.raw === messages[2], 'tool row or raw identity lost')
+		assert(!mixed.text && !mixed.datetime && !mixed.status && mixed.format === 'text', 'legacy fields overrode explicit values')
+		assert(old.text === '历史' && old.datetime === '08:59' && old.format === 'markdown' && old.status === 'streaming', 'legacy row')
+		assert(readLegacy(old.raw) === '3历史', 'legacy consumer failed')
+		assert(key === '5:2:0:streaming', 'scroll watcher missed legacy fields')
+	} finally {
+		env.cleanup()
+	}
+})
+
+await test('[ms-chat] mixed IDs and anonymous messages keep isolated state across prepends', async () => {
+	const src = fs.readFileSync('uni_modules/ms-ui/components/ms-chat/ms-chat.uvue', 'utf8')
+	const env = await loadModulesForPlatform([], [])
+	const events = []
+	globalThis.uni = { setClipboardData: ({ success }) => success() }
+	try {
+		const { mount } = await env.importSnippet(`
+			import { computed, ref } from './vue-stub.mjs'
+			export function mount(props: any, emit: any) {
+				let isDestroy = false
+				${src.slice(src.indexOf('const fallbackKeyMap'), src.indexOf('const rootClass'))}
+				${src.slice(src.indexOf('function str('), src.indexOf('const actionList'))}
+				${src.slice(src.indexOf('function onToggleThinking('), src.indexOf('function clearProgScrollTimer('))}
+				return { rows, openThinking, feedbackMap, copiedRow, onToggleThinking, onAction, onBubbleClick, onBubbleLongPress, clearCopyTimer }
+			}
+		`)
+		const props = { messages: [1, '1', 'anon-1', undefined, 'a:1', 0, '0', undefined].map(id => ({ id, role: 'assistant', text: 'OK' })) }
+		const chat = mount(props, (name, detail) => events.push([name, detail.id]))
+		const before = chat.rows.value
+		assert(new Set(before.map(r => r.key)).size === before.length, 'number/string/anonymous key collision')
+		try {
+			chat.onToggleThinking(before[0])
+			chat.onAction(before[1], 'good')
+			chat.onAction(before[3], 'copy')
+			chat.onBubbleClick(before[0])
+			chat.onBubbleLongPress(before[1])
+			assert(events[1][1] === '1' && events[2][1] === '' && events[3][1] === 1 && events[4][1] === '1', 'event id type changed')
+			props.messages.unshift({ role: 'user', text: 'history' })
+			props.reverse = true
+			const after = chat.rows.value
+			for (const row of after) {
+				const i = before.findIndex(r => r.raw === row.raw)
+				if (i >= 0) assert(row.key === before[i].key, 'unstable key after history prepend')
+				assert(!!chat.openThinking.value[row.key] === (i === 0), 'thinking state leaked')
+				assert((chat.feedbackMap.value[row.key] === 'good') === (i === 1), 'feedback leaked')
+				assert((chat.copiedRow.value === row.key) === (i === 3), 'copy state leaked')
+			}
+		} finally {
+			chat.clearCopyTimer()
+		}
+	} finally {
+		env.cleanup()
+	}
+})
+
+await test('[registry] minimal installs include shared art and allow core-only chat', async () => {
+	const { items } = JSON.parse(fs.readFileSync('uni_modules/ms-ui/registry.json', 'utf8'))
+	const registry = new Map(items.map(item => [item.name, item]))
+	function installedFiles(root, omit = '') {
+		const files = new Set(), seen = new Set()
+		function add(name) {
+			if (seen.has(name) || name === omit) return
+			seen.add(name)
+			const item = registry.get(name)
+			assert(item, `unknown dependency ${name}`)
+			for (const file of item.files) files.add(file)
+			for (const dep of item.registryDependencies) {
+				if (!item.optionalDependencies?.includes(dep)) add(dep)
+			}
+		}
+		add(root)
+		return files
+	}
+	const art = 'uni_modules/ms-ui/components/ms-empty/illustration-art.uvue'
+	for (const name of ['ms-image', 'ms-image-viewer', 'ms-cropper', 'ms-camera', 'ms-privacy-modal', 'ms-webview']) {
+		const files = installedFiles(name)
+		assert(files.has(art) && fs.existsSync(art), `${name} missing shared illustration`)
+		assert(!installedFiles(name, 'ms-empty').has(art), `${name} unexpected duplicate illustration`)
+	}
+	const core = installedFiles('ms-chat')
+	assert(core.has('uni_modules/ms-ui/components/ms-chat/chat-row.uvue'), 'chat row missing')
+	assert(![...core].some(f => f.includes('/ms-markdown/')), 'text chat pulled optional Markdown')
+})
+
+await test('[types] generated declarations preserve exported chat and form types', async () => {
+	const declarations = fs.readFileSync('uni_modules/ms-ui/types/components.d.ts', 'utf8')
+	for (const [component, prop] of [
+		['MsChat', 'messages?: MsChatMessageInput[]'],
+		['MsForm', 'rules?: Record<string, MsFormRule[]>'],
+		['MsFormItem', 'rules?: MsFormRule[]'],
+	]) {
+		const line = declarations.split('\n').find(s => s.trimStart().startsWith(component + ':'))
+		assert(line?.includes(prop), `${component} public prop lost: ${prop}`)
+	}
+})
+
+await test('[ms-form-item] public Promise validator handles true, false, messages and trigger filtering', async () => {
+	const env = await loadModulesForPlatform([], ['uni_modules/ms-ui/common/i18n.ts', 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
+	try {
+		const { evaluateFormItemAsync } = await env.importMod('form-rule.ts')
+		const field = value => ({ value, label: '', errorMessage: '', min: -1, max: -1, message: '', required: false, rule: 'none' })
+		const check = (value, trigger) => evaluateFormItemAsync(field(value), [asyncRule], trigger)
+		assert(await check('可用') === '', 'true must pass')
+		assert(await check('拒绝') === '不通过', 'false must use rule.message')
+		assert(await check('占用', 'blur') === '已占用', 'custom message lost')
+		assert(await check('占用', 'change') === '', 'wrong trigger ran')
+		assert(!fromLegacy.validator(' ') && await fromPublic.validator(' OK '), 'old/internal or typed validator')
+		const rejected = new Error('offline')
+		const result = await evaluateFormItemAsync(field('test'), [
+			{ validator: async () => { throw rejected } },
+		]).catch(err => err)
+		assert(result === rejected, 'validator rejection swallowed')
 	} finally {
 		env.cleanup()
 	}

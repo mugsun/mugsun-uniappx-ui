@@ -89,16 +89,20 @@ export type MsUploadFile = {
 	message?: string
 }
 
-export type MsFormRule = {
+export type MsFormRuleTrigger = 'change' | 'blur' | 'submit'
+
+export type MsFormRule<T = unknown> = {
 	required?: boolean
 	message?: string
 	min?: number
 	max?: number
 	pattern?: RegExp | string
-	trigger?: 'blur' | 'change' | 'submit'
-	validator?: (value: unknown) => boolean | string
+	trigger?: MsFormRuleTrigger
+	/** 异步规则请用 validateAsync() 等待结果。字段值由各输入组件决定。 */
+	validator?(value: T): boolean | string | Promise<boolean | string>
 }
 
+/** 历史消息契约，保留必填字符串及原有三种角色。 */
 export type MsChatMessage = {
 	id: string
 	role: 'user' | 'assistant' | 'system'
@@ -110,6 +114,19 @@ export type MsChatMessage = {
 	thinkingDone?: boolean
 	streaming?: boolean
 	markdown?: boolean
+}
+
+/** ms-chat 可渲染的输入。旧消息也可直接传入，新字段优先于同义旧字段。 */
+export type MsChatMessageInput = Omit<MsChatMessage, 'id' | 'role' | 'content'> & {
+	id?: string | number
+	role: MsChatMessage['role'] | 'tool'
+	text?: string
+	datetime?: string
+	format?: 'text' | 'markdown'
+	status?: '' | 'pending' | 'error' | 'streaming' | 'done'
+	image?: string
+	images?: string[]
+	content?: string
 }
 
 export type MsTimelineItem = {
