@@ -6,6 +6,38 @@
 
 ## [Unreleased]
 
+## [1.1.5] - 2027-01-01
+
+### 新增
+
+- 新增统一运行时空值安全解析模块 `uni_modules/ms-ui/common/runtime-safe.ts`
+  与默认关闭、零 PII、不自动发网的函数式诊断埋点模块
+  `uni_modules/ms-ui/common/diagnostics.ts`（提供 `configureMsDiagnostics`、
+  `setMsDiagnosticHandler`、`onMsDiagnostic`、`attachMsErrorHandler` 等 API）
+- `ms-devtool` 新增中英文「诊断 / Diagnostics」标签页，支持按级别筛选、
+  复制脱敏报告与撤回隐私同意时自动清空记录
+- 沉淀永久化 Android 真机全量巡检脚本 `android-crawl.mjs`、离线爬虫工具
+  契约测试 `crawl-tooling.mjs`，并在 `systemic-audit.mjs` 新增 6 条 AST
+  规则及全量 `#ifdef` 导入/非 `setup` 脚本检查（升级至 58 项规则、15 项门禁）
+
+### 修复
+
+- 修复全库 57 处以上 `:prop="null"`、稀疏 `[null]` 数组、循环树及原生
+  `<input>`/`<textarea>` 透传 `null` 导致的同步挂载报错与空白塌陷，涵盖
+  `ms-image`、`ms-table`、`ms-tabs`、`ms-chart`、`ms-barrage`、`ms-search`、
+  `ms-dropdown`、`ms-picker*`、`ms-upload`、`ms-tree*`、`ms-barcode` 等高频组件
+- 修复 iOS 蒸汽模式 `ms-chart` 非 `setup` 脚本编译报错并拆出
+  `ios-draw-queue.ts` 错峰队列与 `measureText` 缓存缓解多画布冷启 GL 争用
+- 清零 Android 16 蒸汽真机 `ms-text` / `ms-html` / `ms-markdown` 嵌套文本
+  `StyleTransferManager` 样式告警（11 → 0），修复 `ms-webview` 卸载泄漏与
+  固定高度塌陷、三端 `ms-feedback-dialog` 孤立路由白框及 `ms-card`/`ms-mention`
+  等插槽回退与持久节点样式复位隐患
+- 修复 Web 端 `ms-sticky`/`ms-rolling-number`/`ms-animation` 观察器 `ownKeys`
+  警告与 `ms-text`/`ms-link` 的 `tel:`/`mailto:` 导航阻塞；修复 `ms-form`
+  嵌套点路径校验与过期异步结果、`ms-chat-composer` 双倍键盘/安全区留白、
+  `ms-virtual-list` 鸿蒙作用域插槽与分页截断、`ms-pagination` 缩容卡死、
+  全局 `zIndexCursor` 统一及 `manifest.json` 微信分包登记配置
+
 ## [1.1.4] - 2027-01-01
 
 ### 修复
