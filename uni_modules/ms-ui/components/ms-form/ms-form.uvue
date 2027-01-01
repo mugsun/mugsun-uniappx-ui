@@ -7,6 +7,8 @@
 	 */
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
+	import { msNextTick } from '../../common/next-tick'
+	import { MS_SCROLL_HOST, type MsScrollHost, type MsScrollHostFrame } from '../../common/scroll-host'
 	import { syncMsA11y } from '../../common/a11y'
 	import type { MsFormRule } from '../ms-form-item/form-rule'
 	import type { MsFormFieldError, MsFormValidateOptions, MsFormValidateResult } from '../../types/index'
@@ -256,23 +258,35 @@
 		})
 	}
 
+	const viewportHost: MsScrollHost = {
+		async measure(): Promise<MsScrollHostFrame | null> {
+			const scrollTop = await queryViewportScrollTop()
+			return scrollTop == null ? null : { top: 0, scrollTop }
+		},
+		scrollTo(top: number): void {
+			uni.pageScrollTo({ scrollTop: top, duration: msConfig.reducedMotion.value ? 0 : 240 })
+		},
+	}
+	// 仅无提供方时使用视口。弹层显式提供 null，禁止滚动底页。
+	const host = inject<MsScrollHost | null>(MS_SCROLL_HOST, viewportHost)
+
 	async function scrollToEntry(entry: MsFormRegisteredEntry): Promise<void> {
+		if (host == null) return
 		const seq = validateSeq
 		const revision = entry.revision()
 		const stale = (): boolean => destroyed || seq != validateSeq || registry.get(entry.uid) != entry || entry.revision() != revision
 		try {
-			const itemTop = await entry.getTop()
-			if (itemTop == null || stale()) return
-			const currentScrollTop = await queryViewportScrollTop()
-			if (currentScrollTop == null || stale()) return
-			const targetTop = Math.max(0, currentScrollTop + itemTop - props.scrollOffset)
+			// 等待错误文案完成布局，再在同一帧测量容器与表单项。
+			await new Promise<void>((resolve) => msNextTick(resolve, instance))
+			if (stale()) return
+			const [frame, itemTop] = await Promise.all([host.measure(), entry.getTop()])
+			if (frame == null || itemTop == null || stale() || frame.isCurrent?.() == false) return
+			const targetTop = Math.max(0, frame.scrollTop + itemTop - frame.top - props.scrollOffset)
+			if (!Number.isFinite(targetTop)) return
 			emit('scroll-error', { name: entry.name, top: targetTop, itemTop })
-			uni.pageScrollTo({
-				scrollTop: targetTop,
-				duration: msConfig.reducedMotion.value ? 0 : 240,
-			})
+			if (!stale() && frame.isCurrent?.() != false) host.scrollTo(targetTop)
 		} catch (_e) {
-			// 嵌套在 scroll-view / 弹层内时已通过 scroll-error 事件交由宿主滚动
+			// 宿主测量失败时放弃定位，避免误滚底页。
 		}
 	}
 

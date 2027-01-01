@@ -97,7 +97,7 @@ export type MsFeedbackConfig = {
 }
 
 export type MsFeedbackHost = {
-	showToast: (opts: MsToastOptions) => void
+	showToast: (opts: MsToastOptions, onRelease?: () => void) => void
 	hideToast: () => void
 	showModal: (opts: MsModalOptions) => Promise<boolean>
 	showActionSheet: (opts: MsActionSheetOptions) => Promise<number>
@@ -151,9 +151,63 @@ function armToastWatchdog(session: MsFeedbackDialogSession, opts: MsToastOptions
 			if (activeToastSessionId == sid) {
 				closeMsFeedbackDialogSession(sid)
 			}
-		}, dur + 650)
+		}, dur + 650) as unknown as number
 	} else {
 		session.expiresAt = 0
+	}
+}
+
+type FeedbackFallbackKind = 'toast' | 'loading'
+type FeedbackFallbackOwner = {
+	generation: number
+	kind: FeedbackFallbackKind
+	target: 'native' | 'host'
+	host: MsFeedbackHost | null
+}
+
+const fallbackOwners = new Map<FeedbackFallbackKind, FeedbackFallbackOwner>()
+const fallbackGeneration = { toast: 0, loading: 0 }
+
+function dismissFallback(kind: FeedbackFallbackKind): void {
+	const owner = fallbackOwners.get(kind)
+	if (owner == null) return
+	// 目标回调可同步触发下一次显示，先解除旧归属。
+	fallbackOwners.delete(kind)
+	try {
+		if (owner.target == 'host') {
+			owner.host?.hideToast()
+		} else if (typeof uni != 'undefined') {
+			if (owner.kind == 'loading') uni.hideLoading()
+			else uni.hideToast()
+		}
+	} catch (_e) {}
+}
+
+function beginFeedback(kind: FeedbackFallbackKind): boolean {
+	const generation = ++fallbackGeneration[kind]
+	dismissFallback(kind)
+	return generation == fallbackGeneration[kind]
+}
+
+function showFallback(kind: FeedbackFallbackKind, opts: MsToastOptions, host: MsFeedbackHost | null): void {
+	const generation = fallbackGeneration[kind]
+	// 同一宿主只有一个 toast 槽，复用时旧类型的 hide 不能关闭新内容。
+	const other = kind == 'loading' ? 'toast' : 'loading'
+	if (host != null && fallbackOwners.get(other)?.host == host) fallbackOwners.delete(other)
+	fallbackOwners.set(kind, { generation, kind, target: host == null ? 'native' : 'host', host })
+	const release = (): void => {
+		if (fallbackOwners.get(kind)?.generation == generation) fallbackOwners.delete(kind)
+	}
+	try {
+		if (host != null) {
+			host.showToast(opts, release)
+		} else if (kind == 'loading') {
+			uni.showLoading({ title: opts.message, mask: true })
+		} else {
+			showNativeToast(opts)
+		}
+	} catch (_e) {
+		release()
 	}
 }
 
@@ -190,6 +244,8 @@ export function unregisterMsFeedbackHost(host: MsFeedbackHost): void {
 	if (idx >= 0) {
 		hosts.splice(idx, 1)
 	}
+	if (fallbackOwners.get('toast')?.host == host) dismissFallback('toast')
+	if (fallbackOwners.get('loading')?.host == host) dismissFallback('loading')
 }
 
 export function getMsFeedbackHostCount(): number {
@@ -358,10 +414,13 @@ function showNativeOrHostToast(opts: MsToastOptions): void {
 	const msg = typeof opts.message == 'string' ? opts.message : opts.message != null ? String(opts.message) : ''
 	const normalized: MsToastOptions = { ...opts, message: msg }
 	const host = activeHost()
-	if (host != null) {
-		host.showToast(normalized)
-		return
+	if (host != null || (typeof uni != 'undefined' && typeof uni.showToast == 'function')) {
+		showFallback('toast', normalized, host)
 	}
+}
+
+function showNativeToast(normalized: MsToastOptions): void {
+	const msg = normalized.message
 	if (normalized.type == 'success' || normalized.type == 'warning' || normalized.type == 'error') {
 		msHaptic(normalized.type == 'error' ? 'medium' : 'light')
 	}
@@ -372,19 +431,16 @@ function showNativeOrHostToast(opts: MsToastOptions): void {
 		icon = 'none'
 	}
 	// #endif
-	if (typeof uni != 'undefined' && typeof uni.showToast == 'function') {
-		try {
-			uni.showToast({
-				title: msg,
-				icon: icon,
-				duration: normalized.duration != null ? normalized.duration! : 2000,
-				mask: normalized.mask == true,
-			})
-		} catch (_e) {}
-	}
+	uni.showToast({
+		title: msg,
+		icon: icon,
+		duration: normalized.duration != null ? normalized.duration! : 2000,
+		mask: normalized.mask == true,
+	})
 }
 
 export function msToast(input: string | MsToastOptions): void {
+	if (!beginFeedback('toast')) return
 	const opts: MsToastOptions =
 		input == null
 			? ({ message: '' } as MsToastOptions)
@@ -394,7 +450,7 @@ export function msToast(input: string | MsToastOptions): void {
 	const isBlocking = opts.mask == true
 	// #ifdef APP
 	// App 蒸汽端 uni.openDialogPage 是原生全屏弹窗层，会吞掉整屏触摸事件；
-	// 非阻断轻提示（mask !== true）严禁走 dialogPage，优先走同页宿主或原生非阻断 uni.showToast({ mask: false })
+	// 非阻断轻提示（mask != true）严禁走 dialogPage，优先走同页宿主或原生非阻断 uni.showToast({ mask: false })
 	if (!isBlocking) {
 		if (activeToastSessionId.length > 0) {
 			closeMsFeedbackDialogSession(activeToastSessionId)
@@ -442,36 +498,25 @@ export function msToast(input: string | MsToastOptions): void {
 		expiresAt: 0,
 	}
 	openDialogWithFallback(session, () => {
-		showNativeOrHostToast(opts)
+		showNativeOrHostToast(session.toast != null ? session.toast : opts)
 	})
 	if (sessions.has(session.id) && activeToastSessionId == session.id) {
 		armToastWatchdog(session, opts)
 	}
 }
 
+// 关闭弹窗时可能同步触发新的反馈，只清理本轮开始前遗留的回退层。
 export function msHideToast(): void {
-	let handled = false
-	if (activeToastSessionId.length > 0) {
-		handled = closeMsFeedbackDialogSession(activeToastSessionId)
-	}
-	const host = activeHost()
-	if (host != null) {
-		host.hideToast()
-		handled = true
-	}
-	// #ifdef APP
+	const generation = ++fallbackGeneration.toast
 	try {
-		uni.hideToast()
-	} catch (_e) {}
-	// #endif
-	if (!handled && typeof uni != 'undefined' && typeof uni.hideToast == 'function') {
-		try {
-			uni.hideToast()
-		} catch (_e) {}
+		if (activeToastSessionId.length > 0) closeMsFeedbackDialogSession(activeToastSessionId)
+	} finally {
+		if (generation == fallbackGeneration.toast) dismissFallback('toast')
 	}
 }
 
 export function msLoading(message: string = ''): void {
+	if (!beginFeedback('loading')) return
 	const raw = typeof message == 'string' ? message : message != null ? String(message) : ''
 	const text = raw.length > 0 ? raw : msT('loading', '加载中…')
 	if (activeLoadingSessionId.length > 0) {
@@ -493,42 +538,20 @@ export function msLoading(message: string = ''): void {
 		dialogPage: null,
 	}
 	openDialogWithFallback(session, () => {
+		const latest = session.loadingMessage != null ? session.loadingMessage : text
 		const host = activeHost()
-		if (host != null) {
-			host.showToast({
-				message: text,
-				type: 'loading',
-				duration: 0,
-				mask: true,
-			} as MsToastOptions)
-			return
-		}
-		if (typeof uni != 'undefined' && typeof uni.showLoading == 'function') {
-			try {
-				uni.showLoading({
-					title: text,
-					mask: true,
-				})
-			} catch (_e) {}
+		if (host != null || (typeof uni != 'undefined' && typeof uni.showLoading == 'function')) {
+			showFallback('loading', { message: latest, type: 'loading', duration: 0, mask: true }, host)
 		}
 	})
 }
 
 export function msHideLoading(): void {
-	if (activeLoadingSessionId.length > 0) {
-		if (closeMsFeedbackDialogSession(activeLoadingSessionId)) {
-			return
-		}
-	}
-	const host = activeHost()
-	if (host != null) {
-		host.hideToast()
-		return
-	}
-	if (typeof uni != 'undefined' && typeof uni.hideLoading == 'function') {
-		try {
-			uni.hideLoading()
-		} catch (_e) {}
+	const generation = ++fallbackGeneration.loading
+	try {
+		if (activeLoadingSessionId.length > 0) closeMsFeedbackDialogSession(activeLoadingSessionId)
+	} finally {
+		if (generation == fallbackGeneration.loading) dismissFallback('loading')
 	}
 }
 
@@ -572,7 +595,7 @@ export function msModal(input: string | MsModalOptions): Promise<boolean> {
 					showCancel: opts.showCancel != false,
 					confirmText: opts.confirmText != null ? opts.confirmText! : msT('confirm', '确定'),
 					cancelText: opts.cancelText != null ? opts.cancelText! : msT('cancel', '取消'),
-					success: (res) => {
+					success: (res: { confirm?: boolean }) => {
 						resolve(res != null && res.confirm == true)
 					},
 					fail: () => {
@@ -640,7 +663,7 @@ export function msActionSheet(opts: MsActionSheetOptions): Promise<number> {
 				uni.showActionSheet({
 					title: safeOpts.title != null ? safeOpts.title! : '',
 					itemList: itemList,
-					success: (res) => {
+					success: (res: { tapIndex: number }) => {
 						const index = res != null && typeof res.tapIndex == 'number' ? res.tapIndex : -1
 						resolveIndex(index < maxNative ? index : -1)
 					},

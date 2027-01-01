@@ -389,7 +389,7 @@ export function releaseMsWebBackGuard(id: string): void {
 				suppressResetTimer = -1
 				suppressOwnPopCount = 0
 				maybeUnbindWebPopState()
-			}, 200)
+			}, 200) as unknown as number
 			window.history.back()
 			return
 		}

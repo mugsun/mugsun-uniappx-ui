@@ -1,7 +1,8 @@
 <script setup lang="ts">
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { useSafeArea, isMpNativeNavPage } from '../../common/safe-area'
+	import { useSafeArea, readMsViewportTopInset } from '../../common/safe-area'
+	import { MS_SCROLL_HOST, type MsScrollHost } from '../../common/scroll-host'
 	import { useKeyboard } from '../../common/keyboard'
 	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
@@ -120,6 +121,8 @@
 	const safeMetrics = useSafeArea()
 	const keyboard = useKeyboard()
 	const winSize = useWindowSize()
+	// 弹层内容与底页的滚动坐标系相互独立。
+	provide<MsScrollHost | null>(MS_SCROLL_HOST, null)
 	const slots = useSlots()
 	const hasHeaderSlot = computed((): boolean => slots['header'] != null)
 	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
@@ -136,38 +139,6 @@
 	let bodySwipeMode: 'pending' | 'swipe' | 'ignore' = 'ignore'
 	let bodyStartX = 0
 	let bodyStartY = 0
-
-	function readViewportTopInset(): number {
-		try {
-			const info = uni.getWindowInfo()
-			if (info == null) {
-				return 0
-			}
-			const sb = info.statusBarHeight != null && info.statusBarHeight > 0 ? Math.round(info.statusBarHeight) : 0
-			const insetTop =
-				info.safeAreaInsets != null && info.safeAreaInsets.top > 0 ? Math.round(info.safeAreaInsets.top) : 0
-			// #ifdef APP
-			// 原生导航栏页面的可视窗口已从导航栏底缘起算（screenHeight - windowHeight >= statusBar + 36），
-			// 不再叠加状态栏高度，避免侧边/顶部抽屉出现双重空白；仅自定义导航栏全屏页自动让出状态栏。
-			const screenH = info.screenHeight != null && info.screenHeight > 0 ? info.screenHeight : 0
-			const winH = info.windowHeight != null && info.windowHeight > 0 ? info.windowHeight : 0
-			if (screenH > 0 && winH > 0 && screenH - winH >= sb + 36) {
-				return 0
-			}
-			return insetTop > 0 ? insetTop : sb
-			// #endif
-			// #ifdef WEB
-			return info.windowTop > 0 ? 0 : insetTop
-			// #endif
-			// #ifdef MP-WEIXIN
-			if (isMpNativeNavPage()) {
-				return 0
-			}
-			return insetTop > 0 ? insetTop : sb
-			// #endif
-		} catch (_e) {}
-		return 0
-	}
 
 	const resolvedShowHandle = computed((): boolean => {
 		if (props.showHandle != null) {
@@ -241,7 +212,7 @@
 			if (props.safeAreaInsetTop == true && insets.top > 0) {
 				style['padding-top'] = insets.top.toString() + 'px'
 			} else if (props.safeAreaInsetTop == null) {
-				const vpTop = readViewportTopInset()
+				const vpTop = readMsViewportTopInset()
 				if (vpTop > 0) {
 					style['padding-top'] = vpTop.toString() + 'px'
 				}

@@ -3,7 +3,7 @@
 	 * 倒计时：整秒/整百毫秒余数对齐调度 + uni.onAppShow 回前台即时校准，
 	 * 支持 time 毫秒时长与 targetTime 截止时间戳、全 token 格式（DD/D/HH/H/mm/m/ss/s/SSS/SS/S）、
 	 * 自定义单位与分隔符、xs–xl 全尺寸阶梯、语义色盒（primary/danger/warning/success/neutral）、
-	 * App 等宽防抖、ARIA 与 externalClasses。
+	 * Android/鸿蒙等宽防抖、ARIA 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
 	// #ifdef WEB
@@ -69,6 +69,8 @@
 		size?: Size
 		/** 分隔处是否显示单位字（否则保留 format 分隔符或 : / .） */
 		splitWithUnit?: boolean
+		/** 分隔符与单位在深色遮罩上的前景色 */
+		separatorTone?: 'default' | 'on-overlay'
 		/** 自定义单位文案（默认 天/时/分/秒/毫秒） */
 		units?: CountdownUnits | null
 		/** 倒计时结束时是否触发轻触觉 */
@@ -88,6 +90,7 @@
 		theme: 'default',
 		tone: 'primary',
 		splitWithUnit: false,
+		separatorTone: 'default',
 		units: null,
 		finishHaptic: false,
 		ariaLabel: '',
@@ -317,7 +320,7 @@
 	const segments = computed((): Seg[] => computedDisplay.value.segs)
 
 	const usePlain = computed((): boolean => {
-		return normTheme.value == 'default' && !props.splitWithUnit
+		return normTheme.value == 'default' && !props.splitWithUnit && props.separatorTone != 'on-overlay'
 	})
 
 	const rootClass = computed((): string => {
@@ -366,6 +369,7 @@
 
 	function splitClassAt(index: number): string {
 		const parts: string[] = ['ms-countdown__split', 'ms-countdown__split--' + normSize.value]
+		if (props.separatorTone == 'on-overlay') parts.push('ms-countdown__split--on-overlay')
 		if (props.splitWithUnit) {
 			parts.push('ms-countdown__split--unit')
 			if (index == segments.value.length - 1) {
@@ -581,12 +585,17 @@
 	.ms-countdown__plain {
 		color: var(--ms-color-text, #{$ms-color-text});
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef APP-IOS */
+		font-weight: bold;
+		/* #endif */
+		/* #ifndef APP-IOS */
 		font-weight: $ms-font-weight-semibold;
+		/* #endif */
 		opacity: 1;
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
-		/* #ifdef APP */
+		/* #ifdef APP-ANDROID || APP-HARMONY */
 		font-family: monospace;
 		/* #endif */
 	}
@@ -637,13 +646,18 @@
 	.ms-countdown__digit {
 		color: var(--ms-color-text, #{$ms-color-text});
 		font-size: var(--ms-font-md, #{$ms-font-md});
+		/* #ifdef APP-IOS */
+		font-weight: bold;
+		/* #endif */
+		/* #ifndef APP-IOS */
 		font-weight: $ms-font-weight-semibold;
+		/* #endif */
 		text-align: center;
 		opacity: 1;
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
-		/* #ifdef APP */
+		/* #ifdef APP-ANDROID || APP-HARMONY */
 		font-family: monospace;
 		/* #endif */
 	}
@@ -669,6 +683,10 @@
 		font-size: var(--ms-font-sm, #{$ms-font-sm});
 		margin-left: 2px;
 		margin-right: 2px;
+	}
+
+	.ms-countdown__split--on-overlay {
+		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
 	}
 
 	.ms-countdown__split--unit {

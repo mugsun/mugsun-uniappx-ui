@@ -10,6 +10,7 @@
 | `images` | `string[]` | `[]` | 图片地址列表 |
 | `initialIndex` | `number` | `0` | 打开时的初始页索引 |
 | `showIndex` | `boolean` | `true` | 是否显示顶部胶囊页码 |
+| `safeTop` | `boolean \| null` | `null` | 自动按视口避让状态栏和微信胶囊。`true` 强制开启，`false` 关闭 |
 | `closeBtn` | `boolean` | `true` | 是否显示顶部关闭按钮 |
 | `deleteBtn` | `boolean` | `false` | 是否显示顶部删除按钮 |
 | `saveBtn` | `boolean` | `false` | 是否显示底部「保存图片」胶囊按钮（非 Web 走 `uni.saveImageToPhotosAlbum`，远程图自动 `uni.downloadFile` 中转；Web 触发下载） |

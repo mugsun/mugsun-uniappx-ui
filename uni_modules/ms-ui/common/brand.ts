@@ -144,7 +144,7 @@ export function msPlaceholderStyle(
 			: safeBase <= 15
 				? 'var(--ms-font-md, 14px)'
 				: 'var(--ms-font-lg, 16px)'
-	let webOut = 'color: var(--ms-color-placeholder, #b8bcc4); font-size: ' + fontVar + ';'
+	let webOut = 'color: var(--ms-color-placeholder, #80838c); font-size: ' + fontVar + ';'
 	if (safeLh > 0) {
 		webOut = webOut + ' line-height: 1.5;'
 	}
@@ -155,7 +155,7 @@ export function msPlaceholderStyle(
 	// #endif
 	// #ifndef WEB
 	const isDark = darkOverride != null ? darkOverride! : msActiveDark.value
-	const color = isDark ? '#636366' : '#b8bcc4'
+	const color = isDark ? '#7b7b82' : '#80838c'
 	const fontPx = msActiveFontScaleLg.value ? safeBase + 2 : safeBase
 	let out = 'color: ' + color + '; font-size: ' + fontPx.toString() + 'px;'
 	if (safeLh > 0) {

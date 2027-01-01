@@ -8,7 +8,7 @@
 	import { syncMsA11y, bindMsA11y, syncMsWebA11ySel } from '../../../ms-ui/common/a11y'
 	import { encodeMsSvgDataUri } from '../../../ms-ui/common/svg-src'
 	// #ifdef APP-HARMONY
-	import { getCachedHarmonySvgPath, writeHarmonySvgFile } from '../../../ms-ui/common/svg-src'
+	import { writeHarmonySvgFile } from '../../../ms-ui/common/svg-src'
 	// #endif
 
 	defineOptions({
@@ -71,10 +71,20 @@
 	const hasError = ref(false)
 	let isDestroy = false
 	let a11ySeq = 0
+	type SvgRender = { rev: number, src: string }
+	const renderRev = ref(0)
+	const committedSrc = ref('')
+	let errorRev = -1
+
+	function reportError(rev: number, message: string): void {
+		if (isDestroy || rev != renderRev.value || errorRev == rev) return
+		errorRev = rev
+		emit('error', { errMsg: message } as Record<string, any>)
+	}
+
 	// #ifdef APP-HARMONY
 	const harmonyFileSrc = ref('')
 	const harmonyPending = ref(false)
-	let harmonyWriteSeq = 0
 	// #endif
 
 	const safeSize = computed((): number => {
@@ -156,103 +166,74 @@
 	}
 
 	// #ifdef APP-HARMONY
-	function syncHarmonySvgFile(): void {
-		const seq = ++harmonyWriteSeq
-		const inline = props.source
-		if (inline.length == 0) {
-			harmonyPending.value = false
-			harmonyFileSrc.value = ''
-			return
-		}
-		const markup = normalizeInlineSvg(inline, props.color, safeMode.value)
-		if (markup.length == 0) {
-			harmonyPending.value = false
-			harmonyFileSrc.value = ''
-			return
-		}
-		const cached = getCachedHarmonySvgPath(markup)
-		if (cached.length > 0) {
-			harmonyPending.value = false
-			hasError.value = false
-			harmonyFileSrc.value = cached
-			return
-		}
+	function syncHarmonySvgFile(rev: number): void {
+		const markup = normalizeInlineSvg(props.source, props.color, safeMode.value)
+		harmonyFileSrc.value = ''
+		harmonyPending.value = false
+		if (markup.length == 0) return
 		harmonyPending.value = true
-		writeHarmonySvgFile(
-			markup,
-			(targetPath: string) => {
-				if (isDestroy || seq != harmonyWriteSeq) return
-				harmonyPending.value = false
-				hasError.value = false
-				harmonyFileSrc.value = targetPath
-			},
-			() => {
-				if (isDestroy || seq != harmonyWriteSeq) return
-				harmonyPending.value = false
-				hasError.value = true
-			},
-			'ms_svg_',
-		)
+		const settle = (src: string, writeFailed?: boolean): void => {
+			if (isDestroy || rev != renderRev.value || !harmonyPending.value) return
+			harmonyPending.value = false
+			harmonyFileSrc.value = src
+			if (writeFailed) reportError(rev, 'writeFile:fail')
+		}
+		writeHarmonySvgFile(markup, settle, () => settle(encodeMsSvgDataUri(markup), true), 'ms_svg_')
 	}
+	// #endif
+
 	watch(
-		(): string => props.source + '\u0000' + props.color + '\u0000' + safeMode.value,
+		(): string[] => [props.src, props.source, props.color, safeMode.value],
 		() => {
-			syncHarmonySvgFile()
+			const rev = ++renderRev.value
+			hasError.value = false
+			if (props.source.length > 0 ? props.source.trim().length == 0 : props.src.length == 0) committedSrc.value = ''
+			// #ifdef APP-HARMONY
+			syncHarmonySvgFile(rev)
+			// #endif
 		},
 		{ immediate: true },
 	)
-	// #endif
 
 	const resolvedSrc = computed((): string => {
 		const inline = props.source
 		if (inline.length > 0) {
-			const markup = normalizeInlineSvg(inline, props.color, safeMode.value)
-			if (markup.length == 0) {
-				return ''
-			}
 			// #ifdef APP-HARMONY
 			return harmonyFileSrc.value
 			// #endif
 			// #ifndef APP-HARMONY
-			return encodeMsSvgDataUri(markup)
+			return encodeMsSvgDataUri(normalizeInlineSvg(inline, props.color, safeMode.value))
 			// #endif
 		}
 		return props.src
 	})
 
-	const committedSrc = ref('')
-	const hasImage = computed((): boolean => resolvedSrc.value.length > 0 && !hasError.value)
-	const showPrevLayer = computed((): boolean => hasImage.value && committedSrc.value.length > 0 && committedSrc.value != resolvedSrc.value)
+	// 将事件绑定到该节点创建时的快照，不能在解码回调中读取新图的版本。
+	const renderImages = computed((): SvgRender[] => {
+		if (hasError.value || resolvedSrc.value.length == 0) return []
+		return [{ rev: renderRev.value, src: resolvedSrc.value }]
+	})
+	const showPrevLayer = computed((): boolean => {
+		return !hasError.value && committedSrc.value.length > 0 && committedSrc.value != resolvedSrc.value
+	})
 	const showFallback = computed((): boolean => {
-		if (hasImage.value) return false
 		// #ifdef APP-HARMONY
 		if (harmonyPending.value) return false
 		// #endif
-		return true
+		return renderImages.value.length == 0
 	})
 
-	watch(
-		(): string => resolvedSrc.value,
-		(next: string) => {
-			hasError.value = false
-			if (next.length == 0) {
-				committedSrc.value = ''
-			}
-		},
-	)
-
-	function onLoad(event: UniImageLoadEvent): void {
-		if (isDestroy) return
-		hasError.value = false
-		committedSrc.value = resolvedSrc.value
+	function onLoad(event: UniImageLoadEvent, image: SvgRender): void {
+		if (isDestroy || image.rev != renderRev.value || hasError.value) return
+		committedSrc.value = image.src
 		emit('load', { width: event.detail.width, height: event.detail.height } as Record<string, any>)
 	}
 
-	function onError(event: UniImageErrorEvent): void {
-		if (isDestroy) return
+	function onError(event: UniImageErrorEvent, image: SvgRender): void {
+		if (isDestroy || image.rev != renderRev.value || hasError.value) return
 		hasError.value = true
 		committedSrc.value = ''
-		emit('error', { errMsg: event.detail.errMsg } as Record<string, any>)
+		reportError(image.rev, event.detail.errMsg)
 	}
 
 	function onTap(): void {
@@ -336,17 +317,18 @@
 			:fade-show="false"
 		></image>
 		<image
-			v-if="hasImage"
+			v-for="image in renderImages"
+			:key="image.rev"
 			class="ms-svg__img"
 			:style="imgStyle"
-			:src="resolvedSrc"
+			:src="image.src"
 			:mode="safeMode"
 			:lazy-load="lazyLoad"
 			:fade-show="false"
-			@load="onLoad"
-			@error="onError"
+			@load="onLoad($event, image)"
+			@error="onError($event, image)"
 		></image>
-		<view v-else-if="showFallback" class="ms-svg__fallback-wrap">
+		<view v-if="showFallback" class="ms-svg__fallback-wrap">
 			<slot name="error">
 				<view class="ms-svg__fallback">
 					<ms-icon :name="hasError ? 'alert-circle' : 'image-line'" size="sm" tone="tertiary" :pressable="false" />
@@ -364,17 +346,18 @@
 			:fade-show="false"
 		></image>
 		<image
-			v-if="hasImage"
+			v-for="image in renderImages"
+			:key="image.rev"
 			class="ms-svg__img"
 			:style="imgStyle"
-			:src="resolvedSrc"
+			:src="image.src"
 			:mode="safeMode"
 			:lazy-load="lazyLoad"
 			:fade-show="false"
-			@load="onLoad"
-			@error="onError"
+			@load="onLoad($event, image)"
+			@error="onError($event, image)"
 		></image>
-		<view v-else-if="showFallback" class="ms-svg__fallback-wrap">
+		<view v-if="showFallback" class="ms-svg__fallback-wrap">
 			<slot name="error">
 				<view class="ms-svg__fallback">
 					<ms-icon :name="hasError ? 'alert-circle' : 'image-line'" size="sm" tone="tertiary" :pressable="false" />

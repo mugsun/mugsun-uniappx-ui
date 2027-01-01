@@ -25,6 +25,7 @@ export function checkDiagnostics(api: typeof import('../../uni_modules/ms-ui/ind
 	api.configureMsDiagnostics(diagnostics)
 	api.setMsDiagnosticHandler(handler)
 	const off: () => void = api.onMsDiagnostic(handler)
+	const offChanged: () => void = api.onMsDiagnosticsChanged(() => { api.getMsDiagnostics() })
 	const revoke: () => void = api.onMsConsentRevoked(api.clearMsDiagnostics)
 	const vueHandler: MsVueErrorHandler<Error, { id: number } | null> = (error, instance, info) => {
 		void [error.message, instance?.id, info.length]
@@ -33,10 +34,12 @@ export function checkDiagnostics(api: typeof import('../../uni_modules/ms-ui/ind
 	const detach: () => void = api.attachMsErrorHandler(app)
 	const enabled: boolean = api.isMsDiagnosticsEnabled()
 	if (enabled) api.emitMsDiagnostic(input)
+	api.msWarnOnce(input.component, code)
 	api.msWarnOnce(input.component, code, '', detail)
 	const snapshot: MsDiagnosticEvent[] = api.getMsDiagnostics()
 	snapshot.forEach(handler)
 	detach()
+	offChanged()
 	off()
 	revoke()
 	api.setMsDiagnosticHandler(null)

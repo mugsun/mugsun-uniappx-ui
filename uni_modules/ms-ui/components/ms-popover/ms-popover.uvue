@@ -4,6 +4,7 @@
 	import { normalizeMsTheme } from '../../common/semantic'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
+	import { getMsSafeArea, readMsViewportTopInset } from '../../common/safe-area'
 	import { useMsBackStack } from '../../common/back-stack'
 	// #ifdef WEB
 	import { pushMsWebEsc, removeMsWebEsc } from '../../common/back-stack'
@@ -114,6 +115,7 @@
 	const { width: winWRef, height: winHRef } = useWindowSize()
 	const triggerRef = ref<UniElement | null>(null)
 	const bubbleRef = ref<UniElement | null>(null)
+	const menuContentRef = ref<UniElement | null>(null)
 	let maskStartX = 0
 	let maskStartY = 0
 
@@ -129,8 +131,35 @@
 
 	const instance = getCurrentInstance()
 	const slots = useSlots()
+
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
+
 	const ARROW_SIZE = 6
 	const SAFE_MARGIN = 12
+	const bubbleHeightLimit = ref(0)
+	const measuredMenuH = ref(0)
+	const plainOverflow = ref(false)
+	let measuredSlot = false
+	let measuredSlotW = 0
+	let measuredSlotH = 0
+
+	function verticalBounds(winH: number): { minY: number; maxY: number; arrowH: number } {
+		const minY = SAFE_MARGIN + readMsViewportTopInset()
+		const maxY = Math.max(minY + 1, Math.floor(winH - getMsSafeArea().bottom - SAFE_MARGIN))
+		const arrowH = props.showArrow ? ARROW_SIZE : 0
+		return { minY, maxY, arrowH }
+	}
+
+	function clampTop(raw: number, totalH: number, minY: number, maxY: number, winTop: number): number {
+		let top = Math.max(minY, Math.min(Math.round(raw), Math.floor(maxY - totalH)))
+		// #ifdef WEB
+		top += winTop
+		// #endif
+		return top
+	}
+
 	const availableWidth = computed((): number => {
 		const viewport = winWRef.value > 0 ? winWRef.value : 375
 		return Math.max(1, Math.floor(viewport - SAFE_MARGIN * 2))
@@ -286,7 +315,7 @@
 		// #ifndef APP-HARMONY
 		style['opacity'] = phase.value == 'open' ? '1' : '0'
 		// #endif
-		if (phase.value == 'measure') {
+		if (phase.value == 'measure' && fixedWidth.value <= 0) {
 			style['width'] = availableWidth.value.toString() + 'px'
 		} else if (fixedWidth.value > 0) {
 			style['width'] = fixedWidth.value.toString() + 'px'
@@ -323,24 +352,28 @@
 		return parts.join(' ')
 	})
 
-	const bubbleClass = computed((): string => {
+	function bubbleClass(): string {
 		const parts: string[] = ['ms-popover__bubble', 'ms-popover__bubble--' + resolvedTheme.value]
-		if (hasActions.value) {
-			parts.push('ms-popover__bubble--menu')
-		} else if (slots['content'] == null) {
-			parts.push('ms-popover__bubble--text')
+		if (!hasSlot('content')) {
+			parts.push(hasActions.value ? 'ms-popover__bubble--menu' : 'ms-popover__bubble--text')
+			if (plainOverflow.value) parts.push('ms-popover__bubble--scroll')
 		}
 		return parts.join(' ')
+	}
+
+	const bubbleMaxHeight = computed((): number => {
+		if (bubbleHeightLimit.value > 0) return bubbleHeightLimit.value
+		const { minY, maxY, arrowH } = verticalBounds(winHRef.value || 667)
+		return Math.max(1, maxY - minY - arrowH)
 	})
 
-	const bubbleStyle = computed((): Record<string, string | number> => {
+	function bubbleStyle(): Record<string, string | number> {
 		const style: Record<string, string | number> = {}
 		style['max-width'] = bubbleMaxWidth.value.toString() + 'px'
-		if (hasActions.value && bubbleMaxWidth.value < 136) {
-			style['min-width'] = bubbleMaxWidth.value.toString() + 'px'
-		}
+		style['max-height'] = bubbleMaxHeight.value.toString() + 'px'
+		style['min-width'] = hasActions.value ? Math.min(136, bubbleMaxWidth.value).toString() + 'px' : '0px'
 		// #ifdef APP-HARMONY
-		if (!hasActions.value && slots['content'] == null && safeContent.value.length > 0) {
+		if (!hasActions.value && !hasSlot('content') && safeContent.value.length > 0) {
 			let units = 0
 			for (let i = 0; i < safeContent.value.length; i++) {
 				units = units + (safeContent.value.charCodeAt(i) > 255 ? 2 : 1)
@@ -348,9 +381,28 @@
 			const maxW = bubbleMaxWidth.value
 			const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
 			style['width'] = estW.toString() + 'px'
+		} else {
+			style['width'] = 'auto'
 		}
 		// #endif
 		return style
+	}
+
+	const actionScrollStyle = computed((): Record<string, string | number> => {
+		// 菜单上下各 4px 内边距 + 1px 边框，长列表在气泡内滚动。
+		const sideCap = Math.max(1, bubbleMaxHeight.value - 10)
+		const style: Record<string, string | number> = { 'max-height': sideCap.toString() + 'px' }
+		// #ifdef APP-ANDROID
+		const menuH = measuredMenuH.value > 0 ? measuredMenuH.value : actionRows.value.length * 40
+		style['height'] = Math.min(menuH, sideCap).toString() + 'px'
+		// #endif
+		return style
+	})
+
+	const plainScrollStyle = computed((): Record<string, string | number> => {
+		// 纯文本上下各 8px 内边距 + 1px 边框。仅溢出时挂载滚动容器。
+		const limit = Math.max(1, bubbleMaxHeight.value - 18).toString() + 'px'
+		return { 'max-height': limit, height: limit, width: '100%' }
 	})
 
 	const contentStyle = computed((): Record<string, string | number> => {
@@ -454,7 +506,12 @@
 			const tEl = triggerRef.value
 			const bEl = bubbleRef.value
 			if (tEl != null && bEl != null) {
-				Promise.all([tEl.getBoundingClientRectAsync(), bEl.getBoundingClientRectAsync()])
+				const queries: Promise<DOMRect | null>[] = [tEl.getBoundingClientRectAsync(), bEl.getBoundingClientRectAsync()]
+				// #ifdef APP-ANDROID
+				const menu = menuContentRef.value
+				if (menu != null) queries.push(menu.getBoundingClientRectAsync().catch(() => null))
+				// #endif
+				Promise.all(queries)
 					.then((rects: any[]) => {
 						// #ifdef WEB
 						// Web 端 getBoundingClientRectAsync 相对浏览器视口（已含 windowTop），需归一化到页面体坐标
@@ -513,17 +570,23 @@
 							}, 32)
 							return
 						}
-						if (posTop.value < 0) {
-							posLeft.value = SAFE_MARGIN
-							posTop.value = 120
-						}
-						phase.value = 'open'
+						// 没有触发器坐标就无法保证箭头对齐，不能在任意位置显示。
+						applyVisible(false)
 						return
 					}
 					const trig = ret[0] as any
 					const pop = ret[1] as any
+					measuredSlot = hasSlot('content')
+					const menu = !measuredSlot && hasActions.value
 					let popW = (pop.width as number) ?? 0
 					let popH = (pop.height as number) ?? 0
+					// #ifdef APP-ANDROID
+					if (menu) {
+						const height = ret[2] != null ? ret[2].height as number : 0
+						measuredMenuH.value = height > 0 ? Math.ceil(height) : actionRows.value.length * 40
+						popH = measuredMenuH.value + 10
+					}
+					// #endif
 					if ((popW <= 0 || popH <= 0) && attempt < 6) {
 						retryTimer = setTimeout(() => {
 							retryTimer = -1
@@ -534,10 +597,10 @@
 					// 若极少数平台首帧测量仍返 0，按内容与最大宽兜底估算，绝不退化成 2px 错位条
 					if (popW <= 0 || popH <= 0) {
 						const maxW = bubbleMaxWidth.value
-						if (hasActions.value) {
+						if (menu) {
 							popW = popW > 0 ? popW : Math.min(maxW, 152)
-							popH = popH > 0 ? popH : actionRows.value.length * 44 + 8
-						} else if (safeContent.value.length > 0) {
+							popH = popH > 0 ? popH : actionRows.value.length * 40 + 10
+						} else if (!measuredSlot && safeContent.value.length > 0) {
 							let units = 0
 							for (let i = 0; i < safeContent.value.length; i++) {
 								units = units + (safeContent.value.charCodeAt(i) > 255 ? 2 : 1)
@@ -557,11 +620,8 @@
 					const winW = win.windowWidth > 0 ? win.windowWidth : 375
 					const winH = win.windowHeight > 0 ? win.windowHeight : 667
 					const winTop = win.windowTop ?? 0
-					const minY = SAFE_MARGIN
-					const maxY = winH - SAFE_MARGIN
-					const gap = props.offset >= 0 ? props.offset : 8
-					const arrowH = props.showArrow ? ARROW_SIZE : 0
-					const totalH = popH + arrowH
+					const { minY, maxY, arrowH } = verticalBounds(winH)
+					const desiredGap = props.offset >= 0 ? Math.round(props.offset) : 8
 
 					const trigLeft = (trig.left as number) ?? 0
 					const trigRight = (trig.right as number) ?? (trigLeft + ((trig.width as number) ?? 0))
@@ -571,23 +631,26 @@
 
 					// 1. 垂直翻向判定（SelectorQuery / getBoundingClientRectAsync 返回相对页面视口的坐标，[0, winH]）
 					const wantTop = basePlacement.value.indexOf('top') == 0
-					const spaceAbove = trigTop - minY
-					const spaceBelow = maxY - trigBottom
-					const needH = totalH + gap
-					let shouldFlip = false
-					if (props.autoFlip && totalH > 0) {
-						if (wantTop) {
-							if (spaceAbove < needH && spaceBelow > spaceAbove) {
-								shouldFlip = true
-							}
-						} else {
-							if (spaceBelow < needH && spaceAbove > spaceBelow) {
-								shouldFlip = true
-							}
-						}
-					}
+					const spaceAbove = Math.floor(trigTop) - Math.ceil(minY)
+					const spaceBelow = maxY - Math.ceil(trigBottom)
+					const needH = popH + arrowH + desiredGap
+					const preferred = wantTop ? spaceAbove : spaceBelow
+					const opposite = wantTop ? spaceBelow : spaceAbove
+					const shouldFlip = props.autoFlip && preferred < needH && opposite > preferred
 					flipped.value = shouldFlip
 					const finalTop = shouldFlip ? !wantTop : wantTop
+					const available = finalTop ? spaceAbove : spaceBelow
+					// 先压缩间距。连箭头、边框、内边距和 1px 正文都放不下时关闭，避免覆盖触发器。
+					const maxGap = available - arrowH - (menu ? 11 : 19)
+					if (maxGap < 0) {
+						applyVisible(false)
+						return
+					}
+					const gap = Math.min(desiredGap, maxGap)
+					const bubbleCap = Math.max(1, Math.floor(available - gap - arrowH))
+					bubbleHeightLimit.value = bubbleCap
+					const totalH = Math.min(popH, bubbleHeightLimit.value) + arrowH
+					plainOverflow.value = !menu && !measuredSlot && popH >= bubbleCap
 
 					// 2. 水平视口定位与边界钳位
 					let rawLeft = trigLeft + (trigW - popW) / 2
@@ -602,16 +665,8 @@
 					const clampedLeft = Math.max(SAFE_MARGIN, Math.min(Math.round(rawLeft), maxLeft))
 
 					// 3. 垂直坐标定位（Web 端 fixed 相对浏览器视口顶沿，需加回 windowTop 导航栏高）
-					let calcTop = finalTop ? trigTop - gap - totalH : trigBottom + gap
-					if (calcTop < minY) {
-						calcTop = minY
-					} else if (calcTop + totalH > maxY && maxY - totalH >= minY) {
-						calcTop = maxY - totalH
-					}
-					let fixedTop = calcTop
-					// #ifdef WEB
-					fixedTop = calcTop + winTop
-					// #endif
+					const rawTop = finalTop ? Math.floor(trigTop - gap - totalH) : Math.ceil(trigBottom + gap)
+					const fixedTop = clampTop(rawTop, totalH, minY, maxY, winTop)
 
 					// 4. 动态箭头中心追踪触发器中点（即使气泡被钳位，箭头依然对准按钮）
 					const trigCenterX = trigLeft + trigW / 2
@@ -631,39 +686,69 @@
 					originX.value = clampedArrowCenter
 					arrowLeft.value = clampedArrowCenter - ARROW_SIZE
 
-					// 5. 先挂 0ms 缩放起点帧，下一帧切入 open 呈现空间弹性弹入；减弱动态效果模式直接到位
-					if (msConfig.reducedMotion.value) {
-						phase.value = 'open'
+					if (!measuredSlot) {
+						reveal(seq)
 						return
 					}
-					phase.value = 'pre'
-					let waitMs = 20
-					// #ifdef APP-HARMONY
-					waitMs = 45
-					// #endif
-					frameTimer = setTimeout(() => {
-						frameTimer = -1
-						if (disposed || seq != openSeq || !rendered.value) {
-							return
+					// 插槽可能跟随固定后的外层宽度换行。保留测量态，等最终布局提交后再记录基准。
+					msNextTick(async () => {
+						if (disposed || seq != openSeq || !rendered.value) return
+						const box = await readSlotBox()
+						if (disposed || seq != openSeq || !rendered.value) return
+						measuredSlotW = box != null ? box.width : popW
+						measuredSlotH = box != null ? box.height : totalH - arrowH
+						if (finalTop) {
+							const height = Math.min(measuredSlotH, bubbleCap) + arrowH
+							posTop.value = clampTop(Math.floor(trigTop - gap - height), height, minY, maxY, winTop)
 						}
-						phase.value = 'open'
-					}, waitMs)
+						reveal(seq)
+					}, instance)
 				})
 		}, instance)
 	}
 
+	async function readSlotBox(): Promise<{ width: number; height: number } | null> {
+		// 优先读取不含弹入缩放的布局尺寸，避免父级在动画期间更新导致重复定位。
+		// #ifndef MP-WEIXIN
+		const el = bubbleRef.value
+		if (el != null) {
+			const width = el.offsetWidth
+			const height = el.offsetHeight
+			if (width > 0 && height > 0) return { width, height }
+		}
+		// #endif
+		const rects = await queryTriggerAndBubble()
+		const box = rects != null ? rects[1] : null
+		return box != null && box.width > 0 && box.height > 0 ? box : null
+	}
+
+	function reveal(seq: number): void {
+		// 5. 高度、方向、箭头和滚动区先在隐藏帧提交，减弱动态效果也等布局更新。
+		phase.value = 'pre'
+		if (msConfig.reducedMotion.value) {
+			msNextTick(() => {
+				if (!disposed && seq == openSeq && rendered.value) phase.value = 'open'
+			}, instance)
+			return
+		}
+		let waitMs = 20
+		// #ifdef APP-HARMONY
+		waitMs = 45
+		// #endif
+		frameTimer = setTimeout(() => {
+			frameTimer = -1
+			if (disposed || seq != openSeq || !rendered.value) {
+				return
+			}
+			phase.value = 'open'
+		}, waitMs)
+	}
+
 	function startOpen(): void {
 		registerMsPopoverOpen(idPrefix, close, (): boolean => props.closeOnClickOutside)
-		clearAllTimers()
-		openSeq = openSeq + 1
-		const seq = openSeq
 		flipped.value = false
-		fixedWidth.value = 0
-		posLeft.value = 0
-		posTop.value = 0
-		phase.value = 'measure'
 		rendered.value = true
-		computeAndReveal(seq, 0)
+		reposition()
 	}
 
 	function startClose(): void {
@@ -731,6 +816,9 @@
 		openSeq = openSeq + 1
 		const seq = openSeq
 		fixedWidth.value = 0
+		bubbleHeightLimit.value = 0
+		measuredMenuH.value = 0
+		plainOverflow.value = false
 		posLeft.value = 0
 		posTop.value = 0
 		phase.value = 'measure'
@@ -827,22 +915,27 @@
 	)
 
 	watch(
-		(): string => safeContent.value,
-		() => {
-			if (rendered.value && innerVisible.value) {
-				reposition()
-			}
-		},
+		(): string => JSON.stringify([safeContent.value, actionRows.value, props.maxWidth, props.offset, props.showArrow, props.autoFlip]),
+		reposition,
 	)
 
-	watch(
-		(): number => actionRows.value.length,
-		() => {
-			if (rendered.value && innerVisible.value) {
-				reposition()
-			}
-		},
-	)
+	// 插槽本身不保证响应式。仅在已打开的内容切换或实测尺寸变化时重新定位。
+	let wasOpen = false
+	onUpdated(async () => {
+		const open = phase.value == 'open'
+		const checkSize = open && wasOpen
+		wasOpen = open
+		if (!open || disposed) return
+		if (measuredSlot != hasSlot('content')) {
+			reposition()
+			return
+		}
+		if (!measuredSlot || !checkSize) return
+		const seq = openSeq
+		const box = await readSlotBox()
+		if (disposed || seq != openSeq || phase.value != 'open' || box == null) return
+		if (Math.abs(box.width - measuredSlotW) > 1 || Math.abs(box.height - measuredSlotH) > 1) reposition()
+	})
 
 	watch(
 		(): string => winWRef.value.toString() + 'x' + winHRef.value.toString(),
@@ -955,9 +1048,10 @@
 					<view :class="arrowInnerClass" />
 				</view>
 				<view v-else-if="showArrow && !isTop" :class="arrowClass" :style="arrowStyle" />
-				<view ref="bubbleRef" :id="bubbleElId()" :class="bubbleClass" :style="bubbleStyle" @click.stop="onContentClick">
-					<slot name="content">
-						<view v-if="hasActions" class="ms-popover__actions">
+				<view ref="bubbleRef" :id="bubbleElId()" :class="bubbleClass()" :style="bubbleStyle()" @click.stop="onContentClick">
+					<slot v-if="hasSlot('content')" name="content" />
+					<scroll-view v-else-if="hasActions" direction="vertical" :style="actionScrollStyle" class="ms-popover__actions">
+						<view ref="menuContentRef" class="ms-popover__menu-content">
 							<view
 								v-for="row in actionRows"
 								:key="row.index"
@@ -977,8 +1071,11 @@
 								<text :class="actionTextClass(row)" flatten>{{ row.text }}</text>
 							</view>
 						</view>
-						<text v-else :class="contentClass" :style="contentStyle">{{ safeContent }}</text>
-					</slot>
+					</scroll-view>
+					<scroll-view v-else-if="plainOverflow" direction="vertical" :style="plainScrollStyle">
+						<text :class="contentClass" :style="contentStyle">{{ safeContent }}</text>
+					</scroll-view>
+					<text v-else :class="contentClass" :style="contentStyle">{{ safeContent }}</text>
 				</view>
 				<view v-if="showArrow && isTop && isBorderedArrow" :class="arrowWrapClass" :style="arrowStyle">
 					<view :class="arrowClass" />
@@ -1112,6 +1209,8 @@
 
 	.ms-popover__bubble {
 		flex-direction: column;
+		box-sizing: border-box;
+		overflow: hidden;
 		max-width: $ms-popover-max-width;
 		border-radius: $ms-radius-md;
 		padding-left: $ms-space-3;
@@ -1137,6 +1236,10 @@
 		flex-direction: row;
 		align-items: center;
 		justify-content: center;
+	}
+
+	.ms-popover__bubble--scroll {
+		width: 100%;
 	}
 
 	$ms-color-danger-text-dark: #ff8a87;
@@ -1190,6 +1293,9 @@
 		line-height: 1.4;
 		max-width: $ms-popover-text-max;
 		white-space: normal;
+		/* #ifdef WEB */
+		overflow-wrap: anywhere;
+		/* #endif */
 	}
 
 	.ms-popover__content--dark {
@@ -1218,6 +1324,11 @@
 
 	.ms-popover__actions {
 		flex-direction: column;
+	}
+
+	.ms-popover__menu-content {
+		flex-direction: column;
+		flex-shrink: 0;
 	}
 
 	/* 不写 min-height：App 端横向容器 min-height 不含上下内边距，会撑高至 56px；

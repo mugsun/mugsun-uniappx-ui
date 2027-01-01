@@ -2,7 +2,7 @@
 
 为 **uni-app x 蒸汽模式** 从零打造的跨端 UI 组件库：**151 个组件 + 9 套整页生产模板**，一套标准 TypeScript 源码覆盖 Web、微信小程序、Android、iOS 与 HarmonyOS 6.0+ 五端，100% MIT 开源免费。
 
-[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.5-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
+[![GitHub Star](https://img.shields.io/github/stars/mugsun/mugsun-uniappx-ui?logo=github&color=006ee6&label=Star)](https://github.com/mugsun/mugsun-uniappx-ui) [![Version](https://img.shields.io/badge/version-v1.1.6-334155)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md) [![HBuilderX](https://img.shields.io/badge/HBuilderX-%E2%89%A55.38-42b883)](https://www.dcloud.io/hbuilderx.html) [![License](https://img.shields.io/badge/license-MIT-6b7280)](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/LICENSE)
 
 **[在线文档](https://mugsun.com/uniappx/)** · **[在线演示](https://mugsun.com/demo/)** · **[GitHub 源码 ⭐](https://github.com/mugsun/mugsun-uniappx-ui)** · **[更新日志](https://github.com/mugsun/mugsun-uniappx-ui/blob/main/CHANGELOG.md)**
 
@@ -44,8 +44,10 @@
   "uni-app-x": {
     "vapor": true,
     "styleIsolationVersion": "2",
-    "vapor-default-script-lang": "ts"
-  }
+    "vapor-default-script-lang": "ts",
+    "vapor-render-target": "bytecode"
+  },
+  "app": { "defaultAppTheme": "auto" }
 }
 ```
 
@@ -70,9 +72,15 @@ onLaunch(() => {
 })
 ```
 
+让 `manifest.json` 的 `app.defaultAppTheme` 与 `themeMode` 保持一致，避免启动时先显示另一套颜色。若设置了 `app-ios` 或 `app-android` 的同名选项，也要检查覆盖值。
+
+**可选诊断（v1.1.5+）** 默认关闭。在 `main.ts` 创建应用后调用 `const detach = attachMsErrorHandler(app)`，它会保留原有 Vue 错误处理器。在上面的初始化中合并 `diagnostics: { enabled: true }`，最小写法为 `setupMsUI({ diagnostics })`。从 `@/uni_modules/ms-ui` 导入这些函数。
+
+用 `setMsDiagnosticHandler(handler)` 接收单条事件，用 `const stop = onMsDiagnosticsChanged(refresh)` 监听变化并在 `refresh` 中读取 `getMsDiagnostics()`。宿主负责上报。撤回授权会清空缓存。结束监听时调用 `stop()`，移除全局回调和错误处理器时分别调用 `setMsDiagnosticHandler(null)` 与 `detach()`。
+
 ### 3. 页面中直接使用
 
-组件通过 easycom 自动按需注册，无需手动引入。用 `<ms-page>` 包裹页面即可默认开启暗黑、品牌预设与适老化大字（不用 `<ms-page>` 时在根 `<view>` 绑定 `:class="msThemeClass('page')"`）：
+组件由 easycom 自动注册。`<ms-page>` 默认开启 `autoTheme`，自动应用明暗主题、品牌预设和字号。自定义页面根节点时，从 `@/uni_modules/ms-ui` 导入 `msThemeClass` 并在根 `<view>` 绑定 `:class="msThemeClass('page')"`。两种页面都在 `onPageShow` 调用 `syncMsNavBar()` 同步原生导航栏。
 
 ```vue
 <template>
@@ -91,6 +99,8 @@ onPageShow(() => { syncMsNavBar() })
 > **一键体检与完整配置**：运行 `node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets` 获取完整 `theme.json`、`pages.json`（含 `ms-feedback-dialog` 与微信小程序 `usingComponents`）与 `tsconfig.json` 配置片段；新项目也可直接克隆预配好的 [mugsun-app](https://github.com/mugsun/mugsun-app)，常见排障见 [接入清单与排障](https://mugsun.com/uniappx/troubleshooting)。
 >
 > **TypeScript 模板类型补全（可选）**：在工程 `tsconfig.json` 的 `include` 中加入 `"uni_modules/ms-ui/types/components.d.ts"`，或在 `App.uvue` 引入 `@/uni_modules/ms-ui`，即可获得全部 151 个组件的属性、事件、插槽与实例方法提示；也可点击本页右上角 **「使用 HBuilder 导入示例项目」** 一键运行全量 154 页演示工程。
+
+上游仓库的 `verify-all` 包含 18 项门禁，覆盖 59 条 AST 规则。宿主工程使用上面的 Doctor 命令检查接入配置。
 
 ## 核心组件全景（137 个）
 

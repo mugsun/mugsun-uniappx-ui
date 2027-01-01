@@ -70,6 +70,8 @@
 		palette?: string[]
 		/** 空数据占位文案 */
 		emptyText?: string
+		/** 显示图表容器边框，嵌入卡片时可关闭 */
+		bordered?: boolean
 		/** 自定义根节点类名 */
 		customClass?: string
 	}
@@ -91,6 +93,7 @@
 		haptic: true,
 		palette: (): string[] => [] as string[],
 		emptyText: '暂无数据',
+		bordered: true,
 		customClass: '',
 	})
 
@@ -167,6 +170,7 @@
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-chart']
+		if (props.bordered) parts.push('ms-chart--bordered')
 		if (props.customClass.length > 0) {
 			parts.push(props.customClass)
 		}
@@ -1153,10 +1157,13 @@
 		justify-content: flex-start;
 		overflow: hidden;
 		border-radius: $ms-radius-lg;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-chart--bordered {
 		border-width: 1px;
 		border-style: solid;
 		border-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
-		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}
 
 	.ms-chart__stage {

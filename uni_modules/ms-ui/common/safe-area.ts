@@ -3,6 +3,10 @@
  * 微信小程序右上角胶囊与 Web 差异。采用全局共享响应式 store + 引用计数窗口尺寸监听，
  * 多实例挂载不重复注册、全端支持旋转/分屏/折叠屏动态刷新。
  */
+// #ifdef MP-WEIXIN
+declare const __wxConfig: Record<string, any> | undefined
+// #endif
+
 import { getCurrentInstance, onMounted, onUnmounted, ref } from 'vue'
 import { msNextTick } from './next-tick'
 
@@ -110,6 +114,44 @@ export function getMsSafeArea(): MsSafeAreaMetrics {
 		windowWidth: winW,
 		windowHeight: winH,
 	} as MsSafeAreaMetrics
+}
+
+/** 仅在固定层的视口与状态栏重叠时返回顶部避让高度（px）。 */
+export function readMsViewportTopInset(): number {
+	try {
+		const info = uni.getWindowInfo()
+		if (info == null) {
+			return 0
+		}
+		const sb = info.statusBarHeight != null && info.statusBarHeight > 0 ? Math.round(info.statusBarHeight) : 0
+		const insetTop =
+			info.safeAreaInsets != null && info.safeAreaInsets.top > 0 ? Math.round(info.safeAreaInsets.top) : 0
+		// #ifdef APP
+		// 只比较屏幕坐标。底部 TabBar 和键盘都会缩短窗口，但不会改变顶部原点。
+		const origin = info.screenTop
+		const safeY = info.safeArea?.top
+		if (typeof origin == 'number' && Number.isFinite(origin) && origin >= 0) {
+			if (typeof safeY == 'number' && Number.isFinite(safeY) && safeY > 0) {
+				return Math.max(0, Math.round(safeY - origin))
+			}
+			if (origin > 0 && origin >= Math.max(sb, insetTop)) {
+				return 0
+			}
+		}
+		if (info.windowTop > 0) return 0
+		return info.safeAreaInsets?.top != null ? insetTop : sb
+		// #endif
+		// #ifdef WEB
+		return info.windowTop > 0 ? 0 : insetTop
+		// #endif
+		// #ifdef MP-WEIXIN
+		if (isMpNativeNavPage()) {
+			return 0
+		}
+		return insetTop > 0 ? insetTop : sb
+		// #endif
+	} catch (_e) {}
+	return 0
 }
 
 /** 全局共享响应式安全区指标，多处挂载 ms-safe-area 共享同一份状态与窗口监听 */

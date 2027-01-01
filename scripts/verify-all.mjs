@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * ms-ui 一键全量质量门禁（串联全部静态、架构、状态机与录屏门禁自测，任意一项失败即非零退出）：
- * 用法：node scripts/verify-all.mjs [--base <sha|ref>] [--ci]
+ * 用法：node scripts/verify-all.mjs [--base <sha|ref>] [--ci] [--release]
  */
 import { execFileSync } from 'node:child_process'
 import { resolveTsc, runGate } from './lib/verify-gate.mjs'
@@ -10,6 +10,7 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const args = process.argv.slice(2)
 const isCi = args.includes('--ci')
 const baseIdx = args.indexOf('--base')
+const explicitBase = baseIdx >= 0 && args[baseIdx + 1] && !args[baseIdx + 1].startsWith('-') ? args[baseIdx + 1] : null
 const ROOT = process.cwd()
 
 function gitVerify(rev) {
@@ -25,7 +26,7 @@ function gitVerify(rev) {
 }
 
 function resolveDefaultBase() {
-	if (baseIdx >= 0 && args[baseIdx + 1]) return args[baseIdx + 1]
+	if (explicitBase) return explicitBase
 	const head = gitVerify('HEAD')
 	const originMain = gitVerify('origin/main')
 	if (originMain && originMain !== head) return originMain
@@ -87,6 +88,13 @@ const gates = [
 		name: '7. check-changelog',
 		cmd: 'python3',
 		args: ['scripts/check-changelog.py', changelogBase],
+	},
+	{
+		name: '7b. module-release-parity',
+		cmd: 'node',
+		args: ['scripts/check-module-release-parity.mjs',
+			...(explicitBase ? ['--base', explicitBase] : []),
+			...(args.includes('--release') ? ['--release'] : [])],
 	},
 	{
 		name: '8. test-four-platform-video-qa (4-platform video gate self-test)',

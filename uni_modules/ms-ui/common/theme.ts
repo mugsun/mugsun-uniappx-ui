@@ -209,7 +209,7 @@ function ensureSystemThemeWatch(): void {
 	// #ifdef APP
 	try {
 		if (typeof uni != 'undefined' && typeof uni.onOsThemeChange == 'function') {
-			uni.onOsThemeChange((res) => {
+			uni.onOsThemeChange((res: { osTheme?: string }) => {
 				onSystemChange(res != null && res.osTheme == 'dark')
 			})
 			systemThemeWatched = true
@@ -220,7 +220,7 @@ function ensureSystemThemeWatch(): void {
 	let hostThemeBound = false
 	try {
 		if (typeof uni != 'undefined' && typeof uni.onHostThemeChange == 'function') {
-			uni.onHostThemeChange((res) => {
+			uni.onHostThemeChange((res: { hostTheme?: string }) => {
 				onSystemChange(res != null && res.hostTheme == 'dark')
 			})
 			hostThemeBound = true

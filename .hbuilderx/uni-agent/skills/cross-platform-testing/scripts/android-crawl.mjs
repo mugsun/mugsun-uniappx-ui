@@ -43,6 +43,7 @@ function unavailableGms(tag, message) {
 
 function knownDeviceNoise(tag, message, page) {
 	if (crash.test(message) || /\bexception\b/i.test(message)) return false
+	if (tag === 'IJankManager' && message === 'slideSceneEnd unknown scene 1000 mScene:-1') return true
 	// Only failed service lookups are expected on devices without Play services.
 	if (tag === 'cr_PlatformSer-Internal' || tag === 'cr_AwSupervisedUserDel') {
 		return /\b(?:GMS(?:Core)?|Google Play services|com\.google\.android\.gms|supervis(?:ed|ion))\b/i.test(message) &&

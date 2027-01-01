@@ -3,6 +3,7 @@
 	 * 多模态附件预览条：承接 AI 对话或表单中的图片缩略图与文档卡片，内置点击大图预览、上传遮罩进度、失败重试、可选自动选图/开文档与一键移除。
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
+	import { showMsToast } from '../../common/feedback'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 
@@ -67,6 +68,9 @@
 	const scrollRef = ref<UniElement | null>(null)
 	const failedImageIds = ref<Record<string, boolean>>({} as Record<string, boolean>)
 	let autoSeq = 1
+	let isDestroyed = false
+	let choosing = false
+	let chooseSeq = 0
 	// #ifdef WEB
 	let attachedScrollDom: HTMLElement | null = null
 	// #endif
@@ -199,36 +203,62 @@
 		emit('remove', item, idx)
 	}
 
+	function onChooseFail(err: unknown): void {
+		if (isDestroyed || props.disabled || props.readonly) return
+		const detail = err as { errMsg?: string, errCode?: number | string } | null
+		const msg = typeof detail?.errMsg == 'string' ? detail.errMsg.toLowerCase() : ''
+		if (detail?.errCode == 1101001 || msg.indexOf('1101001') >= 0 || msg.indexOf('cancel') >= 0) return
+		showMsToast({ type: 'error', message: msConfig.t('chooseImageFailed', '选图失败') })
+	}
+
 	function onAdd(): void {
-		if (!canAdd.value) return
+		if (isDestroyed || choosing || !canAdd.value) return
 		if (props.haptic) msConfig.triggerHaptic('light')
 		if (props.autoChoose) {
+			choosing = true
+			const seq = ++chooseSeq
+			const finishChoose = (): boolean => {
+				if (!choosing || seq != chooseSeq) return false
+				choosing = false
+				return !isDestroyed
+			}
 			const remain = Math.max(1, props.maxCount - list.value.length)
-			uni.chooseImage({
-				count: remain,
-				success: (res) => {
-					const paths = res.tempFilePaths
-					if (paths != null && paths.length > 0) {
-						const next = list.value.slice(0)
-						for (let i = 0; i < paths.length; i++) {
-							const p = paths[i]
-							const seg = p.split('/')
-							const fname =
-								seg.length > 0 && seg[seg.length - 1].length > 0
-									? seg[seg.length - 1]
-									: msConfig.t('imageFilePrefix', '图片_') + autoSeq.toString() + '.png'
-							next.push({
-								id: 'att-' + Date.now().toString() + '-' + (autoSeq++).toString(),
-								type: 'image',
-								name: fname,
-								url: p,
-								status: 'ready',
-							})
+			try {
+				uni.chooseImage({
+					count: remain,
+					success: (res) => {
+						if (!finishChoose() || props.disabled || props.readonly) return
+						const remaining = Math.max(0, props.maxCount - list.value.length)
+						if (remaining == 0) return
+						const paths = res.tempFilePaths?.slice(0, remaining)
+						if (paths != null && paths.length > 0) {
+							const next = list.value.slice(0)
+							for (let i = 0; i < paths.length; i++) {
+								const p = paths[i]
+								const seg = p.split('/')
+								const fname =
+									seg.length > 0 && seg[seg.length - 1].length > 0
+										? seg[seg.length - 1]
+										: msConfig.t('imageFilePrefix', '图片_') + autoSeq.toString() + '.png'
+								next.push({
+									id: 'att-' + Date.now().toString() + '-' + (autoSeq++).toString(),
+									type: 'image',
+									name: fname,
+									url: p,
+									status: 'ready',
+								})
+							}
+							emit('update:items', next)
 						}
-						emit('update:items', next)
-					}
-				},
-			})
+					},
+					fail: (err) => {
+						if (finishChoose()) onChooseFail(err)
+					},
+					complete: () => { finishChoose() },
+				})
+			} catch (err) {
+				if (finishChoose()) onChooseFail(err)
+			}
 		}
 		emit('add')
 	}
@@ -267,6 +297,7 @@
 		() => {
 			if (hasContent.value) {
 				nextTick(() => {
+					if (isDestroyed) return
 					syncMsA11y(rootRef.value, { role: 'list', 'aria-label': msConfig.t('a11yAttachmentBar', '附件列表') })
 					// #ifdef WEB
 					attachWheel()
@@ -288,6 +319,9 @@
 	})
 
 	onBeforeUnmount(() => {
+		isDestroyed = true
+		choosing = false
+		chooseSeq++
 		// #ifdef WEB
 		detachWheel()
 		// #endif
@@ -375,7 +409,7 @@
 						@keydown.stop="(e: any) => onKeyAction(e, () => onRemove(item, idx))"
 					>
 						<view class="ms-attach__close">
-							<text class="ms-attach__close-x" flatten>×</text>
+							<ms-icon name="close-line" size="xs" tone="inverse" :pressable="false" />
 						</view>
 					</view>
 				</view>
@@ -625,16 +659,6 @@
 		align-items: center;
 		justify-content: center;
 		overflow: hidden;
-	}
-
-	.ms-attach__close-x {
-		width: 16px;
-		height: 16px;
-		font-size: var(--ms-font-sm, #{$ms-font-sm});
-		line-height: 15px;
-		text-align: center;
-		font-weight: $ms-font-weight-semibold;
-		color: var(--ms-color-on-overlay, #{$ms-color-on-overlay});
 	}
 
 	.ms-attach__close--pressed {

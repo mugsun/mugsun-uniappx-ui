@@ -7,6 +7,7 @@
 	 */
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
+	import { subscribeBarragePage } from './page-lifecycle'
 
 	defineOptions({
 		name: 'MsBarrage',
@@ -81,6 +82,9 @@
 	const layerW = ref(375)
 	const layerH = ref(props.height)
 	const isPaused = ref(props.paused)
+	// 页面隐藏只冻结时间轴，不改变宿主的暂停意图。
+	let pageHidden = false
+	let userPaused = props.paused
 	const items = ref<BarrageItem[]>([] as BarrageItem[])
 
 	let completeTimer = -1
@@ -426,12 +430,11 @@
 		enqueueBatch(validList.value)
 	}
 
-	function freeze(): void {
+	function pauseTimeline(): void {
 		if (isPaused.value && pauseBegan >= 0) {
 			return
 		}
 		isPaused.value = true
-		emit('update:paused', true)
 		clearAllTimers()
 		gen = gen + 1
 		const t = tlNow()
@@ -451,12 +454,11 @@
 		}
 	}
 
-	function resume(): void {
+	function resumeTimeline(): void {
 		if (!isPaused.value && pauseBegan < 0) {
 			return
 		}
 		isPaused.value = false
-		emit('update:paused', false)
 		if (pauseBegan >= 0) {
 			pausedAcc = pausedAcc + (Date.now() - pauseBegan)
 			pauseBegan = -1
@@ -493,8 +495,31 @@
 		}, RESUME_ARM_MS)
 	}
 
+	function freeze(): void {
+		if (userPaused) return
+		userPaused = true
+		pauseTimeline()
+		emit('update:paused', true)
+	}
+
+	function resume(): void {
+		if (!userPaused) return
+		userPaused = false
+		if (!pageHidden) resumeTimeline()
+		emit('update:paused', false)
+	}
+
+	const pageRoot = instance?.root ?? instance?.proxy?.$page
+	const leavePage = subscribeBarragePage(pageRoot, onPageHide, onPageShow, (hidden: boolean) => {
+		if (isDestroy || pageHidden == hidden) return
+		pageHidden = hidden
+		if (hidden) pauseTimeline()
+		else if (!userPaused) resumeTimeline()
+	})
+
 	function replay(): void {
-		isPaused.value = false
+		userPaused = false
+		isPaused.value = pageHidden
 		emit('update:paused', false)
 		rebuild()
 	}
@@ -690,6 +715,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		leavePage()
 		clearAllTimers()
 		gen = gen + 1
 	})

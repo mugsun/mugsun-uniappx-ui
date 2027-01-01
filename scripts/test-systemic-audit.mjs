@@ -626,12 +626,123 @@ defineExpose({ validate, async validateAsync() {} })
 ]
 
 // One SFC per case keeps --only isolation testable, including fixtures with unrelated violations.
-function platformCase(rule, name, expect, script = '', template = '<view />', css = '', mustMatch) {
-	cases.push({ rule, name: rule + ' ' + name, expect, mustMatch, files: {
+function platformCase(rule, name, expect, script = '', template = '<view />', css = '', mustMatch, expectedHits) {
+	cases.push({ rule, name: rule + ' ' + name, expect, mustMatch, expectedHits, files: {
 		'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue':
 			`<template>\n${template}\n</template>\n<script setup lang="ts">\n${script}\n</script>\n<style>\n${css}\n</style>`,
 	} })
 }
+
+const unmountRule = 'IosUnmountNativeContext'
+platformCase(unmountRule, 'selector query stored in a local variable', 'fail', `
+	onBeforeUnmount(() => {
+		const q = uni.createSelectorQuery()
+		q.in(proxy)
+	})`, undefined, '', 'uni.createSelectorQuery().in')
+platformCase(unmountRule, 'follows typed query aliases across a helper boundary', 'fail', `
+	const q = uni.createSelectorQuery()
+	const alias = q as Query
+	function cleanup() { alias.in(proxy) }
+	onUnmounted(cleanup)`)
+platformCase(unmountRule, 'ignores unrelated in methods and cyclic aliases', 'pass', `
+	const a = b, b = a
+	const group = makeGroup()
+	onBeforeUnmount(() => { group.in(proxy); nextTick(a) })`)
+cases.push({
+	name: 'IosUnmountNativeContext reports each distinct call on one line exactly once',
+	rule: unmountRule, expectedHits: 4,
+	files: { 'uni_modules/ms-ui/common/cleanup.ts': `
+		const cleanup = () => { uni.createSelectorQuery().in(a); uni.createSelectorQuery().in(b); uni.createMapContext('v1'); uni.createMapContext('v2') }
+		onBeforeUnmount(cleanup)
+		onUnmounted(cleanup)
+	` },
+})
+for (const invoke of [
+	'nextTick(cleanup)', 'msNextTick(cleanup)', 'queueMicrotask(cleanup)', 'setTimeout(cleanup, 0)',
+	'requestAnimationFrame(cleanup)', 'task.then(cleanup)', 'task.then(null, cleanup)',
+	'task.finally(cleanup)', 'items.forEach(cleanup)',
+]) {
+	platformCase(unmountRule, 'follows ' + invoke, 'fail', `
+		const cleanup = () => uni.createWebViewContext('v1', proxy)
+		onBeforeUnmount(() => ${invoke})`)
+}
+for (const callback of ['cond ? cleanupA : cleanupB', 'cleanupB || cleanupA', '(cleanupB as Handler)']) {
+	platformCase(unmountRule, 'follows ' + callback, 'fail', `
+		function cleanupA() {}
+		function cleanupB() { uni.createCameraContext() }
+		onBeforeUnmount(${callback})`)
+}
+for (const remove of [
+	'uni.offWindowResize(onResize)', "removeEventListener('resize', onResize)", 'listeners.delete(onResize)',
+	'listeners.delete(() => uni.createSelectorQuery().in(proxy))',
+]) {
+	platformCase(unmountRule, 'does not invoke ' + remove, 'pass', `
+		function onResize() { uni.createSelectorQuery().in(proxy) }
+		onUnmounted(() => ${remove})`)
+}
+platformCase(unmountRule, 'timer arguments and forEach thisArg are not callbacks', 'pass', `
+	const cleanup = () => uni.createMapContext('v1')
+	onBeforeUnmount(() => { setTimeout(noop, 0, cleanup); items.forEach(noop, cleanup) })`)
+platformCase(unmountRule, 'scheduled helper is only called outside iOS', 'pass', `
+	const cleanup = () => uni.createCameraContext()
+	onUnmounted(() => {
+		// #ifndef APP-IOS
+		nextTick(cleanup)
+		// #endif
+	})`)
+for (const api of ['createWebViewContext', 'createCanvasContext', 'createCanvasContextAsync',
+	'createVideoContext', 'createMapContext', 'createCameraContext', 'createSelectorQuery().in']) {
+	platformCase(unmountRule, 'rejects direct ' + api, 'fail',
+		`onBeforeUnmount(() => uni.${api}(proxy))`, undefined, '', 'uni.' + api)
+}
+cases.push({
+	name: 'IosUnmountNativeContext follows named callbacks and local helpers in TS',
+	rule: unmountRule, mustMatch: 'uni.createWebViewContext',
+	files: { 'uni_modules/ms-ui/common/frame.ts': `
+		onUnmounted(dispose)
+		function dispose() { stop() }
+		const stop = () => callNative()
+		function callNative() { uni.createWebViewContext('v1', proxy) }
+	` },
+})
+platformCase(unmountRule, 'aliased Vue hook schedules an inline callback', 'fail', `
+	import { onUnmounted as dispose } from 'vue'
+	dispose(() => nextTick(() => uni.createSelectorQuery().in(proxy)))`)
+platformCase(unmountRule, 'Android-only helper call', 'pass', `
+	function stop() { uni.createWebViewContext('v1', proxy) }
+	onBeforeUnmount(() => {
+		// #ifdef APP-ANDROID
+		stop()
+		// #endif
+	})`)
+platformCase(unmountRule, 'non-iOS native call inside helper', 'pass', `
+	const dispose = () => {
+		// #ifndef APP-IOS
+		uni.createMapContext('v1')
+		// #endif
+	}
+	onUnmounted(dispose)`)
+platformCase(unmountRule, 'iOS else branch of a non-iOS guard', 'fail', `
+	// #ifdef APP-ANDROID || APP-HARMONY
+	onUnmounted(() => {})
+	// #else
+	onUnmounted(() => uni.createVideoContext('v1'))
+	// #endif`)
+platformCase(unmountRule, 'mounted-only helper and unused teardown declaration', 'pass', `
+	function init() { uni.createCameraContext() }
+	onMounted(init)
+	onUnmounted(() => { const unused = () => init() })`)
+platformCase(unmountRule, 'non-iOS hook with an unguarded shared helper', 'pass', `
+	const cleanup = () => uni.createCanvasContext('v1')
+	// #ifdef WEB || MP-WEIXIN
+	onUnmounted(cleanup)
+	// #endif`)
+platformCase(unmountRule, 'scoped names and recursive helpers', 'pass', `
+	function cleanup() { uni.createVideoContext('v1') }
+	onBeforeUnmount(() => {
+		function cleanup(n) { if (n) cleanup(n - 1) }
+		cleanup(1)
+	})`)
 
 const missing = 'MissingImport'
 platformCase(missing, 'native text does not use the imported Text symbol', 'pass',
@@ -736,12 +847,39 @@ platformCase(reset, 'early helper return', 'fail', 'function st(){ if (ok) retur
 platformCase(reset, 'incremental indexed write', 'fail', "const box = computed(() => {const st = {}; const k = 'flex'; if(on) st[k] = 1; return st})", box)
 platformCase(reset, 'explicit reset', 'pass', "const box = computed(() => {const st = {flex:'none'}; if(on) st.flex=1; return st})", box)
 platformCase(reset, 'branch writes on both paths', 'pass', "const box = computed(() => {const st = {}; if(on) st.flex=1; else st.flex='none'; return st})", box)
-platformCase(reset, 'other runtimes only', 'pass', `function stage() {
-// #ifdef MP || APP-HARMONY
+for (const [target, expect] of [['MP', 'pass'], ['APP-HARMONY', 'fail']]) {
+	platformCase(reset, target + ' conditional return', expect, `function stage() {
+// #ifdef ${target}
 if (ok) return { transform: x }
 // #endif
 return {}
-}`, '<view :style="stage()" /><!-- #ifndef APP-ANDROID --><view :style="on ? {x:1} : {}"/><!-- #endif -->')
+}`, '<view :style="stage()" />', '', 'transform')
+	platformCase(reset, target + ' inline', expect, '',
+		`<!-- #ifdef ${target} --><view :style="on ? {x:1} : {}"/><!-- #endif -->`)
+}
+const harmonyOnly = html => '<!-- #ifdef APP-HARMONY -->' + html + '<!-- #endif -->'
+platformCase(reset, 'Harmony binding with explicit reset', 'pass',
+	'// #ifdef APP-HARMONY\nconst box = computed(() => on ? {width:w} : {width:0})\n// #endif', harmonyOnly(box))
+platformCase(reset, 'Android default does not reset Harmony', 'fail', `
+const box = computed(() => {
+	const result = {
+		// #ifdef APP-ANDROID
+		height: 0,
+		// #endif
+	}
+	if (on) result.height = h
+	return result
+})`, box, '', 'height', 1)
+platformCase(reset, 'different keys at the same site', 'fail', `
+function stage() {
+	// #ifdef APP-ANDROID
+	if (on) return { height:h }
+	// #else
+	if (on) return { width:w }
+	// #endif
+	return {}
+}`, '<view :style="stage()" />', '', 'width', 2)
+platformCase(reset, 'shared violation counted once', 'fail', 'const box = on ? {height:h} : {}', box, '', 'height', 1)
 platformCase(reset, 'subtree recreated', 'pass', '', '<view v-if="on"><view :style="on ? {width: w} : {}"/></view>')
 
 const slot = 'ComplexNativeSlotFallback'
@@ -752,6 +890,21 @@ platformCase(slot, 'wrong slot guard', 'fail', 'const slots = useSlots()', '<slo
 platformCase(slot, 'matching branch', 'pass', 'const slots = useSlots(); const has = computed(() => !!slots.icon)',
 	'<view v-if="has"><slot name="icon"><image /></slot></view><slot><text /></slot>')
 platformCase(slot, 'inactive image', 'pass', '', '<slot><!-- #ifdef APP-IOS --><image /><!-- #endif --></slot>')
+const guardedSlot = '<slot v-if="slots.icon" name="icon"><image /></slot>'
+platformCase(slot, 'Harmony-only fallback', 'fail', '', harmonyOnly('<slot><image /></slot>'))
+platformCase(slot, 'Harmony-only matching guard', 'pass',
+	'// #ifdef APP-HARMONY\nconst slots = useSlots()\n// #endif', harmonyOnly(guardedSlot))
+platformCase(slot, 'Android guard cannot cover shared fallback on Harmony', 'fail',
+	'// #ifdef APP-ANDROID\nconst slots = useSlots()\n// #endif', guardedSlot, '', 'image', 1)
+platformCase(slot, 'Harmony-only alias inside a shared computed guard', 'fail', `
+const slots = useSlots()
+const has = computed(() => {
+	// #ifdef APP-HARMONY
+	return !!slots.icon
+	// #else
+	return true
+	// #endif
+})`, guardedSlot.replace('slots.icon', 'has'), '', 'image', 1)
 
 const flat = 'FlattenContextRedline'
 platformCase(flat, 'inside fallback', 'fail', '', '<slot><view><text flatten /></view></slot>')
@@ -761,16 +914,53 @@ platformCase(flat, 'ancestor opacity', 'fail', '', faded, '.fade { transition-pr
 platformCase(flat, 'ancestor all', 'fail', '', faded, '.fade { transition-property: all; }')
 platformCase(flat, 'unrelated or inactive CSS', 'pass', '', faded, '.other { transition-property: opacity; } .fade { /* #ifdef MP */ transition-property: all; /* #endif */ }')
 platformCase(flat, 'only dynamic flatten', 'pass', '', '<slot><view :flatten="true" /></slot>')
+platformCase(flat, 'Harmony-only opacity', 'fail', '', harmonyOnly(faded),
+	'.fade { /* #ifdef APP-HARMONY */ transition-property: opacity; /* #endif */ }')
+platformCase(flat, 'Android opacity does not affect Harmony', 'pass', '', harmonyOnly(faded),
+	'/* #ifdef APP-ANDROID */ .fade { transition-property: all; } /* #endif */')
+platformCase(flat, 'shared ancestor with Harmony-only nested flatten', 'fail', '',
+	'<view flatten>' + harmonyOnly('<text flatten />') + '</view>')
+platformCase(flat, 'two identical shared sites on one line', 'fail', '',
+	'<view flatten><text flatten /><text flatten /></view>', '', 'flatten', 2)
 
 const web = 'WebOnlyA11yWatcher'
 platformCase(web, 'direct', 'fail', 'watch(x, () => syncMsA11y(el, {}))')
 platformCase(web, 'indirect', 'fail', 'function update(){ bindMsA11y(el, {}) } watchEffect(update)')
 platformCase(web, 'Android escape', 'fail', '// #ifndef WEB\npushMsWebEsc(id, close)\n// #endif')
+platformCase(web, 'Harmony-only escape', 'fail', '// #ifdef APP-HARMONY\npushMsWebEsc(id, close)\n// #endif')
+platformCase(web, 'escape unreachable in nested Harmony branch', 'pass',
+	'// #ifdef APP-HARMONY\n// #ifdef WEB\npushMsWebEsc(id, close)\n// #endif\n// #endif')
+platformCase(web, 'shared escape counted once', 'fail', 'pushMsWebEsc(id, close)', undefined, '', 'pushMsWebEsc', 1)
 platformCase(web, 'web only and mixed callback', 'pass', `// #ifdef WEB
 watchEffect(() => syncMsA11y(el, {}))
 pushMsWebEsc(id, close)
 // #endif
 watch(x, v => { other.value = v; syncMsA11y(el, {}) })`)
+
+const overshoot = "const easing = 'cubic-bezier(0.4, 1.15, 0.6, 1)'"
+for (const [condition, expect] of [
+	['#ifndef APP-ANDROID', 'fail'], ['#ifdef APP-ANDROID', 'pass'], ['#ifndef APP-HARMONY', 'pass'],
+	['#ifdef WEB\n// #else', 'fail'], ['#ifdef APP-HARMONY\n// #else', 'pass'],
+	['#ifdef APP-HARMONY || WEB', 'fail'], ['#ifdef APP-ANDROID || APP-IOS', 'pass'],
+]) {
+	platformCase('UnsafeAnimatorLifecycle', condition.replace('\n// ', ' '), expect,
+		`// ${condition}\n${overshoot}\n// #endif`, undefined, '', 'cubic-bezier')
+}
+platformCase('UnsafeAnimatorLifecycle', 'nested universal symbol on Harmony', 'fail',
+	`// #ifdef APP-HARMONY\n// #ifdef UNI-APP-X\n${overshoot}\n// #endif\n// #endif`)
+const breakWord = '.title { word-break: break-word; }'
+for (const [name, css, expect] of [
+	['inline Harmony', `/* #ifdef APP-HARMONY */ ${breakWord} /* #endif */`, 'fail'],
+	['inline non-App', `/* #ifndef APP */ ${breakWord} /* #endif */`, 'pass'],
+	['WEB else', `/* #ifdef WEB */\n/* #else */\n${breakWord}\n/* #endif */`, 'fail'],
+	['APP else', `/* #ifdef APP */\n/* #else */\n${breakWord}\n/* #endif */`, 'pass'],
+	['nested universal symbol', `/* #ifdef APP-HARMONY */\n/* #ifdef UNI-APP-X */\n${breakWord}\n/* #endif */\n/* #endif */`, 'fail'],
+	['offset after SCSS line comment', `// ignored before the guard\n/* #ifdef WEB */\n${breakWord}\n/* #endif */`, 'pass'],
+	['same line after endif', `/* #ifdef WEB */ ${breakWord} /* #endif */ ${breakWord}`, 'fail'],
+	['comments', `/* ${breakWord} */\n// ${breakWord}`, 'pass'],
+]) {
+	platformCase('VaporRedline', 'break-word ' + name, expect, '', undefined, css, 'word-break: break-word', 1)
+}
 
 const syntax = 'IfdefSyntaxAndPlatformGuard'
 platformCase(syntax, 'typo', 'fail', '// #ifdef APP-ANDRIOD\n// #endif', undefined, '', 'APP-ANDRIOD')
@@ -799,7 +989,8 @@ try {
 		const args = ['--only', tc.rule, ...(tc.extraArgs ?? [])]
 		const res = runAudit(dir, args)
 		const combined = `${res.stdout}\n${res.stderr}`
-		const hitRule = combined.includes(`[${tc.rule}]`)
+		const hits = combined.split(`[${tc.rule}]`).length - 1
+		const hitRule = tc.expectedHits == null ? hits > 0 : hits === tc.expectedHits
 		const hitDetail = !tc.mustMatch || combined.includes(tc.mustMatch)
 		const hitFix = combined.includes('修复：')
 		const pass = (tc.expect ?? 'fail') === 'pass'
@@ -892,10 +1083,35 @@ defineExpose({ open: show, lookup, reset(): void {}, join: (...parts: string[]):
 	assert.equal(scan().status, 0)
 	writeLegacy(legacySlot.repeat(2))
 	assert.equal(scan().status, 1)
+	writeLegacy(harmonyOnly(legacySlot))
+	const moved = scan()
+	assert.equal(moved.status, 1, 'a Harmony-only site must not consume an Android fingerprint')
+	assert.match(moved.stderr, /已失效的基线指纹/)
 	writeLegacy('<slot><slot name="inner"/></slot>')
 	assert.equal(scan().status, 1)
 	passed++
 	console.log('PASS [Ratchet] one fingerprint covers one unchanged site only')
+
+	// A Harmony-only match must never cover a second site, a shared site, or a changed fallback.
+	writeFixture(legacy, 'scripts/baselines/systemic-android.json', '{}')
+	writeFixture(legacy, 'scripts/baselines/systemic-harmony.json', JSON.stringify({ [legacyRule]: { [component]: [signature] } }))
+	writeLegacy(harmonyOnly(legacySlot))
+	const isolated = scan()
+	assert.equal(isolated.status, 0, isolated.stderr)
+	assert.match(isolated.stdout, /DEFERRED APP-HARMONY ComplexNativeSlotFallback/)
+	assert.match(isolated.stdout, /0 deferred, 1 Harmony deferred/)
+	writeLegacy(harmonyOnly(legacySlot.repeat(2)))
+	assert.equal(scan().status, 1)
+	writeLegacy(legacySlot)
+	assert.equal(scan().status, 1)
+	writeLegacy(harmonyOnly('<slot><slot name="inner"/></slot>'))
+	assert.equal(scan().status, 1)
+	writeLegacy('')
+	const stale = scan()
+	assert.equal(stale.status, 1)
+	assert.match(stale.stderr, /systemic-harmony\.json/)
+	passed++
+	console.log('PASS [Ratchet] Harmony deferrals stay visible, one-to-one and isolated from Android')
 
 	// Head-Pass: real repo must exit 0
 	const realRes = runAudit(process.cwd())

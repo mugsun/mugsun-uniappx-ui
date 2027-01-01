@@ -14,6 +14,9 @@
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
 	import IllustrationArt from '../../../ms-ui/components/ms-empty/illustration-art.uvue'
 	import { isUrlAllowed } from './url-allow'
+	// #ifdef APP || WEB
+	import { isBundledStaticHtml } from './url-allow'
+	// #endif
 
 	defineOptions({
 		name: 'MsWebview',
@@ -24,7 +27,7 @@
 	})
 
 	type Props = {
-		/** 资源地址（仅 http/https；须命中 allowHosts，除非 allowAnyHost） */
+		/** 外链须命中主机白名单，包内 HTML 须单独启用 */
 		src?: string
 		/** 容器高度（px；传 0 时 flex: 1 撑满父容器） */
 		height?: number
@@ -44,6 +47,8 @@
 		allowHosts?: string[]
 		/** 为 true 时跳过组件级主机白名单（默认 false） */
 		allowAnyHost?: boolean
+		/** 仅在 App / Web 放行 /static/ 下的包内 HTML */
+		allowLocalStatic?: boolean
 		/** 导航与复制链接时是否触发轻触觉 */
 		haptic?: boolean
 		/** 外部自定义样式类 */
@@ -61,6 +66,7 @@
 		progressColor: '',
 		allowHosts: (): string[] => [] as string[],
 		allowAnyHost: false,
+		allowLocalStatic: false,
 		haptic: true,
 		customClass: '',
 	})
@@ -94,7 +100,8 @@
 	const frameId = 'ms-webview-' + Math.floor(Math.random() * 100000000).toString()
 	const reloadKey = ref(0)
 	const frameRevisions = computed((): number[] => [reloadKey.value])
-	let frameSource = msSafeTrim(props.src)
+	// 保存授权时的输入路径。@load 可能上报解析后的本地地址或远端重定向地址。
+	let authorizedSource = ''
 	const statusText = ref('')
 	const statusKind = ref('idle')
 	const currentUrl = ref('')
@@ -110,6 +117,10 @@
 			clearTimeout(hmFrameTimer)
 			hmFrameTimer = -1
 		}
+		if (!hasSrc.value) {
+			hmFrameNudge.value = false
+			return
+		}
 		hmFrameNudge.value = true
 		hmFrameTimer = setTimeout(() => {
 			hmFrameTimer = -1
@@ -120,7 +131,16 @@
 
 	const trimmedSrc = computed((): string => msSafeTrim(props.src))
 
+	// 外链沿用去空白的导航键，包内路径必须在添删首尾空白时重新判定。
+	function sourceKey(raw: string): string {
+		const trimmed = msSafeTrim(raw)
+		return trimmed.startsWith('/static/') ? raw : trimmed
+	}
+
 	function isSrcAllowed(url: string): boolean {
+		// #ifdef APP || WEB
+		if (props.allowLocalStatic && url == props.src && isBundledStaticHtml(props.src)) return true
+		// #endif
 		return isUrlAllowed(url, props.allowHosts, props.allowAnyHost)
 	}
 
@@ -154,6 +174,7 @@
 	// 同步推导初始状态，消除首帧闪烁
 	if (trimmedSrc.value.length > 0) {
 		if (isSrcAllowed(trimmedSrc.value)) {
+			authorizedSource = trimmedSrc.value
 			statusKind.value = 'loading'
 			statusText.value = _i18nLoadingText.value
 			currentUrl.value = trimmedSrc.value
@@ -330,18 +351,21 @@
 		// #endif
 	}
 
-	function applySrcState(nextRaw: string, remount: boolean = false): void {
+	function applySrcState(nextRaw: string): void {
 		if (isDestroyed) return
 		const nextSource = msSafeTrim(nextRaw)
-		const replaceFrame = remount || nextSource != frameSource
-		if (currentUrl.value.length > 0 && statusKind.value != 'error' &&
-			(replaceFrame || nextSource != currentUrl.value || !isSrcAllowed(nextSource))) {
-			stopFrameSilently()
+		if (nextSource.length == 0 && authorizedSource.length == 0 && statusKind.value == 'idle') return
+		const allowed = nextSource.length > 0 && isSrcAllowed(nextSource)
+		if (allowed && nextSource == authorizedSource && statusKind.value != 'error') {
+			// #ifdef APP || WEB
+			if (isBundledStaticHtml(authorizedSource)) return
+			// #endif
+			// 外链仍需复核跳转目标。保留兼容的帧，包括已手动停止的帧。
+			if (isSrcAllowed(currentUrl.value)) return
 		}
-		if (replaceFrame) {
-			frameSource = nextSource
-			reloadKey.value++
-		}
+		if (statusKind.value != 'error') stopFrameSilently()
+		authorizedSource = allowed ? nextSource : ''
+		reloadKey.value++
 		clearLoadTimeout()
 		// #ifdef APP-HARMONY
 		nudgeHmFrame()
@@ -352,7 +376,7 @@
 			currentUrl.value = ''
 			return
 		}
-		if (!isSrcAllowed(nextSource)) {
+		if (!allowed) {
 			statusKind.value = 'blocked'
 			statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
 			currentUrl.value = ''
@@ -366,22 +390,10 @@
 	}
 
 	watch(
-		(): string => trimmedSrc.value,
-		(next: string) => {
-			applySrcState(next)
-		},
-	)
-
-	watch(
-		(): string => JSON.stringify([props.allowAnyHost, props.allowHosts]),
+		(): string => JSON.stringify([sourceKey(props.src), props.allowAnyHost, props.allowHosts, props.allowLocalStatic]),
 		() => {
-			const settled = statusKind.value == 'loaded' || statusKind.value == 'idle'
-			if (settled && hasSrc.value && isSrcAllowed(currentUrl.value)) {
-				clearLoadTimeout()
-				return
-			}
-			const remount = settled || statusKind.value == 'error' || statusKind.value == 'blocked' || !hasSrc.value
-			applySrcState(props.src, remount)
+			const next = sourceKey(props.src)
+			applySrcState(next)
 		},
 	)
 
@@ -416,7 +428,10 @@
 	onBeforeUnmount(() => {
 		isDestroyed = true
 		clearLoadTimeout()
+		// #ifdef APP-ANDROID
+		// Android 主动停止以避免 WindowLeaked。iOS 卸载时创建上下文会访问已释放的根节点。
 		stopFrameSilently()
+		// #endif
 		// #ifdef APP-HARMONY
 		if (hmFrameTimer != -1) {
 			clearTimeout(hmFrameTimer)

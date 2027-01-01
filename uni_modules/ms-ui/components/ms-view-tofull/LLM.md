@@ -2,7 +2,7 @@
 
 点击区域展开至全屏，关闭回落原位。
 
-- `duration` / `showClose` / `v-model:opened` / `safeTop`（默认 `false`，自定义导航栏页开启后自动叠加状态栏高度）/ `haptic`
+- `duration` / `showClose` / `v-model:opened` / `safeTop`（默认 `null`，自动按视口避让状态栏）/ `haptic`
 - 事件：`open` / `opened` / `close` / `closed`
 - `defineExpose`：`open()` / `close()` / `toggle()`
 - 用 `left/top/width/height` 过渡（退出全屏显式回写 `auto`/`100%` 防蒸汽残留内联尺寸）

@@ -6,17 +6,47 @@
 
 ## [Unreleased]
 
+## [1.1.6] - 2027-01-02
+
 ### 新增
 
-- 以 `skills/ms-ui/` 为 Agent Skill v2 唯一维护入口
-  - 运行 `npm run sync:skill` 同步核心包内的技能说明与两份参考文档
-  - 全量门禁新增同步检查和脚本自测，校验包版本、组件数量与文件一致性
+- 以 `skills/ms-ui/` 为 Agent Skill v2 唯一维护入口，通过 `npm run sync:skill`
+  同步核心包技能文件并纳入全量门禁
+- 新增 `scripts/check-module-release-parity.mjs` 发布一致性门禁，校验 10 个
+  组件包的版本、更新日志、核心导入与 `MS_KITS_VERSION`
+- 新增 `IosUnmountNativeContext` 第 59 条 AST 规则及独立 `APP-HARMONY` 静态
+  遍历与 `scripts/baselines/systemic-harmony.json` 基线门禁
+- `ms-webview` 新增 `allowLocalStatic` 可选开关，支持安全加载本地
+  `/static/*.html` 离线页面（内置路径穿越校验）
+- `ms-chart` 新增 `bordered` 属性、`ms-countdown` 新增 `separatorTone`、
+  `ms-between-time` 新增 `showTrigger`，`uni_modules/ms-ui/index.ts` 补齐
+  `onMsDiagnosticsChanged` 导出
+- 升级 `ms-ui-doctor.mjs` 检测 `app.defaultAppTheme`、`vapor-render-target`
+  与未调用的 `:class="msThemeClass"`，修正 `compile-summary.sh` 鸿蒙成功标记
 
 ### 修复
 
-- 更新中英文 README 中的技能安装路径和开源生态版本
-- 修正 `LLM.md` 示例，默认关闭隐私授权，用户同意后再调用 `grantMsConsent()`
-
+- 修复 iOS 26.5 蒸汽模式 `ms-webview` 离页卸载时调用原生上下文触发 `SIGSEGV`
+  闪退，保留 Android 防弹窗泄漏保护
+- 修复 Android 16 滚动后调用 `showMsToast` 导致 `ms-page` 滚出内容覆盖顶栏，
+  并修复 `ms-modal-page` / `ms-image-viewer` / `ms-view-tofull` 状态栏遮挡
+- 修复 HarmonyOS 7.0（Mate 60）`ms-modal-page` 动态挂载首帧尺寸归零隐身，并
+  补齐 `ms-tabbar` 鸿蒙磨砂、`common/svg-src.ts` 缓存降级与 `ms-watermark`
+  双画布代数防护
+- 修复 `ms-form` 在 `ms-page` 内校验未滚动到首个报错项、必填提示覆盖自定义
+  文案，以及 `ms-between-time` 底部触发条露边与 `ms-china-input` 重复标签
+- 修复 `ms-graph` 纵滑把节点拖出视口、捏合切单指误触、画布获取异常锁死与
+  底部工具条间距偏紧
+- 修复 `ms-sign-board` 快速连笔丢第二笔、`touchcancel` 状态残留与暗色浅底
+  对比度，修复 `ms-popover` 翻转限高与 Android 滚动区显式高度
+- 修复 `ms-rolling-number` / `ms-countdown` / `ms-devtool` 在 iOS 下的粗体
+  字重，修正 `ms-devtool` 中文状态分类、单行时分秒、警告边框与英文单复数
+- 修复 `ms-barrage` 页面显隐监听卸载泄漏、`ms-dropdown` 空列表残留占位条、
+  `common/feedback.ts` 兜底加载态归属清理及 `ms-camera` / `ms-attachment-bar`
+  防重入边界
+- 标定明暗主题占位符与辅助字对比度，修复 `ms-progress`、`ms-pagination`、
+  `ms-chat-composer`、`ms-attachment-bar` 细节，清零严格 `tsc` 19 处报错
+- 同步全部 10 个 `uni_modules/ms-*` 包、更新日志、文档与 AI 资产至 `1.1.6`
 ## [1.1.5] - 2027-01-01
 
 ### 新增

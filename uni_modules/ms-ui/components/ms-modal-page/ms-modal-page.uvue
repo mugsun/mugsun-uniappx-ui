@@ -4,7 +4,7 @@
 	 * 灵动岛与底部安全区全场景兜底、beforeClose 异步拦截、destroyOnClose 保活、scrollable 开关与 Web Esc 关闭。
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
-	import { useSafeArea } from '../../common/safe-area'
+	import { useSafeArea, readMsViewportTopInset } from '../../common/safe-area'
 	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
 	import { useMsZIndex, useMsConfig } from '../../common/config-context'
@@ -40,8 +40,8 @@
 		scrollable?: boolean
 		/** 层级 z-index */
 		zIndex?: number
-		/** 自定义导航栏页面下是否追加顶部状态栏安全区与微信胶囊避让 */
-		safeTop?: boolean
+		/** 顶部安全区与微信胶囊避让，null 按视口自动判断，true 强制开启，false 关闭 */
+		safeTop?: boolean | null
 		/** 是否在底部追加安全区留白（无论是否传入 #footer 均生效） */
 		safeBottom?: boolean
 		/** 关闭时是否触发轻触觉反馈 */
@@ -61,7 +61,7 @@
 		destroyOnClose: true,
 		scrollable: true,
 		zIndex: 0,
-		safeTop: false,
+		safeTop: null,
 		safeBottom: true,
 		haptic: true,
 		customClass: '',
@@ -95,7 +95,32 @@
 	})
 
 	const rendered = ref<boolean>(isOpen.value)
+	// #ifdef APP-HARMONY
+	const shown = ref(false)
+	const hmLayoutReady = ref(false)
+	const hmWinW = ref(winSize.width.value > 0 ? winSize.width.value : 375)
+	const hmWinH = ref(winSize.height.value > 0 ? winSize.height.value : 812)
+
+	function syncHmViewport(onOpen: boolean): void {
+		let w = winSize.width.value
+		let h = winSize.height.value
+		// 打开时读取当前窗口，旋转时以最新的 resize 事件为准。
+		if (onOpen) {
+			try {
+				const info = uni.getWindowInfo()
+				if (info != null) {
+					if (info.windowWidth > 0) w = info.windowWidth
+					if (info.windowHeight > 0) h = info.windowHeight
+				}
+			} catch (_e) {}
+		}
+		if (w > 0) hmWinW.value = w
+		if (h > 0) hmWinH.value = h
+	}
+	// #endif
+	// #ifndef APP-HARMONY
 	const shown = ref<boolean>(isOpen.value)
+	// #endif
 	const effectiveZIndex = useMsZIndex(
 		(): number => props.zIndex,
 		(): boolean => isOpen.value,
@@ -117,10 +142,21 @@
 
 	const isWideScreen = computed((): boolean => winSize.width.value >= 700)
 
+	const viewportTopInset = computed((): number => {
+		// 视口查询本身没有响应性，窗口或安全区变化时需重新读取。
+		void winSize.height.value
+		void safeMetrics.value.top
+		return readMsViewportTopInset()
+	})
+	const reserveTop = computed((): boolean => props.safeTop != null ? props.safeTop : viewportTopInset.value > 0)
+	const resolvedTopInset = computed((): number =>
+		!reserveTop.value ? 0 : (props.safeTop == true ? safeMetrics.value.top : viewportTopInset.value),
+	)
+
 	const mpCapsuleRightInset = computed((): number => {
 		let inset = 0
 		// #ifdef MP-WEIXIN
-		if (props.safeTop && !effectiveOverlayClose.value) {
+		if (!isWideScreen.value && reserveTop.value && !effectiveOverlayClose.value) {
 			try {
 				const rect = uni.getMenuButtonBoundingClientRect()
 				const w = winSize.width.value > 0 ? winSize.width.value : uni.getWindowInfo().windowWidth
@@ -173,6 +209,10 @@
 
 	const panelStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = { top: '0px' }
+		// #ifdef APP-HARMONY
+		// 保留插槽时，面板和遮罩都要随根节点退出命中测试。
+		style['pointer-events'] = rendered.value ? 'auto' : 'none'
+		// #endif
 		if (!isWideScreen.value && effectiveOverlayClose.value) {
 			let baseTop = safeMetrics.value.top
 			// #ifdef WEB
@@ -185,16 +225,20 @@
 		return style
 	})
 
+	// #ifdef APP-HARMONY
+	const maskStyle = computed((): Record<string, string | number> => {
+		return { 'pointer-events': rendered.value ? 'auto' : 'none' }
+	})
+	// #endif
+	// #ifndef APP-HARMONY
 	const hostClass = computed((): string => {
 		return rendered.value ? 'ms-modal-page-host ms-modal-page-host--open' : 'ms-modal-page-host ms-modal-page-host--closed'
 	})
 
 	const hostStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		// #ifdef APP-HARMONY || APP-ANDROID
-		style['z-index'] = rendered.value ? effectiveZIndex.value.toString() : '0'
-		// #endif
 		// #ifdef APP-ANDROID
+		style['z-index'] = rendered.value ? effectiveZIndex.value.toString() : '0'
 		style['width'] = rendered.value ? '100%' : '0px'
 		style['height'] = rendered.value ? '100%' : '0px'
 		style['pointer-events'] = rendered.value ? 'auto' : 'none'
@@ -202,18 +246,17 @@
 		return style
 	})
 
-	const mountRoot = computed((): boolean => {
-		// #ifdef APP-HARMONY
-		return true
-		// #endif
-		// #ifndef APP-HARMONY
-		return !props.destroyOnClose || rendered.value
-		// #endif
-	})
+	// #endif
+	const mountRoot = computed((): boolean => !props.destroyOnClose || rendered.value)
 
 	const rootStyle = computed((): Record<string, string | number> => {
 		const active = rendered.value
 		return {
+			// #ifdef APP-HARMONY
+			width: hmWinW.value.toString() + 'px',
+			height: hmWinH.value.toString() + 'px',
+			top: hmLayoutReady.value ? '0px' : '1px',
+			// #endif
 			display: active ? 'flex' : 'none',
 			'z-index': active ? effectiveZIndex.value.toString() : '0',
 			'pointer-events': active ? 'auto' : 'none',
@@ -226,10 +269,7 @@
 
 	const navStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		const topPad =
-			!isWideScreen.value && props.safeTop && !effectiveOverlayClose.value && safeMetrics.value.top > 0
-				? safeMetrics.value.top
-				: 0
+		const topPad = !isWideScreen.value && !effectiveOverlayClose.value ? resolvedTopInset.value : 0
 		style['padding-top'] = topPad.toString() + 'px'
 		style['height'] = (46 + topPad).toString() + 'px'
 		style['padding-right'] = mpCapsuleRightInset.value > 0 ? mpCapsuleRightInset.value.toString() + 'px' : '4px'
@@ -239,9 +279,7 @@
 	const bodyStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		const topPad =
-			!isWideScreen.value && props.safeTop && !effectiveOverlayClose.value && !showNav.value && safeMetrics.value.top > 0
-				? safeMetrics.value.top
-				: 0
+			!isWideScreen.value && !effectiveOverlayClose.value && !showNav.value ? resolvedTopInset.value : 0
 		const basePad = props.scrollable ? 16 : 0
 		const botPad = !hasFooterSlot.value && !isWideScreen.value && props.safeBottom && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
 		style['padding-top'] = (basePad + topPad).toString() + 'px'
@@ -266,6 +304,7 @@
 		// #endif
 	}
 
+	// #ifndef APP-HARMONY
 	const instance = getCurrentInstance()
 
 	function afterRender(fn: () => void): void {
@@ -278,6 +317,7 @@
 		// #endif
 		nextTick(fn)
 	}
+	// #endif
 
 	function resolvedFadeMs(): number {
 		return msConfig.motionDuration(FADE_MS)
@@ -288,11 +328,19 @@
 		animSeq = animSeq + 1
 		const seq = animSeq
 		const dur = resolvedFadeMs()
+		// #ifdef APP-HARMONY
+		hmLayoutReady.value = false
+		syncHmViewport(true)
+		// #endif
 		rendered.value = true
 		const commitEnter = (): void => {
 			if (isDestroy || seq != animSeq) {
 				return
 			}
+			// #ifdef APP-HARMONY
+			animTimer = -1
+			hmLayoutReady.value = true
+			// #endif
 			shown.value = true
 			syncMsA11y(panelRef.value, {
 				role: 'dialog',
@@ -312,7 +360,11 @@
 			commitEnter()
 		}, 16)
 		// #endif
-		// #ifndef APP-ANDROID
+		// #ifdef APP-HARMONY
+		// ArkUI 动态挂载 fixed 根节点后需跨帧变更 top 才会排版，减弱动效时也要执行。
+		animTimer = setTimeout(commitEnter, 32)
+		// #endif
+		// #ifndef APP-ANDROID || APP-HARMONY
 		afterRender(commitEnter)
 		// #endif
 	}
@@ -324,10 +376,16 @@
 		const dur = resolvedFadeMs()
 		shown.value = false
 		const finishUnmount = (): void => {
+			// #ifndef APP-HARMONY
 			animTimer = -1
+			// #endif
 			if (isDestroy || seq != animSeq) {
 				return
 			}
+			// #ifdef APP-HARMONY
+			animTimer = -1
+			hmLayoutReady.value = false
+			// #endif
 			rendered.value = false
 			emit('closed')
 		}
@@ -430,6 +488,9 @@
 	watch(
 		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
 		() => {
+			// #ifdef APP-HARMONY
+			syncHmViewport(false)
+			// #endif
 			refreshSafeArea()
 		},
 	)
@@ -469,7 +530,9 @@
 </script>
 
 <template>
+	<!-- #ifndef APP-HARMONY -->
 	<view :class="hostClass" :style="hostStyle">
+	<!-- #endif -->
 		<view
 			v-if="mountRoot"
 			ref="rootRef"
@@ -477,7 +540,12 @@
 			:class="rootClass"
 			:style="rootStyle"
 		>
+			<!-- #ifdef APP-HARMONY -->
+			<view class="ms-modal-page__mask" :style="maskStyle" @click="onMaskTap" @touchmove.stop.prevent="" />
+			<!-- #endif -->
+			<!-- #ifndef APP-HARMONY -->
 			<view class="ms-modal-page__mask" @click="onMaskTap" @touchmove.stop.prevent="" />
+			<!-- #endif -->
 			<view ref="panelRef" :class="panelClass" :style="panelStyle">
 				<view v-if="showNav" class="ms-modal-page__nav" :style="navStyle">
 					<slot name="nav-left" />
@@ -512,7 +580,9 @@
 				</view>
 			</view>
 		</view>
+	<!-- #ifndef APP-HARMONY -->
 	</view>
+	<!-- #endif -->
 </template>
 
 <style lang="scss">
@@ -521,31 +591,17 @@
 	.ms-modal-page-host {
 		flex-shrink: 0;
 		overflow: visible;
-		/* #ifndef APP-HARMONY || APP-ANDROID */
+		/* #ifndef APP-ANDROID */
 		width: 0;
 		height: 0;
 		/* #endif */
-		/* #ifdef APP-HARMONY || APP-ANDROID */
+		/* #ifdef APP-ANDROID */
 		position: fixed;
 		left: 0;
 		top: 0;
 		pointer-events: none;
 		/* #endif */
 	}
-
-	/* #ifdef APP-HARMONY */
-	.ms-modal-page-host--closed {
-		right: 0;
-		bottom: 0;
-		pointer-events: none;
-	}
-
-	.ms-modal-page-host--open {
-		right: 0;
-		bottom: 0;
-		pointer-events: auto;
-	}
-	/* #endif */
 
 	.ms-modal-page {
 		position: fixed;
@@ -553,7 +609,7 @@
 		top: 0;
 		right: 0;
 		bottom: 0;
-		/* #ifdef APP-HARMONY || APP-ANDROID */
+		/* #ifdef APP-ANDROID */
 		position: absolute;
 		pointer-events: auto;
 		/* #endif */

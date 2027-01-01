@@ -80,10 +80,11 @@ export function onUnmounted(fn) { unmounts.push(fn) }
 		code = code.replace(/from '\.\.\/\.\.\/ms-ui\/common\/([a-z0-9-]+)'/g, "from './$1.ts'")
 		fs.writeFileSync(path.join(tmp, base), code)
 	}
+	let snippetId = 0
 	return {
 		importMod: (name) => import(pathToFileURL(path.join(tmp, name)).href),
 		importSnippet: (code) => {
-			const file = path.join(tmp, 'snippet.ts')
+			const file = path.join(tmp, 'snippet-' + (++snippetId) + '.ts')
 			fs.writeFileSync(file, code)
 			return import(pathToFileURL(file).href)
 		},
@@ -106,6 +107,7 @@ const BACK_FILES = [
 const WINDOW_FILES = [
 	'uni_modules/ms-ui/common/next-tick.ts',
 	'uni_modules/ms-ui/common/safe-area.ts',
+	'uni_modules/ms-ui/common/scroll-host.ts',
 	'uni_modules/ms-ui/common/window.ts',
 ]
 const COMMON_FILES = [
@@ -1270,16 +1272,19 @@ await test('[svg-src] lone surrogate, null markup, Harmony missing uni.env & sub
 		const svg = await envHm.importMod('svg-src.ts')
 		let gotFail = false
 		let gotOk = ''
+		let writeFailed = false
 		svg.writeHarmonySvgFile(
 			'<svg><rect/></svg>',
-			(p) => {
+			(p, failed) => {
 				gotOk = p
+				writeFailed = failed
 			},
 			() => {
 				gotFail = true
 			},
 		)
-		assert(gotOk.length > 0 || gotFail, 'writeHarmonySvgFile must settle when uni is missing')
+		assert(gotOk === svg.encodeMsSvgDataUri('<svg><rect/></svg>') && writeFailed === true && !gotFail,
+			'missing uni must report data URI fallback')
 		// Subscriber throw isolation
 		let writeCb = null
 		globalThis.uni = {
@@ -1634,7 +1639,7 @@ async function withFormItemField(run) {
 		assert(getter >= 0, 'missing effective-value watcher')
 		const valueWatcher = source.slice(source.lastIndexOf('watch(', getter), source.indexOf('watch(', getter))
 		const { field } = await env.importSnippet(`
-			import { formValueToRawString, hasTriggerRules, evaluateFormItemAsync } from './form-rule.ts'
+			import { formValueToRawString, hasTriggerRules, isFormValueEmpty, evaluateFormItemAsync } from './form-rule.ts'
 			import { computed } from './vue-stub.mjs'
 			export function field(validator, trigger = 'blur') {
 				const props = { errorMessage: '', rule: 'none', min: -1, max: -1, required: false, value: 'a' }
@@ -1661,13 +1666,15 @@ async function withFormItemField(run) {
 					}
 				}
 				let debounceTimer = -1
-				const setTimeout = () => {
+				let debounce
+				const setTimeout = fn => {
+					debounce = fn
 					if (trigger === 'blur') throw new Error('unnecessary blur-only debounce')
 					return 1
 				}
 				const clearDebounceTimer = () => { debounceTimer = -1 }
 				${valueWatcher}
-				return { triggerBlur, triggerChange, props, error, events, edit, runAsyncForForm, flush,
+				return { triggerBlur, triggerChange, props, rules: effectiveRules.value, error, events, edit, runAsyncForForm, flush, fire: () => debounce(),
 					get debouncing() { return debounceTimer !== -1 } }
 			}
 		`)
@@ -1716,6 +1723,22 @@ await test('[ms-form-item P1-01] direct and watched edits invalidate pending blu
 		assert((await changed).stale, 'submit accepted a changed raw value')
 	}))
 
+await test('[ms-form-item P2-01] clearing an invalid optional field revalidates without another submit', () =>
+	withFormItemField(async field => {
+		const f = field(null, 'change')
+		f.rules.length = 0
+		f.props.min = 3
+		f.edit('ab')
+		const { message, stale } = await f.runAsyncForForm()
+		assert(!stale && message.length > 0 && f.error.value === message && f.events[0] === message, 'min did not fail')
+		f.edit('')
+		assert(f.debouncing, 'clearing an invalid field did not schedule revalidation')
+		f.fire()
+		await new Promise(resolve => setImmediate(resolve))
+		assert(!f.debouncing && f.error.value === '' && f.events.length === 2 && f.events[1] === '',
+			'clearing must hide the error and emit a successful validation')
+	}))
+
 await test('[ms-form-item P1-02] same-tick blur/change survive the queued watcher but not a subsequent edit', () =>
 	withFormItemField(async field => {
 		for (const [trigger, method] of [['blur', 'triggerBlur'], ['change', 'triggerChange']]) {
@@ -1749,25 +1772,115 @@ async function withWebview(platforms, run) {
 			import { computed, ref } from './vue-stub.mjs'
 			import { msSafeTrim, msSafeArray } from './runtime-safe.ts'
 			import { isUrlAllowed } from './url-allow.ts'
+			import { isBundledStaticHtml } from './url-allow.ts'
 			export const props = { src: 'https://api.example.test/v1', allowHosts: ['api.example.test'], allowAnyHost: false,
 				height: 0, loadTimeout: 100 }
 			export const events = [], watchers = [], calls = [], timers = new Set()
-			export const frame = { context: { stop() { calls.push('stop') }, reload() { calls.push('reload') }, back() {}, forward() {} } }
+			export const frame = { context: { stop() { calls.push('stop') }, reload() { calls.push('reload') },
+				back() { calls.push('back') }, forward() { calls.push('forward') }, evalJS() { calls.push('evalJS') } } }
 			const setTimeout = fn => { timers.add(fn); return fn }, clearTimeout = fn => timers.delete(fn)
-			const instance = null, frameId = 'v1', uni = { createWebViewContext: () => frame.context, getElementById: () => null }
+			export const contexts = [], exposed = {}
+			export let unmount
+			const onBeforeUnmount = fn => { unmount = fn }, defineExpose = api => Object.assign(exposed, api)
+			const instance = { proxy: {} }, frameId = 'v1'
+			const uni = {
+				createWebViewContext(id, proxy) { contexts.push({ id, proxy }); return frame.context },
+				getElementById: () => null,
+			}
 			const emit = name => events.push(name), emitMsDiagnostic = () => {}
 			const msConfig = { t: key => key }, _i18nLoadingText = ref('loading')
 			const watch = (read, notify) => watchers.push({ read, notify })
 			${sourceFragment(src, 'const isMpInline =', 'const instance =')}
 			${sourceFragment(src, 'const reloadKey =', 'const rootClass =')}
 			${sourceFragment(src, 'function emitBlocked(', 'onMounted(')}
-			${sourceFragment(src, 'function onLoad(', 'function evalJS(')}
-			${sourceFragment(src, 'function nav(', 'defineExpose(')}
+			${sourceFragment(src, 'onBeforeUnmount(() =>', '</script>')}
+			// Keep the existing source/policy probes indexed by dependency, even when
+			// both resolve to one registration. Batched updates use the real list.
+			msConfig.locale = ref('en-US')
+			export const registrations = watchers.splice(0)
+			function observerFor(key, probe) {
+				const before = registrations.map(w => w.read())
+				const previous = props[key]
+				props[key] = probe
+				const matches = registrations.filter((w, i) => w.read() !== before[i])
+				props[key] = previous
+				if (matches.length !== 1) throw new Error('expected one observer for ' + key)
+				return matches[0]
+			}
+			watchers.push(observerFor('src', '/static/v1.html'), observerFor('allowAnyHost', true))
+			export function update(change) {
+				const before = registrations.map(w => w.read())
+				Object.assign(props, change)
+				let dispatched = 0
+				registrations.forEach((w, i) => {
+					const next = w.read()
+					if (next !== before[i]) { dispatched++; w.notify(next, before[i]) }
+				})
+				return dispatched
+			}
+			export { safeSrc, hasSrc }
 			export { nav, reload, onLoad, onError, onMessage, currentUrl, statusKind, statusText, reloadKey }
 		`)
 		await run(m)
 	} finally { env.cleanup() }
 }
+
+await test('[ms-webview] only Android stops an active frame on teardown and stale refs are inert', async () => {
+	for (const platform of ['APP-IOS', 'APP-ANDROID', 'APP-HARMONY']) {
+		await withWebview(['APP', platform], async m => {
+			const api = m.exposed
+			assert(m.hasSrc.value && m.currentUrl.value && !m.contexts.length, platform + ' needs a live frame')
+			m.unmount()
+			const android = platform === 'APP-ANDROID'
+			assert(m.contexts.length === (android ? 1 : 0) && m.calls.join() === (android ? 'stop' : ''),
+				platform + ' unexpected unmount context or stop count')
+			if (android) assert(m.contexts[0].id === 'v1' && m.contexts[0].proxy, 'Android stop lost the component proxy')
+			const rev = m.reloadKey.value
+			m.calls.length = m.contexts.length = m.events.length = 0
+			for (const method of ['back', 'forward', 'reload', 'stop', 'evalJS']) {
+				api[method]('v1')
+				assert(!m.contexts.length && !m.calls.length && !m.events.length && m.reloadKey.value === rev,
+					platform + ' stale ref dispatched ' + method)
+			}
+			assert(await api.copyUrl() === false && !m.events.length, platform + ' stale ref copied the URL')
+			m.statusKind.value = 'error'
+			api.reload()
+			assert(m.reloadKey.value === rev && m.statusKind.value === 'error', platform + ' stale reload remounted an error')
+		})
+	}
+})
+
+await test('[ms-webview] revoking a mounted iOS frame still stops it before blocking', async () => {
+	await withWebview(['APP', 'APP-IOS'], m => {
+		m.update({ allowHosts: ['other.example.test'] })
+		assert(m.statusKind.value === 'blocked' && m.contexts.length === 1 && m.calls.join() === 'stop',
+			'iOS policy revocation did not stop the live frame')
+		m.unmount()
+		assert(m.contexts.length === 1, 'iOS teardown reacquired a revoked frame')
+	})
+})
+
+await test('[numeric text] iOS keeps bold system digits and Android/Harmony keep monospace', () => {
+	for (const [name, selectors] of [
+		['ms-rolling-number', ['text']], ['ms-countdown', ['plain', 'digit']], ['ms-devtool', ['status-text']],
+	]) {
+		const src = readUi(`components/${name}/${name}.uvue`)
+		const styles = sourceFragment(src, '<style', '</style>')
+			.replace(/#\{[^}]*\}/g, 'token') // SCSS interpolation is not the end of a selector.
+			.replace(/\/\*\s*(#(?:ifdef|ifndef|endif)\b[^*]*)\*\//g, '// $1')
+		for (const platform of ['APP-IOS', 'APP-ANDROID', 'APP-HARMONY']) {
+			const css = preprocessIfdef(styles, new Set(['APP', platform]))
+			for (const suffix of selectors) {
+				const selector = '.' + name + '__' + suffix
+				const block = sourceFragment(css, selector + ' {', '}')
+				const ios = platform === 'APP-IOS'
+				assert(/font-family:\s*monospace\s*;/.test(block) === !ios, platform + ' font family ' + selector)
+				assert(block.includes(ios ? 'font-weight: bold;' : 'font-weight: $ms-font-weight-semibold;'),
+					platform + ' font weight ' + selector)
+			}
+		}
+	}
+})
 
 await test('[ms-webview] allowHosts retries an errored frame with a fresh revision', async () => {
 	for (const platforms of componentPlatforms) {
@@ -3152,7 +3265,9 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 			results.every((r) => r.id === id || r.level === 'PASS'),
 			'doctor unexpected result: ' + JSON.stringify(results.filter((r) => r.level !== 'PASS')))
 		if (id === 'ts-components-types' && expected !== 'PASS') {
-			assert(check.fix.includes('/// <reference path="./uni_modules/ms-ui/types/components.d.ts" />'), check.fix)
+			for (const hint of ['**/*.ts', '**/*.d.ts', '**/*.uvue', 'index.ts', '/// <reference path="./uni_modules/ms-ui/types/components.d.ts" />']) {
+				assert(check.fix.includes(hint), check.fix)
+			}
 		}
 		if (id === 'pages-theme-binding') {
 			assert(new Set(check.pages.map(p => p.page)).size === check.pages.length &&
@@ -3169,6 +3284,7 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 			write('uni_modules/ms-ui/' + name, '')
 		}
 		const manifest = (darkmode = true, subPackages = false) => write('manifest.json', JSON.stringify({
+			app: { defaultAppTheme: 'auto' },
 			'uni-app-x': { vapor: true, 'vapor-default-script-lang': 'ts', styleIsolationVersion: 2 },
 			web: { darkmode },
 			'mp-weixin': { lazyCodeLoading: 'requiredComponents', darkmode: true, optimization: { subPackages } },
@@ -3337,6 +3453,279 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 	}
 })
 
+await test('[doctor P1-02/P2-05] regex, division and template expression boundaries', async () => {
+	const { tokensOf } = await import('../../uni_modules/ms-ui/scripts/ms-ui-imports.mjs')
+	const pattern = String.raw`/a\/[/]msThemeClass/giu`
+	for (const prefix of [
+		'', '(', '{', '[', '=', ',', ':', '!', '?', ';', '~', '&', '|', '+', '*', '%', '^', '<', '>', '-',
+		'&&', '||', '??', 'return', 'throw', 'case', 'typeof', 'void', 'delete', 'in', 'instanceof', '=>',
+	]) {
+		const tokens = tokensOf(prefix + ' /* v1 */ ' + pattern + '.test(s) ? "x" : msThemeClass()', true)
+		assert(tokens.includes(pattern) && tokens.filter(t => t === 'msThemeClass').length === 1,
+			'regex leaked an identifier after ' + (prefix || 'start of input'))
+	}
+	for (const value of ['n', 'n++', 'f()', 'arr[1]', "''", '`v1`']) {
+		assert(tokensOf(value + ' / msThemeClass / 2', true).includes('msThemeClass'), 'division after ' + value)
+	}
+	const template = '`escaped \\${msThemeClass} ${{ key: /[}]/.test(s) ? `${msThemeClass()}` : "}" /* } */ }}`'
+	const opaque = tokensOf(template)
+	assert(opaque.length === 1 && opaque[0] === template, 'script scan split a template literal')
+	const expanded = tokensOf(template, true)
+	assert(expanded.filter(t => t === 'msThemeClass').length === 1, 'nested interpolation boundaries')
+	assert(!expanded.includes('`') && tokensOf('`v1`', true).length === 0, 'template delimiters leaked into expressions')
+})
+
+await test('[doctor] app launch mode, render target, theme calls and extension imports', async () => {
+	const { spawnSync } = await import('node:child_process')
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-doctor-p2b-'))
+	const write = (file, contents) => {
+		const dest = path.join(root, file)
+		fs.mkdirSync(path.dirname(dest), { recursive: true })
+		fs.writeFileSync(dest, typeof contents === 'string' ? contents : JSON.stringify(contents))
+	}
+	const inspect = (expectedErrors) => {
+		const cli = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
+			root, '--json', '--hx-version', '5.39'], { encoding: 'utf8' })
+		const report = JSON.parse(cli.stdout)
+		assert(cli.status === Number(report.errors > 0) && !cli.stderr, 'doctor exit status')
+		if (expectedErrors != null) assert(report.errors === expectedErrors,
+			'unexpected doctor errors: ' + JSON.stringify(report.results.filter(r => r.level === 'ERROR')))
+		return new Map(report.results.map(r => [r.id, r]))
+	}
+	const check = (id, level, report = inspect()) => {
+		const result = report.get(id)
+		assert(result?.level === level, id + ' expected ' + level + ', got ' + JSON.stringify(result))
+		return result
+	}
+	try {
+		const base = 'src/uni_modules/'
+		for (const file of ['index.ts', 'styles/index.scss', 'styles/tokens-core.scss', 'styles/tokens.scss']) write(base + 'ms-ui/' + file, '')
+		const theme = 'manifest-app-default-theme', render = 'vapor-render-target', ext = 'extension-core-imports'
+		const manifest = (options = {}, target = 'bytecode') => write('src/manifest.json', {
+			'uni-app-x': { vapor: true, 'vapor-default-script-lang': 'ts', styleIsolationVersion: 2, 'vapor-render-target': target },
+			'mp-weixin': { darkmode: true, themeLocation: 'config/theme.json', lazyCodeLoading: 'requiredComponents' },
+			web: { darkmode: true }, ...options,
+		})
+		const setup = options => write('src/App.uvue', '<script setup lang="ts">/* setupMsUI({themeMode:"dark"}) */ setupMsUI(' +
+			options + ')</script><style>@import "./uni_modules/ms-ui/styles/index.scss"</style>')
+		setup("{ themeMode: 'light' }")
+		manifest()
+		const first = inspect()
+		for (const id of [theme, render, ext, 'ms-ui-install']) check(id, 'PASS', first)
+		check('manifest-mp-darkmode', 'WARN', first)
+		write('src/config/theme.json', {})
+		check('manifest-mp-darkmode', 'PASS')
+		setup('{ themeMode: "auto" }')
+		manifest({ 'app-ios': { defaultAppTheme: 'auto' } })
+		assert(check(theme, 'WARN').detail.includes('app-android'), 'iOS-only override masked missing Android theme')
+		manifest()
+		for (const options of ['{}', '{ themeMode: "auto" }', "{ themeMode: 'dark' }"]) {
+			setup(options)
+			check(theme, 'WARN')
+		}
+		const darkApps = { 'app-ios': { defaultAppTheme: 'dark' }, 'app-android': { defaultAppTheme: 'dark' } }
+		manifest(darkApps)
+		assert(check(theme, 'WARN').detail.includes('app-harmony 未设置或继承'), 'missing Harmony theme was masked')
+		manifest({ ...darkApps, 'app-harmony': { defaultAppTheme: 'dark' } })
+		check(theme, 'PASS')
+		manifest({ app: { defaultAppTheme: 'dark' }, 'app-harmony': { defaultAppTheme: 'auto' } })
+		assert(check(theme, 'WARN').detail.includes('app-harmony 的 defaultAppTheme 不匹配'), 'Harmony override ignored')
+		manifest({ app: { defaultAppTheme: 'dark' }, 'app-android': { defaultAppTheme: 'light' } })
+		check(theme, 'WARN')
+		manifest({ app: { defaultAppTheme: 'auto' } }, 'nativecode')
+		check(theme, 'WARN')
+		assert(check(render, 'ERROR').fix.includes('bytecode'), 'missing render mitigation')
+		for (const target of ['byte-code', null, false, 123]) {
+			manifest({ 'vapor-render-target': 'bytecode' }, target)
+			check(render, 'ERROR')
+		}
+		manifest({ 'uni-app-x': { vapor: true } })
+		check(render, 'PASS')
+		for (const options of ['options', '{ themeMode: mode }', '{ themeMode: "auto", ...config }']) {
+			setup(options)
+			assert(!inspect().has(theme), 'dynamic mode must not be compared')
+		}
+		for (const key of ['app', 'app-android', 'app-ios', 'app-harmony']) {
+			manifest({ [key]: { defaultAppTheme: 'v1' } })
+			assert(check(theme, 'ERROR').detail.includes(key), 'invalid platform should be identified')
+		}
+		manifest({ app: { defaultAppTheme: 'auto' } })
+		setup('{}')
+		check(theme, 'PASS')
+		const calls = 'ms-theme-class-call'
+		const page = (expr, script = '', tag = 'view', attr = ':class') => {
+			const quote = expr.includes('"') ? "'" : '"'
+			write('src/pages/home.uvue', '<script setup lang="ts">' + script +
+				'</script><template><!-- <view :class="msThemeClass"/> --><' +
+				tag + ' ' + attr + '=' + quote + expr + quote + ' /></template>')
+		}
+		const named = "import { msThemeClass } from '@/uni_modules/ms-ui'"
+		const alias = "import { setupMsUI, msThemeClass /* v1 */ as cls } from '../uni_modules/ms-ui/common/theme'"
+		page('msThemeClass', named)
+		assert(check(calls, 'ERROR').detail.includes('home.uvue'), 'missing page name')
+		page("[ok ? cls : 'v1']", alias, 'ms-page', 'v-bind:class')
+		assert(check(calls, 'ERROR').detail.includes('cls'), 'alias or ternary dropped')
+		page('{ key: msThemeClass }', '// ' + named)
+		check(calls, 'WARN')
+		page('msThemeClass', "import { msThemeClass } from './other'")
+		check(calls, 'WARN')
+		page("[cls('page'), cls?.('v1'), obj.cls, obj?.cls, 'cls', { cls: ok }, /* cls */ 'v2']", alias)
+		const ok = inspect()
+		check(calls, 'PASS', ok)
+		check('pages-theme-binding', 'PASS', ok)
+		for (const expr of [
+			'typeof msThemeClass === "function" ? msThemeClass() : ""',
+			'msThemeClass && msThemeClass()',
+			'msThemeClass != null ? msThemeClass() : ""',
+			'msThemeClass == null ? "" : msThemeClass()',
+			'msThemeClass !== undefined && msThemeClass()',
+			'(msThemeClass) === undefined ? "" : msThemeClass()',
+			'typeof (msThemeClass) && ((msThemeClass)) && msThemeClass()',
+			'(msThemeClass)()',
+			'/msThemeClass/.test(s) ? "x" : msThemeClass()',
+			'msThemeClass ? ((msThemeClass))?.() : ""',
+			'`x ${msThemeClass()}`',
+			'`msThemeClass ${{ key: `y ${msThemeClass()}` }.key}`',
+			String.raw`/a\/[/]msThemeClass/gi.test(s) ? "x" : msThemeClass()`,
+		]) {
+			page(expr, named)
+			const report = inspect(0)
+			check(calls, 'PASS', report)
+			check('pages-theme-binding', 'PASS', report)
+		}
+		for (const expr of ['foo(msThemeClass)', 'foo((msThemeClass))()', 'foo(msThemeClass) && ok',
+			'msThemeClass || "fallback"', 'msThemeClass = value',
+			'`x ${msThemeClass}`', '`x ${{ key: `y ${msThemeClass}` }.key}`', 'n / msThemeClass / 2']) {
+			page(expr, named)
+			check(calls, 'ERROR')
+		}
+		page("[msThemeClass /* v1 */ (), 'msThemeClass', { msThemeClass: ok }, obj.msThemeClass, // msThemeClass\n 'v1']", named)
+		check(calls, 'PASS')
+		page('cls', "const s = \"import {msThemeClass as cls} from '@/uni_modules/ms-ui'\"")
+		check(calls, 'PASS')
+		const addon = base + 'ms-demo/'
+		write(addon + 'index.ts', "export { v } from '../ms-ui/common/a'")
+		write(addon + 'lib/b.uts', "import '@/uni_modules/ms-ui/common/b.uts'")
+		write(addon + 'view.uvue', "<script setup>import { c } from '../ms-ui/common/c'</script>")
+		write(addon + 'package.json', { id: 'ms-demo', uni_modules: { dependencies: ['ms-ui'] } })
+		const broken = check(ext, 'ERROR')
+		for (const file of ['index.ts', 'b.uts', 'view.uvue']) assert(broken.detail.includes(file), 'missing import origin ' + file)
+		for (const file of ['a.ts', 'b.uts', 'c/index.ts']) write(base + 'ms-ui/common/' + file, '')
+		write(addon + 'ignore.ts', "// import '../ms-ui/common/d'\nconst txt = \"import '../ms-ui/common/e'\"")
+		check(ext, 'PASS')
+		for (const spec of ["'../ms-ui/common/missing'", '"../ms-ui/common/missing"', '`../ms-ui/common/missing`']) {
+			write(addon + 'lazy.ts', 'import(' + spec + ')')
+			assert(check(ext, 'ERROR').detail.includes('lazy.ts'), 'literal dynamic import was missed')
+		}
+		write(addon + 'lazy.ts', 'import(`../ms-ui/common/missing`, { with: {} })')
+		check(ext, 'ERROR')
+		write(addon + 'lazy.ts', 'import("../ms-ui/common/" + name); import(`../ms-ui/common/${name}`)')
+		check(ext, 'PASS')
+		write(base + 'ms-ui/common/runtime-safe.ts', '')
+		write(addon + 'lazy.ts', String.raw`import '..\\ms-ui\\common\\runtime-safe'`)
+		assert(check(ext, 'ERROR').detail.includes('runtime-safe'), 'backslash path must fail even with a matching file')
+		write(addon + 'lazy.ts', 'import(`../ms-ui/common/runtime-safe`)')
+		check(ext, 'PASS')
+		write(addon + 'package.json', { uni_modules: { dependencies: [] } })
+		check(ext, 'WARN')
+		// Leave just the extension in the root installation, with its core imports unresolved.
+		fs.renameSync(path.join(root, base, 'ms-ui'), path.join(root, 'saved-core'))
+		fs.renameSync(path.join(root, base), path.join(root, 'uni_modules'))
+		const absent = inspect()
+		check('ms-ui-present', 'ERROR', absent)
+		assert(!absent.has(ext), 'missing core caused a cascading extension check')
+	} finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+await test('[module-release-parity] published ancestors, independent versions, shallow history and strict SemVer', async () => {
+	const { spawnSync } = await import('node:child_process')
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-parity-'))
+	const script = path.join(REPO, 'scripts/check-module-release-parity.mjs')
+	// Keep Git hooks' repository/index overrides out of the throwaway fixture.
+	const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+	const git = (args, input) => {
+		const run = spawnSync('git', args, { cwd: root, encoding: 'utf8', env, input })
+		assert(run.status === 0, args[0] + ' fixture failed: ' + run.stderr)
+	}
+	const parity = (dir, status, ...args) => {
+		const run = spawnSync(process.execPath, [script, ...args], { cwd: path.join(root, dir), encoding: 'utf8', env })
+		const output = run.stdout + run.stderr
+		assert(run.status === status && output.includes('MODULE_RELEASE_PARITY:'), 'parity ' + args.join(' ') + '\n' + output)
+		return output
+	}
+	const metadata = (id, version) => ({
+		['uni_modules/' + id + '/package.json']: JSON.stringify({ id, version }),
+		['uni_modules/' + id + '/changelog.md']: '## [v' + version + ']',
+	})
+	const ui = 'uni_modules/ms-ui/', kits = 'uni_modules/ms-kits/'
+	const write = (file, contents) => fs.writeFileSync(path.join(root, 'full', file), contents)
+	try {
+		git(['init', '--quiet', '--bare', 'source'])
+		// Build both release preparations from the same published tree. No working index is needed.
+		let history = ''
+		function revision(mark, parent, branch, files, tag) {
+			history += 'commit refs/heads/' + branch + '\nmark :' + mark +
+				'\ncommitter test <v1@example.test> 1000000000 +0000\ndata 2\nv1\n'
+			if (parent) history += 'from :' + parent + '\n'
+			for (const [file, contents] of Object.entries(files)) {
+				history += 'M 100644 inline ' + file + '\ndata ' + Buffer.byteLength(contents) + '\n' + contents + '\n'
+			}
+			history += '\n'
+			if (tag) history += 'reset refs/tags/v' + tag + '\nfrom :' + mark + '\n\n'
+		}
+		revision(1, null, 'main', {
+			...metadata('ms-ui', '1.1.3'), ...metadata('ms-kits', '1.1.3'),
+			[kits + 'index.ts']: "export const MS_KITS_VERSION = '1.1.3'", [ui + 'index.ts']: 'v1',
+		}, '1.1.3')
+		revision(2, 1, 'main', metadata('ms-ui', '9.0.0-01'), '9.0.0-01')
+		revision(3, 2, 'main', metadata('ms-ui', '1.1.5'))
+		revision(4, 3, 'unbumped', { [ui + 'index.ts']: 'v2' })
+		revision(5, 4, 'unbumped', { [ui + 'README.md']: 'v2' })
+		revision(6, 3, 'main', metadata('ms-ui', '1.1.6'))
+		revision(7, 6, 'main', { [ui + 'index.ts']: 'v2' })
+		revision(8, 3, 'other', metadata('ms-ui', '1.1.9'), '1.1.9')
+		revision(9, 8, 'other', metadata('ms-ui', '1.1.10-rc.2'), '1.1.10-rc.2')
+		revision(10, 9, 'other', metadata('ms-ui', '1.1.10-rc.10'), '1.1.10-rc.10')
+		git(['-C', 'source', 'fast-import', '--quiet'], history)
+		// Both histories share the annotated core release and the lightweight kits release.
+		git(['-C', 'source', '-c', 'user.name=test', '-c', 'user.email=v1@example.test', '-c', 'tag.gpgSign=false',
+			'tag', '-a', 'v1.1.5', '-m', 'release', 'main~2'])
+		git(['clone', '--quiet', '--branch', 'unbumped', 'source', 'full'])
+		git(['-C', 'full', 'cat-file', '-e', 'refs/tags/v1.1.5^{tag}'])
+		const failure = parity('full', 1, '--release', '--base', 'HEAD~1')
+		assert(failure.includes('ERROR ms-ui@1.1.5 vs v1.1.5') && failure.includes('without a version bump'),
+			'doc-only tip masked an unbumped runtime change')
+		assert(parity('full', 0).includes('WARN ms-ui@1.1.5 vs v1.1.5'), 'dev lost the published baseline')
+		git(['-C', 'full', 'switch', '--quiet', 'main'])
+		for (const args of [[], ['--base', 'HEAD~1']]) {
+			const prepared = parity('full', 0, '--release', ...args)
+			assert(prepared.includes('ms-ui@1.1.6 vs v1.1.5 (1.1.5)') && prepared.includes('ms-kits@1.1.3 vs v1.1.3 (1.1.3)'),
+				'wrong independent release baselines: ' + prepared)
+		}
+		git(['clone', '--quiet', '--no-local', '--depth', '1', '--branch', 'main', 'source', 'shallow'])
+		assert(parity('shallow', 0).includes('unresolved baseline'), 'dev invented a fallback')
+		assert(parity('shallow', 0, '--base', 'HEAD').includes('vs --base HEAD'), 'explicit fallback missing')
+		assert(parity('shallow', 1, '--release', '--base', 'HEAD').includes('shallow'), 'shallow history was trusted')
+
+		for (const version of ['01.0.0', '1.0.0-01', '1.0.1-abc_', '1.0.1-a..b']) {
+			for (const [file, contents] of Object.entries(metadata('ms-ui', version))) write(file, contents)
+			write(kits + 'changelog.md', '## ' + version + '\n## 1.1.3')
+			write(kits + 'index.ts', "export const MS_KITS_VERSION = '" + version + "'")
+			const invalid = parity('full', 1)
+			for (const error of ['ms-ui invalid package.json', 'ms-kits changelog.md', 'ms-kits MS_KITS_VERSION']) {
+				assert(invalid.includes('ERROR ' + error), version + ' missed ' + error)
+			}
+		}
+		git(['clone', '--quiet', '--branch', 'other', 'source', 'ordered'])
+		fs.writeFileSync(path.join(root, 'ordered', ui, 'index.ts'), 'v3')
+		for (const [file, contents] of Object.entries(metadata('ms-ui', '1.1.10-rc.10+build.01'))) {
+			fs.writeFileSync(path.join(root, 'ordered', file), contents)
+		}
+		assert(parity('ordered', 1, '--release').includes('vs v1.1.10-rc.10 (1.1.10-rc.10)'),
+			'numeric ordering or build-only bump is wrong')
+	} finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 // 18. ms-ui-doctor self-check passes with 0 ERROR / 0 WARN and TS types are wired
 await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS global component types are wired', async () => {
 	const { execFileSync, spawnSync } = await import('node:child_process')
@@ -3346,6 +3735,9 @@ await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS gl
 	const report = JSON.parse(out)
 	const bad = (report.results || []).filter((r) => r.level === 'ERROR' || r.level === 'WARN')
 	assert(bad.length === 0, `ms-ui-doctor reported issues on repo: ${JSON.stringify(bad)}`)
+	for (const id of ['manifest-app-default-theme', 'vapor-render-target', 'ms-theme-class-call', 'extension-core-imports']) {
+		assert(report.results.some(r => r.id === id && r.level === 'PASS'), 'missing doctor PASS for ' + id)
+	}
 	assert(report.results.some(r => r.id === 'hx-version' && r.level === 'INFO'), 'unspecified HX level')
 	for (const [ver, expected] of [['5.9', 'ERROR'], ['5.37.9', 'ERROR'], ['5.38.1', 'PASS'], ['5.100', 'PASS']]) {
 		const cli = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
@@ -3367,7 +3759,9 @@ await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS gl
 		[path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), REPO, '--print-snippets'],
 		{ encoding: 'utf8' },
 	)
-	for (const token of ['ms-feedback-dialog', 'ms-tabs-nav', 'theme.json', '<ms-page']) {
+	for (const token of ['ms-feedback-dialog', 'ms-tabs-nav', 'theme.json', '<ms-page', '"app": { "defaultAppTheme": "auto" }',
+		'"vapor-render-target": "bytecode"', 'attachMsErrorHandler(app)', 'setupMsUI({ diagnostics })', 'index.ts',
+		'**/*.ts', '**/*.d.ts', '**/*.uvue', 'uni_modules/ms-ui/types/components.d.ts']) {
 		assert(snippetsOut.includes(token), `ms-ui-doctor --print-snippets missing ${token}`)
 	}
 })
@@ -3937,6 +4331,2005 @@ await test('[ms-footer-android-vapor-hardening] ms-footer avoids heavy <slot> fa
 
 	// Web-only syncA11y / linksSignature watcher must not execute on Android
 	assert(/#ifdef WEB[\s\S]*function syncA11y[\s\S]*watch\([\s\S]*linksSignature[\s\S]*#endif/.test(script), 'syncA11y and linksSignature watcher must be guarded inside #ifdef WEB')
+})
+
+await test('[P1-DX] public diagnostic subscriptions, catalog warnings and singular units', async () => {
+	const env = await loadModulesForPlatform([], [...BACK_FILES, 'uni_modules/ms-ui/common/i18n.ts'])
+	try {
+		const block = readUi('index.ts').match(/export \{[^}]+\} from '\.\/common\/diagnostics'/)
+		const api = await env.importSnippet(block[0].replace('./common/diagnostics', './diagnostics.ts'))
+		api.configureMsDiagnostics({ enabled: true })
+		const counts = []
+		const off = api.onMsDiagnosticsChanged(() => counts.push(api.getMsDiagnostics().length))
+		api.msWarnOnce('ms-form', 'slow-interaction')
+		api.msWarnOnce('ms-ui', 'slow-interaction', 'v1')
+		const [a, b] = api.getMsDiagnostics()
+		assert(a.message && a.message === b.message && b.message !== 'v1', 'warning bypassed the catalog')
+		off()
+		api.clearMsDiagnostics()
+		assert(counts.join() === '1,2', 'snapshot observer notification or disposal failed')
+		const { msT } = await env.importMod('i18n.ts')
+		for (const [key, zh] of [['devCountOne', '条'], ['devtoolItemUnit', '项']]) {
+			assert(msT(key, '', 'zh-CN') === zh && msT(key, '', 'en-US') === 'item', key + ' missing')
+		}
+	} finally { env.cleanup() }
+})
+
+await test('[F03] required prop respects messages and exact triggers in both engines', async () => {
+	const env = await loadModulesForPlatform([], [...I18N_FILES, 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
+	try {
+		const { evaluateFormItemSync, evaluateFormItemAsync } = await env.importMod('form-rule.ts')
+		const { setMsLocale } = await env.importMod('i18n.ts')
+		setMsLocale('en-US')
+		const cfg = { value: ' ', required: true, label: '', errorMessage: '', message: '', rule: 'none', min: -1, max: -1 }
+		const rules = [
+			{ required: false, message: 'skip' }, { required: true, trigger: 'blur', message: ' ' },
+			...['change', 'blur', 'submit'].map(trigger => ({ required: true, trigger, message: trigger })),
+		]
+		const implicitSubmit = [
+			{ required: true, trigger: 'blur', message: 'blur' },
+			{ required: true, message: 'submit-default' },
+		]
+		for (const evaluate of [evaluateFormItemSync, evaluateFormItemAsync]) {
+			for (const message of ['   ', { length: 1 }]) {
+				assert(await evaluate(cfg, [{ required: true, trigger: 'change', message }], 'change', false) ===
+					'This field is required', 'invalid explicit rule message suppressed fallback')
+			}
+			assert(await evaluate(cfg, implicitSubmit, 'submit') === 'submit-default', 'omitted trigger must match submit')
+			assert(await evaluate(cfg, [{ required: true, message: 1 }, ...implicitSubmit], 'submit') === 'submit-default', 'non-string rule message')
+			for (const trigger of ['submit', 'blur', 'change']) {
+				const check = (extras, list = rules) => evaluate({ ...cfg, ...extras }, list, trigger, true)
+				assert(await check({ errorMessage: 'v1', message: 'v2' }) === 'v1', 'external error lost')
+				assert(await check({ message: 'v2' }) === 'v2', 'item message lost')
+				assert(await check({}) === trigger, 'exact trigger lost: ' + trigger)
+				assert(await check({}, rules.filter(r => r.trigger !== trigger)) === (trigger === 'change' ? 'blur' : 'change'), 'first required message lost')
+				assert(await check({}, rules.slice(0, 2)) === 'This field is required', 'empty message hid localization')
+			}
+		}
+	} finally { env.cleanup() }
+	await withFormItemField(async field => {
+		const pattern = { trigger: 'change', pattern: '^v', message: 'v2' }
+		for (const [rules, expected] of [
+			[[{ required: true, trigger: 'submit', message: 'v1' }, pattern], ''],
+			[[pattern], ''],
+			[[{ required: true, trigger: 'change', message: 'v3' }], 'v3'],
+		]) {
+			const f = field(() => true, 'change')
+			f.props.required = true
+			f.rules.splice(0, f.rules.length, ...rules)
+			f.edit('')
+			assert(f.debouncing, 'change did not schedule validation')
+			f.fire()
+			await new Promise(resolve => setImmediate(resolve))
+			assert(f.events.length === 1 && f.error.value === expected, 'debounced change used the wrong trigger')
+			assert(await f.triggerChange() === expected && f.error.value === expected, 'direct change used the wrong trigger')
+		}
+		const f = field(() => true, 'change')
+		f.props.required = true
+		f.props.value = ''
+		f.rules.unshift({ required: true, trigger: 'change', message: 'v1' })
+		assert(await f.triggerChange() === 'v1' && f.error.value === 'v1', 'direct change skipped required prop')
+		assert(await f.triggerBlur() === 'v1', 'blur did not use cross-trigger fallback')
+	})
+})
+
+await test('[F04] hiding the time trigger leaves the controlled popup available', async () => {
+	const source = readUi('components/ms-between-time/ms-between-time.uvue')
+	const trigger = source.match(/<view\s+v-if="([^"]+)"\s+:class="[^"]*ms-between-time__trigger/)
+	const popup = source.match(/<ms-popup\s+v-if="([^"]+)"/)
+	assert(/showTrigger:\s*true,/.test(source) && trigger && popup, 'time trigger default or popup binding missing')
+	const env = await loadModulesForPlatform([], [])
+	try {
+		const { visibility } = await env.importSnippet(`export const visibility = (usePopup, showTrigger) => [${trigger[1]}, ${popup[1]}]`)
+		assert(visibility(true, true).join() === 'true,true', 'default trigger hidden')
+		assert(visibility(true, false).join() === 'false,true', 'external control leaked trigger or removed popup')
+		assert(visibility(false, true).join() === 'false,false', 'inline mode created overlay')
+	} finally { env.cleanup() }
+})
+
+await test('[F02] Android clips scroll content and only the current toast exit releases its host', async () => {
+	const page = readUi('components/ms-page/ms-page.uvue')
+	const host = readUi('components/ms-feedback-host/ms-feedback-host.uvue')
+	const toast = readUi('components/ms-toast/ms-toast.uvue')
+	const css = (src, selector) => sourceFragment(src, selector + ' {', '}')
+	assert(/#ifdef APP-ANDROID \*\/\s*overflow: hidden;\s*\/\* #endif/.test(css(page, '.ms-page__scroll')), 'Android scroll not clipped')
+	assert(/#ifndef APP-ANDROID \*\/\s*overflow: visible;\s*\/\* #endif/.test(css(host, '.ms-feedback-host')), 'Android host overflow')
+	const binding = sourceFragment(host, '<ms-toast', '/>')
+	assert(binding.includes('@after-close="onToastAfterClose"') && !binding.includes('@close='), 'host must wait for exit')
+	assert(/defineEmits\([^\n]*'after-close'/.test(toast), 'toast event missing')
+	const env = await loadModulesForPlatform(['WEB'], [])
+	try {
+		for (const platform of ['WEB', 'MP-WEIXIN']) {
+			const source = preprocessIfdef(host, new Set([platform]))
+			const t = await env.importSnippet(`
+				import { ref } from './vue-stub.mjs'
+				let flush, timer
+				const watch = (read, cb, opts) => {
+					if (opts?.flush === 'sync') throw Error('toast must wait for a queued visible render')
+					flush = () => cb(read())
+				}
+				const msSafeRecord = v => v, msSafeNumber = (v, d) => v ?? d
+				const setTimeout = cb => { timer = cb; return 1 }, clearTimeout = () => timer = null
+				${sourceFragment(source, 'const toastMounted =', 'const modalMounted =')}
+				${sourceFragment(source, 'let destroyed =', 'const registerWithParentPage =')}
+				${sourceFragment(source, 'function showToast(', 'function showLoading(')}
+				export function render() { timer?.(); timer = null; flush() }
+				export { showToast, hideToast, onToastAfterClose, toastMounted, toastVisible }
+			`)
+			const show = () => t.showToast({ message: 'v1' })
+			assert(!t.toastMounted.value, 'host must start idle')
+			show()
+			t.hideToast()
+			t.render()
+			assert(!t.toastMounted.value && !t.toastVisible.value, 'cancelled first render leaked ' + platform)
+			show()
+			t.render()
+			t.hideToast()
+			assert(t.toastMounted.value, 'visible toast lost its exit animation')
+			t.onToastAfterClose()
+			show()
+			t.hideToast()
+			assert(!t.toastMounted.value, 'entry state leaked into the next toast')
+		}
+		const reduced = await env.importSnippet(`
+			import { ref } from './vue-stub.mjs'
+			const vm = {}, getCurrentInstance = () => vm
+			const msConfig = { motionDuration: () => 0 }, cancelActiveAnim = () => {}
+			const msNextTick = (fn, instance) => { if (instance !== vm) throw Error('wrong instance'); fn() }
+			const resolvedPlacement = ref('top'), rootOpacity = ref('1'), boxTransform = ref('')
+			${webFragment(toast, 'let animSeq =', 'const idPrefix =')}
+			${webFragment(toast, 'const rootRef =', 'function openFade()')}
+			export { animateOpacity, rootOpacity }
+		`)
+		let closed = 0
+		reduced.animateOpacity(0, 1, 0, () => closed++)
+		assert(closed === 1 && reduced.rootOpacity.value === '0', 'non-MP reduced-motion callback lost')
+		const { exit, reopen, finish, mounted, visible, rendered, events } = await env.importSnippet(`
+			import { ref } from './vue-stub.mjs'
+			const toastMounted = ref(true), toastVisible = ref(false), rendered = ref(true)
+			let toastEntered = true
+			const destroyed = false, events = [], exits = []
+			let animSeq = 0
+			const clearHideTimer = () => {}
+			const animateOpacity = (_, from, to, done) => exits.push(done)
+			${webFragment(host, 'function onToastAfterClose()', 'function hideToast()')}
+			const emit = event => {
+				events.push([event, rendered.value])
+				if (event === 'after-close') onToastAfterClose()
+			}
+			${webFragment(toast, 'function closeFade()', 'const contentSig =')}
+			export const reopen = () => { animSeq++; toastVisible.value = true }
+			export const finish = () => exits.shift()()
+			export { closeFade as exit, toastMounted as mounted, toastVisible as visible, rendered, events }
+		`)
+		exit()
+		assert(mounted.value && rendered.value && !events.length, 'unmounted before animation completion')
+		reopen()
+		finish()
+		assert(mounted.value && rendered.value && !events.length, 'stale exit hid the new toast')
+		visible.value = false
+		exit()
+		finish()
+		assert(!mounted.value && !rendered.value && events.flat().join() === 'after-close,false', 'host leaked after exit')
+	} finally { env.cleanup() }
+})
+
+for (const platform of ['APP', 'WEB', 'MP-WEIXIN']) {
+	await test('[P1-PX1] ' + platform + ' fullscreen safeTop auto, opt-out and opt-in', async () => {
+		const env = await loadModulesForPlatform([platform], WINDOW_FILES)
+		try {
+			const info = { screenHeight: 800, windowHeight: 800, windowWidth: 390, windowTop: 0, statusBarHeight: 32, safeAreaInsets: { top: 32, bottom: 0 } }
+			globalThis.uni = {
+				getWindowInfo: () => info,
+				getMenuButtonBoundingClientRect: () => ({ top: 36, bottom: 68, left: 300, height: 32 }),
+			}
+			const read = name => {
+				const src = readUi('components/ms-' + name + '/ms-' + name + '.uvue')
+				assert(src.includes('safeTop?: boolean | null') && src.includes('safeTop: null,'), name + ' default changed')
+				return preprocessIfdef(src, new Set([platform]))
+			}
+			const modal = read('modal-page'), image = read('image-viewer'), full = read('view-tofull')
+			assert(popupSrc.includes('const vpTop = readMsViewportTopInset()'), 'popup has diverged from shared inset')
+			const { layout } = await env.importSnippet(`
+				import { computed, ref } from './vue-stub.mjs'
+				import { getMsSafeArea, readMsViewportTopInset } from './safe-area.ts'
+				export function layout(safeTop, width = 390, overlay = false, title = 'v1', metricTop = null) {
+					const props = { safeTop, title }, slots = {}, winSize = { width: ref(width), height: ref(uni.getWindowInfo().windowHeight) }
+					const safeMetrics = ref(getMsSafeArea()), effectiveOverlayClose = ref(overlay), hasFooterSlot = ref(false)
+					if (metricTop != null) safeMetrics.value.top = metricTop
+					const navTopPad = ref(0), footerBottomPad = ref(0), fullTop = ref(0), fullW = ref(0), fullH = ref(0)
+					${sourceFragment(modal, 'const isWideScreen =', 'const rootClass =')}
+					${sourceFragment(modal, 'const panelStyle =', 'const hostClass =')}
+					${sourceFragment(modal, 'const showNav =', 'const footerStyle =')}
+					${sourceFragment(image, 'function syncNavInset()', 'const rootClass =')}
+					${sourceFragment(full, 'const closeTop =', 'const placeStyle =')}
+					${sourceFragment(full, 'function syncViewportMetrics()', 'function clearAnim()')}
+					syncNavInset()
+					syncViewportMetrics()
+					return { nav: navStyle.value, body: bodyStyle.value, panel: panelStyle.value, image: navTopPad.value, close: closeStyle.value }
+				}
+			`)
+			const mp = platform === 'MP-WEIXIN'
+			function check(safeTop, reserve) {
+				const { nav, image, close } = layout(safeTop)
+				assert(nav['padding-top'] === (reserve ? '32px' : '0px'), 'modal nav padding')
+				assert(nav['padding-right'] === (mp && reserve ? '98px' : '4px'), 'modal capsule padding')
+				assert(layout(safeTop, 390, false, '').body['padding-top'] === (reserve ? '32px' : '0px'), 'navless modal body')
+				assert(image === (reserve ? (mp ? 76 : 44) : 16), 'image viewer inset')
+				assert(close.top === (reserve ? (mp ? '36px' : '44px') : '16px'), 'fullscreen close inset')
+				assert(close.right === (mp && reserve ? '102px' : '16px'), 'fullscreen capsule padding')
+			}
+			check(null, true)
+			check(false, false)
+			const stale = layout(null, 390, false, 'v1', 0)
+			assert(stale.nav['padding-top'] === '32px', 'auto nav trusted stale safe metrics')
+			assert(stale.nav['padding-right'] === (mp ? '98px' : '4px'), 'auto capsule trusted stale safe metrics')
+			assert(layout(null, 390, false, '', 18).body['padding-top'] === '32px', 'auto body lost viewport inset')
+			assert(layout(true, 390, false, '', 18).body['padding-top'] === '18px', 'explicit safeTop must use safe metrics')
+			assert(layout(null, 800).nav['padding-top'] === '0px', 'wide modal reserved status bar')
+			assert(layout(null, 800).nav['padding-right'] === '4px', 'wide modal reserved capsule')
+			const inset = layout(null, 390, true)
+			assert(inset.panel.top === '80px' && inset.nav['padding-top'] === '0px', 'double inset in dismissible modal')
+			info.windowTop = 44
+			info.windowHeight = 724
+			check(null, false)
+			check(true, true)
+			if (!mp) {
+				for (const [status, safe] of [[36, 20], [20, 36]]) {
+					info.statusBarHeight = status
+					info.safeAreaInsets.top = safe
+					const forced = layout(true)
+					assert(forced.image === 48 && forced.close.top === '48px', 'forced safeTop did not use larger inset')
+				}
+			}
+			if (platform === 'APP') {
+				const { readMsViewportTopInset } = await env.importMod('safe-area.ts')
+				Object.assign(info, { windowTop: 0, statusBarHeight: 36, safeArea: { top: 36 } })
+				for (const [windowHeight, screenTop, expected] of [[726, 0, 36], [520, 0, 36], [724, 76, 0], [788, 12, 24]]) {
+					Object.assign(info, { windowHeight, screenTop })
+					assert(readMsViewportTopInset() === expected, 'incorrect origin for ' + windowHeight)
+				}
+				delete info.safeArea
+				info.screenTop = 76
+				assert(readMsViewportTopInset() === 0, 'native origin without safeArea')
+				info.screenTop = 0
+				info.safeAreaInsets.top = 0
+				assert(readMsViewportTopInset() === 0, 'explicit zero inset was ignored')
+				delete info.safeAreaInsets
+				assert(readMsViewportTopInset() === 36, 'missing inset lost status height')
+				// P2-02: screen coordinates take priority only when both are usable.
+				for (const [screenTop, safeTop, insetTop, expected] of [
+					[0, 0, 24, 24], [0, 0, 0, 0], [0, 0, undefined, 36],
+					[undefined, 36, 0, 0], [80, 0, 0, 0], [12, 36, 24, 24],
+				]) {
+					Object.assign(info, { screenTop, safeArea: { top: safeTop }, safeAreaInsets: { top: insetTop } })
+					assert(readMsViewportTopInset() === expected,
+						`App inset for (${screenTop}, ${safeTop}, ${insetTop}) must be ${expected}`)
+				}
+			}
+		} finally { env.cleanup() }
+	})
+}
+
+for (const platform of ['APP-ANDROID', 'MP-WEIXIN']) {
+	await test('[F01] ' + platform + ' nested form targets the nearest scroll frame and cancels stale work', async () => {
+		const platforms = platform === 'APP-ANDROID' ? ['APP', platform] : [platform]
+		const env = await loadModulesForPlatform(platforms, WINDOW_FILES)
+		try {
+			const page = preprocessIfdef(readUi('components/ms-page/ms-page.uvue'), new Set(platforms))
+			const form = preprocessIfdef(readUi('components/ms-form/ms-form.uvue'), new Set(platforms))
+			assert((page.match(/<scroll-view\s+ref="scrollRef"\s+class="ms-page__scroll"/g) || []).length === 2, 'missing scroll ref')
+			const proxy = {}, viewport = [], selectors = [], pending = []
+			let rect = { top: 50 }, defer = false, direct = 0, liveY = NaN, offsetAvailable = true
+			let lateOffset = false, sendOffset
+			globalThis.uni = {
+				pageScrollTo: opts => viewport.push(opts),
+				createSelectorQuery: () => ({
+					in(scope) { if (scope !== proxy) throw Error('wrong scope'); return this },
+					select(name) { selectors.push(name); this.node = true; if (!offsetAvailable) delete this.scrollOffset; return this },
+					boundingClientRect(cb) { if (defer) pending.push(cb); else cb(rect); return this },
+					selectViewport() { return this },
+					scrollOffset(cb) {
+						if (lateOffset) sendOffset = cb
+						else cb({ scrollTop: this.node ? liveY : 60 })
+						return this
+					},
+					exec() {},
+				}),
+			}
+			const { mount, formFor, mask } = await env.importSnippet(`
+				import { ref, provide, inject, nextTick } from './vue-stub.mjs'
+				import { MS_SCROLL_HOST } from './scroll-host.ts'
+				export function mount(proxy, element, scrollable = true) {
+					const props = { scrollTop: 0, scrollable }, getCurrentInstance = () => ({ proxy })
+					let setTop, toggle, dispose, serial = 0
+					const timers = new Map(), setTimeout = (fn, delay) => { timers.set(++serial, { fn, delay }); return serial }
+					const clearTimeout = id => timers.delete(id)
+					const flush = () => { for (const [id, { fn }] of timers) { timers.delete(id); fn() } }
+					const onBeforeUnmount = cb => dispose = cb
+					const watch = (read, cb) => {
+						if (typeof read() === 'boolean') toggle = next => {
+							if (next !== props.scrollable) { props.scrollable = next; cb() }
+						}
+						else setTop = cb
+					}
+					const emit = () => {}, stopNetworkWatch = () => {}
+					${sourceFragment(page, 'const pageInstance =', 'function clearBypassTimer()')}
+					${sourceFragment(page, 'function clearBypassTimer()', 'const showOfflineBanner =')}
+					${sourceFragment(page, 'let lastScrollY =', 'function onScrollToLower(')}
+					${sourceFragment(page, 'onBeforeUnmount(() =>', 'defineExpose(')}
+					scrollRef.value = element
+					return { host: inject(MS_SCROLL_HOST), innerScrollTop, scrollRef, setTop, toggle, dispose, timers, flush,
+						scroll: scrollTop => onScroll({ detail: { scrollTop } }) }
+				}
+				export function mask() {
+					${sourceFragment(popupSrc, 'provide<MsScrollHost', 'const slots =')}
+				}
+				export function formFor(proxy, entry, events) {
+					const instance = { proxy }, registry = new Map([[entry.uid, entry]]), props = { scrollOffset: 16 }
+					const msConfig = { reducedMotion: ref(true) }, destroyed = false, validateSeq = 0
+					const msNextTick = (fn, vm) => { if (vm !== instance) throw Error('instance'); nextTick(fn) }
+					const emit = (event, payload) => events.push({ event, ...payload })
+					${sourceFragment(form, 'let queryTimer =', 'function formatFirstErrorText(')}
+					return () => scrollToEntry(entry)
+				}
+			`)
+			const events = []
+			let top = 296, rev = 0, reads = 0
+			const entry = { uid: 1, name: 'v1', revision: () => rev, getTop: async () => { reads++; return top } }
+			const standaloneEvents = []
+			await formFor(proxy, { ...entry, getTop: async () => 2 }, standaloneEvents)()
+			assert(viewport.length === 1 && viewport[0].scrollTop === 46 && viewport[0].duration === 0, 'missing provider must use viewport')
+			assert(standaloneEvents.length === 1 && standaloneEvents[0].top === 46, 'standalone scroll-error missing')
+			const p = mount(proxy, { getBoundingClientRectAsync: async () => { direct++; return rect } })
+			const run = formFor(proxy, entry, events)
+			p.scroll(120)
+			const first = run()
+			assert(!reads, 'measurement ran before next tick')
+			await first
+			assert(p.innerScrollTop.value === 350 && viewport.length === 1, 'wrong container or offset')
+			assert(events[0]?.event === 'scroll-error' && events[0].top === 350 && events[0].itemTop === 296 && events[0].name === 'v1', 'scroll-error payload')
+			assert(platform === 'APP-ANDROID' ? direct === 1 && !selectors.length : direct === 0 && selectors[0] === '.ms-page__scroll', 'wrong measurement branch')
+			assert((await p.host.measure()).scrollTop === 350, 'immediate scroll target lost before event')
+			// Mask while the parent is still mounted and measurable.
+			mask()
+			const maskedEvents = [], beforeReads = reads
+			await formFor(proxy, entry, maskedEvents)()
+			assert(viewport.length === 1 && p.innerScrollTop.value === 350 && !p.timers.size, 'popup scrolled the underlying page')
+			assert(!maskedEvents.length && reads === beforeReads, 'masked form measured or emitted scroll-error')
+			p.scroll(140)
+			top = 276
+			await run()
+			assert(p.innerScrollTop.value === 140 && p.timers.size === 1, 'same target needs a real anchor')
+			p.flush()
+			assert(p.innerScrollTop.value === 350 && (await p.host.measure()).scrollTop === 350, 'missing deferred target')
+			p.scroll(140)
+			await run()
+			p.setTop(42)
+			p.flush()
+			assert(p.innerScrollTop.value === 42, 'anchor clobbered external scrollTop')
+			p.scrollRef.value = { getBoundingClientRectAsync: () => Promise.reject(Error('v1')) }
+			top = 2
+			await run()
+			assert(selectors.at(-1) === '.ms-page__scroll' && p.innerScrollTop.value === 0, 'selector fallback or zero clamp failed')
+			liveY = 84
+			const a = await p.host.measure()
+			liveY = 96
+			const b = await p.host.measure()
+			assert(!a.isCurrent() && b.isCurrent() && a.scrollTop === 84 && b.scrollTop === 96, 'stale frame or live offset')
+			liveY = Infinity
+			assert((await p.host.measure()).scrollTop === 96, 'invalid offset replaced last position')
+			// Force the selector path on both platforms, without waiting on the rejected native promise.
+			p.scrollRef.value = null
+			lateOffset = true
+			const reversed = p.host.measure()
+			sendOffset({ scrollTop: 107 })
+			assert((await reversed).scrollTop === 107, 'rect arrived before offset')
+			const silent = p.host.measure()
+			assert(p.timers.size === 1 && [...p.timers.values()][0].delay === 40, 'missing short offset fallback')
+			p.flush()
+			const fallback = await silent
+			assert(fallback?.top === rect.top && fallback.scrollTop === 107 && !p.timers.size, 'silent offset lost rect or leaked timer')
+			lateOffset = false
+			offsetAvailable = false
+			assert((await p.host.measure()).scrollTop === 107, 'missing scrollOffset broke rect fallback')
+			const count = events.length
+			rect = null
+			await run()
+			const stale = run()
+			rev++
+			await stale
+			assert(events.length === count && viewport.length === 1, 'null/stale measurement scrolled the page')
+			defer = true
+			const timed = p.host.measure()
+			p.flush()
+			assert(await timed === null && !p.timers.size, 'measurement timeout leaked')
+			const cancelled = p.host.measure()
+			p.setTop(12)
+			assert(await cancelled === null && !p.timers.size, 'prop change did not cancel pending query')
+			const closing = p.host.measure()
+			pending[0]({ top: 10 })
+			p.dispose()
+			assert(await closing === null && !p.timers.size, 'late callback or unmount leaked a measurement')
+			rect = { top: 30 }
+			defer = false
+			const dynamic = mount(proxy, null, false)
+			dynamic.toggle(false)
+			dynamic.host.scrollTo(70)
+			assert(await dynamic.host.measure() === null && !dynamic.innerScrollTop.value, 'false -> false scrolled')
+			dynamic.toggle(true)
+			const frame = await dynamic.host.measure()
+			assert(frame?.top === 30, 'false -> true did not expose host')
+			dynamic.scroll(80)
+			defer = true
+			const inFlight = dynamic.host.measure()
+			dynamic.toggle(false)
+			assert(await inFlight === null && !dynamic.timers.size && !frame.isCurrent(), 'true -> false leaked pending work')
+			defer = false
+			dynamic.toggle(true)
+			assert((await dynamic.host.measure()).scrollTop === 0, 'remounted host retained the old offset')
+			dynamic.dispose()
+		} finally { env.cleanup() }
+	})
+}
+
+// P2A: run component source fragments using the same platform preprocessing as the public API tests.
+function p2aSource(name, owner = 'ui') {
+	return readUi('../ms-' + owner + '/components/ms-' + name + '/ms-' + name + '.uvue')
+}
+
+async function withP2aSnippet(code, run, files = []) {
+	const env = await loadModulesForPlatform(['WEB'], files)
+	try {
+		await run(await env.importSnippet("import { computed, ref } from './vue-stub.mjs'\n" + code))
+	} finally { env.cleanup() }
+}
+
+await test('[P2A graph] transformed cards, sparse bounds, resize, pan arbitration, pinch, tap and cancel', async () => {
+	const src = p2aSource('graph', 'graph')
+	assert(!src.includes('@touchmove.stop') && !src.includes('touch-action: none') &&
+		src.includes("fitsVertically.value ? 'pan-y' : 'none'"), 'page scroll trapped before arbitration')
+	assert(webFragment(src, 'function paint(', 'function dropBoard(').includes('clampPan(cw, ch)'), 'layout/resize skipped clamp')
+	assert(preprocessIfdef(src, new Set(['MP-WEIXIN'])).includes('padBottom = padTop'), 'MP controls are outside canvas')
+	await withP2aSnippet(`
+		const props = { layout: 'tree', showControls: true, fitView: true }
+		let ids = [], labels = [], px = [], py = [], cardWCache = [], cardHCache = 0, taps = 0
+		const resolveCanvasFontPx = () => 11, drawThrottled = () => {}, pickNode = () => taps++
+		const localPoint = (x, y, cb) => cb(x, y)
+		${webFragment(src, 'const NODE_R =', 'const FRAME_MS =')}
+		${webFragment(src, 'let panX =', 'const exportingSnap =')}
+		${webFragment(src, 'function estimateLabelW(', 'function runLayout(')}
+		const parseGraph = () => {}, layoutTree = () => {}, layoutForce = () => {}, layoutDagre = () => {}
+		const draw = () => {}, hasIncoming = () => false
+		${webFragment(src, 'function runLayout(', 'function applyFit(')}
+		${webFragment(src, 'function fit():', 'function keyPart(')}
+		export { props, fit, runLayout }
+		${webFragment(src, 'function applyFit(', 'function refreshThemeCache(')}
+		${webFragment(src, 'function hitNode(', 'function setScaleAt(')}
+		export { worldX, worldY, hitNode, clampPan, dragging, pinching, moved }
+		${webFragment(src, 'function setScaleAt(', 'function zoomIn(')}
+		${webFragment(src, 'const MOUSE_AFTER_TOUCH_MS =', 'function localPoint(')}
+		${webFragment(src, 'function touchDist(', 'function onWebWheel(')}
+		export function layout(xs, ys, kind = 'tree') {
+			px = xs; py = ys; ids = xs.map(String); labels = xs.map(() => 'long-label')
+			props.layout = kind; measuredScale = -1; scale = 1; touchAt = 0
+			panX = 80; panY = 80; clampPan(320, 320)
+		}
+		export function move(x, y, w, h) { panX = x; panY = y; clampPan(w, h) }
+		export const visible = (w, h) => ids.some((_, i) => worldX(i) >= 0 && worldX(i) <= w && worldY(i) >= 0 && worldY(i) <= h)
+		export const width = () => cardWCache[0]
+		export { panX, panY, scale, taps, fitsVertically, onTouchStart, onTouchMove, onTouchCancel, onTouchEnd,
+			onMouseDown, onMouseMove, onMouseUp, setScaleAt, applyFit }
+	`, g => {
+		for (const kind of ['tree', 'dagre', 'force']) {
+			g.layout([0, 900], [0, 900], kind)
+			const width = g.width()
+			for (const x of [-1e5, -400, 1e5]) for (const y of [-1e5, -400, 1e5]) {
+				g.move(x, y, 166, 104)
+				assert(g.visible(166, 52) && g.width() === width, kind + ' sparse gap or edge-dependent width')
+			}
+		}
+		g.layout([0, 0], [0, 600])
+		g.applyFit(320, 320)
+		assert(Math.abs(g.panY + 600 * g.scale - 240) < 0.01, 'non-MP bottom padding')
+		g.layout([0, 200, 400], [0, 0, 0])
+		const point = (clientX, clientY) => ({ clientX, clientY })
+		g.onMouseDown(point(0, 0))
+		g.onMouseMove(point(-1e5, 1e5))
+		g.onMouseUp(point(-1e5, 1e5))
+		assert(g.visible(320, 268) && !g.taps, 'mouse pan escaped')
+		let claimed = 0
+		const event = (...touches) => ({ touches, changedTouches: [point(0, 0)], preventDefault() { claimed++ } })
+		const start = () => g.onTouchStart(event(point(0, 0)))
+		const drag = (x, y) => g.onTouchMove(event(point(x, y)))
+		const prior = [g.panX, g.panY].join()
+		start(); drag(0, 5); drag(1, 8); drag(40, 9); g.onTouchEnd(event())
+		assert(g.fitsVertically.value && !claimed && !g.taps && [g.panX, g.panY].join() === prior, 'vertical page gesture stolen')
+		start(); drag(4, 3); g.onTouchEnd(event())
+		assert(g.taps === 1 && claimed === 0, 'jitter lost tap')
+		start(); drag(2, 1); drag(5, 0); drag(9, 1); g.onTouchCancel()
+		assert(claimed === 1 && [g.panX, g.panY].join() !== prior, 'cumulative horizontal drag lost')
+		g.onTouchEnd(event())
+		assert(g.taps === 1, 'cancel fired tap')
+		g.layout([0, 0, 0], [0, 100, 200])
+		g.onTouchStart(event(point(0, 0), point(60, 0)))
+		g.onTouchMove(event(point(0, 0), point(120, 0)))
+		g.onTouchEnd(event())
+		assert(g.scale === 2 && !g.fitsVertically.value && g.visible(320, 268), 'pinch did not update bounds')
+		const before = g.panY
+		start(); drag(0, -90); g.onTouchEnd(event())
+		assert(g.panY < before && g.taps === 1, 'zoomed vertical pan suppressed')
+		g.setScaleAt(NaN, 0, 0)
+		assert(g.scale === 2 && g.visible(320, 268), 'invalid scale lost viewport')
+		g.setScaleAt(1, 1e5, 1e5)
+		assert(g.fitsVertically.value && g.visible(320, 268), 'zoom-out escaped')
+		checkP3Graph(g, point, event)
+	})
+})
+
+function checkP3Graph(g, point, event) {
+	const swipe = dx => {
+		g.onTouchStart(event(point(160, 100)))
+		g.onTouchMove(event(point(160 + dx, 100)))
+		g.onTouchEnd(event())
+	}
+	g.layout([0, 900], [0, 0])
+	g.setScaleAt(2, g.worldX(0), g.worldY(0))
+	const taps = g.taps
+	let blank = 0
+	for (const [dx, target] of [[-90, 1], [90, 0]]) {
+		for (let i = 0; i < 22; i++) {
+			swipe(dx)
+			const x = g.worldX(0)
+			g.clampPan(320, 320) // paint re-clamps on every frame
+			assert(g.worldX(0) === x, 'display correction drifted between paints')
+			const visible = [0, 1].find(j => g.worldX(j) >= 0 && g.worldX(j) <= 320)
+			if (visible == null || !g.visible(320, 268)) blank++
+			else assert(g.hitNode(g.worldX(visible), g.worldY(visible)) === visible, 'shifted card not hittable')
+		}
+		assert(g.worldX(target) >= 0 && g.worldX(target) <= 320, 'short swipes cannot reach root ' + target)
+	}
+	assert(!blank && g.taps === taps, 'sparse graph blank frames or taps: ' + blank)
+	swipe(-100)
+	const x = g.worldX(0), y = g.worldY(0)
+	assert(x !== g.panX, 'fixture missed display shift')
+	g.setScaleAt(2.5, x, y)
+	assert(g.panX === x && g.worldX(0) === x && g.worldY(0) === y, 'zoom ignored displayed pivot')
+
+	for (const bad of [NaN, Infinity, -Infinity]) {
+		g.layout([0, 900], [0, 900])
+		g.move(bad, bad, 320, 320)
+		assert(g.panX === 0 && g.panY === 0 && g.visible(320, 268), 'invalid logical pan survived')
+		for (const invalid of [point(bad, 40), point(40, bad)]) {
+			const ok = point(40, 40)
+			g.onMouseDown(invalid); g.onMouseMove(ok); g.onMouseUp(ok)
+			g.onMouseDown(ok); g.onMouseMove(invalid); g.onMouseUp(ok)
+			assert(!g.dragging && g.panX === 0 && g.panY === 0, 'invalid mouse poisoned pan')
+			g.onTouchStart(event(invalid)); g.onTouchMove(event(ok)); g.onTouchEnd(event())
+			g.onTouchStart(event(ok)); g.onTouchMove(event(invalid))
+			assert(!g.dragging && g.panX === 0 && g.panY === 0, 'invalid touch poisoned pan')
+			g.onTouchStart(event(ok, invalid))
+			assert(!g.pinching, 'invalid pinch start')
+			g.onTouchStart(event(ok, point(90, 40))); g.onTouchMove(event(invalid, ok))
+			assert(!g.pinching && !g.dragging, 'invalid pinch move')
+			g.onTouchStart(event(ok, point(90, 40))); g.onTouchEnd(event(invalid))
+			assert(!g.pinching && !g.dragging && g.taps === taps, 'invalid survivor or phantom tap')
+			g.layout([0, 900], [0, 900]); g.move(0, 0, 320, 320)
+		}
+		swipe(-50)
+		assert(g.panX === -50 && g.visible(320, 268), 'finite drag failed after invalid input')
+	}
+	g.layout([0, 900], [0, 900])
+	g.onTouchStart(event(point(40, 80), point(100, 80)))
+	g.onTouchMove(event(point(40, 80), point(160, 80)))
+	g.onTouchEnd(event(point(160, 80)))
+	const origin = [g.panX, g.panY]
+	assert(g.dragging && !g.pinching && g.moved, 'surviving finger lost drag ownership')
+	g.onTouchMove(event(point(139, 61))); g.onTouchEnd(event())
+	assert(g.panX === origin[0] - 21 && g.panY === origin[1] - 19 && g.taps === taps, 'pinch handoff jumped or tapped')
+	for (const reset of [g.fit, g.runLayout, () => g.applyFit(320, 320)]) {
+		g.layout([0, 900], [0, 900])
+		g.props.fitView = false
+		g.move(-300, -300, 320, 320)
+		assert(g.worldX(0) !== g.panX && g.worldY(0) !== g.panY, 'missing sparse correction before reset')
+		reset()
+		assert(g.worldX(0) === g.panX && g.worldY(0) === g.panY, 'stale display offset before paint: ' + reset.name)
+		g.props.fitView = true
+	}
+}
+
+await test('[P2A graph] browser pixel probe rejects a grid-only canvas in both themes', async () => {
+	const src = fs.readFileSync(path.join(REPO, 'tests/contracts/run-contracts.mjs'), 'utf8')
+	const probe = sourceFragment(src, 'const graphVar = await page.evaluate(', 'assert(graphVar.ok')
+	await withP2aSnippet(`
+		export async function check(data) {
+			const page = { evaluate: fn => fn() }
+			const document = { querySelector: () => ({ width: 320, height: 320, getContext: () => ({ getImageData: () => ({ data }) }) }) }
+			${probe}
+			return graphVar.ok
+		}
+	`, async m => {
+		for (const base of [28, 255]) {
+			const data = new Uint8ClampedArray(320 * 320 * 4)
+			for (let i = 0; i < data.length; i += 4) {
+				const dot = i / 4 % 20 === 16 && Math.floor(i / 1280) % 20 === 16
+				const c = dot ? (base === 28 ? 39 : 244) : base
+				data.set([c, c, c, 255], i)
+			}
+			assert(!(await m.check(data)), 'dots passed as nodes')
+			for (const stride of [1, 320]) {
+				const line = data.slice()
+				for (let i = 0; i < 80; i++) line.set([0, 110, 230, 255], 4 * (3210 + i * stride))
+				assert(!(await m.check(line)), 'one-pixel edge passed as a node')
+			}
+			const cluster = data.slice()
+			for (let i = 0; i < 80; i++) {
+				const y = Math.floor(i / 8), x = i % 8 + (y % 2) * 2
+				cluster.set([0, 110, 230, 255], 4 * (3210 + y * 320 + x))
+				if (i === 78) assert(!(await m.check(cluster)), '79 pixels met the area threshold')
+			}
+			assert(await m.check(cluster), '80 pixels spanning 10x10 missed')
+			for (let i = 0; i < 100; i++) data.set([0, 110, 230, 255], 4 * (320 * (30 + Math.floor(i / 10)) + 30 + i % 10))
+			assert(await m.check(data), 'node pixels missed')
+		}
+	})
+})
+
+await test('[P3 webview] policy-only changes with no source preserve the idle revision', async () => {
+	for (const platforms of componentPlatforms) {
+		await withWebview(platforms, m => {
+			m.update({ src: '' })
+			const rev = m.reloadKey.value
+			assert(rev === 1 && !m.hasSrc.value && !m.currentUrl.value, 'clearing an active source must invalidate it')
+			m.calls.length = m.events.length = 0
+			for (const change of [{ allowAnyHost: true }, { allowHosts: [] }, { allowLocalStatic: true }]) {
+				assert(m.update(change) === 1, 'missing policy observer')
+				assert(m.statusKind.value === 'idle' && m.reloadKey.value === rev && !m.calls.length &&
+					!m.events.length && !m.timers.size, platforms + ' idle policy caused frame churn')
+			}
+		})
+	}
+})
+
+await test('[P3 webview] one transition per batch, resolved local identity and revocation', async () => {
+	for (const platforms of componentPlatforms) {
+		await withWebview(platforms, m => {
+			const local = '/static/v1.html', rev = m.reloadKey.value
+			m.onLoad({ detail: { url: m.props.src } }, rev)
+			m.events.length = 0
+			const dispatched = m.update({ src: 'https://other.example.test/v1', allowHosts: ['v1.example.test'] })
+			assert(dispatched === 1 && m.events.join() === 'blocked,error' && m.reloadKey.value === rev + 1,
+				platforms + ' duplicate batch ' + dispatched + '/' + m.events.join() + '/' + m.reloadKey.value)
+			assert(m.watchers[0] === m.watchers[1], 'source and policy still registered independently')
+			if (platforms.includes('MP-WEIXIN')) return
+			const app = platforms.includes('APP')
+			const resolved = (app ? 'file:///v1/www' : 'https://app.example.test') + local
+			m.update({ src: local, allowLocalStatic: true })
+			const loaded = m.reloadKey.value
+			m.onLoad({ detail: { url: resolved } }, loaded)
+			m.calls.length = m.events.length = 0
+			m.update({ allowHosts: ['v2.example.test'] })
+			assert(m.statusKind.value === 'loaded' && m.reloadKey.value === loaded && m.currentUrl.value === resolved &&
+				m.safeSrc.value === local && !m.calls.length && !m.events.length, platforms + ' remounted local frame')
+			m.update({ allowLocalStatic: false })
+			m.onLoad({ detail: { url: resolved } }, loaded)
+			assert(m.reloadKey.value === loaded + 1 && m.events.join() === 'blocked,error' &&
+				!m.currentUrl.value && !m.hasSrc.value && !m.timers.size && m.calls.length === Number(app),
+				platforms + ' local revocation left a live frame')
+		})
+	}
+})
+
+await test('[P2A webview] raw bundled HTML opt-in, revocation and dual blocked events on five platform views', async () => {
+	const local = '/static/v1-a/_b/file.test-1.html'
+	const mod = await import('../../uni_modules/ms-webview/components/ms-webview/url-allow.ts')
+	const check = mod.isBundledStaticHtml
+	assert(check(local) && check('/static/v1.html') && !mod.isUrlAllowed(local, [], true), 'local and remote policies mixed')
+	for (const bad of [' ' + local, local + ' ', local + '\n', local + '?v', local + '#v', '/static/a\\b.html',
+		'/static/../v.html', '/static/a..b.html', '/static/%61.html', '/static//a.html', '/static/a.b/c.html',
+		'/static/a\u0000.html', '//static/v.html', '/static/v.HTMl', '/static/.html', null]) {
+		assert(!check(bad), 'non-canonical local HTML allowed')
+	}
+	assert(p2aSource('webview', 'webview').includes('allowLocalStatic: false'), 'local HTML default changed')
+	for (const platforms of componentPlatforms) {
+		await withWebview(platforms, m => {
+			const [source, policy] = m.watchers
+			const change = src => { m.props.src = src; source.notify(source.read()) }
+			change(local)
+			assert(!m.hasSrc.value && m.events.join() === 'blocked,error', 'default accepted local or dropped event')
+			const prior = policy.read()
+			m.props.allowLocalStatic = true
+			assert(policy.read() !== prior, 'local policy not observed')
+			policy.notify()
+			if (platforms.includes('MP-WEIXIN')) {
+				assert(!m.hasSrc.value && m.statusKind.value === 'blocked', 'MP accepted local HTML')
+				return
+			}
+			assert(m.safeSrc.value === local && m.currentUrl.value === local, 'local opt-in failed')
+			const rev = m.reloadKey.value
+			change(' ' + local)
+			assert(m.safeSrc.value === '' && m.reloadKey.value > rev, 'raw whitespace was normalized away')
+			change(local)
+			const active = m.reloadKey.value
+			m.onLoad({ detail: { url: local } }, active)
+			m.events.length = 0
+			m.props.allowLocalStatic = false
+			policy.notify()
+			m.onLoad({ detail: { url: local } }, active)
+			assert(!m.hasSrc.value && !m.currentUrl.value, platforms + ' revoked local frame survived')
+			assert(m.statusKind.value === 'blocked' && m.events.join() === 'blocked,error', platforms + ' wrong revoke events')
+			assert(!m.timers.size, platforms + ' timer survived revocation')
+		})
+	}
+})
+
+await test('[P3 devtool] 33 status labels including negations, error prefixes and explicit levels', async () => {
+	const src = p2aSource('devtool')
+	await withP2aSnippet('export ' + webFragment(src, 'function classifyStatus(', 'function buildRowDetail('), m => {
+		const cases = {
+			warning: ['未完成', '未成功', '未读', '未加载', 'not loaded', 'not read', 'not done', 'not completed',
+				'not successful', 'not ok', 'NOT   OK', '302 Found', 'blocked'],
+			error: ['ERR_NETWORK', 'ERROR_NETWORK', '-1 connection', '-42', 'HTTP/1.1 500', 'failed', '超时', '0', '拒绝', 'timeout'],
+			success: ['ok', 'read', 'done', 'completed', 'successful', 'loaded', '成功', '已读', '已加载', '完成'],
+		}
+		assert(Object.values(cases).flat().length === 33, 'probe count drift')
+		const wrong = []
+		for (const [level, values] of Object.entries(cases)) {
+			for (const value of values) if (m.classifyStatus(value) !== level) wrong.push(value)
+		}
+		assert(!wrong.length, 'wrong levels for ' + wrong.join(', '))
+		for (const label of ['不成功', '操作不成功', '未能成功', '没有成功', '不完成', '不加载']) {
+			assert(m.classifyStatus(label) === 'warning', 'false success for ' + label)
+		}
+		assert(m.classifyStatus('不成功，连接失败') === 'error', 'failure should take priority')
+		assert(m.classifyStatus('ok', 'fatal') === 'error' && m.classifyStatus('未完成', 'success') === 'success' &&
+			m.classifyStatus('ERROR_NETWORK', 'warn') === 'warning', 'explicit level overridden')
+	})
+})
+
+await test('[P2A devtool] local times, duration units, unified status, error filter, detail tone and localized counts', async () => {
+	const src = p2aSource('devtool')
+	await withP2aSnippet(`
+		import { msT, setMsLocale } from './i18n.ts'
+		import { msSafeArray, msSafeString } from './runtime-safe.ts'
+		const msConfig = { t: msT }, diagnosticEvents = ref([])
+		export const props = { entries: [{ status: '成功', time: '1700000000' }] }
+		export const activeTab = ref('entries'), errorOnly = ref(false)
+		${webFragment(src, 'function diagnosticTime(', 'const drawerOpen =')}
+		${webFragment(src, 'function stringifySafe(', 'const isEmpty =')}
+		export { setMsLocale, storageCount, badgeText, displayEntryTime, isSlowDuration, classifyStatus,
+			statusPillClass, detailClass, errorCount, displayEntries }
+	`, m => {
+		const stamp = new Date(1700000000000)
+		for (const value of ['1700000000', '1700000000000', stamp.toISOString()]) {
+			assert(m.displayEntryTime(value) === stamp.toTimeString().slice(0, 8) && !m.isSlowDuration(value), 'timestamp became duration')
+		}
+		for (const value of ['650ms', '500 ms', '0.5s', '1.2s']) {
+			assert(m.isSlowDuration(value) && m.displayEntryTime(value) === value, 'duration ' + value)
+		}
+		for (const value of ['499ms', '0.49s', '650', '12:34:56', '650ms ago', 'v1 999ms', '-650ms']) {
+			assert(!m.isSlowDuration(value), 'invalid slow duration ' + value)
+		}
+		for (const [level, samples] of Object.entries({
+			success: [200, '204 No Content', 'OK', 'success', '成功', '已读', '已加载', '完成'],
+			warning: [302, 'blocked', 'WARN', '拦截', '警告', 'v1'],
+			error: [0, -1, 404, 'HTTP 503', 'fail', 'error', 'timeout', '失败', '错误', '异常', '超时', '拒绝'],
+		})) for (const value of samples) assert(m.classifyStatus(value) === level, 'misclassified ' + value)
+		m.setMsLocale('en-US')
+		assert(m.badgeText.value === '1 item', 'singular entry')
+		m.props.entries.push({ status: '已读', level: 'error' }, { status: 503, level: 'warn' }, { status: '失败' })
+		assert(m.badgeText.value === '4 items' && m.errorCount.value === 2, 'badge or error count')
+		m.errorOnly.value = true
+		assert(m.displayEntries.value.map(row => row.origIndex).join() === '1,3' &&
+			m.displayEntries.value.every(row => m.statusPillClass(row).endsWith('--error')), 'filter and status pills differ')
+		assert(m.detailClass('warn').endsWith('--warning') && m.detailClass('error').endsWith('--error') &&
+			m.detailClass('info') === 'ms-devtool__detail', 'diagnostic border')
+		m.activeTab.value = 'storage'
+		for (const n of [0, 1, 2]) {
+			m.storageCount.value = n
+			assert(m.badgeText.value === n + (n === 1 ? ' item' : ' items'), 'storage count')
+		}
+	}, I18N_FILES)
+	assert(!/class="ms-devtool__bar-badge"[^>]*flatten/.test(src) && src.match(/displayEntryTime\(item.time\)/g)?.length === 2,
+		'badge flattened or platform time binding missing')
+	const time = sourceFragment(src, '.ms-devtool__cell--time {', '\n\t}')
+	assert(time.includes('width: 68px') && time.includes('white-space: nowrap'), 'time column wraps')
+})
+
+await test('[P2A styles] disabled contrast, attachment badge, idle send tone and iOS numeric weight', () => {
+	const src = p2aSource('pagination')
+	for (const name of ['btn--disabled', 'btn--ellipsis-disabled', 'size-pill--disabled', 'simple-text--disabled']) {
+		assert(!sourceFragment(src, '.ms-pagination__' + name + ' {', '\n\t}').includes('opacity:'), 'dimmed ' + name)
+	}
+	assert(src.match(/<ms-icon name="arrow-(left|right)-s-line"[^>]*tone="secondary"/g)?.length === 4 &&
+		src.includes("'aria-disabled': atFirst || disabled") && src.includes('if (props.disabled ||'), 'pagination arrow or guard')
+	assert(p2aSource('attachment-bar').includes('<ms-icon name="close-line" size="xs" tone="inverse" :pressable="false" />'), 'close icon')
+	assert(p2aSource('chat-composer').includes("canSend ? 'on-primary' : 'secondary'"), 'send icon')
+	for (const [component, selectors] of [
+		['rolling-number', ['text']], ['countdown', ['plain', 'digit']], ['devtool', ['status-text', 'cell--slow']],
+	]) {
+		const style = p2aSource(component).replace(/\/\*\s*(#(?:ifn?def|endif)[^*]*)\*\//g, '// $1')
+		for (const platforms of componentPlatforms) {
+			const css = preprocessIfdef(style, new Set(platforms))
+			for (const selector of selectors) {
+				const rule = sourceFragment(css, '.ms-' + component + '__' + selector + ' {', '\n\t}')
+				const weights = [...rule.matchAll(/font-weight:\s*([^;]+);/g)].map(m => m[1])
+				assert(weights.join() === (platforms.includes('APP-IOS') ? 'bold' : '$ms-font-weight-semibold'), component + ' ' + selector + ' ' + platforms)
+			}
+		}
+	}
+})
+
+await test('[P2A tabbar] non-fixed footer consumes only residual insets and drops them for keyboard', async () => {
+	const src = p2aSource('tabbar')
+	await withP2aSnippet(`
+		export const props = { safeAreaInsetBottom: true, fixed: false }
+		export const host = { msPageFooterInset: ref(12), msPageFooterKeyboard: ref(0) }
+		const inject = key => host[key], safeMetrics = ref({ bottom: 34 })
+		${webFragment(src, 'const pageFooterInset =', 'let isDestroyed =')}
+		${webFragment(src, 'const effectiveSafeBottom =', 'const totalHeight =')}
+		export { effectiveSafeBottom as bottom }
+	`, m => {
+		assert(m.bottom.value === 22, 'footer double inset')
+		m.host.msPageFooterInset.value = 50
+		assert(m.bottom.value === 0, 'negative residual')
+		m.host.msPageFooterInset.value = 0
+		m.host.msPageFooterKeyboard.value = 160
+		assert(m.bottom.value === 0, 'keyboard double inset')
+		m.props.fixed = true
+		assert(m.bottom.value === 34, 'fixed inset lost')
+		m.props.safeAreaInsetBottom = false
+		assert(!m.bottom.value, 'inset opt-out ignored')
+	})
+})
+
+await test('[P2A dropdown] empty menus synchronously cancel in-flight opens and finish closing once', async () => {
+	const src = p2aSource('dropdown')
+	const watchAt = src.lastIndexOf('watch(', src.indexOf('JSON.stringify([props.modelValue, sourceSlotCount()'))
+	assert(watchAt > 0 && src.includes('v-if="normalizedMenus.length > 0 || overlayMounted"'), 'empty bar still mounted')
+	await withP2aSnippet(`
+		export let notify, flush, animSeq = 1, hideTimer = 7
+		const props = {}, normalizedMenus = ref([]), initSelection = () => {}
+		export const overlayMounted = ref(true), activeIndex = ref(2), isClosing = ref(true), events = []
+		export const panelSlidIn = ref(true), draft = ref(['v1']), settleTimers = new Map([['v1', 1]])
+		const emit = (...args) => events.push(args), clearTimeout = () => {}
+		const watch = (read, cb, opts) => { notify = cb; flush = opts.flush }
+		${webFragment(src, 'function clearHideTimer(', 'const effectiveCloseOnOverlay =')}
+		${webFragment(src, 'function finishClose(', 'function close():')}
+		${webFragment(src.slice(watchAt), 'watch(', 'onMounted(')}
+	`, m => {
+		m.notify()
+		assert(m.flush === 'sync' && !m.overlayMounted.value && !m.isClosing.value && m.activeIndex.value === -1 &&
+			!m.draft.value.length && !m.panelSlidIn.value && !m.settleTimers.size && m.hideTimer === -1, 'pending exit left state')
+		m.notify()
+		assert(m.animSeq > 2 && m.events.length === 1 && m.events[0].join() === 'close,2', 'stale open or duplicate close')
+	})
+})
+
+await test('[P3 sign-board] named paper and ink plus opaque CSS space notation', async () => {
+	const src = p2aSource('sign-board')
+	await withP2aSnippet(`
+		import { parseMsHexRgb, rgbToMsHex } from './color.ts'
+		export const props = { transparent: false, backgroundColor: 'navy', strokeColor: '' }
+		export const msConfig = { isDark: ref(false) }
+		${webFragment(src, 'const effectiveBackgroundColor =', 'let activePenType:')}
+		export { namedColors, opaqueRgb, effectiveStrokeColor, paperLuminance, contrastRatio, luminance }
+	`, m => {
+		for (const [paper, rgb, auto, dark] of [['navy', '0,0,128', '#ffffff', false], ['Ivory', '255,255,240', '#1d2129', true]]) {
+			m.msConfig.isDark.value = dark
+			m.props.backgroundColor = paper
+			m.props.strokeColor = ''
+			assert(m.opaqueRgb(paper)?.join() === rgb && m.effectiveStrokeColor.value === auto, 'wrong paper ' + paper)
+			m.props.strokeColor = paper
+			const ink = m.opaqueRgb(m.effectiveStrokeColor.value)
+			assert(m.contrastRatio(m.paperLuminance.value, m.luminance(ink)) >= 4.5, 'same-color ink invisible')
+		}
+		for (const color of ['rgb(0 0 128)', 'rgb(0 0 128 / 1)', 'RGB(0 0 128/1.00)', 'rgba(0,0,128,1)']) {
+			assert(m.opaqueRgb(color)?.join() === '0,0,128', 'missing opaque ' + color)
+		}
+		for (const color of ['rgb(0 0 128 / 0.5)', 'rgb(0, 0 128)', 'rgba(0,0,128,0)', '#0008', 'transparent', 'unknown']) {
+			assert(m.opaqueRgb(color) === null, 'unexpected opaque ' + color)
+		}
+		for (const key of ['constructor', 'toString', 'valueOf', '__proto__']) {
+			assert(m.opaqueRgb(key) === null, 'inherited color: ' + key)
+		}
+		Object.setPrototypeOf(m.namedColors, { inherited: '#fff' })
+		assert(m.opaqueRgb('inherited') === null, 'prototype supplied an otherwise valid color')
+		for (const shade of ['gray', 'lightgray', 'darkgray', 'dimgray', 'slategray', 'darkslategray']) {
+			assert(m.opaqueRgb(shade).join() === m.opaqueRgb(shade.replace('gray', 'grey')).join(), 'grey alias ' + shade)
+		}
+	}, ['uni_modules/ms-ui/common/color.ts'])
+})
+
+await test('[P2A sign-board] real paper contrast, history recoloring and deferred canvas reset', async () => {
+	const src = p2aSource('sign-board')
+	assert(src.includes("'#7b7b82' : '#80838c'"), 'placeholder token drift')
+	await withP2aSnippet(`
+		import { parseMsHexRgb, rgbToMsHex } from './color.ts'
+		export const props = { transparent: false, backgroundColor: '#f5f5f5', strokeColor: '' }
+		export const msConfig = { isDark: ref(true) }, ctx = {}, strokes = [], touched = ref(true)
+		export let resets = 0
+		const STROKE = '#000000', resetSurface = () => resets++, drawMpPlaceholder = () => {}
+		let active = {}, activeSamples = [{ x: 1, y: 1, time: 0 }], cssWidth = 100, cssHeight = 80
+		const newInkShapes = () => ({}), finishInk = () => {}, paint = () => {}, inkDot = () => {}, beginInk = () => ({})
+		const emit = () => {}, emitHistoryChange = () => {}, formField = { notifyBlur() {} }
+		const uni = { getWindowInfo: () => ({ pixelRatio: 2 }) }, isDestroy = false
+		export const canvasEl = { width: 200, offsetWidth: 160, offsetHeight: 80 }
+		${webFragment(src, 'let redrawPending =', 'let activePenType:')}
+		${webFragment(src, 'let activePenType:', 'let measuring =')}
+		${webFragment(src, 'function endStroke(', 'function undo(')}
+		${webFragment(src, 'function resize():', 'function initCanvas(')}
+		export { effectiveStrokeColor, redrawAll, resize, endStroke, opaqueRgb }
+	`, m => {
+		assert(m.effectiveStrokeColor.value === '#1d2129', 'light paper followed dark host')
+		m.redrawAll(); m.redrawAll(); m.resize()
+		assert(!m.resets && m.canvasEl.width === 200, 'active stroke erased')
+		m.endStroke()
+		assert(m.strokes.length === 1 && m.resets === 1 && m.canvasEl.width === 320 && m.ctx.fillStyle === '#1d2129', 'stroke not replayed once')
+		m.msConfig.isDark.value = false
+		m.props.backgroundColor = 'rgb(20, 20, 20)'
+		m.redrawAll()
+		assert(m.ctx.fillStyle === '#ffffff', 'history used host instead of paper')
+		for (let grey = 0; grey <= 255; grey++) {
+			m.props.backgroundColor = 'rgb(' + [grey, grey, grey].join(',') + ')'
+			for (const ink of ['', '#0052d9', '#001a00', '#fff', '#888']) {
+				m.props.strokeColor = ink
+				const lum = v => v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4
+				const [r, g, b] = m.opaqueRgb(m.effectiveStrokeColor.value).map(lum)
+				const a = 0.2126 * r + 0.7152 * g + 0.0722 * b, bg = lum(grey)
+				assert((Math.max(a, bg) + 0.05) / (Math.min(a, bg) + 0.05) >= 4.5, 'low contrast ' + grey + ' ' + ink)
+			}
+		}
+		m.props.transparent = true
+		assert(m.effectiveStrokeColor.value === '#888', 'transparent ink overridden')
+	}, ['uni_modules/ms-ui/common/color.ts'])
+})
+
+await test('[P3 popover] final side bounds, motion-free reveal and Android menu/text scroll heights', async () => {
+	for (const platforms of componentPlatforms) {
+		const src = preprocessIfdef(p2aSource('popover'), new Set(platforms))
+		const android = platforms.includes('APP-ANDROID')
+		const observerStart = src.lastIndexOf('watch(', src.indexOf('JSON.stringify([safeContent.value'))
+		const contentObservers = sourceFragment(src.slice(observerStart), 'watch(', 'watch(')
+		await withP2aSnippet(`
+			const instance = {}, msConfig = { reducedMotion: ref(true) }, align = ref('center')
+			const readMsViewportTopInset = () => 0, getMsSafeArea = () => ({ bottom: 0 })
+			const uni = { getWindowInfo: () => ({ windowHeight: 360, windowWidth: 320, windowTop: 0 }) }
+			const rendered = ref(true), phase = ref('measure'), basePlacement = ref('top'), flipped = ref(false)
+			const posLeft = ref(0), posTop = ref(0), fixedWidth = ref(0), originX = ref(0), arrowLeft = ref(0)
+			const winHRef = ref(360), bubbleMaxWidth = ref(240), resolvedTheme = ref('light')
+			const hasSlot = () => slot, innerVisible = ref(true), clearAllTimers = () => {}
+			let slot = false, updated, readProps, notify
+			const onUpdated = fn => { updated = fn }
+			const watch = (read, fn) => { readProps = read; notify = fn }
+			const actionRows = ref([]), hasActions = computed(() => actionRows.value.length > 0), safeContent = ref('v1')
+			const props = { showArrow: true, autoFlip: true, offset: 8 }, ticks = []
+			const msNextTick = fn => ticks.push(fn), applyVisible = v => { rendered.value = v }
+			let disposed = false, openSeq = 1, boxes
+			export const bubbleRef = ref(null)
+			const effectiveZIndex = ref(10), availableWidth = ref(296)
+			${sourceFragment(src, 'const layerStyle =', 'const stackClass =')}
+			let stretch = false
+			const queryTriggerAndBubble = async () => {
+				const width = stretch && fixedWidth.value ? parseFloat(layerStyle.value.width) : boxes[1].width
+				return [boxes[0], { ...boxes[1], width }, boxes[2]]
+			}
+			${sourceFragment(src, 'const ARROW_SIZE =', 'const availableWidth =')}
+			${sourceFragment(src, 'function bubbleClass(', 'const contentStyle =')}
+			${sourceFragment(src, 'function computeAndReveal(', 'function startOpen(')}
+			${sourceFragment(src, 'function reposition(', 'function onTriggerTap(')}
+			${contentObservers}
+			export async function refresh(content, useSlot, height, width = 140, stretched = false) {
+				const before = readProps()
+				safeContent.value = content
+				slot = useSlot
+				stretch = stretched
+				boxes[1].width = width
+				boxes[1].height = height
+				if (before !== readProps()) notify()
+				await updated()
+				await Promise.resolve()
+				const changed = phase.value === 'measure'
+				for (let i = 0; ticks.length && i < 6; i++) { await ticks.shift()(); updated() }
+				if (ticks.length) throw new Error('slot remeasure loop')
+				return { changed, className: bubbleClass(), top: posTop.value, open: phase.value === 'open' }
+			}
+			export async function place(top, bottom, height, count, preferred, flip, menuH) {
+				props.autoFlip = flip; basePlacement.value = preferred
+				actionRows.value = Array(count).fill({}); rendered.value = true
+				boxes = [{ top, bottom, left: 80, width: 60 }, { width: 140, height }, { height: menuH }]
+				reposition(); updated()
+				await ticks.shift()()
+				const pre = phase.value
+				updated()
+				for (let i = 0; ticks.length && i < 6; i++) { await ticks.shift()(); updated() }
+				if (ticks.length) throw new Error('reveal loop')
+				return { pre, open: rendered.value && phase.value === 'open', top: posTop.value, flipped: flipped.value,
+					cap: bubbleHeightLimit.value, menu: actionScrollStyle.value, text: plainScrollStyle.value, scroll: plainOverflow.value }
+			}
+		`, async m => {
+			for (const [top, bottom, side, flip, above] of [[158, 202, 'top', true, true], [120, 164, 'top', true, false],
+				[202, 246, 'bottom', true, true], [120, 164, 'top', false, true], [202, 246, 'bottom', false, false]]) {
+				const cap = (above ? top - 12 : 348 - bottom) - 14
+				for (const rows of [40, 0]) {
+					const r = await m.place(top, bottom, 1610, rows, side, flip, 1600)
+					assert(r.scroll === (rows === 0), 'wrong overflow branch')
+					assert(r.open && r.pre === 'pre' && r.flipped === (above !== (side === 'top')), platforms + ' premature reveal/flip')
+					assert(r.cap === cap && r.top >= 12 && r.top + cap + 6 <= 348 &&
+						(above ? r.top + cap + 6 === top - 8 : r.top === bottom + 8), 'overlap or arrow gap ' + JSON.stringify(r))
+					const style = rows ? r.menu : r.text, limit = (cap - (rows ? 10 : 18)) + 'px'
+					assert(style['max-height'] === limit && (!android || style.height === limit), 'wrong scroll region ' + limit)
+				}
+			}
+			const small = await m.place(200, 240, 90, 2, 'top', true, 80)
+			assert(!small.flipped && small.top === 96 && (!android || small.menu.height === '80px'), 'short menu stretched')
+			if (android) {
+				const measured = await m.place(200, 240, 90, 2, 'top', true, 96)
+				assert(measured.top === 80 && measured.menu.height === '96px', 'measured rows ignored')
+				const estimated = await m.place(200, 240, 0, 2, 'top', true, 0)
+				assert(estimated.top === 96 && estimated.menu.height === '80px', 'missing row fallback')
+			}
+			await m.place(200, 240, 38, 0, 'top', true, 0)
+			const long = await m.refresh('v2'.repeat(500), false, 450)
+			assert(long.open && long.changed && long.className.includes('--scroll') && long.top === 12, 'long text lost scroll')
+			const short = await m.refresh('v1', false, 38)
+			assert(short.open && short.changed && !short.className.includes('--scroll') && short.top === 148, 'stale plain text size')
+			const added = await m.refresh('v1', true, 60)
+			const stable = await m.refresh('v1', true, 60)
+			const resized = await m.refresh('v1', true, 100)
+			const wider = await m.refresh('v1', true, 100, 170)
+			assert(wider.changed, 'real slot width change was ignored')
+			await m.refresh('v1', false, 38)
+			const stretched = await m.refresh('v1', true, 60, 140, true)
+			assert(stretched.open && stretched.changed, 'stretch fixture did not open')
+			for (let i = 0; i < 10; i++) {
+				const same = await m.refresh('v1', true, 60, 140, true)
+				assert(!same.changed && same.open, 'fixed-width parent update triggered reposition ' + i)
+			}
+			if (!platforms.includes('MP-WEIXIN')) {
+				m.bubbleRef.value = { offsetWidth: 142, offsetHeight: 60 }
+				const scaled = await m.refresh('v1', true, 55, 131)
+				assert(!scaled.changed, 'animation transform mistaken for content resize')
+				m.bubbleRef.value = null
+			}
+			assert((await m.refresh('v1', true, 60, 140)).changed, 'rendered width shrink was ignored')
+			const removed = await m.refresh('v1', false, 38)
+			assert(added.changed && added.top === 126 && !stable.changed && resized.changed && resized.top === 86 &&
+				removed.changed && removed.top === 148, 'slot replacement or size change lost')
+			const tight = await m.place(34, 326, 500, 20, 'top', true, 800)
+			assert(!tight.open || tight.top + tight.cap + 6 <= 34, 'tight viewport overlaps trigger')
+			const none = await m.place(13, 347, 500, 20, 'bottom', true, 800)
+			assert(!none.open, 'no room even for arrow')
+		})
+		assert(/<scroll-view[^>]*:style="plainScrollStyle"[^>]*>\s*<text[^>]*>\{\{ safeContent \}\}/.test(src), 'plain text clipped')
+	}
+})
+
+await test('[P2A popover] measured viewport excludes safe areas and arrow, Web windowTop counted once', async () => {
+	const src = p2aSource('popover')
+	globalThis.uni = { getWindowInfo: () => ({ windowHeight: 400, windowWidth: 320, windowTop: 0, safeAreaInsets: { top: 40, bottom: 34 } }) }
+	await withP2aSnippet(`
+		import { getMsSafeArea, readMsViewportTopInset } from './safe-area.ts'
+		export const props = { showArrow: true }
+		const winHRef = ref(400), bubbleMaxWidth = ref(220), hasActions = ref(true)
+		${webFragment(src, 'const ARROW_SIZE =', 'const availableWidth =')}
+		${webFragment(src, 'const bubbleMaxHeight =', 'const contentStyle =')}
+		export { verticalBounds, clampTop, bubbleStyle, actionScrollStyle }
+	`, m => {
+		const { minY, maxY, arrowH } = m.verticalBounds(400)
+		assert(minY === 52 && maxY === 354 && arrowH === 6, 'wrong safe bounds')
+		assert(m.bubbleStyle()['max-height'] === '296px' && m.actionScrollStyle.value['max-height'] === '286px', 'oversized menu')
+		assert(m.clampTop(-90, 80, minY, maxY, 0) === 52 && m.clampTop(390, 80, minY, maxY, 0) === 274, 'vertical clipping')
+		m.props.showArrow = false
+		globalThis.uni.getWindowInfo = () => ({ windowTop: 44, safeAreaInsets: { top: 40, bottom: 0 } })
+		const next = m.verticalBounds(400)
+		assert(next.minY === 12 && m.clampTop(0, 20, next.minY, next.maxY, 44) === 56 &&
+			m.bubbleStyle()['max-height'] === '376px', 'stale cap or double Web inset')
+	}, WINDOW_FILES)
+	assert(src.includes('Math.min(popH, bubbleHeightLimit.value) + arrowH') && src.includes('clampTop(rawTop, totalH'), 'cap not used in placement')
+})
+
+await test('[P3 barrage] one hook pair per page across 100 mount/unmount cycles, no retained callbacks', async () => {
+	const src = p2aSource('barrage')
+	await withP2aSnippet(`
+		${readUi('components/ms-barrage/page-lifecycle.ts')}
+		export function count(root) { return pages.get(root).listeners.size }
+		export function mount(root, host) {
+			const instance = { root, proxy: { $page: host } }
+			const hooks = root ?? host
+			const onPageHide = fn => hooks.hide.push(fn), onPageShow = fn => hooks.show.push(fn)
+			let pageHidden = false, userPaused = false, isDestroy = false, gen = 0, dispose
+			const events = [], pauseTimeline = () => events.push('hide'), resumeTimeline = () => events.push('show')
+			const onBeforeUnmount = fn => { dispose = fn }, clearAllTimers = () => {}
+			${webFragment(src, 'const pageRoot =', 'function replay(')}
+			${webFragment(src, 'onBeforeUnmount(', 'defineExpose(')}
+			return { events, dispose }
+		}
+	`, m => {
+		const page = { hide: [], show: [] }, dialog = { hide: [], show: [] }
+		for (let i = 0; i < 100; i++) {
+			const item = m.mount(page)
+			assert(page.hide.length === 1 && page.show.length === 1 && m.count(page) === 1, 'hook growth at ' + i)
+			page.hide[0](); page.show[0]()
+			assert(item.events.join() === 'hide,show', 'wrong dispatch at ' + i)
+			item.dispose()
+			assert(m.count(page) === 0, 'listener retained at ' + i)
+		}
+		page.hide[0]()
+		const a = m.mount(page), b = m.mount(page, {}), c = m.mount(dialog, page)
+		assert(m.count(page) === 2 && m.count(dialog) === 1 && !c.events.length, 'host pages merged')
+		a.dispose(); page.show[0](); dialog.hide[0]()
+		assert(a.events.join() === 'hide' && b.events.join() === 'hide,show' && c.events.join() === 'hide',
+			'hidden mount, detached listener or dialog isolation failed')
+		b.dispose(); c.dispose()
+		assert(!m.count(page) && !m.count(dialog) && page.hide.length === 1 && page.show.length === 1, 'page callbacks leaked')
+		const fallback = m.mount(null, page)
+		assert(m.count(page) === 1 && page.hide.length === 1, 'missing proxy fallback')
+		fallback.dispose()
+		assert(!m.count(page), 'proxy fallback retained callbacks')
+	})
+})
+
+await test('[P2A barrage] page suspension freezes active and queued tracks independently of manual pause', async () => {
+	const src = p2aSource('barrage')
+	await withP2aSnippet(`
+		import { msSafeArray, msSafeRecord } from './runtime-safe.ts'
+		const props = { height: 120, paused: false, list: ['v1', 'v2'], speed: 80, trackGap: 28, rows: 1 }
+		export const events = [], timers = new Map()
+		let clock = 1000, sequence = 0
+		const Date = { now: () => clock }, emit = (...args) => events.push(args)
+		const setTimeout = (fn, ms) => { const key = ++sequence; timers.set(key, { fn, at: clock + ms }); return key }
+		const clearTimeout = key => timers.delete(key)
+		export function advance(ms) {
+			const end = clock + ms
+			while (true) {
+				const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0]
+				if (!next || next[1].at > end) break
+				clock = next[1].at; timers.delete(next[0]); next[1].fn()
+			}
+			clock = end
+		}
+		export let hide, show
+		const onPageHide = fn => { hide = fn }, onPageShow = fn => { show = fn }
+		const instance = { root: {} }
+		${readUi('components/ms-barrage/page-lifecycle.ts')}
+		${webFragment(src, 'const layerW =', 'const rootClass =')}
+		${webFragment(src, 'const validList =', 'function onItemTap(')}
+		${webFragment(src, 'function itemStyle(', 'function textStyle(')}
+		export { isPaused, items, rebuild, tlNow, itemStyle, freeze, resume, replay, push }
+	`, m => {
+		m.rebuild(); m.advance(300)
+		const [live, queued] = m.items.value
+		assert(live.run && !queued.run && m.itemStyle(live)['transition-property'] === 'transform', 'fixture did not start')
+		m.hide(); m.hide()
+		const t = m.tlNow(), left = live.frozenLeft, remain = live.remain
+		m.advance(30000)
+		assert(m.tlNow() === t && m.timers.size === 0 && !m.events.length && m.isPaused.value &&
+			m.itemStyle(live)['transition-duration'] === '0ms' && left < 375 && remain < live.duration, 'hidden timeline ran')
+		m.show(); m.hide(); m.show(); m.show(); m.advance(48)
+		assert(!m.isPaused.value && !live.hold && live.frozenLeft === left && live.remain === remain && !m.events.length,
+			'resume drift or spurious model update')
+		m.advance(1100)
+		assert(queued.run, 'queued item never resumed')
+		m.freeze(); m.hide(); m.show()
+		assert(m.isPaused.value && !m.timers.size, 'page show overrode manual pause')
+		m.hide(); m.resume(); m.push('v3'); m.replay()
+		assert(!m.timers.size && m.isPaused.value, 'hidden replay scheduled work')
+		m.show(); m.advance(20000)
+		assert(!m.items.value.length && !m.timers.size && m.events.filter(([name]) => name === 'complete').length === 1,
+			'completion lost or duplicated')
+	}, [RUNTIME_FILE])
+})
+
+await test('[P2A slots] slot changes are read at render time and actions-only headers stay compact', async () => {
+	const input = p2aSource('china-input', 'kits')
+	for (const [src, name] of [[p2aSource('popover'), 'content'], [input, 'action']]) {
+		const setup = src.indexOf('const slots = useSlots()')
+		assert(setup >= 0 && src.indexOf('function hasSlot(') > setup &&
+			!/computed\(\(\)[^\n]*=>\s*slots\[/.test(src), name + ' slot is cached or declared out of order')
+		assert(src.slice(src.indexOf('<template>')).includes("hasSlot('" + name + "')"), name + ' slot guard missing')
+		const fn = sourceFragment(src, 'function hasSlot(', '\n\t}') + '\n}'
+		await withP2aSnippet('export const slots = {}\nexport ' + fn, m => {
+			assert(!m.hasSlot(name), name + ' initially present')
+			m.slots[name] = () => {}
+			assert(m.hasSlot(name), name + ' addition missed')
+			delete m.slots[name]
+			assert(!m.hasSlot(name), name + ' removal missed')
+		})
+	}
+	const head = sourceFragment(input, '.ms-china-input__head {', '\n\t}')
+	const actions = sourceFragment(input, '.ms-china-input__head--actions-only {', '\n\t}')
+	assert(!/flex:\s*1\b/.test(head + actions) && !head.includes('justify-content: flex-end') &&
+		head.includes('justify-content: space-between') && actions.includes('justify-content: flex-end') &&
+		input.includes("showLabel ? 'ms-china-input__head' : 'ms-china-input__head ms-china-input__head--actions-only'"),
+		'header expands vertically or misaligns actions')
+})
+
+await test('[P2A china-input] inherited label stays accessible and explicit labels remain visible', async () => {
+	const src = p2aSource('china-input', 'kits')
+	assert(src.includes('v-if="showLabel" class="ms-china-input__label-row"') &&
+		sourceFragment(src, '.ms-china-input__form-surface {', '\n\t}').includes('var(--ms-color-bg,'), 'form styles not bound')
+	await withP2aSnippet(`
+		export const props = { label: '' }, formField = { inFormItem: false }
+		const msConfig = { t: key => key }, effectiveMode = ref('phone'), effectiveDisabled = ref(false)
+		const focused = ref(false), kbOpen = ref(false), shouldShowError = ref(false), activePlateIndex = ref(-1)
+		${webFragment(src, 'const showLabel =', 'const resolvedPlaceholder =')}
+		${webFragment(src, 'const boxClass =', 'const maskBtnClass =')}
+		${webFragment(src, 'function plateCellClass(', 'function commit(')}
+		export { showLabel, resolvedLabel, boxClass, plateCellClass }
+	`, m => {
+		assert(m.showLabel.value && !m.boxClass.value.includes('form-surface'), 'standalone label or surface changed')
+		m.formField.inFormItem = true
+		assert(!m.showLabel.value && m.resolvedLabel.value && m.boxClass.value.includes('form-surface') &&
+			m.plateCellClass(0, '').includes('form-surface'), 'duplicate label or missing form surface')
+		m.props.label = 'v1'
+		assert(m.showLabel.value && m.resolvedLabel.value === 'v1', 'explicit label hidden')
+	})
+})
+
+await test('[P2A chart/countdown] opt-out border and overlay separators use declared defaults and scoped classes', async () => {
+	const chart = p2aSource('chart', 'chart'), countdown = p2aSource('countdown')
+	assert(chart.includes('bordered: true') && !sourceFragment(chart, '.ms-chart {', '\n\t}').includes('border-width') &&
+		sourceFragment(chart, '.ms-chart--bordered {', '\n\t}').includes('border-width: 1px'), 'chart border escaped modifier')
+	assert(countdown.includes("separatorTone: 'default'") &&
+		sourceFragment(countdown, '.ms-countdown__split--on-overlay {', '\n\t}').includes('--ms-color-on-overlay'), 'overlay token')
+	await withP2aSnippet(`
+		export const props = { bordered: true, customClass: '', separatorTone: 'default', splitWithUnit: false }
+		const normTheme = ref('default'), normSize = ref('md'), segments = ref([{}])
+		${webFragment(chart, 'const rootClass =', 'const canvasStyle =')}
+		${webFragment(countdown, 'const usePlain =', 'const rootClass =')}
+		${webFragment(countdown, 'function splitClassAt(', 'function clearTimer(')}
+		export { rootClass, usePlain, splitClassAt }
+	`, m => {
+		assert(m.rootClass.value.includes('ms-chart--bordered') && m.usePlain.value &&
+			!m.splitClassAt(0).includes('on-overlay'), 'default rendering')
+		m.props.bordered = false
+		m.props.separatorTone = 'on-overlay'
+		assert(!m.rootClass.value.includes('bordered') && !m.usePlain.value && m.splitClassAt(0).includes('on-overlay'), 'opt-in rendering')
+		m.props.splitWithUnit = true
+		assert(m.splitClassAt(0).includes('--unit') && m.splitClassAt(0).includes('on-overlay'), 'overlay unit')
+	})
+})
+
+// H1 — exercise the production callbacks with explicitly ordered platform events.
+await test('[H1 feedback] native and host ownership, replacement, re-entry and late dialog failure', async () => {
+	const calls = [], releases = []
+	let fail
+	globalThis.uni = {
+		showLoading: o => calls.push('N+' + o.title), hideLoading: () => calls.push('N-L'),
+		showToast: o => calls.push('N+' + o.title), hideToast: () => calls.push('N-T'),
+		openDialogPage(o) { fail = o.fail; return {} }, closeDialogPage() {},
+	}
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const fb = await env.importMod('feedback.ts')
+		const host = id => ({
+			showToast(o, release) { calls.push(id + '+' + o.message); releases.push(release) },
+			hideToast() { calls.push(id + '-') },
+		})
+		const a = host('A'), b = host('B')
+		const check = expected => {
+			const actual = calls.splice(0).join()
+			assert(actual === expected, 'feedback routing expected ' + expected + ', got ' + actual)
+		}
+		fb.configureMsFeedback({ useDialogPage: false })
+		fb.msLoading('v1')
+		fb.msToast('v2')
+		fb.registerMsFeedbackHost(a)
+		fb.msHideLoading()
+		fb.msHideToast()
+		check('N+v1,N+v2,N-L,N-T')
+		for (const [show, hide] of [[fb.msLoading, fb.msHideLoading], [fb.msToast, fb.msHideToast]]) {
+			fb.activateMsFeedbackHost(a)
+			show('v1')
+			fb.activateMsFeedbackHost(b)
+			hide(); hide()
+			check('A+v1,A-')
+		}
+		fb.msLoading('v1'); fb.msToast('v2'); fb.msHideLoading()
+		check('B+v1,B+v2')
+		fb.msLoading('v3'); fb.msHideToast()
+		releases.at(-3)()
+		fb.msHideLoading()
+		check('B+v3,B-')
+		fb.msLoading('v1'); fb.activateMsFeedbackHost(a); fb.msLoading('v2')
+		fb.unregisterMsFeedbackHost(a); fb.msHideLoading()
+		check('B+v1,B-,A+v2,A-')
+		fb.configureMsFeedback({ useDialogPage: true })
+		fb.msLoading('v1'); fb.msLoading('v2'); fail(); fail()
+		fb.activateMsFeedbackHost(a)
+		fb.msHideLoading()
+		check('B+v2,B-')
+		fb.configureMsFeedback({ useDialogPage: false })
+		a.hideToast = () => { calls.push('A-'); fb.activateMsFeedbackHost(b); fb.msLoading('v2') }
+		fb.msLoading('v1'); fb.msHideLoading(); fb.msHideLoading()
+		check('A+v1,A-,B+v2,B-')
+		fb.msToast('v1'); releases.at(-1)(); fb.msHideToast()
+		check('B+v1')
+	} finally { env.cleanup() }
+})
+
+await test('[H1 feedback] close both layers without swallowing a reentrant replacement', async () => {
+	const src = readUi('common/feedback.ts')
+	await withP2aSnippet(`
+		const fallbackGeneration = { toast: 1, loading: 1 }, fallbackOwners = new Map()
+		const activeToastSessionId = 'toast', activeLoadingSessionId = 'loading'
+		export const calls = []
+		export function seed(kind, reenter) {
+			fallbackOwners.set(kind, { kind, generation: 1, target: 'host', host: { hideToast: () => calls.push('old') } })
+			replace = reenter
+		}
+		let replace = false
+		function closeMsFeedbackDialogSession(kind) {
+			calls.push(kind)
+			if (replace === 'throw') throw Error('v1')
+			if (replace) {
+				replace = false
+				beginFeedback(kind)
+				fallbackOwners.set(kind, { kind, generation: fallbackGeneration[kind], target: 'host', host: { hideToast: () => calls.push('new') } })
+			}
+			return true
+		}
+		${webFragment(src, 'function dismissFallback(', 'function showFallback(')}
+		${webFragment(src, 'export function msHideToast(', 'export function msLoading(')}
+		${webFragment(src, 'export function msHideLoading(', 'export function msModal(')}
+		export { fallbackOwners }
+	`, m => {
+		for (const [kind, hide] of [['toast', m.msHideToast], ['loading', m.msHideLoading]]) {
+			m.seed(kind, false); hide()
+			assert(m.calls.splice(0).join() === kind + ',old' && !m.fallbackOwners.size, 'residual fallback ' + kind)
+			m.seed(kind, 'throw')
+			try { hide() } catch (e) { assert(e.message === 'v1', 'unexpected close failure') }
+			assert(m.calls.splice(0).join() === kind + ',old' && !m.fallbackOwners.size, 'throw stranded fallback ' + kind)
+			m.seed(kind, true); hide()
+			assert(m.calls.splice(0).join() === kind + ',old' && m.fallbackOwners.has(kind), 'new fallback swallowed ' + kind)
+			hide()
+			assert(m.calls.splice(0).join() === kind + ',new', 'new owner lost')
+		}
+	})
+})
+
+await test('[H1 feedback-host] disposal releases ownership before unregister and prevents reactivation', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const src = p2aSource('feedback-host')
+		const fb = await env.importMod('feedback.ts')
+		const host = await env.importSnippet(`
+			import { ref, watch } from './vue-stub.mjs'
+			import { activateMsFeedbackHost, unregisterMsFeedbackHost } from './feedback.ts'
+			const msSafeNumber = (v, d) => v ?? d, msSafeRecord = v => v
+			const showModal = () => {}, showActionSheet = () => {}, unregisterParentBridge = null
+			let dispose
+			const onBeforeUnmount = fn => dispose = fn
+			${webFragment(src, 'const toastMounted =', 'const registerWithParentPage =')}
+			${webFragment(src, 'function showToast(', 'function showLoading(')}
+			${webFragment(src, 'const hostImpl:', 'function onModalConfirm(')}
+			${webFragment(src, 'onBeforeUnmount(() =>', 'defineExpose(')}
+			export { activateFeedbackHost, deactivateFeedbackHost, toastVisible, hideToast, dispose }
+		`)
+		fb.configureMsFeedback({ useDialogPage: false })
+		host.activateFeedbackHost(); fb.msLoading('v1'); host.deactivateFeedbackHost()
+		assert(!host.toastVisible.value && !fb.getMsFeedbackHostCount(), 'live host still blocking')
+		host.activateFeedbackHost(); fb.msLoading('v2')
+		assert(host.toastVisible.value, 'host did not show loading')
+		host.dispose(); fb.msHideLoading()
+		assert(!fb.getMsFeedbackHostCount() && host.toastVisible.value, 'teardown mutated toast state')
+		host.activateFeedbackHost(); host.hideToast()
+		assert(!fb.getMsFeedbackHostCount() && host.toastVisible.value, 'disposed host remained active')
+	} finally { env.cleanup() }
+})
+
+await test('[H1 sign-board] two complete strokes share a delayed measurement without merging fingers', async () => {
+	const src = p2aSource('sign-board')
+	await withP2aSnippet(`
+		const ctx = {}, instance = { proxy: {} }, effectiveDisabled = ref(false), isDestroy = false
+		let left = 0, top = 0, measureSeq = 0, clock = 0, active = null, activeSamples = []
+		const Date = { now: () => ++clock }, touched = ref(false), STROKE = 'v1', effectiveStrokeColor = ref('v1')
+		const props = { strokeColor: '', strokeWidth: 2 }, resolvePenType = () => 'pen', beginInk = () => ({})
+		const newInkShapes = () => ({}), inkDot = () => {}, paint = () => {}, finishInk = () => {}, extendInk = () => true
+		const resizePending = false, redrawPending = false, emitHistoryChange = () => {}
+		const formField = { notifyChange() {}, notifyBlur() {} }, emit = name => events.push(name)
+		export const events = [], queries = []
+		const uni = {
+			createSelectorQuery: () => ({ in() {return this}, select() {return this}, boundingClientRect() {return this}, exec(cb) {queries.push(cb)} }),
+			getWindowInfo: () => ({ windowTop: 2 })
+		}
+		${webFragment(src, 'let activePenType:', 'const touched =')}
+		${webFragment(src, 'function startStroke(', 'function replayStroke(')}
+		${webFragment(src, 'function pointerDown(', 'function clearBoard(')}
+		export { onTouchStart, onTouchMove, onTouchEnd, onTouchCancel, fingerId, active, strokes, queued, instance, uni, measuring }
+	`, m => {
+		const touch = (identifier, x) => ({ identifier, clientX: x, clientY: x + 4 })
+		const evt = t => ({ touches: [t], changedTouches: [t] })
+		for (const id of [1, 2]) {
+			const t = touch(id, 10 * id), other = touch(9, 90)
+			m.onTouchStart(evt(t))
+			m.onTouchStart({ touches: [t, other], changedTouches: [other] })
+			m.onTouchMove(evt(other)); m.onTouchEnd(evt(other))
+			m.onTouchMove(evt(touch(id, t.clientX + 3)))
+			m.onTouchEnd(evt(touch(id, t.clientX + 4)))
+		}
+		assert(m.queries.length === 1 && !m.strokes.length, 'unexpected query or early stroke')
+		assert(m.queued.map(op => op.kind + op.fingerId).join() === 'start1,move1,end1,start2,move2,end2', 'lost operation identity')
+		const times = m.queued.filter(op => op.kind !== 'end').map(op => op.time)
+		m.queries[0]([{ left: 5, top: 6 }])
+		const samples = m.strokes.flatMap(s => s.samples)
+		assert(m.events.join() === 'start,end,start,end' && m.strokes.length === 2, 'lost stroke boundary')
+		assert(samples.map(p => p.x).join() === '5,8,15,18' && samples[0].y === 6 &&
+			samples.map(p => p.time).join() === times.join(), 'wrong offsets or replay clock')
+		const create = m.uni.createSelectorQuery, next = evt(touch(3, 40))
+		m.instance.proxy = null
+		m.onTouchStart(next)
+		assert(!m.measuring && !m.queued.length && m.queries.length === 1, 'missing proxy kept the pen locked')
+		m.instance.proxy = {}
+		let late
+		for (const stage of ['create', 'exec']) {
+			m.uni.createSelectorQuery = () => {
+				if (stage === 'create') throw Error('v1')
+				return { ...create(), exec(cb) { late = cb; throw Error('v2') } }
+			}
+			m.onTouchStart(next)
+			assert(!m.measuring && !m.queued.length, 'sync selector failure left pending strokes')
+		}
+		m.uni.createSelectorQuery = create
+		m.onTouchStart(next); m.onTouchEnd(next)
+		late([])
+		assert(m.measuring && m.queued.length === 2, 'failed selector stole new stroke')
+		m.queries[1]([{ left: 5, top: 6 }])
+		assert(!m.measuring && m.strokes.length === 3 && m.strokes[2].samples[0].x === 35, 'next stroke blocked')
+		assert(src.split('@touchcancel="onTouchCancel"').length === 3, 'both sign surfaces must handle cancellation')
+		const pen = touch(4, 50), other = touch(5, 60)
+		m.onTouchStart(evt(pen))
+		m.onTouchCancel({ touches: [pen], changedTouches: [other] })
+		assert(m.fingerId === 4 && m.queued.length === 1, 'other finger cancelled the pen')
+		m.queries[2]([{ left: 5, top: 6 }])
+		assert(m.active != null, 'pen did not start after measurement')
+		m.onTouchCancel({ touches: [], changedTouches: [] })
+		m.onTouchCancel({ touches: [], changedTouches: [] })
+		assert(m.fingerId === -1 && m.active == null && m.events.slice(-2).join() === 'start,end', 'empty cancel stranded the stroke')
+		m.onTouchStart(evt(pen))
+		m.onTouchCancel({ changedTouches: [other] })
+		assert(m.fingerId === -1 && m.queued.map(op => op.kind + op.fingerId).join() === 'start4,end4',
+			'cancel without matching changed touch lost the pending pen')
+		m.queries[3]([{ left: 5, top: 6 }])
+		assert(m.active == null && m.strokes.length === 5, 'cancelled pen did not finish after measurement')
+		for (const cancel of [null, { touches: null, changedTouches: null }]) {
+			m.onTouchStart(evt(pen))
+			m.onTouchCancel(cancel)
+			m.onTouchCancel(cancel)
+			const end = m.queued[1]
+			assert(m.fingerId === -1 && m.queued.length === 2 && end.kind === 'end' && end.fingerId === 4 &&
+				end.clientX === 0 && end.clientY === 0, 'missing cancel data did not queue exactly one end')
+			m.queries.at(-1)([{ left: 5, top: 6 }])
+			assert(!m.measuring && !m.queued.length && m.active == null && m.events.slice(-2).join() === 'start,end',
+				'cancel during measurement left an active stroke')
+		}
+	})
+	await withP2aSnippet(`
+		const canvasId = 'v1', instance = { proxy: {} }, isDestroy = false
+		const msConfig = { t: key => key }, showMsToast = o => failures.push(o.message)
+		export const failures = [], uni = { getWindowInfo: () => ({ pixelRatio: 1 }) }
+		${webFragment(src, 'function initCanvas(', 'watch([winWidth, winHeight')}
+		export { initCanvas }
+	`, m => {
+		for (const getContext of [() => null, () => ({ canvas: null }), () => { throw Error('v1') }]) {
+			m.uni.createCanvasContextAsync = o => o.success({ getContext })
+			m.initCanvas()
+		}
+		assert(m.failures.length === 3 && m.failures.every(key => key === 'signBoardInitFailed'), 'missing nullable canvas guards')
+	})
+})
+
+await test('[H1 graph] bounded retry, redraw, stale acquire settlement and disposal', async () => {
+	const src = p2aSource('graph', 'graph')
+	await withP2aSnippet(`
+		const instance = { proxy: {} }, canvasId = 'v1', isEmpty = ref(false)
+		let readyEmitted = false, gone = false, mounted = true, pendingRedraw = false, timer = 0
+		export const requests = [], paints = [], timers = new Map(), uni = { createCanvasContextAsync: o => requests.push(o) }
+		let clock = 0, drawTimer = -1, drawDue = 0, displayShiftX = 0, displayShiftY = 0, panX = 0, panY = 0, scale = 1, needRelayout = false
+		const Date = { now: () => clock }, FRAME_MS = 16, props = { haptic: false }
+		const setTimeout = (fn, delay) => { timers.set(++timer, {fn, delay}); return timer }
+		const clearTimeout = id => timers.delete(id), paint = c => paints.push(c)
+		${webFragment(src, 'let boardCtx:', 'const validEdges =')}
+		${webFragment(src, 'function dropBoard()', 'function drawThrottled(')}
+		${webFragment(src, 'function fit()', 'function keyPart(')}
+		export function tick() { const [id, t] = timers.entries().next().value; timers.delete(id); clock += t.delay; t.fn(); return t.delay }
+		export function dispose() { gone = true; mounted = false; dropBoard() }
+		export function invalidate() { boardGen++ }
+		export { draw, scheduleDraw, fit, dropBoard, asking, acquireRetryTimer }
+	`, m => {
+		let attempts = 0
+		const create = m.uni.createCanvasContextAsync, good = { getContext: () => ({ canvas: {} }) }
+		m.uni.createCanvasContextAsync = () => { attempts++; throw Error('v1') }
+		m.draw()
+		assert(!m.asking && m.tick() === 64 && attempts === 2 && !m.timers.size, 'sync throw lock or retry loop')
+		m.uni.createCanvasContextAsync = create
+		for (const phase of ['timer', 'asking', 'fit', 0, 40, 60, 80]) {
+			m.dropBoard(); m.draw(); m.requests.shift().fail()
+			if (phase !== 'timer') m.tick()
+			if (typeof phase === 'number') {
+				m.scheduleDraw(phase); m.scheduleDraw(phase)
+				assert(m.tick() === phase, 'explicit invalidation timer was lost')
+			} else if (phase === 'fit') m.fit()
+			else { m.draw(); m.draw() }
+			if (phase === 'timer') m.tick()
+			assert(m.requests.length === 1 && !m.timers.size, phase + ' duplicated acquisition')
+			m.requests.shift().fail()
+			assert(!m.asking && m.timers.size === 1, phase + ' lost the new retry budget')
+			m.tick()
+			assert(m.asking && m.requests.length === 1, phase + ' did not retry')
+			m.requests.shift().fail()
+			assert(!m.asking && !m.timers.size && !m.requests.length, phase + ' granted an infinite retry')
+		}
+		m.dropBoard(); m.draw(); m.draw()
+		m.requests.shift().success({ getContext() { throw Error('v2') } })
+		assert(!m.asking && m.tick() === 16 && m.asking, 'pending draw or getContext failure lost')
+		const old = m.requests.shift()
+		m.dropBoard(); m.draw()
+		old.fail(); old.success(good)
+		assert(m.asking && !m.timers.size && !m.paints.length && m.requests.length === 1, 'stale fail unlocked new request')
+		m.draw(); m.requests.shift().success(good)
+		assert(m.paints.length === 1 && !m.asking && m.tick() === 16 && m.paints.length === 2 &&
+			!m.timers.size && !m.requests.length, 'pending redraw lost or re-acquired the canvas')
+		for (const settle of ['fail', 'success']) {
+			m.dropBoard(); m.draw(); m.dropBoard(); m.dropBoard()
+			m.requests.shift()[settle](good)
+			assert(m.asking && m.requests.length === 1, 'stale settlement failed to wake new canvas')
+			m.requests.shift().success({ getContext: () => null })
+			assert(!m.asking && m.timers.size === 1, 'null context did not retry')
+		}
+		m.invalidate(); m.tick()
+		assert(m.acquireRetryTimer === -1 && !m.requests.length, 'stale retry left a timer handle')
+		m.dropBoard(); m.draw(); m.requests.shift().fail()
+		const stale = m.timers.get(m.acquireRetryTimer)
+		m.dropBoard(); m.draw(); m.requests.shift().fail()
+		const current = m.acquireRetryTimer
+		stale.fn()
+		assert(m.acquireRetryTimer === current && m.timers.has(current), 'old retry cleared the new handle')
+		m.dispose()
+		assert(!m.timers.size && m.acquireRetryTimer === -1, 'acquire timer survived teardown')
+	})
+})
+
+await test('[H1 tabbar] Harmony glass and fixed placeholder use the uncovered inset only', async () => {
+	const src = p2aSource('tabbar')
+	assert(/\/\* #ifdef APP-HARMONY \*\/\s*backdrop-filter: blur\(18px\);\s*\/\* #endif \*\//.test(src), 'missing Harmony blur')
+	await withP2aSnippet(`
+		export const props = { fixed: true, shape: 'normal', safeAreaInsetBottom: true, blur: true }
+		export const pageFooterInset = ref(12), pageFooterKeyboard = ref(0), msConfig = { allowGlass: ref(true) }
+		const normalized = ref([{}]), safeMetrics = ref({ bottom: 34 }), BASE_BAR_HEIGHT = 50, ROUND_BOTTOM_GAP = 6
+		${webFragment(src, 'const effectiveSafeBottom =', 'const rootClass =')}
+		${webFragment(src, 'const placeholderStyle =', 'function itemClass(')}
+		export { placeholderStyle, totalHeight, effectiveBlur }
+	`, m => {
+		const height = () => m.placeholderStyle.value.height
+		assert(m.effectiveBlur.value && m.totalHeight.value === 84 && height() === '72px', 'fixed bar or placeholder drift')
+		m.msConfig.allowGlass.value = false
+		m.pageFooterInset.value = 60
+		assert(!m.effectiveBlur.value && height() === '50px', 'glass opt-out or inset clamp')
+		m.pageFooterInset.value = 12
+		m.props.fixed = false
+		assert(height() === '72px' && m.totalHeight.value === 72, 'non-fixed inset subtracted twice')
+	})
+})
+
+function modalSource(platform) {
+	// Include template and SCSS conditional directives in the same platform pass as the script.
+	const src = p2aSource('modal-page').replace(/(?:<!--|\/\*)\s*(#(?:ifdef|ifndef|endif)\b[^\n]*?)\s*(?:-->|\*\/)/g, '// $1')
+	return preprocessIfdef(src, new Set(platform.startsWith('APP-') ? ['APP', platform] : [platform]))
+}
+
+await test('[H3 modal-page] public methods and non-Harmony mounting, positioning and entry timing', async () => {
+	for (const platform of ['APP-ANDROID', 'APP-IOS', 'WEB', 'MP-WEIXIN', 'APP-HARMONY']) {
+		const src = modalSource(platform)
+		assert(/defineExpose\(\{\s*open,\s*close,\s*\}\)/.test(src), platform + ' changed modal methods')
+		assert(src.includes('v-if="mountRoot"') && !src.includes('mountContent'), platform + ' extra slot mount guard')
+		const css = sourceFragment(src, '.ms-modal-page {', '.ms-modal-page--shown {')
+		const android = platform === 'APP-ANDROID'
+		assert(css.includes('position: fixed;') && css.includes('position: absolute;') === android,
+			platform + ' wrong containing block')
+		assert(src.includes(':class="hostClass"') === (platform !== 'APP-HARMONY'), platform + ' unexpected host')
+		if (platform === 'APP-HARMONY') continue
+		assert(!src.includes('hmLayoutReady') && src.includes(android ? '}, 16)' : 'afterRender(commitEnter)'),
+			platform + ' entry timing changed')
+		await withP2aSnippet(`
+			export const props = { destroyOnClose: true }, rendered = ref(false)
+			const effectiveZIndex = ref(42)
+			${sourceFragment(src, 'const hostClass =', 'const showNav =')}
+			export { hostClass, hostStyle, mountRoot, rootStyle }
+		`, m => {
+			for (const destroy of [true, false]) {
+				m.props.destroyOnClose = destroy
+				for (const open of [false, true, false, true]) {
+					m.rendered.value = open
+					const host = m.hostStyle.value, root = m.rootStyle.value
+					const hit = open ? 'auto' : 'none', z = open ? '42' : '0'
+					assert(m.mountRoot.value === (open || !destroy), platform + ' root lifetime')
+					assert(m.hostClass.value.endsWith(open ? '--open' : '--closed') &&
+						root['pointer-events'] === hit && root['z-index'] === z, platform + ' root hit testing')
+					assert(root.display === (open ? 'flex' : 'none') && Object.keys(root).length === 3,
+						platform + ' unexpected root style')
+					if (android) {
+						const size = open ? '100%' : '0px'
+						assert(host.width === size && host.height === size && host['pointer-events'] === hit &&
+							host['z-index'] === z, platform + ' host bounds or hit testing')
+					} else assert(!Object.keys(host).length, platform + ' unexpected native host styles')
+				}
+			}
+		})
+	}
+})
+
+await test('[H3 modal-page] Harmony fixed root relayout, resize, interrupted entry and teardown', async () => {
+	const src = modalSource('APP-HARMONY')
+	const tree = sourceFragment(src, '<template>', '</template>')
+	assert(/<template>\s*(?:\/\/[^\n]*\s*)*<view\s+v-if="mountRoot"/.test(tree) &&
+		['__mask', 'panelRef', '__nav', '__body', '__footer', '<slot />', 'name="footer"'].every(v => tree.includes(v)),
+		'root must own the entire Harmony modal')
+	await withP2aSnippet(`
+		export const props = { destroyOnClose: true, customClass: '', title: '' }, events = [], timers = new Map()
+		export const winSize = { width: ref(390), height: ref(844) }, uni = { getWindowInfo: () => ({ windowWidth: 374, windowHeight: 751 }) }
+		const effectiveZIndex = ref(42), isWideScreen = ref(false), effectiveOverlayClose = ref(false)
+		const panelRef = ref(null), syncMsA11y = () => {}, emit = name => events.push(name)
+		const bindWebEsc = () => {}, refreshSafeArea = () => {}, FADE_MS = 220, isOpen = ref(true)
+		export const reduced = ref(false)
+		const msConfig = { reducedMotion: reduced, motionDuration: ms => reduced.value ? 0 : ms, t: key => key }
+		let animSeq = 0, animTimer = -1, isDestroy = false, id = 0
+		const setTimeout = (fn, delay) => { timers.set(++id, {fn, delay}); return id }
+		const clearTimeout = key => timers.delete(key)
+		let resize, mount, dispose
+		const watch = (read, cb) => { resize = cb }, onMounted = cb => { mount = cb }, onBeforeUnmount = cb => { dispose = cb }
+		${sourceFragment(src, 'const rendered =', 'const effectiveZIndex =')}
+		${sourceFragment(src, 'const rootClass =', 'const panelClass =')}
+		${sourceFragment(src, 'const panelStyle =', 'const showNav =')}
+		${sourceFragment(src, 'function clearAnimTimer()', 'function finishClose()')}
+		${sourceFragment(src, 'watch(\n\t\t(): string => winSize.width', 'watch(\n\t\t() => [props.title')}
+		${sourceFragment(src, 'onMounted(() =>', 'defineExpose(')}
+		export function fire() { const job = timers.get(animTimer); timers.delete(animTimer); job.fn() }
+		export { rootClass, mountRoot, rootStyle, panelStyle, maskStyle, playEnter, playLeave, resize, mount, dispose, animTimer }
+	`, m => {
+		const job = delay => {
+			const pending = m.timers.get(m.animTimer)
+			assert(m.timers.size === 1 && pending?.delay === delay, 'expected one tracked ' + delay + 'ms timer')
+			return pending.fn
+		}
+		const check = (open, shown, top) => {
+			const root = m.rootStyle.value
+			assert(m.mountRoot.value === (open || !m.props.destroyOnClose), 'incorrect Harmony subtree lifetime')
+			assert(root.display === (open ? 'flex' : 'none') && root['z-index'] === (open ? '42' : '0'), 'incorrect root visibility')
+			assert(root.top === top && m.rootClass.value.includes('--shown') === shown, 'geometry and opacity out of sync')
+			for (const style of [root, m.panelStyle.value, m.maskStyle.value]) {
+				assert(style['pointer-events'] === (open ? 'auto' : 'none'), 'incorrect Harmony hit testing')
+			}
+		}
+		m.mount()
+		check(true, false, '1px')
+		assert(m.rootStyle.value.width === '374px' && m.rootStyle.value.height === '751px', 'missing native viewport')
+		job(32); m.fire()
+		check(true, true, '0px')
+		m.winSize.width.value = 751; m.winSize.height.value = 374; m.resize()
+		assert(m.rootStyle.value.width === '751px' && m.rootStyle.value.height === '374px', 'resize used stale dimensions')
+		m.playLeave()
+		check(true, false, '0px')
+		job(240); m.fire()
+		check(false, false, '1px')
+		for (const destroy of [true, false]) {
+			m.props.destroyOnClose = destroy
+			for (const reduced of [false, true]) {
+				m.reduced.value = reduced
+				for (let cycle = 0; cycle < 2; cycle++) {
+					m.playEnter()
+					check(true, false, '1px')
+					assert(m.rootStyle.value.width === '374px', 'reopen did not refresh the viewport')
+					job(32); m.fire()
+					check(true, true, '0px')
+					m.playLeave()
+					if (!reduced) { job(240); m.fire() }
+					check(false, false, '1px')
+					assert(!m.timers.size && m.animTimer === -1, 'stale timer after close')
+				}
+			}
+		}
+		assert(m.events.filter(e => e === 'closed').length === 9, 'missed or duplicated close')
+		m.reduced.value = false
+		m.uni.getWindowInfo = () => { throw Error('v1') }
+		m.playEnter()
+		assert(m.rootStyle.value.width === '751px', 'native failure lost the shared viewport')
+		const oldEnter = job(32)
+		m.playLeave()
+		const oldExit = job(240)
+		m.playEnter()
+		oldEnter(); oldExit()
+		check(true, false, '1px')
+		const late = job(32)
+		m.dispose(); late()
+		assert(!m.timers.size && m.animTimer === -1 && m.rootStyle.value.top === '1px', 'unmounted layout timer survived')
+	})
+})
+
+await test('[H1 svg-src] normalized path, isolated data URI recovery and safe same-path retry', async () => {
+	const env = await loadModulesForPlatform(['APP-HARMONY'], COMMON_FILES)
+	try {
+		const svg = await env.importMod('svg-src.ts')
+		const writes = [], results = [], markup = '<svg id="v1"/>'
+		const ok = path => results.push(path), fail = () => results.push('fail')
+		globalThis.uni = { env: { CACHE_PATH: '  /cache///  ' }, getFileSystemManager: () => ({ writeFile: o => writes.push(o) }) }
+		const request = cb => svg.writeHarmonySvgFile(markup, cb, fail)
+		request(() => { request(ok); throw Error('v1') })
+		request(ok)
+		assert(writes.length === 1 && writes[0].filePath.startsWith('/cache/ms_illu_'), 'duplicate slash or write')
+		writes[0].fail()
+		writes[0].success()
+		assert(results.length === 1 && results[0] === 'data:image/svg+xml,' + encodeURIComponent(markup) &&
+			!svg.getCachedHarmonySvgPath(markup) && writes.length === 2, 'lost subscriber, retry or cached failed path')
+		writes[1].success()
+		assert(results[1] === writes[1].filePath && svg.getCachedHarmonySvgPath(markup) === results[1], 'old callback consumed new queue')
+		globalThis.uni.getFileSystemManager = () => ({ writeFile() { throw Error('v2') } })
+		svg.writeHarmonySvgFile('<svg/>', ok, fail)
+		assert(results[2] === svg.encodeMsSvgDataUri('<svg/>') && !svg.getCachedHarmonySvgPath('<svg/>'), 'sync write fallback')
+		globalThis.uni.env.CACHE_PATH = '  \t '
+		let opened = false
+		globalThis.uni.getFileSystemManager = () => { opened = true; throw Error('v3') }
+		svg.writeHarmonySvgFile('<svg id="v3"/>', (path, failed) => { if (failed === true) ok(path) }, fail)
+		assert(!opened && results.length === 4 && results[3] === svg.encodeMsSvgDataUri('<svg id="v3"/>'), 'blank cache directory reached filesystem')
+		svg.writeHarmonySvgFile('   ', ok, fail)
+		assert(results.length === 5 && results[4] === 'fail' && !opened, 'invalid markup must still use onFail')
+	} finally { env.cleanup() }
+})
+
+await test('[H1 footer] optional safe area follows footer inset and keyboard', async () => {
+	const src = p2aSource('footer')
+	assert(src.includes('safeArea: false,'), 'standalone default changed')
+	await withP2aSnippet(`
+		export const props = { safeArea: false }, host = { msPageFooterInset: ref(12), msPageFooterKeyboard: ref(0) }
+		const safeMetrics = ref({ bottom: 34 }), inject = (key, fallback) => host[key] ?? fallback
+		${webFragment(src, 'const pageFooterInset =', 'const { width: winWidth')}
+		${webFragment(src, 'const BASE_PADDING_BOTTOM =', 'function navigateUrl(')}
+		export const bottom = () => rootStyle.value['padding-bottom']
+	`, m => {
+		assert(m.bottom() === '12px', 'unexpected safe area')
+		m.props.safeArea = true
+		assert(m.bottom() === '34px', 'parent inset counted twice')
+		m.host.msPageFooterInset.value = 50
+		assert(m.bottom() === '12px', 'negative padding')
+		m.host.msPageFooterInset.value = 0
+		assert(m.bottom() === '46px', 'standalone inset lost')
+		m.host.msPageFooterKeyboard.value = 120
+		assert(m.bottom() === '12px', 'keyboard added inset')
+	})
+})
+
+await test('[H1 watermark] stale single and dual canvas callbacks preserve current locks', async () => {
+	const src = preprocessIfdef(p2aSource('watermark'), new Set(['APP', 'APP-HARMONY']))
+	await withP2aSnippet(`
+		export const props = { fullPage: false }, requests = [], paints = []
+		const showLayer = ref(true), instance = { proxy: {} }, canvasId = 'v1', canvasId2 = 'v2'
+		const resolveFullViewport = () => ({ h: 80 }), fullTopHeight = ref(40), fullBottomHeight = ref(40)
+		const measureContainer = fn => fn(), paint = c => paints.push(c), uni = { createCanvasContextAsync: o => requests.push(o) }
+		let boardGen = 0, asking = false, asking2 = false, isDestroy = false
+		let boardCtx, boardCtx2, boardEl, boardEl2, boardContext, boardContext2
+		export function drop() { boardGen++; asking = asking2 = false; boardCtx = boardCtx2 = null }
+		${sourceFragment(src, 'function draw(): void', 'function scheduleDraw(')}
+		export { draw, asking, asking2 }
+	`, m => {
+		const good = { getContext: () => ({ canvas: {} }) }
+		for (const dual of [false, true]) {
+			m.props.fullPage = dual
+			m.drop(); m.draw()
+			const old = m.requests.splice(0)
+			m.drop(); m.draw()
+			for (const request of old) {
+				request.fail()
+				assert(m.asking && m.asking2 === dual, 'late fail unlocked later canvas')
+				request.success(good)
+				assert(m.asking && m.asking2 === dual, 'late success unlocked later canvas')
+			}
+			m.draw()
+			assert(m.requests.length === (dual ? 2 : 1) && !m.paints.length, 'stale paint or duplicate request')
+			m.requests.splice(0).forEach(o => o.success(good))
+			assert(m.paints.splice(0).length === (dual ? 2 : 1) && !m.asking && !m.asking2, 'current lock stuck')
+		}
+	})
+})
+
+await test('[H1 attachment-bar] late picker checks capacity, state, cancellation and teardown', async () => {
+	const src = p2aSource('attachment-bar')
+	await withP2aSnippet(`
+		export const props = { items: [], maxCount: 4, showAdd: true, autoChoose: true }, updates = [], errors = [], requests = []
+		const uni = { chooseImage: o => requests.push(o) }, msConfig = { t: key => key }, showMsToast = o => errors.push(o)
+		const emit = (name, items) => { if (name === 'update:items') updates.push(items) }
+		let dispose
+		const onBeforeUnmount = fn => dispose = fn
+		${webFragment(src, 'let autoSeq =', 'const hasContent =')}
+		${webFragment(src, 'function onChooseFail(', 'function onWheel(')}
+		${webFragment(src, 'function detachWheel(', 'function attachWheel(')}
+		${webFragment(src, 'onBeforeUnmount(() =>', '</script>')}
+		export function pick() { onAdd(); return requests.shift() }
+		export { dispose, uni }
+	`, m => {
+		const result = { tempFilePaths: ['v1', 'v2', 'v3'] }
+		const first = m.pick()
+		assert(!m.pick(), 'double tap started a second picker')
+		m.props.items = [{ id: 'old' }]
+		m.props.maxCount = 2
+		first.success(result)
+		assert(first.count === 4 && m.updates[0].length === 2 && m.updates[0][1].url === 'v1', 'stale capacity used')
+		for (const key of ['disabled', 'readonly']) {
+			const req = m.pick()
+			m.props[key] = true
+			req.success(result)
+			m.props[key] = false
+		}
+		const full = m.pick()
+		m.props.maxCount = 1
+		full.success(result)
+		m.props.maxCount = 2
+		m.pick().fail({ errCode: 1101001 })
+		m.pick().fail({ errMsg: 'cancel' })
+		m.pick().fail({ errMsg: 'v1' })
+		const completed = m.pick()
+		completed.complete()
+		const current = m.pick()
+		completed.complete(); completed.success(result); completed.fail({ errMsg: 'v3' })
+		assert(!m.pick() && m.updates.length === 1 && m.errors.length === 1, 'old chooser unlocked or mutated new state')
+		current.complete()
+		m.uni.chooseImage = () => { throw Error('v4') }
+		m.pick()
+		m.uni.chooseImage = o => m.requests.push(o)
+		const late = m.pick()
+		assert(late && m.errors.length === 2, 'sync chooser exception left lock')
+		m.dispose()
+		late.success(result); late.fail({ errMsg: 'v2' }); late.complete()
+		assert(m.updates.length === 1 && m.errors.length === 2 && m.errors[0].type === 'error' && !m.pick(), 'late mutation or error classification')
+	})
+})
+
+await test('[H1 ms-svg] immutable decode revisions and one error for an active Harmony write failure', async () => {
+	const src = p2aSource('svg', 'svg')
+	for (const binding of [':key="image.rev"', ':src="image.src"', '@load="onLoad($event, image)"', '@error="onError($event, image)"']) {
+		assert(src.split(binding).length === 3, 'missing revision binding ' + binding)
+	}
+	for (const platform of ['WEB', 'APP-HARMONY']) {
+		const code = preprocessIfdef(src, new Set([platform]))
+		const env = await loadModulesForPlatform([platform], COMMON_FILES)
+		const writes = []
+		globalThis.uni = { env: { CACHE_PATH: '/cache' }, getFileSystemManager: () => ({ writeFile: o => writes.push(o) }) }
+		try {
+			const m = await env.importSnippet(`
+				import { computed, ref } from './vue-stub.mjs'
+				import { encodeMsSvgDataUri ${platform === 'WEB' ? '' : ', writeHarmonySvgFile'} } from './svg-src.ts'
+				export const props = { src: 'v1', source: '', color: '' }, events = []
+				const safeMode = ref('aspectFit'), emit = (name, payload) => events.push([name, payload])
+				let update
+				const watch = (read, cb) => { update = () => cb(read()); update() }
+				${sourceFragment(code, 'const hasError =', 'const safeSize =')}
+				${sourceFragment(code, 'function normalizeInlineSvg(', 'function onTap(')}
+				export function change(p) { Object.assign(props, p); update(); return renderImages.value[0] }
+				export { onLoad, onError, renderImages, hasError, committedSrc, showFallback }
+			`)
+			const load = { detail: { width: 12, height: 8 } }, error = { detail: { errMsg: 'v1' } }
+			const a = m.renderImages.value[0], b = m.change({ src: 'v2' }), c = m.change({ src: 'v3' })
+			m.onLoad(load, a); m.onError(error, b)
+			assert(!m.events.length && !m.hasError.value && !m.committedSrc.value, 'stale decode changed active render')
+			m.onLoad(load, c); m.onError(error, a)
+			assert(m.events.length === 1 && m.committedSrc.value === 'v3', 'wrong image committed')
+			m.change({ source: '<svg/>', color: 'red' })
+			const latest = m.change({ color: 'blue' })
+			if (platform === 'APP-HARMONY') {
+				writes[0].fail()
+				assert(!latest && m.events.length === 1, 'stale write failure emitted')
+				writes[1].fail(); writes[1].fail()
+				assert(m.events.length === 2 && m.events[1][0] === 'error' && m.events[1][1].errMsg === 'writeFile:fail', 'missing normalized error')
+				const fallback = m.renderImages.value[0]
+				assert(!m.hasError.value && fallback.src.startsWith('data:image/svg+xml,'), 'write error hid fallback')
+				m.onLoad(load, fallback)
+				assert(m.events[2][0] === 'load' && m.committedSrc.value === fallback.src, 'data URI did not commit')
+				m.change({ color: 'green' })
+				writes[2].fail()
+				const next = m.renderImages.value[0]
+				m.onLoad(load, fallback); m.onError(error, fallback)
+				assert(!m.hasError.value && m.events.length === 4, 'stale fallback decode mutated next revision')
+				m.onError(error, next); m.onError(error, next)
+				assert(m.hasError.value && !m.renderImages.value.length &&
+					m.events.map(e => e[0]).join() === 'load,error,load,error', 'duplicate write/decode error')
+				for (const dir of [undefined, '', '  \t ']) {
+					globalThis.uni.env.CACHE_PATH = dir
+					const count = m.events.length
+					const uri = m.change({ color: 'v' + count })
+					assert(uri?.src.startsWith('data:image/svg+xml,') && writes.length === 3 && !m.showFallback.value,
+						'missing cache stalled delivery')
+					assert(m.events.length === count + 1 && m.events[count][1].errMsg === 'writeFile:fail',
+						'missing cache did not report write error')
+					m.onError(error, uri); m.onError(error, uri)
+					assert(m.showFallback.value && m.events.length === count + 1, 'decode failed twice or remained pending')
+				}
+				assert(!m.change({ source: '  ' }) && m.showFallback.value && m.events.length === 7, 'blank source stalled or emitted')
+				globalThis.uni.env.CACHE_PATH = '/cache'
+				m.change({ source: '<svg/>', color: 'red' })
+				writes[3].success()
+				const written = m.renderImages.value[0]
+				m.onLoad(load, written)
+				m.change({ source: '' })
+				const cached = m.change({ source: '<svg/>' })
+				assert(writes.length === 4 && cached.src === written.src && !m.showFallback.value, 'cached delivery stalled or rewrote file')
+				m.onError(error, written); m.onError(error, cached); m.onError(error, cached)
+				assert(m.showFallback.value && m.events.slice(7).map(e => e[0]).join() === 'load,error', 'cached revision error count')
+			} else {
+				m.onError(error, c); m.onLoad(load, latest)
+				assert(m.committedSrc.value.includes('blue') && m.events.length === 2, 'color revision lost')
+			}
+		} finally { env.cleanup() }
+	}
+})
+
+await test('[H1 camera] capture and fallback lock once, settle safely and stop on teardown', async () => {
+	for (const platform of ['APP-HARMONY', 'APP-ANDROID']) {
+		const src = preprocessIfdef(p2aSource('camera', 'camera'), new Set([platform]))
+		await withP2aSnippet(`
+			export const requests = [], events = [], props = { fallbackChooseImage: true }
+			const errorTip = ref(''), safeQuality = ref('normal'), recording = ref(false), recordPhase = ref('idle')
+			const clearRecordTimer = () => {}, clearHmFrameTimer = () => {}, msT = key => key, emit = name => events.push(name)
+			const request = o => { if (props.throw) throw Error('v1'); requests.push(o) }
+			const uni = { chooseImage: request }, getCameraCtx = () => ({ takePhoto: request })
+			let dispose
+			const onBeforeUnmount = fn => dispose = fn
+			${sourceFragment(src, 'let isDestroyed =', 'const rootClass =')}
+			${sourceFragment(src, 'function fail(message:', 'function resetRecording(')}
+			${sourceFragment(src, 'onBeforeUnmount(() =>', 'defineExpose(')}
+			export { dispose, takePhoto, chooseFallbackPhoto, pickerPending }
+		`, m => {
+			const result = { tempFilePaths: ['v1'], tempImagePath: 'v1' }
+			m.takePhoto(); m.takePhoto(); m.chooseFallbackPhoto()
+			assert(m.requests.length === 1 && m.pickerPending, 'duplicate photo')
+			const first = m.requests.shift()
+			first.success(result)
+			m.chooseFallbackPhoto(); first.complete(); m.takePhoto()
+			assert(m.requests.length === 1 && m.pickerPending, 'old complete released new picker')
+			m.requests.shift().fail({ errCode: 1101001 })
+			m.takePhoto(); m.requests.shift().complete()
+			assert(!m.pickerPending && m.events.join() === 'photo', 'cancel or complete left lock')
+			m.props.throw = true
+			m.takePhoto(); m.chooseFallbackPhoto()
+			assert(!m.pickerPending && m.events.join() === 'photo,error,error', 'sync throw left lock')
+			m.props.throw = false
+			m.takePhoto()
+			const late = m.requests.shift()
+			m.dispose(); late.success(result); late.fail({}); late.complete(); m.takePhoto(); m.chooseFallbackPhoto()
+			assert(!m.requests.length && !m.pickerPending && m.events.length === 3, 'picker survived unmount')
+		})
+	}
+})
+
+await test('[H1 china-input] mode switches close custom and native focus with one form blur', async () => {
+	for (const platform of ['APP-HARMONY', 'MP-WEIXIN']) {
+		const src = preprocessIfdef(p2aSource('china-input', 'kits'), new Set([platform]))
+		await withP2aSnippet(`
+			export const props = { mode: 'plate', modelValue: 'v1' }, events = [], rawVal = ref(props.modelValue)
+			const masked = ref(false), touched = ref(false), effectiveDisabled = ref(false), destroyed = false, instance = {}
+			export const focused = ref(false), inputFocus = ref(false), kbOpen = ref(false), kbMounted = ref(false)
+			const emit = name => events.push(name), formField = { notifyBlur: () => events.push('form') }
+			const uni = { hideKeyboard() { events.push('hide'); onPhoneBlur() } }
+			let change, tick, timer
+			const msNextTick = fn => tick = fn, setTimeout = fn => { timer = fn; return 1 }, clearTimeout = () => timer = null
+			${sourceFragment(src, 'const effectiveMode =', 'const slots =')}
+			const watch = (source, fn) => { if (source === effectiveMode) change = fn }
+			const commit = () => { throw Error('unexpected input') }
+			${sourceFragment(src, 'function onPhoneFocus()', 'function toggleMask()')}
+			export function mode(v) { props.mode = v; change(); timer?.() }
+			export { openKeyboard, onKbVisibleChange, onKbUpdate, onPhoneFocus, onPhoneBlur, onMaskedPhoneTap, tick }
+		`, m => {
+			m.openKeyboard(); m.mode('phone'); m.onKbVisibleChange(false)
+			const firstEvents = m.events.splice(0)
+			assert(!m.kbOpen.value && (platform === 'MP-WEIXIN' ? !firstEvents.includes('form') && !firstEvents.includes('blur')
+				: firstEvents.join() === 'focus,form,blur'), 'pending keyboard or duplicate blur')
+			m.onPhoneFocus(); m.mode('idcard'); m.onPhoneBlur()
+			assert(!m.inputFocus.value && !m.focused.value && m.events.splice(0).join() === 'focus,hide,form,blur', 'native focus survived')
+			m.openKeyboard(); m.mode('plate'); m.onKbUpdate('v2')
+			assert(!m.kbOpen.value && m.events.splice(0).join() === 'focus,form,blur', 'custom mode to custom mode')
+			m.mode('phone'); m.onMaskedPhoneTap(); m.mode('plate'); m.mode('phone'); m.tick()
+			assert(!m.inputFocus.value && !m.events.length && m.rawVal.value === 'v1' && m.props.modelValue === 'v1', 'stale focus or model mutation')
+		})
+	}
 })
 
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)

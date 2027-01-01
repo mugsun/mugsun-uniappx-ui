@@ -43,6 +43,7 @@ function onBlock(e: Record<string, any>): void {
 ## 白名单与平台说明
 
 - **白名单写法**：精确域名（如 mugsun.com）匹配单主机，前缀点号（如 .mugsun.com）匹配主域及全部子域；完全受控场景可开启 allow-any-host 跳过组件层校验。
+- App 和 Web 如需加载可信的包内页面，可写 `<ms-webview src="/static/help/index.v1.html" :allow-local-static="true" />`。`allowLocalStatic` 默认关闭，微信小程序不支持。只接受 `/static/` 下以 `.html` 结尾的原始路径，目录和文件名各段限英数字、下划线和短横线，文件名允许单点分段。路径不能含空白、查询参数、片段或百分号编码。撤销授权后组件卸载本地页面，拦截时依次发送 `blocked` 和 `error`。外链仍按主机白名单校验。
 
 | 平台 | 表现说明 |
 | --- | --- |

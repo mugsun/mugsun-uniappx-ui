@@ -2,6 +2,8 @@
 
 倒计时：`time`（ms）+ `format` + `theme`（`default | round | square`）/ `size`（`sm | md | lg`）；expose `start` / `pause` / `reset` / `getStatus`。
 
+`separatorTone` 可选 `default`（默认）或 `on-overlay`。深色遮罩上可传 `separator-tone="on-overlay"`，分隔符与单位使用 `--ms-color-on-overlay`，数字仍沿用原来的 `tone`。默认主题下指定此值会切换到分段渲染。
+
 ## 默认作用域插槽
 
 - 未传默认插槽时，自动渲染既有纯文本或分段盒形态，并附秒级跳变淡入动效。

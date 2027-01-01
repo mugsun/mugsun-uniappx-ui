@@ -170,7 +170,7 @@ function stripCssCommentsPreserveLines(css, keepIfdef = false) {
 			const line = nl < 0 ? css.slice(i) : css.slice(i, nl)
 			if (keepIfdef && /^\/\/\s*#(?:ifdef|ifndef|endif)\b/.test(line)) {
 				out += line
-			}
+			} else out += ' '.repeat(line.length)
 			i = nl < 0 ? css.length : nl
 			continue
 		}
@@ -239,7 +239,7 @@ const uvueFiles = msCodeFiles.filter((f) => f.endsWith('.uvue'))
 
 // 单次解析全部 .uvue（同时解析 <script> 与 <script setup>）与 .ts AST
 const parsedCache = new Map()
-for (const f of msCodeFiles) {
+function parseCodeFile(f) {
 	const rel = normalizePosix(path.relative(ROOT, f))
 	const raw = fs.readFileSync(f, 'utf8')
 	if (f.endsWith('.uvue')) {
@@ -265,7 +265,7 @@ for (const f of msCodeFiles) {
 			content: st.content,
 			offset: st.loc.start.line - 1,
 		}))
-		parsedCache.set(f, {
+		return {
 			rel,
 			raw,
 			isUvue: true,
@@ -273,10 +273,10 @@ for (const f of msCodeFiles) {
 			scripts,
 			combinedScript: scripts.map((s) => s.code).join('\n'),
 			styles,
-		})
+		}
 	} else {
 		const scripts = rel.endsWith('.d.ts') ? [] : [{ kind: 'ts', code: raw, offset: 0, ast: parseTsAst(raw) }]
-		parsedCache.set(f, {
+		return {
 			rel,
 			raw,
 			isUvue: false,
@@ -284,9 +284,10 @@ for (const f of msCodeFiles) {
 			scripts,
 			combinedScript: raw,
 			styles: [],
-		})
+		}
 	}
 }
+for (const f of msCodeFiles) parsedCache.set(f, parseCodeFile(f))
 
 // 1. [Privacy] AST 扫描 uni.getDeviceInfo / getSystemInfo* 调用
 const allowedDeviceInfo = new Set([
@@ -941,32 +942,123 @@ if (ruleActive('VaporRedline')) {
 					)
 				}
 			}
-			const cleanKeepIfdef = stripCssCommentsPreserveLines(st.content, true)
-			if (cleanKeepIfdef.includes('word-break') && cleanKeepIfdef.includes('break-word')) {
-				const cssStack = []
-				const lines = cleanKeepIfdef.split('\n')
-				for (let li = 0; li < lines.length; li++) {
-					const line = lines[li]
-					const mOpen = line.match(/\/\*\s*#(ifdef|ifndef)\s+([^*]+?)\s*\*\//)
-					if (mOpen) {
-						cssStack.push({ kind: mOpen[1], expr: mOpen[2].trim() })
-						continue
-					}
-					if (/\/\*\s*#endif\b/.test(line)) {
-						if (cssStack.length > 0) cssStack.pop()
-						continue
-					}
-					if (/word-break\s*:\s*break-word/.test(line) && !isAppExcludedByCssStack(cssStack)) {
-						fail(
-							'VaporRedline',
-							`${item.rel}:${st.offset + li + 1}`,
-							'word-break: break-word 未完整隔离 App 蒸汽平台（App 蒸汽仅支持 normal | break-all）',
-							'用 /* #ifndef APP */ word-break: break-word; /* #endif */ 包裹，App 侧使用 word-break: break-all',
-						)
-					}
+			if (cleanNoComment.includes('word-break') && cleanNoComment.includes('break-word')) {
+				const at = guards(st.content, st.offset, () => {}, 'style')
+				for (const m of cleanNoComment.matchAll(/\bword-break\s*:\s*break-word\b/g)) {
+					if (!at(m.index).active.some(t => t.startsWith('APP-'))) continue
+					fail(
+						'VaporRedline',
+						`${item.rel}:${st.offset + lineNumberAt(st.content, m.index)}`,
+						'word-break: break-word 未完整隔离 App 蒸汽平台（App 蒸汽仅支持 normal | break-all）',
+						'用 /* #ifndef APP */ word-break: break-word; /* #endif */ 包裹，App 侧使用 word-break: break-all',
+					)
 				}
 			}
 		}
+	}
+}
+
+// iOS Vapor 卸载时，原生上下文查找可能再次访问正在释放的组件根节点。
+const nativeContextFactories = new Set([
+	'createWebViewContext', 'createCanvasContext', 'createCanvasContextAsync',
+	'createVideoContext', 'createMapContext', 'createCameraContext',
+])
+const callbackInvokers = new Set([
+	'nextTick', 'msNextTick', 'queueMicrotask', 'setTimeout', 'requestAnimationFrame',
+	'then', 'finally', 'forEach',
+])
+function checkIosUnmount(sc, rel) {
+	if (!sc.code.includes('onBeforeUnmount') && !sc.code.includes('onUnmounted')) return
+	const at = scriptGuards(sc)
+	const isCall = n => n?.type === 'CallExpression' || n?.type === 'OptionalCallExpression'
+	const isFunction = n => ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression', 'ObjectMethod', 'ClassMethod'].includes(n?.type)
+	const member = n => n?.computed ? n.property?.value : n?.property?.name
+	const uniMethod = n => n?.object?.name === 'uni' && member(n)
+	const hooks = []
+	const hookNames = new Set(['onBeforeUnmount', 'onUnmounted'])
+	const scopes = new Map()
+	const bindings = new Map()
+
+	// Index declarations first so named callbacks, forward references and shadowing work.
+	walkBabelAst(sc.ast, (node, parent) => {
+		if (!at(node.start).active.includes('APP-IOS')) return false
+		const scope = bindings.has(parent) ? parent : scopes.get(parent)
+		scopes.set(node, scope)
+		if (node.type === 'Program' || node.type === 'BlockStatement' || isFunction(node)) {
+			bindings.set(node, new Map())
+		}
+		if (node.type === 'FunctionDeclaration' && node.id) bindings.get(scope)?.set(node.id.name, node)
+		if (node.type === 'VariableDeclarator' && node.id.type === 'Identifier') {
+			bindings.get(scope)?.set(node.id.name, node.init)
+		}
+		if (node.type === 'ImportSpecifier' && parent?.source?.value === 'vue' && hookNames.has(node.imported.name)) {
+			hookNames.add(node.local.name)
+		}
+		if (isCall(node) && hookNames.has(node.callee.name ?? member(node.callee))) hooks.push(node)
+	})
+	// Resolve local aliases for both hook callbacks and selector query receivers.
+	function resolve(node, trail = new Set()) {
+		if (!node || trail.has(node) || !at(node.start).active.includes('APP-IOS')) return
+		if (['ParenthesizedExpression', 'TSAsExpression', 'TSNonNullExpression'].includes(node.type)) {
+			return resolve(node.expression, trail)
+		}
+		if (node?.type !== 'Identifier') return node
+		trail.add(node)
+		for (let scope = scopes.get(node); scope; scope = scopes.get(scope)) {
+			const names = bindings.get(scope)
+			if (names?.has(node.name)) return resolve(names.get(node.name), trail)
+		}
+	}
+
+	const seen = new Set()
+	const reported = new Set()
+	function follow(ref, hook) {
+		const fn = resolve(ref)
+		if (!fn || seen.has(fn)) return
+		seen.add(fn)
+		if (fn.type === 'ConditionalExpression') {
+			follow(fn.consequent, hook)
+			return follow(fn.alternate, hook)
+		}
+		if (fn.type === 'LogicalExpression') {
+			follow(fn.left, hook)
+			return follow(fn.right, hook)
+		}
+		if (!isFunction(fn)) return
+		walkBabelAst(fn.body, node => {
+			// An uncalled nested declaration is not part of the teardown path.
+			if (isFunction(node) || !at(node.start).active.includes('APP-IOS')) return false
+			if (!isCall(node)) return
+			const callee = node.callee
+			const api = uniMethod(callee)
+			const query = member(callee) === 'in' ? resolve(callee.object) : null
+			const scopedQuery = isCall(query) && uniMethod(query.callee) === 'createSelectorQuery'
+			if (nativeContextFactories.has(api) || scopedQuery) {
+				const site = node.start + ':' + (scopedQuery ? 'createSelectorQuery.in' : api)
+				if (reported.has(site)) return
+				reported.add(site)
+				fail('IosUnmountNativeContext', rel + ':' + (sc.offset + node.loc.start.line),
+					hook + ' 在 APP-IOS 卸载时调用 uni.' + (scopedQuery ? 'createSelectorQuery().in' : api),
+					'在挂载期间获取上下文，或用 #ifndef APP-IOS 隔离卸载时的原生调用')
+			}
+			follow(callee, hook)
+			const name = callee.name ?? member(callee)
+			// Timer data and forEach's thisArg are not callbacks. Promise.then has two.
+			if (callbackInvokers.has(name)) {
+				follow(node.arguments[0], hook)
+				if (name === 'then') follow(node.arguments[1], hook)
+			} else if (!/^(?:off|remove|delete)(?:[A-Z]|$)/.test(name)) {
+				// Keep inline callbacks conservative, except for listener removal.
+				for (const arg of node.arguments) if (isFunction(arg)) follow(arg, hook)
+			}
+		})
+	}
+	for (const hook of hooks) follow(hook.arguments[0], hook.callee.name ?? member(hook.callee))
+}
+if (ruleActive('IosUnmountNativeContext')) {
+	for (const file of walk(uniModulesDir, ['.uvue', '.ts'])) {
+		const item = parsedCache.get(file) ?? parseCodeFile(file)
+		for (const sc of item.scripts) checkIosUnmount(sc, item.rel)
 	}
 }
 
@@ -2054,8 +2146,8 @@ let unsafeAnimatorCount = 0
 if (ruleActive('UnsafeAnimatorLifecycle')) {
 	for (const f of uvueFiles) {
 		const item = parsedCache.get(f)
-		const ifdefStacks = buildIfdefLineStacks(item.raw)
 		for (const sc of item.scripts) {
+			const at = scriptGuards(sc)
 			// 先收集含 .cancel() 的辅助函数名（如 cancelActiveAnim）
 			const cancelHelpers = new Set()
 			walkBabelAst(sc.ast, (node) => {
@@ -2133,30 +2225,15 @@ if (ruleActive('UnsafeAnimatorLifecycle')) {
 					if (m) {
 						const y1 = parseFloat(m[2])
 						const y2 = parseFloat(m[4])
-						if (y1 > 1 || y2 > 1 || y1 < 0 || y2 < 0) {
+						if ((y1 > 1 || y2 > 1 || y1 < 0 || y2 < 0) && at(node.start).active.includes('APP-HARMONY')) {
 							const ln = (node.loc?.start.line ?? 1) + sc.offset
-							const stack = ifdefStacks[ln] ?? []
-							const harmonyExcluded = stack.some((fr) => {
-								if (typeof fr !== 'string') return false
-								if (fr.startsWith('ifndef:')) {
-									const expr = fr.slice('ifndef:'.length)
-									return expr.includes('APP-HARMONY') || expr.includes('APP')
-								}
-								if (fr.startsWith('ifdef:')) {
-									const expr = fr.slice('ifdef:'.length)
-									return !expr.includes('APP-HARMONY') && !expr.includes('APP')
-								}
-								return false
-							})
-							if (!harmonyExcluded) {
-								unsafeAnimatorCount++
-								fail(
-									'UnsafeAnimatorLifecycle',
-									`${item.rel}:${ln}`,
-									`脚本动画缓动 "${node.value}" 含越界控制点（y ∉ [0, 1]）且未隔离 APP-HARMONY，鸿蒙蒸汽原生动画插值器会卡死或异常`,
-									'改为全端安全的 [0,1] 曲线（如 cubic-bezier(0.22, 1, 0.36, 1)），或在 #ifndef APP-HARMONY 中做平台隔离',
-								)
-							}
+							unsafeAnimatorCount++
+							fail(
+								'UnsafeAnimatorLifecycle',
+								`${item.rel}:${ln}`,
+								`脚本动画缓动 "${node.value}" 含越界控制点（y ∉ [0, 1]）且未隔离 APP-HARMONY，鸿蒙蒸汽原生动画插值器会卡死或异常`,
+								'改为全端安全的 [0,1] 曲线（如 cubic-bezier(0.22, 1, 0.36, 1)），或在 #ifndef APP-HARMONY 中做平台隔离',
+							)
 						}
 					}
 				}
@@ -3504,34 +3581,43 @@ const enabled = new Set(platformRules.filter(id => ruleActive(id)))
 const platformCounts = Object.fromEntries([...enabled].map(id => [id, 0]))
 // A deferral is one occurrence of one exact site, never an allowance per component.
 // Consuming the signature means even a second identical occurrence fails.
-const baselinePath = path.join(ROOT, 'scripts/baselines/systemic-android.json')
-const deferred = enabled.size && fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : {}
+function loadBaseline(name) {
+	const file = path.join(ROOT, 'scripts/baselines', name)
+	const entries = enabled.size && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+	return { name, entries, count: 0 }
+}
+const android = loadBaseline('systemic-android.json')
+const harmony = loadBaseline('systemic-harmony.json')
 const deferrable = new Set(['ComplexNativeSlotFallback', 'WebOnlyA11yWatcher', 'NativeStyleKeyReset', 'FlattenContextRedline'])
-let residuals = 0
 if (enabled.size) {
 	for (const item of parsedCache.values()) {
-		auditPlatforms(item, enabled, (id, rel, line, reason, fix, evidence) => {
+		auditPlatforms(item, enabled, (id, rel, line, reason, fix, evidence, target) => {
 			const digest = createHash('sha256').update(evidence).digest('hex').slice(0, 20)
-			const signatures = deferrable.has(id) ? deferred[id]?.[rel] : null
+			// Shared findings belong to Android. Never borrow a signature from the other target.
+			const baseline = target === 'APP-HARMONY' ? harmony : android
+			const signatures = deferrable.has(id) ? baseline.entries[id]?.[rel] : null
 			const index = signatures?.indexOf(digest) ?? -1
 			if (index >= 0) {
 				signatures.splice(index, 1)
-				residuals++
+				baseline.count++
+				if (baseline === harmony) console.log('DEFERRED APP-HARMONY', id, rel + ':' + line, reason)
 				return
 			}
 			platformCounts[id]++
 			fail(id, rel + ':' + line, reason + ' [' + digest + ']', fix)
 		})
 	}
-	// Keep removals permanent. A fixed site must also leave the baseline.
-	for (const [id, files] of Object.entries(deferred)) {
-		if (!enabled.has(id)) continue
-		for (const [rel, unused] of Object.entries(files)) {
-			if (unused.length) fail(id, rel, '存在已失效的基线指纹 ' + unused.join(', '), '从 systemic-android.json 移除已修复条目')
+	// Keep removals permanent. A fixed site must also leave its own baseline.
+	for (const { name, entries } of [android, harmony]) {
+		for (const [id, files] of Object.entries(entries)) {
+			if (!enabled.has(id)) continue
+			for (const [rel, unused] of Object.entries(files)) {
+				if (unused.length) fail(id, rel, '存在已失效的基线指纹 ' + unused.join(', '), '从 ' + name + ' 移除已修复条目')
+			}
 		}
 	}
 }
-console.log('platform checks', platformCounts, 'deferred', residuals)
+console.log('platform checks', platformCounts, 'deferred', android.count, 'harmonyDeferred', harmony.count)
 console.log(
 	`systemic-audit(AST): privacyBypass=${privacyBypassCount}, zIndexUsers=${zIndexUsers}, configUsers=${configUsers}, rawHaptic=${rawHapticCount}, sizeNoCfg=${sizeNoCfgCount}, formField=${formFieldOk}/${requiredFormComponents.length}, flattenBad=${flattenBadCount}, undefScss=${undefinedScssCount}, transparentBgTrans=${transparentBgTransCount}, uncapturedAnimate=${uncapturedAnimateCount}, undefTplBind=${undefinedTemplateBindingCount}, dynKey=${dynamicVForKeyCount}, unsafeAnim=${unsafeAnimatorCount}, borderShift=${borderShiftCount}, realComp=${realCompanyLeakCount}, sceneCF=${sceneViolationCount}, cellArrow=${cellArrowSmallCount}, crossMin=${crossAxisMinSizeCount}, appCss=${appCssBadCount}, vforVar=${singleLetterVForCount}, disScroll=${missingDisableScrollCount}, blkToast=${blockingToastDialogCount}, decSvg=${decorativeSvgCount}, noBounces=${missingBouncesCount}, dblFade=${doubleDisabledFadeCount}, offThemeArg=${offThemeWrongArgCount}, motionCascade=${motionCascadeBadCount}, mpEvt=${mpEventGuardCount}, mpGlobal=${mpGlobalThisCount}, mpUsing=${mpUsingMissingCount}, timerParity=${timerMapParityCount}, animFast=${animateFastPathCount}, mpNextTick=${mpNextTickCount}, flatStyle=${flattenDynStyleCount}, reflowTrans=${reflowTransCount}, styleNull=${styleNullableCount}, touchCancel=${touchCancelMissingCount}, statefulRe=${statefulRegExpCount}, i18nKeys=${zhCount}/${enCount}`,
 )
@@ -3545,4 +3631,4 @@ if (failures.length > 0) {
 }
 // ZIndex and ConfigProvider share one section but are selectable independently.
 const sections = new Set([...activeRules].map(id => id === 'ZIndex' ? 'ConfigProvider' : id))
-console.log(`SYSTEMIC_AUDIT_PASS: ${sections.size} AST sections, ${activeRules.size} rules, ${residuals} deferred`)
+console.log(`SYSTEMIC_AUDIT_PASS: ${sections.size} AST sections, ${activeRules.size} rules, ${android.count} deferred, ${harmony.count} Harmony deferred`)

@@ -67,7 +67,7 @@
 - **151 components + 9 copy-ready scene templates**: Covers basic controls, forms, navigation, data display, feedback, **AI chat blocks** (streaming bubbles, reasoning accordion, prompt chips, citations, voice input, native Markdown), visualization, and compliance flows — plus 9 full production pages under `pages/scene/`.
 - **AI-Native & IDE first-class**: Ships with `llms.txt`, `llms-index.json` (≤ 30 KB), `llms-full.txt`, `registry.json`, `SKILL.md`, `web-types.json`, and `components.d.ts`, alongside 388 bundled offline font icons (zero external CDN) and 16 dual-tone SVG illustrations.
 - **Native polish with adaptive frame rates**: Built-in 3-tier light/dark surfaces, WCAG AA contrast, 4 brand presets, large-font scaling, and reduced-motion runtime. `ms-blur` taps iOS 26 native Liquid Glass (`<glass-effect-view>`), while `perf-tier` automatically steps down heavy effects on low-end hardware.
-- **Store-review friendly & 17 automated quality gates**: Core `ms-ui` requests zero sensitive permissions, isolating camera, charts, webview, and compliance flows into 9 opt-in packages. A built-in `consentGranted: false` gate delays OS device reads until consent, backed by 58 AST checks and state-machine proofs.
+- **Store-review friendly & 18 automated quality gates**: Core `ms-ui` requests zero sensitive permissions, isolating camera, charts, webview, and compliance flows into 9 opt-in packages. A built-in `consentGranted: false` gate delays OS device reads until consent, backed by 59 AST checks and state-machine proofs.
 
 ## 60-Second Quick Start
 
@@ -84,8 +84,10 @@ Import `ms-ui` into HBuilderX from the [DCloud Plugin Market](https://ext.dcloud
   "uni-app-x": {
     "vapor": true,
     "styleIsolationVersion": "2",
-    "vapor-default-script-lang": "ts"
-  }
+    "vapor-default-script-lang": "ts",
+    "vapor-render-target": "bytecode"
+  },
+  "app": { "defaultAppTheme": "auto" }
 }
 ```
 
@@ -115,9 +117,15 @@ onLaunch(() => {
 })
 ```
 
-### 3. Zero-import easycom usage
+Match `app.defaultAppTheme` in `manifest.json` to `themeMode` so the launch screen and the first page use the same colors. Check any `app-ios` or `app-android` overrides as well.
 
-Every `ms-*` component under `uni_modules` is auto-registered via easycom — use tags directly in templates with zero manual imports. Wrap pages in `<ms-page>` to enable dark mode, brand presets, and large-font scale by default (otherwise bind `:class="msThemeClass('page')"` on the root `<view>`):
+**Optional diagnostics (v1.1.5+)** are off by default. Import the helpers from `@/uni_modules/ms-ui`. After creating the app in `main.ts`, call `const detach = attachMsErrorHandler(app)` to preserve the existing Vue error handler. Merge `diagnostics: { enabled: true }` into the initialization above. The minimal call is `setupMsUI({ diagnostics })`.
+
+Use `setMsDiagnosticHandler(handler)` for individual events. Subscribe with `const stop = onMsDiagnosticsChanged(refresh)` and read `getMsDiagnostics()` in `refresh`. The host controls reporting. Revoking consent clears the buffer. Call `stop()` to unsubscribe, `setMsDiagnosticHandler(null)` to remove the global callback, and `detach()` to restore the previous error handler.
+
+### 3. Use components in a page
+
+easycom registers the components automatically. `<ms-page>` enables `autoTheme` by default for dark mode, brand presets, and font scaling. For a custom root, import `msThemeClass` from `@/uni_modules/ms-ui` and bind `:class="msThemeClass('page')"` on the root `<view>`. In both cases, call `syncMsNavBar()` in `onPageShow` to update the native navigation bar.
 
 ```vue
 <template>
@@ -258,7 +266,7 @@ The library ships **10 `uni_modules/ms-*` packages**, **151 components** (**140 
 | Capability | Details |
 | --- | --- |
 | **Pure CSS Variable Tokens** | Every component consumes `var(--ms-*, #{$ms-*})` directly (zero nested vars) across 3 light/dark surface tiers, `--ms-color-bg-elevated`, and `--ms-color-on-overlay` |
-| **Light & Dark Mode** | Toggle dark mode via `ms-theme-dark` on the page root; combine `<ms-page auto-theme>`, `msThemeClass()`, and `syncMsNavBar()` to follow system appearance |
+| **Light & Dark Mode** | `<ms-page>` enables `autoTheme` by default. Use `msThemeClass('page')` on a custom root and `syncMsNavBar()` in `onPageShow` |
 | **4 Presets & Scoped Themes** | Ships with `default`, `obsidian`, `wechat`, and `indigo` presets; `<ms-config-provider>` enables mixed light/dark subtrees and per-section brand tinting |
 | **WCAG AA & Accessibility** | WCAG AA contrast tokens, `.ms-scale-lg` large-font scaling, pure-JS `.ms-reduced-motion` runtime, and semantic accessibility bindings |
 | **Adaptive Frame-Rate Engine** | `perf-tier` scores device capability and live FPS (`high` / `balanced` / `low`), automatically stepping down blur and shadows on constrained devices |
@@ -287,7 +295,9 @@ See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation
 
 ## Local Development & Quality Gates
 
-This demo repository is an HBuilderX uni-app x project (there is no `npm run dev` / `npm run build` Vite script). Open the repository root in HBuilderX 5.38+ to run it in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run all 17 gates. They cover 58 Vapor AST checks, UI and lifecycle checks, regression tests, the changelog, video tooling, TypeScript contracts, and Agent Skill sync and tests. With `--ci`, only `peer-copy-check` can be skipped when the local peer directory is unavailable.
+This demo repository is an HBuilderX uni-app x project (there is no `npm run dev` / `npm run build` Vite script). Open the repository root in HBuilderX 5.38+ to run it in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run all 18 gates. They cover 59 Vapor AST checks, UI and lifecycle checks, regression tests, the changelog, video tooling, TypeScript contracts, and Agent Skill sync and tests. With `--ci`, only `peer-copy-check` can be skipped when the local peer directory is unavailable.
+
+Gate 7b (`module-release-parity`) compares runtime files with each package's version tag and falls back to `--base <ref>`. Development builds warn about unversioned changes. Before release, run `npm run verify -- --release` to block those changes and unresolved baselines. Both modes reject inconsistent changelog or constant versions and missing core imports.
 
 ```bash
 npm install
@@ -303,7 +313,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.1.0` | Vue 3.5 + Vite 7 + Element Plus admin console with dynamic permissions and light/dark themes |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.1.0` | Maven Central foundation (BOM + zero-Spring core tool + 17 Spring Boot 4 starters) |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | Self-hosted browser analytics SDK (`@mugsun/track-web`: events, Web Vitals, errors & replay) |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.5`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.6`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
 | `mugsun-app` (private) | `v1.1.0` | Cross-platform uni-app x starter app pre-wired with `ms-ui`, themes, compliance, and backend integration ([docs](https://mugsun.com/en/app/)) |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.1.0` | Bilingual documentation site [mugsun.com](https://mugsun.com/en/) & `llms.txt` source |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v2.0.0` | 19 Agent Skills for AI coding workflows (including `mugsun-ui`, `mugsun-article`, planning, SQL migrations, TDD, patrol & review) |

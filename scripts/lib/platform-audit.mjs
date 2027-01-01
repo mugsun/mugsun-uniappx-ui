@@ -71,7 +71,7 @@ function bindingsOf(ast, reachable) {
 		if (!reachable(n)) continue
 		if (n.type === 'FunctionDeclaration') bindings.set(n.id.name, n)
 		if (n.type === 'VariableDeclaration') {
-			for (const d of n.declarations) if (d.id.name && d.init) bindings.set(d.id.name, d.init)
+			for (const d of n.declarations) if (reachable(d) && d.id.name && d.init) bindings.set(d.id.name, d.init)
 		}
 	}
 	return bindings
@@ -101,18 +101,18 @@ function watchers(sc, flags, issue) {
 		const scope = flags(n.start)
 		if (scope.webOnly) return
 		const cb = name === 'watch' ? n.arguments[1] : name === 'watchEffect' ? n.arguments[0] : null
-		if ((scope.android && name === 'pushMsWebEsc') || (cb && dedicated(cb))) {
+		if (cb && dedicated(cb)) {
 			issue('WebOnlyA11yWatcher', sc.offset + n.loc.start.line, name + ' 仅服务于 Web 无障碍交互', '将注册与对应清理放进 #ifdef WEB', sc.code.slice(n.start, n.end))
 		}
 	})
 }
 
-function fadingClasses(css, flags, out) {
+function fadingClasses(css, active, out) {
 	const visible = css.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, s => ' '.repeat(s.length))
 	for (const m of visible.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
 		const from = m.index + m[1].length + 1
-		if (!flags(from - 1).android) continue
-		const properties = [...m[2].matchAll(/\btransition-property\s*:\s*([^;}]+)/g)].filter(p => flags(from + p.index).android)
+		if (!active(from - 1)) continue
+		const properties = [...m[2].matchAll(/\btransition-property\s*:\s*([^;}]+)/g)].filter(p => active(from + p.index))
 		if (!properties.at(-1)?.[1].split(',').some(p => /^(opacity|all)$/.test(p.trim()))) continue
 		for (const selector of m[1].split(',')) {
 			const match = /^\.([\w-]+)$/.exec(selector.trim())
@@ -121,12 +121,13 @@ function fadingClasses(css, flags, out) {
 	}
 }
 
-function slotGuard(test, name, bindings, visited = new Set()) {
+function slotGuard(test, name, bindings, active, visited = new Set()) {
 	let found = false
 	if (!test || visited.has(test)) return false
 	visited.add(test)
 	walkBabelAst(test, (n, parent) => {
-		if (n.type === 'Identifier' && parent?.property !== n && slotGuard(bindings.get(n.name), name, bindings, visited)) found = true
+		if (!active(n)) return false
+		if (n.type === 'Identifier' && parent?.property !== n && slotGuard(bindings.get(n.name), name, bindings, active, visited)) found = true
 		if (n.type !== 'MemberExpression' && n.type !== 'OptionalMemberExpression') return
 		const obj = bindings.get(n.object.name) ?? n.object
 		if ((n.property.name ?? n.property.value) === name && obj.callee?.name === 'useSlots') found = true
@@ -138,55 +139,93 @@ export function auditPlatforms(item, enabled, report) {
 	const issue = (id, line, reason, fix, evidence = reason) => {
 		if (enabled.has(id)) report(id, item.rel, line, reason, fix, evidence)
 	}
-	const bindings = new Map()
-	const tests = new Map()
-	for (const sc of item.scripts) {
+	// Parse directives and run the platform-independent checks just once.
+	const scripts = item.scripts.map(sc => {
 		const flags = guards(sc.code, sc.offset, issue, 'script', sc.ast.comments)
-		const active = n => flags(n.start).android
 		if (enabled.has('NullablePropDereference')) checkNullableProps(sc, issue)
 		if (enabled.has('WebOnlyA11yWatcher')) watchers(sc, flags, issue)
-		for (const [name, value] of bindingsOf(sc.ast, active)) bindings.set(name, value)
-		if (enabled.has('NativeStyleKeyReset')) {
-			walkBabelAst(sc.ast, n => { if (n.start != null && !active(n)) tests.set(n, false) })
-		}
-	}
-	const fades = new Set()
-	for (const style of item.styles) {
-		const flags = guards(style.content, style.offset, issue, 'style')
-		if (enabled.has('FlattenContextRedline')) fadingClasses(style.content, flags, fades)
-	}
+		return { sc, flags }
+	})
+	const styles = item.styles.map(st => ({
+		css: st.content, flags: guards(st.content, st.offset, issue, 'style'),
+	}))
 	const tpl = item.template
+	const flags = tpl?.ast && guards(tpl.content, tpl.loc.start.line - 1, issue, 'template')
+	if (![...enabled].some(id => id !== 'NullablePropDereference' && id !== 'IfdefSyntaxAndPlatformGuard')) return
+
+	// Merge only the same site with the same evidence before consuming any baseline.
+	// Columns distinguish even identical adjacent nodes on a single line.
+	const findings = new Map()
+	for (const target of ['APP-ANDROID', 'APP-HARMONY']) {
+		const record = (id, node, reason, fix, evidence, offset = 0) => {
+			if (!enabled.has(id)) return
+			const line = node.loc.start.line + offset
+			const key = JSON.stringify([id, item.rel, line, node.loc.start.column, evidence])
+			if (!findings.has(key)) findings.set(key, { id, line, reason, fix, evidence, target })
+		}
+		auditNative({ scripts, styles, tpl, flags }, target, enabled, record)
+	}
+	for (const { id, line, reason, fix, evidence, target } of findings.values()) {
+		report(id, item.rel, line, reason, fix, evidence, target)
+	}
+}
+
+function auditNative({ scripts, styles, tpl, flags }, target, enabled, issue) {
+	const bindings = new Map()
+	const inactive = new WeakSet()
+	const active = node => !inactive.has(node)
+	for (const { sc, flags } of scripts) {
+		const reachable = n => flags(n.start).active.includes(target)
+		for (const [name, value] of bindingsOf(sc.ast, reachable)) bindings.set(name, value)
+		walkBabelAst(sc.ast, n => {
+			if (n.start != null && !reachable(n)) {
+				inactive.add(n)
+				return
+			}
+			if (n.type === 'CallExpression' && (n.callee.name ?? n.callee.property?.name) === 'pushMsWebEsc') {
+				issue('WebOnlyA11yWatcher', n, 'pushMsWebEsc 仅服务于 Web 无障碍交互', '将注册与对应清理放进 #ifdef WEB', sc.code.slice(n.start, n.end), sc.offset)
+			}
+		})
+	}
 	if (!tpl?.ast) return
-	const flags = guards(tpl.content, tpl.loc.start.line - 1, issue, 'template')
+	const fades = new Set()
+	if (enabled.has('FlattenContextRedline')) {
+		for (const { css, flags } of styles) fadingClasses(css, pos => flags(pos).active.includes(target), fades)
+	}
 	const parents = new Map(), seen = new Set()
 	const flatten = n => !!attr(n, 'flatten')
 	const fading = n => attr(n, 'class')?.value?.content.split(/\s+/).some(c => fades.has(c))
 	walkTemplateAst(tpl.ast, (n, parent) => {
+		if (n.type !== 1) return
 		parents.set(n, parent)
-		if (n.type !== 1 || !flags(n.loc.start.offset - tpl.loc.start.offset).android) return
-		const ancestors = []
-		for (let p = parent; p?.type === 1; p = parents.get(p)) ancestors.push(p)
-		const line = n.loc.start.line
-		if (flatten(n)) {
-			const bad = ancestors.find(p => p.tag === 'slot' || flatten(p) || fading(p))
-			if (bad) issue('FlattenContextRedline', line, 'flatten 位于插槽、折叠或透明度过渡祖先下', '移除后代的 flatten 或拆分过渡容器', source(bad).split('>')[0] + source(n))
+		if (!flags(n.loc.start.offset - tpl.loc.start.offset).active.includes(target)) {
+			inactive.add(n)
+			return
 		}
-		if (n.tag === 'image' || n.tag === 'slot' || directive(n, 'for')) {
+		const ancestors = []
+		for (let p = parent; p?.type === 1; p = parents.get(p)) {
+			if (active(p)) ancestors.push(p)
+		}
+		if (enabled.has('FlattenContextRedline') && flatten(n)) {
+			const bad = ancestors.find(p => p.tag === 'slot' || flatten(p) || fading(p))
+			if (bad) issue('FlattenContextRedline', n, 'flatten 位于插槽、折叠或透明度过渡祖先下', '移除后代的 flatten 或拆分过渡容器', source(bad).split('>')[0] + source(n))
+		}
+		if (enabled.has('ComplexNativeSlotFallback') && (n.tag === 'image' || n.tag === 'slot' || directive(n, 'for'))) {
 			const slot = ancestors.find(p => p.tag === 'slot')
 			if (slot && !seen.has(slot)) {
 				seen.add(slot)
 				const name = attr(slot, 'name')?.value?.content ?? 'default'
 				const guarded = [slot, ...ancestors.slice(ancestors.indexOf(slot) + 1)].some(p => {
 					const raw = directive(p, 'if')?.exp?.content
-					return raw && slotGuard(expression(raw), name, bindings)
+					return raw && slotGuard(expression(raw), name, bindings, active)
 				})
-				if (!guarded) issue('ComplexNativeSlotFallback', slot.loc.start.line, '复杂 slot 回退包含 ' + n.tag, '用 useSlots() 判断同名插槽，将回退移到独立分支', source(slot))
+				if (!guarded) issue('ComplexNativeSlotFallback', slot, '复杂 slot 回退包含 ' + n.tag, '用 useSlots() 判断同名插槽，将回退移到独立分支', source(slot))
 			}
 		}
 		const style = directive(n, 'bind', 'style')?.exp?.content
 		if (!style || !enabled.has('NativeStyleKeyReset')) return
 		const tree = [n, ...ancestors]
-		const keys = styleKeyDiff(expression(style), bindings, node => tests.get(node) !== false, tree)
-		if (keys.length) issue('NativeStyleKeyReset', line, '持久节点 :style 分支缺少键 ' + keys.join(', '), '各分支显式恢复旧样式键', n.loc.source.split('>')[0] + style + ' ' + keys.join(','))
+		const keys = styleKeyDiff(expression(style), bindings, active, tree)
+		if (keys.length) issue('NativeStyleKeyReset', n, '持久节点 :style 分支缺少键 ' + keys.join(', '), '各分支显式恢复旧样式键', n.loc.source.split('>')[0] + style + ' ' + keys.join(','))
 	})
 }

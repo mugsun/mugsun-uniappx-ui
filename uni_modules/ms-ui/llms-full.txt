@@ -1,4 +1,4 @@
-# ms-ui v1.1.5 — Full Component API Reference (151 Components)
+# ms-ui v1.1.6 — Full Component API Reference (151 Components)
 
 > Auto-generated from component AST via `node scripts/gen-ai-assets.mjs`. Do not edit manually.
 
@@ -67,6 +67,7 @@
   - `haptic?: boolean` = `true` — 点击数据点与切换图例是否触发轻触觉反馈
   - `palette?: string[]` = `(): string[] => [] as string[]` — 自定义系列色板（为空时使用内置协调色板）
   - `emptyText?: string` = `'暂无数据'` — 空数据占位文案
+  - `bordered?: boolean` = `true` — 显示图表容器边框，嵌入卡片时可关闭
   - `customClass?: string` = `''` — 自定义根节点类名
 - Events: `@export`, `@item-click`, `@ready`
 - Expose: `clearSelection()`, `exportFile()`, `getChart()`, `redraw()`, `select()`, `setOption()`
@@ -569,6 +570,7 @@
   - `invertedNoticeText?: string` = `'开始晚于结束，确认时将自动调整起止顺序'` — 起止倒挂提示文案
   - `correctedNoticeText?: string` = `'已自动调整起止顺序'` — 已自动调整提示文案
   - `usePopup?: boolean` = `true` — true 经 ms-popup 底部弹出，false 直接内联渲染面板
+  - `showTrigger?: boolean` = `true` — 弹窗模式下显示内置触发区，外部控制弹窗时可关闭
   - `columnUnits?: string[]` = `(): string[] => [] as string[]` — 可选列单位后缀
   - `fieldLabel?: string` = `''` — 一行表单标题（传非空且未写默认槽时以表单行形态渲染）
   - `placeholder?: string` = `'请选择时间区间'` — 未选占位文案
@@ -987,6 +989,7 @@
   - `tone?: 'primary' | 'danger' | 'warning' | 'success' | 'neutral'` = `'primary'` — 盒装语义色（primary / danger / warning / success / neutral）
   - `size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'` — 尺寸（xs | sm | md | lg | xl）
   - `splitWithUnit?: boolean` = `false` — 分隔处是否显示单位字（否则保留 format 分隔符或 : / .）
+  - `separatorTone?: 'default' | 'on-overlay'` = `'default'` — 分隔符与单位在深色遮罩上的前景色
   - `units?: any | null` = `null` — 自定义单位文案（默认 天/时/分/秒/毫秒）
   - `finishHaptic?: boolean` = `false` — 倒计时结束时是否触发轻触觉
   - `ariaLabel?: string` = `''` — 无障碍描述
@@ -1550,7 +1553,7 @@
   - `zoomable?: boolean` = `true` — 是否开启双指捏合/双击缩放与下拉关闭手势
   - `pullToDismiss?: boolean` = `true` — 是否开启单指下拉跟手缩小退场（默认 true）
   - `maxScale?: number` = `4` — 最大缩放倍率
-  - `safeTop?: boolean` = `false` — 自定义导航栏页面下是否叠加顶部安全区与微信胶囊避让（小程序端默认原生导航栏设为 false）
+  - `safeTop?: boolean | null` = `null` — 顶部安全区与微信胶囊避让，null 按视口自动判断，true 强制开启，false 关闭
   - `zIndex?: number` = `0` — 自定义叠层 z-index（<= 0 使用设计令牌默认值）
   - `haptic?: boolean` = `true` — 切页、保存与删除是否触发语义轻触觉
   - `customClass?: string` = `''` — 外部自定义样式类
@@ -1823,7 +1826,7 @@
   - `destroyOnClose?: boolean` = `true` — 关闭后是否销毁内部节点（false 可保活复杂表单状态）
   - `scrollable?: boolean` = `true` — 内容区是否内置 scroll-view（放原生 list-view 时传 false 避免嵌套滚动）
   - `zIndex?: number` = `0` — 层级 z-index
-  - `safeTop?: boolean` = `false` — 自定义导航栏页面下是否追加顶部状态栏安全区与微信胶囊避让
+  - `safeTop?: boolean | null` = `null` — 顶部安全区与微信胶囊避让，null 按视口自动判断，true 强制开启，false 关闭
   - `safeBottom?: boolean` = `true` — 是否在底部追加安全区留白（无论是否传入 #footer 均生效）
   - `haptic?: boolean` = `true` — 关闭时是否触发轻触觉反馈
   - `customClass?: string` = `''` — 外部自定义样式类
@@ -2524,7 +2527,7 @@
 
 ## ms-scroll-x-item (MsScrollXItem)
 - Package: `ms-ui` | Category: `basic` | Path: `uni_modules/ms-ui/components/ms-scroll-x-item/ms-scroll-x-item.uvue`
-- Description: 横向滚动子项：显式声明 virtualHost（小程序横排零压缩）， 自动向父级 ms-scroll-x 注册识别末项并清零右边距（零 :last 胶水且兼容显式 last prop）， 校验合法 gap 档位、支持 externalClasses 与 Web listitem 语义。
+- Description: 横向滚动子项，末项自动去除右边距。 向 ms-scroll-x 注册，保留 last 属性。小程序使用 virtualHost 保持横向排列， 校验合法 gap 档位、支持 externalClasses 与 Web listitem 语义。
 - Props:
   - `last?: boolean` = `false` — 是否强制视为末项清零右边距（已由父级自动识别，传 true 仍兼容）
   - `clickable?: boolean` = `false` — 是否作为可点击项（启用按压反馈、键盘 Enter/Space 与无障碍按钮语义）
@@ -3145,7 +3148,7 @@
   - `haptic?: boolean` = `true` — 是否启用语义轻触觉反馈
   - `zIndex?: number` = `0` — 层级 z-index
   - `customClass?: string` = `''` — 外部自定义样式类
-- Events: `@close`, `@update:modelValue`, `@update:visible`
+- Events: `@after-close`, `@close`, `@update:modelValue`, `@update:visible`
 - Slots: `#default`
 - Expose: `close()`, `resetTimer()`, `restartTimer()`
 
@@ -3321,7 +3324,7 @@
   - `clickable?: boolean` = `true` — 点击非全屏态卡片是否自动展开全屏
   - `disabled?: boolean` = `false` — 是否禁用交互
   - `zIndex?: number` = `0` — 全屏固定层层级 z-index
-  - `safeTop?: boolean` = `false` — 自定义导航栏页面侵入状态栏时，是否为关闭按钮叠加状态栏顶部安全间距与微信胶囊避让
+  - `safeTop?: boolean | null` = `null` — 顶部安全区与微信胶囊避让，null 按视口自动判断，true 强制开启，false 关闭
   - `haptic?: boolean` = `true` — 打开与关闭全屏是否触发轻触觉反馈
   - `customClass?: string` = `''` — 外部自定义样式类
 - Events: `@close`, `@closed`, `@open`, `@opened`, `@update:modelValue`, `@update:opened`
@@ -3464,7 +3467,7 @@
 - Package: `ms-webview` | Category: `media` | Path: `uni_modules/ms-webview/components/ms-webview/ms-webview.uvue`
 - Description: 页面内嵌网页，带导航工具条。
 - Props:
-  - `src?: string` = `''` — 资源地址（仅 http/https；须命中 allowHosts，除非 allowAnyHost）
+  - `src?: string` = `''` — 外链须命中主机白名单，包内 HTML 须单独启用
   - `height?: number` = `260` — 容器高度（px；传 0 时 flex: 1 撑满父容器）
   - `showToolbar?: boolean` = `true` — 是否显示工具条（微信小程序全页 web-view 下自动隐藏无效工具条）
   - `showCopy?: boolean` = `false` — 是否在工具条显示复制链接按钮
@@ -3474,6 +3477,7 @@
   - `progressColor?: string` = `''` — 原生顶部加载进度条颜色（App 端 webview-styles.progress.color）
   - `allowHosts?: string[]` = `(): string[] => [] as string[]` — 允许的主机名白名单（小写比对；支持精确匹配、IPv6 或 ".example.com" 后缀）
   - `allowAnyHost?: boolean` = `false` — 为 true 时跳过组件级主机白名单（默认 false）
+  - `allowLocalStatic?: boolean` = `false` — 仅在 App / Web 放行 /static/ 下的包内 HTML
   - `haptic?: boolean` = `true` — 导航与复制链接时是否触发轻触觉
   - `customClass?: string` = `''` — 外部自定义样式类
 - Events: `@blocked`, `@copy`, `@error`, `@load`, `@message`, `@navigate`

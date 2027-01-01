@@ -20,6 +20,7 @@
 | `cancelText` | `string` | `'取消'` | 取消按钮文案 |
 | `confirmText` | `string` | `'确定'` | 确定按钮文案 |
 | `usePopup` | `boolean` | `true` | `true` 经 `ms-popup` 底部弹出，`false` 直接内联渲染面板 |
+| `showTrigger` | `boolean` | `true` | 仅控制弹窗模式下的触发区。设为 `false` 时仍可通过 `v-model:visible` 或 `open()` 打开弹窗 |
 | `columnUnits` | `string[]` | `[]` | 自定义列单位后缀，空数组默认 `['年', '月', '日', '时', '分', '秒']` |
 | `fieldLabel` | `string` | `''` | 非空且未传默认插槽时以一行 `<ms-cell>` 形态渲染触发行 |
 | `placeholder` | `string` | `'请选择时间区间'` | 未选占位文案 |
@@ -44,7 +45,7 @@
 
 ## slot
 
-- `default`：`{ visible: boolean; start: string; end: string; text: string; disabled: boolean }`。不传时默认展示完整语义触发条（图标 + 文本/占位 + 清空 + 右箭头）。
+- `default`：`{ visible: boolean; start: string; end: string; text: string; disabled: boolean }`。仅在 `usePopup` 和 `showTrigger` 均为 `true` 时渲染。不传插槽时默认展示完整语义触发条（图标 + 文本/占位 + 清空 + 右箭头）。
 
 ## 精度与自动校正规则
 

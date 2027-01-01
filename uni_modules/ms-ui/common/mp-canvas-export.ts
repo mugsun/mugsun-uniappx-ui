@@ -7,6 +7,10 @@
 
 let mpCanvasSeq = 0
 
+// #ifdef MP-WEIXIN
+declare const wx: Record<string, any> | undefined
+// #endif
+
 export function exportMpCanvasPng(
 	canvasEl: any,
 	proxy: any,
@@ -79,7 +83,7 @@ export function exportMpCanvasPng(
 		guardTimer = setTimeout(() => {
 			guardTimer = -1
 			fallbackToDataUrl()
-		}, 5000)
+		}, 5000) as unknown as number
 
 		try {
 			uni.canvasToTempFilePath(

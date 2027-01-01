@@ -48,6 +48,18 @@
 
 	const toastMounted = ref(false)
 	const toastVisible = ref(false)
+	// 同一轮内显示又取消时，子组件没有进入可见态，也不会发出 after-close。
+	let toastEntered = false
+	let releaseToastOwner: (() => void) | null = null
+	function releaseToast(): void {
+		const release = releaseToastOwner
+		releaseToastOwner = null
+		release?.()
+	}
+	watch((): boolean => toastVisible.value, (visible: boolean) => {
+		if (visible) toastEntered = true
+		else releaseToast()
+	})
 	const toastSeq = ref(0)
 	const toastMessage = ref('')
 	const toastTheme = ref('default' as 'default' | 'success' | 'warning' | 'error' | 'loading')
@@ -108,6 +120,7 @@
 
 	function showToast(opts: MsToastOptions): void {
 		if (destroyed || msSafeRecord(opts) == null || typeof opts.message != 'string') return
+		releaseToast()
 		const needMount = !toastMounted.value
 		toastMounted.value = true
 		toastMessage.value = opts.message
@@ -134,11 +147,21 @@
 		// #endif
 	}
 
+	function onToastAfterClose(): void {
+		if (!destroyed && !toastVisible.value) {
+			toastEntered = false
+			toastMounted.value = false
+		}
+	}
+
 	function hideToast(): void {
+		if (destroyed) return
+		releaseToast()
 		// #ifdef MP-WEIXIN
 		clearMpToastTimer()
 		// #endif
 		toastVisible.value = false
+		if (!toastEntered) toastMounted.value = false
 	}
 
 	function showLoading(message: string = ''): void {
@@ -238,7 +261,10 @@
 	}
 
 	const hostImpl: MsFeedbackHost = {
-		showToast,
+		showToast: (opts, onRelease) => {
+			showToast(opts)
+			releaseToastOwner = onRelease ?? null
+		},
 		hideToast,
 		showModal,
 		showActionSheet,
@@ -246,14 +272,15 @@
 
 	/** 置顶激活本宿主（多 TabBar 页请在 onPageShow 调用，确保 showMsToast 渲染在当前可见页） */
 	function activateFeedbackHost(): void {
+		if (destroyed) return
 		activateMsFeedbackHost(hostImpl)
 		registered = true
 	}
 
 	function deactivateFeedbackHost(): void {
 		if (registered) {
-			unregisterMsFeedbackHost(hostImpl)
 			registered = false
+			unregisterMsFeedbackHost(hostImpl)
 		}
 	}
 
@@ -316,6 +343,7 @@
 
 	onBeforeUnmount(() => {
 		destroyed = true
+		releaseToast()
 		// #ifdef MP-WEIXIN
 		clearMpToastTimer()
 		clearMpModalTimer()
@@ -358,6 +386,7 @@
 			:theme="toastTheme"
 			:duration="toastDuration"
 			:show-overlay="toastOverlay"
+			@after-close="onToastAfterClose"
 		/>
 		<ms-modal
 			v-if="modalMounted"
@@ -397,6 +426,8 @@
 		top: 0;
 		width: 0;
 		height: 0;
+		/* #ifndef APP-ANDROID */
 		overflow: visible;
+		/* #endif */
 	}
 </style>

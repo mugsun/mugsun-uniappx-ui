@@ -47,7 +47,8 @@
 
 	/** 测量画布位置期间到达的指针事件，测完按原顺序补做 */
 	type QueuedPointer = {
-		kind: string
+		kind: 'start' | 'move' | 'end'
+		fingerId: number
 		clientX: number
 		clientY: number
 		time: number
@@ -125,9 +126,8 @@
 	/** 正在写的这一笔；没在写时为 null */
 	let active: InkStroke | null = null
 	let activeSamples: InkSample[] = [] as InkSample[]
-	const autoDarkPaper = computed((): boolean => {
-		return !props.transparent && props.backgroundColor.length == 0 && msConfig.isDark.value
-	})
+	let redrawPending = false
+	let resizePending = false
 
 	const effectiveBackgroundColor = computed((): string => {
 		if (props.backgroundColor.length > 0) {
@@ -138,41 +138,94 @@
 
 	function srgbLinear(channel: number): number {
 		const v = channel / 255
-		return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+		return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
 	}
 
-	/** 自动暗色纸面（#1c1c1e）下防止显式深色墨水（如 #000000 / #0052d9）隐形：无彩色翻转纯白、深彩色混白提亮至 >=4.5:1 */
-	function adaptInkForSurface(rawColor: string, darkSurface: boolean): string {
-		if (!darkSurface) {
-			return rawColor
+	function luminance(rgb: number[]): number {
+		return 0.2126 * srgbLinear(rgb[0]) + 0.7152 * srgbLinear(rgb[1]) + 0.0722 * srgbLinear(rgb[2])
+	}
+
+	// CSS 不透明命名色。grey 系列统一查 gray，亮度计算与十六进制输入共用解析器。
+	const namedColors: Record<string, string> = {
+		aliceblue: '#f0f8ff', antiquewhite: '#faebd7', aqua: '#00ffff', aquamarine: '#7fffd4', azure: '#f0ffff',
+		beige: '#f5f5dc', bisque: '#ffe4c4', black: '#000000', blanchedalmond: '#ffebcd', blue: '#0000ff',
+		blueviolet: '#8a2be2', brown: '#a52a2a', burlywood: '#deb887', cadetblue: '#5f9ea0', chartreuse: '#7fff00',
+		chocolate: '#d2691e', coral: '#ff7f50', cornflowerblue: '#6495ed', cornsilk: '#fff8dc', crimson: '#dc143c',
+		cyan: '#00ffff', darkblue: '#00008b', darkcyan: '#008b8b', darkgoldenrod: '#b8860b', darkgray: '#a9a9a9',
+		darkgreen: '#006400', darkkhaki: '#bdb76b', darkmagenta: '#8b008b', darkolivegreen: '#556b2f',
+		darkorange: '#ff8c00', darkorchid: '#9932cc', darkred: '#8b0000', darksalmon: '#e9967a',
+		darkseagreen: '#8fbc8f', darkslateblue: '#483d8b', darkslategray: '#2f4f4f', darkturquoise: '#00ced1',
+		darkviolet: '#9400d3', deeppink: '#ff1493', deepskyblue: '#00bfff', dimgray: '#696969', dodgerblue: '#1e90ff',
+		firebrick: '#b22222', floralwhite: '#fffaf0', forestgreen: '#228b22', fuchsia: '#ff00ff', gainsboro: '#dcdcdc',
+		ghostwhite: '#f8f8ff', gold: '#ffd700', goldenrod: '#daa520', gray: '#808080', green: '#008000',
+		greenyellow: '#adff2f', honeydew: '#f0fff0', hotpink: '#ff69b4', indianred: '#cd5c5c', indigo: '#4b0082',
+		ivory: '#fffff0', khaki: '#f0e68c', lavender: '#e6e6fa', lavenderblush: '#fff0f5', lawngreen: '#7cfc00',
+		lemonchiffon: '#fffacd', lightblue: '#add8e6', lightcoral: '#f08080', lightcyan: '#e0ffff',
+		lightgoldenrodyellow: '#fafad2', lightgray: '#d3d3d3', lightgreen: '#90ee90', lightpink: '#ffb6c1',
+		lightsalmon: '#ffa07a', lightseagreen: '#20b2aa', lightskyblue: '#87cefa', lightslategray: '#778899',
+		lightsteelblue: '#b0c4de', lightyellow: '#ffffe0', lime: '#00ff00', limegreen: '#32cd32', linen: '#faf0e6',
+		magenta: '#ff00ff', maroon: '#800000', mediumaquamarine: '#66cdaa', mediumblue: '#0000cd',
+		mediumorchid: '#ba55d3', mediumpurple: '#9370db', mediumseagreen: '#3cb371', mediumslateblue: '#7b68ee',
+		mediumspringgreen: '#00fa9a', mediumturquoise: '#48d1cc', mediumvioletred: '#c71585', midnightblue: '#191970',
+		mintcream: '#f5fffa', mistyrose: '#ffe4e1', moccasin: '#ffe4b5', navajowhite: '#ffdead', navy: '#000080',
+		oldlace: '#fdf5e6', olive: '#808000', olivedrab: '#6b8e23', orange: '#ffa500', orangered: '#ff4500',
+		orchid: '#da70d6', palegoldenrod: '#eee8aa', palegreen: '#98fb98', paleturquoise: '#afeeee',
+		palevioletred: '#db7093', papayawhip: '#ffefd5', peachpuff: '#ffdab9', peru: '#cd853f', pink: '#ffc0cb',
+		plum: '#dda0dd', powderblue: '#b0e0e6', purple: '#800080', rebeccapurple: '#663399', red: '#ff0000',
+		rosybrown: '#bc8f8f', royalblue: '#4169e1', saddlebrown: '#8b4513', salmon: '#fa8072', sandybrown: '#f4a460',
+		seagreen: '#2e8b57', seashell: '#fff5ee', sienna: '#a0522d', silver: '#c0c0c0', skyblue: '#87ceeb',
+		slateblue: '#6a5acd', slategray: '#708090', snow: '#fffafa', springgreen: '#00ff7f', steelblue: '#4682b4',
+		tan: '#d2b48c', teal: '#008080', thistle: '#d8bfd8', tomato: '#ff6347', turquoise: '#40e0d0',
+		violet: '#ee82ee', wheat: '#f5deb3', white: '#ffffff', whitesmoke: '#f5f5f5', yellow: '#ffff00', yellowgreen: '#9acd32',
+	}
+
+	function opaqueRgb(raw: string): number[] | null {
+		const value = raw.trim().toLowerCase()
+		if (/^[a-z]+$/.test(value)) {
+			const key = value.replace(/grey$/, 'gray')
+			if (!Object.prototype.hasOwnProperty.call(namedColors, key)) return null
+			return parseMsHexRgb(namedColors[key])
 		}
-		const rgb = parseMsHexRgb(rawColor)
-		if (rgb == null) {
-			return rawColor
-		}
-		const lum = 0.2126 * srgbLinear(rgb[0]) + 0.7152 * srgbLinear(rgb[1]) + 0.0722 * srgbLinear(rgb[2])
-		const bgLum = 0.0116
-		const cr = (Math.max(lum, bgLum) + 0.05) / (Math.min(lum, bgLum) + 0.05)
-		if (cr >= 4.5) {
-			return rawColor
-		}
+		if (/^#[0-9a-f]{6}ff$/.test(value)) return parseMsHexRgb(value.slice(0, 7))
+		if (/^#[0-9a-f]{3}f$/.test(value)) return parseMsHexRgb(value.slice(0, 4))
+		const m = value.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*1(?:\.0+)?\s*)?\)$/)
+			?? value.match(/^rgba?\(\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\s*(?:\/\s*1(?:\.0+)?\s*)?\)$/)
+		if (m != null) return [Math.min(255, Number(m[1])), Math.min(255, Number(m[2])), Math.min(255, Number(m[3]))]
+		return parseMsHexRgb(value)
+	}
+
+	const paperLuminance = computed((): number | null => {
+		if (props.transparent) return null
+		const rgb = opaqueRgb(effectiveBackgroundColor.value)
+		return rgb == null ? null : luminance(rgb)
+	})
+
+	function contrastRatio(a: number, b: number): number {
+		return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+	}
+
+	const defaultInk = computed((): string => {
+		const bg = paperLuminance.value
+		if (bg == null) return msConfig.isDark.value ? '#ffffff' : '#1d2129'
+		if (contrastRatio(luminance([29, 33, 41]), bg) >= 4.5) return '#1d2129'
+		return contrastRatio(1, bg) >= contrastRatio(0, bg) ? '#ffffff' : '#000000'
+	})
+
+	// 低对比彩墨向黑或白混合，复核取整后的对比度，不足时退回高对比墨色。
+	function adaptInkForSurface(rawColor: string): string {
+		const bg = paperLuminance.value
+		if (bg == null) return rawColor
+		const rgb = opaqueRgb(rawColor)
+		if (rgb == null || contrastRatio(luminance(rgb), bg) >= 4.5) return rawColor
+		const target = contrastRatio(1, bg) >= contrastRatio(0, bg) ? 255 : 0
 		const spread = Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2])
-		if (spread <= 24) {
-			return '#ffffff'
-		}
-		const lifted = [
-			Math.round((rgb[0] * 68 + 255 * 32) / 100),
-			Math.round((rgb[1] * 68 + 255 * 32) / 100),
-			Math.round((rgb[2] * 68 + 255 * 32) / 100),
-		]
-		return rgbToMsHex(lifted)
+		if (spread <= 24) return defaultInk.value
+		const lifted = rgb.map((v: number): number => Math.round(v * 0.68 + target * 0.32))
+		return contrastRatio(luminance(lifted), bg) >= 4.5 ? rgbToMsHex(lifted) : defaultInk.value
 	}
 
 	const effectiveStrokeColor = computed((): string => {
-		if (props.strokeColor.length > 0) {
-			return adaptInkForSurface(props.strokeColor, autoDarkPaper.value)
-		}
-		return msConfig.isDark.value ? '#ffffff' : '#1d2129'
+		return props.strokeColor.length > 0 ? adaptInkForSurface(props.strokeColor) : defaultInk.value
 	})
 
 	let activePenType: PenType = 'default'
@@ -270,7 +323,7 @@
 			return
 		}
 		c.save()
-		c.fillStyle = msConfig.isDark.value ? '#636366' : '#8e8e93'
+		c.fillStyle = msConfig.isDark.value ? '#7b7b82' : '#80838c'
 		c.font = '15px sans-serif'
 		c.textAlign = 'center'
 		c.textBaseline = 'middle'
@@ -419,6 +472,8 @@
 		} as StrokeRecord
 		strokes.push(rec)
 		activeSamples = [] as InkSample[]
+		if (resizePending) resize()
+		if (redrawPending) redrawAll()
 		emit('end')
 		emitHistoryChange()
 		formField.notifyBlur()
@@ -431,9 +486,7 @@
 		const first = rec.samples[0]
 		const ink = beginInk(rec.penType, rec.strokeWidth, first.x, first.y, first.time, rec.seed)
 		const rawStroke = rec.strokeColor.length > 0 ? rec.strokeColor : STROKE
-		const color = rec.useThemeInk
-			? (msConfig.isDark.value ? '#ffffff' : '#1d2129')
-			: adaptInkForSurface(rawStroke, autoDarkPaper.value)
+		const color = rec.useThemeInk ? defaultInk.value : adaptInkForSurface(rawStroke)
 		c.fillStyle = color
 		if (ink.pen == 'pencil') {
 			c.strokeStyle = color
@@ -456,6 +509,11 @@
 	}
 
 	function redrawAll(): void {
+		if (active != null) {
+			redrawPending = true
+			return
+		}
+		redrawPending = false
 		if (ctx == null) {
 			return
 		}
@@ -514,55 +572,80 @@
 
 	/**
 	 * 每次落笔先重测画布位置：页面滚动后缓存的 left/top 会失效，不重测笔迹会整体偏移甚至画到画布外。
-	 * 测量是异步的，这期间到达的移动 / 抬笔先排队，测完按原顺序补做，笔速用事件到达时的时间算。
+	 * 测量是异步的，这期间到达的落笔 / 移动 / 抬笔先排队，测完按原顺序补做，笔速用事件到达时的时间算。
 	 */
 	function pointerDown(clientX: number, clientY: number): void {
-		if (effectiveDisabled.value || ctx == null || measuring) {
+		if (isDestroy || effectiveDisabled.value || ctx == null) return
+		queued.push({ kind: 'start', fingerId, clientX, clientY, time: Date.now() })
+		// 同一次测量可覆盖连续多笔，后续落笔只追加操作。
+		if (!measuring) measureStrokes()
+	}
+
+	function measureStrokes(): void {
+		measuring = true
+		endStroke()
+		const seq = ++measureSeq
+		const cancelMeasurement = (): void => {
+			if (seq != measureSeq || !measuring) return
+			measureSeq++
+			measuring = false
+			queued = []
+			fingerId = -1
+		}
+		const proxy = instance?.proxy
+		if (proxy == null) {
+			cancelMeasurement()
 			return
 		}
-		// 上一笔没等到抬笔事件（例如在窗口外松开鼠标）时先收尾
-		endStroke()
-		const time = Date.now()
-		measuring = true
-		const seq = ++measureSeq
-		queued = [] as QueuedPointer[]
-		uni.createSelectorQuery()
-			.in(instance!.proxy)
-			.select('.ms-sign-board__canvas')
-			.boundingClientRect()
-			.exec((ret) => {
-				if (seq != measureSeq) {
-					return
-				}
-				if (ret.length > 0 && ret[0] != null) {
-					const box = ret[0] as NodeInfo
-					left = box.left!
-					top = box.top!
-					// #ifdef WEB
-					top = top + uni.getWindowInfo().windowTop
-					// #endif
-				}
-				measuring = false
-				const pending = queued
-				queued = [] as QueuedPointer[]
-				if (isDestroy || effectiveDisabled.value || ctx == null) {
-					return
-				}
-				startStroke(clientX - left, clientY - top, time)
-				for (let i = 0; i < pending.length; i++) {
-					const step = pending[i]
-					if (step.kind == 'move') {
-						moveStroke(step.clientX - left, step.clientY - top, step.time)
-					} else {
-						endStroke()
+		try {
+			uni.createSelectorQuery()
+				.in(proxy)
+				.select('.ms-sign-board__canvas')
+				.boundingClientRect()
+				.exec((ret) => {
+					if (seq != measureSeq || !measuring) {
+						return
 					}
-				}
-			})
+					if (ret != null && ret.length > 0 && ret[0] != null) {
+						const box = ret[0] as NodeInfo
+						left = box.left ?? 0
+						top = box.top ?? 0
+						// #ifdef WEB
+						top = top + uni.getWindowInfo().windowTop
+						// #endif
+					}
+					measuring = false
+					const pending = queued
+					queued = [] as QueuedPointer[]
+					if (isDestroy || effectiveDisabled.value || ctx == null) {
+						return
+					}
+					let replayFinger: number | null = null
+					for (let i = 0; i < pending.length; i++) {
+						if (isDestroy || seq != measureSeq || effectiveDisabled.value || ctx == null) break
+						const step = pending[i]
+						if (step.kind == 'start') {
+							endStroke()
+							replayFinger = step.fingerId
+							startStroke(step.clientX - left, step.clientY - top, step.time)
+						} else if (step.fingerId == replayFinger) {
+							if (step.kind == 'move') {
+								moveStroke(step.clientX - left, step.clientY - top, step.time)
+							} else {
+								replayFinger = null
+								endStroke()
+							}
+						}
+					}
+				})
+		} catch (_e) {
+			cancelMeasurement()
+		}
 	}
 
 	function pointerMove(clientX: number, clientY: number): void {
 		if (measuring) {
-			queued.push({ kind: 'move', clientX: clientX, clientY: clientY, time: Date.now() } as QueuedPointer)
+			queued.push({ kind: 'move', fingerId, clientX, clientY, time: Date.now() })
 			return
 		}
 		if (active == null) {
@@ -576,9 +659,9 @@
 		moveStroke(clientX - left, clientY - top, Date.now())
 	}
 
-	function pointerUp(): void {
+	function pointerUp(clientX: number, clientY: number): void {
 		if (measuring) {
-			queued.push({ kind: 'end', clientX: 0, clientY: 0, time: Date.now() } as QueuedPointer)
+			queued.push({ kind: 'end', fingerId, clientX, clientY, time: Date.now() })
 			return
 		}
 		endStroke()
@@ -611,13 +694,13 @@
 		// #ifdef WEB
 		touchAt = Date.now()
 		// #endif
-		if (active != null || measuring) {
+		if (fingerId != -1 && (active != null || measuring)) {
 			// 写字的手指还在屏幕上：后来的手指（或手掌）不理会，笔迹不会在两根手指之间串线
 			if (evt.touches != null && findFinger(evt.touches, fingerId) != null) {
 				return
 			}
 			// 写字的手指已经不在了（抬笔事件丢失）：先收尾，再接受新手指
-			pointerUp()
+			pointerUp(0, 0)
 		}
 		if (evt.changedTouches == null || evt.changedTouches.length == 0) {
 			return
@@ -651,16 +734,30 @@
 		pointerMove(t.clientX, t.clientY)
 	}
 
-	/** touchend 与 touchcancel 共用：写字的那根手指离开才算抬笔 */
+	/** 正常抬笔只认 changedTouches 中的书写手指。 */
 	function onTouchEnd(evt: UniTouchEvent): void {
 		// #ifdef WEB
 		touchAt = Date.now()
 		// #endif
-		if (evt.changedTouches == null || findFinger(evt.changedTouches, fingerId) == null) {
-			return
-		}
+		if (evt.changedTouches == null) return
+		const t = findFinger(evt.changedTouches, fingerId)
+		if (t == null) return
+		pointerUp(t.clientX, t.clientY)
 		fingerId = -1
-		pointerUp()
+	}
+
+	function onTouchCancel(evt: UniTouchEvent): void {
+		if (fingerId == -1) return
+		const touches = evt?.touches
+		if (touches != null && findFinger(touches, fingerId) != null) return
+		// #ifdef WEB
+		touchAt = Date.now()
+		// #endif
+		// 系统中断可能缺少 changedTouches，仍要用原 fingerId 结束待回放的笔画。
+		const changed = evt?.changedTouches
+		const t = changed != null ? findFinger(changed, fingerId) : null
+		pointerUp(t?.clientX ?? 0, t?.clientY ?? 0)
+		fingerId = -1
 	}
 
 	// #ifdef WEB
@@ -679,26 +776,25 @@
 		pointerMove(evt.clientX, evt.clientY)
 	}
 
-	function onMouseUp(_evt: UniMouseEvent): void {
+	function onMouseUp(evt: UniMouseEvent): void {
 		if (fingerId != -1) {
 			return
 		}
-		pointerUp()
+		pointerUp(evt.clientX, evt.clientY)
 	}
 	// #endif
 
 	function clearBoard(): void {
 		measureSeq++
+		fingerId = -1
 		measuring = false
 		queued = [] as QueuedPointer[]
 		active = null
 		activeSamples = [] as InkSample[]
 		strokes = [] as StrokeRecord[]
 		redoStack = [] as StrokeRecord[]
-		if (ctx != null) {
-			resetSurface(ctx!)
-			drawMpPlaceholder(ctx!)
-		}
+		if (resizePending) resize()
+		redrawAll()
 		touched.value = false
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
@@ -955,6 +1051,12 @@
 	)
 
 	function resize(): void {
+		// 写入画布宽高会清空像素，必须等当前笔迹入栈后再测量。
+		if (active != null) {
+			resizePending = true
+			return
+		}
+		resizePending = false
 		if (isDestroy || canvasEl == null || ctx == null) {
 			return
 		}
@@ -976,17 +1078,26 @@
 	}
 
 	function initCanvas(allowRetry: boolean = true): void {
+		const proxy = instance?.proxy
+		if (isDestroy || proxy == null) return
 		const dprRaw = uni.getWindowInfo().pixelRatio
 		const dpr = dprRaw > 0 ? dprRaw : 2
 		uni.createCanvasContextAsync({
 			id: canvasId,
-			component: instance!.proxy!,
+			component: proxy,
 			success: (context) => {
 				if (isDestroy) {
 					return
 				}
-				const local = context.getContext('2d')!
-				const board = local.canvas!
+				let local: CanvasRenderingContext2D | null = null
+				try {
+					local = context.getContext('2d')
+				} catch (_e) {}
+				if (local == null || local.canvas == null) {
+					showMsToast({ message: msConfig.t('signBoardInitFailed', '签名板初始化失败'), type: 'error' })
+					return
+				}
+				const board = local.canvas
 				const w = board.offsetWidth
 				const h = board.offsetHeight
 				if ((w <= 0 || h <= 0) && allowRetry) {
@@ -1025,7 +1136,6 @@
 	watch(
 		[
 			(): string => effectiveBackgroundColor.value,
-			(): boolean => autoDarkPaper.value,
 			(): boolean => msConfig.isDark.value,
 			(): boolean => props.transparent,
 			(): string => displayPlaceholder.value,
@@ -1059,6 +1169,8 @@
 	onBeforeUnmount(() => {
 		isDestroy = true
 		measureSeq++
+		queued = []
+		measuring = false
 		if (initRetryTimer != -1) {
 			clearTimeout(initRetryTimer)
 			initRetryTimer = -1
@@ -1093,7 +1205,7 @@
 			@touchstart="onTouchStart"
 			@touchmove.stop="onTouchMove"
 			@touchend="onTouchEnd"
-			@touchcancel="onTouchEnd"
+			@touchcancel="onTouchCancel"
 			@mousedown="onMouseDown"
 			@mousemove.stop="onMouseMove"
 			@mouseup="onMouseUp"
@@ -1109,7 +1221,7 @@
 			@touchstart="onTouchStart"
 			@touchmove.stop="onTouchMove"
 			@touchend="onTouchEnd"
-			@touchcancel="onTouchEnd"
+			@touchcancel="onTouchCancel"
 		></canvas>
 		<!-- #endif -->
 		<!-- #ifndef MP-WEIXIN -->

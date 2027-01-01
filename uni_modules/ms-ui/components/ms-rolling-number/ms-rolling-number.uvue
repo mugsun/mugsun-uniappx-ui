@@ -2,7 +2,7 @@
 	/**
 	 * 数字滚动：完整防御 NaN/Infinity/科学计数法/越界 decimals、智能负号与前缀拼接、
 	 * Web 帧同步 requestAnimationFrame + 非 Web 降级调度、IntersectionObserver 进入视口自动播放（playOnVisible）、
-	 * 支持 mode="count"（渐变递增）与 mode="roll"（真逐位垂直滚筒）、App 等宽防抖、xs–xl 全尺寸行高、ARIA 与 externalClasses。
+	 * 支持 mode="count"（渐变递增）与 mode="roll"（真逐位垂直滚筒）、Android/鸿蒙等宽防抖、xs–xl 全尺寸行高、ARIA 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -699,11 +699,16 @@
 
 	.ms-rolling-number__text {
 		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifdef APP-IOS */
+		font-weight: bold;
+		/* #endif */
+		/* #ifndef APP-IOS */
 		font-weight: $ms-font-weight-semibold;
+		/* #endif */
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
-		/* #ifdef APP */
+		/* #ifdef APP-ANDROID || APP-HARMONY */
 		font-family: monospace;
 		/* #endif */
 	}

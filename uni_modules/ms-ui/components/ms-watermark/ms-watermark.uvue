@@ -513,8 +513,8 @@
 						id: canvasId,
 						component: proxy,
 						success: (context: CanvasContext) => {
-							asking = false
 							if (isDestroy || gen != boardGen) return
+							asking = false
 							const ctx = context.getContext('2d')
 							if (ctx == null) return
 							boardContext = context
@@ -523,6 +523,7 @@
 							paint(ctx, ctx.canvas, context, topH, vp.h, 0)
 						},
 						fail: () => {
+							if (isDestroy || gen != boardGen) return
 							asking = false
 						},
 					})
@@ -536,8 +537,8 @@
 						id: canvasId2,
 						component: proxy,
 						success: (context: CanvasContext) => {
-							asking2 = false
 							if (isDestroy || gen != boardGen) return
+							asking2 = false
 							const ctx = context.getContext('2d')
 							if (ctx == null) return
 							boardContext2 = context
@@ -546,6 +547,7 @@
 							paint(ctx, ctx.canvas, context, botH, vp.h, topH)
 						},
 						fail: () => {
+							if (isDestroy || gen != boardGen) return
 							asking2 = false
 						},
 					})
@@ -574,10 +576,8 @@
 				id: canvasId,
 				component: canvasComp,
 				success: (context: CanvasContext) => {
+					if (isDestroy || gen != boardGen) return
 					asking = false
-					if (isDestroy || gen != boardGen) {
-						return
-					}
 					const ctx = context.getContext('2d')
 					if (ctx == null) {
 						return
@@ -588,6 +588,7 @@
 					paint(ctx, ctx.canvas)
 				},
 				fail: () => {
+					if (isDestroy || gen != boardGen) return
 					asking = false
 				},
 			})

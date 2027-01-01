@@ -20,6 +20,11 @@ export function hasControlChar(url: string): boolean {
 	return false
 }
 
+/** 仅接受包内 HTML 原始路径，不对路径做 trim、解码或归一化。 */
+export function isBundledStaticHtml(raw: string): boolean {
+	return typeof raw == 'string' && /^\/static\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.html$/.test(raw)
+}
+
 /** 取 scheme 之后、首个 / ? # 之前的 authority；非 http/https 返回 null */
 export function extractAuthority(url: string): string | null {
 	const trimmed = url.trim()

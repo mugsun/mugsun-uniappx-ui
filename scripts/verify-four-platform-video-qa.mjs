@@ -8,8 +8,8 @@
  * 1. [MissingPlatformEvidence]  每个必测端（--platforms）均须覆盖全部必测用例且不得为 PENDING/FAIL，禁止任何一端只编译不录屏或抽查几页充数；
  * 2. [MissingOrEmptyFile]       videoPath（>= minVideoBytes）、filmstripPath（>= minFilmstripBytes）、reportPath 必须真实存在且非空；
  * 3. [TamperedEvidenceHash]     磁盘实算 SHA-256 必须与 motion-report.json 中的 videoSha256 / filmstripSha256 完全一致；
- * 4. [DuplicateEvidenceHash]    同一平台下禁止不同路由共用相同的 videoSha256 或 filmstripSha256（拦截切页卡死复用旧画面或复制文件作弊）；
- * 5. [RouteMismatch]            motion-report.json 必须记录 routeMatched === true 且 actualRoute === expectedRoute；
+ * 4. [DuplicateEvidenceHash]    不同平台或路由禁止共用相同的 videoSha256 或 filmstripSha256；
+ * 5. [PlatformMismatch / RouteMismatch] 报告的平台与路由必须与台账一致；
  * 6. [StaticVideoNoInteraction] totalFrames >= minFrames、hadRealInteraction === true（真交互动帧）、actionsExecuted >= 1、maxConsecutiveBlank <= 2；
  * 7. [RuntimeErrorsDetected]    每条实录 runtimeErrors 必须严格为 0；
  * 8. [MissingFrameByFrameReview] 每条实录必须具备带具体帧号/时间戳的逐帧审查记录（frameNotes 含 F01/1.20s 等）且独立 Critic criticVerdict === 'APPROVE'。
@@ -38,7 +38,7 @@ function sha256File(p) {
 	return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
 }
 
-import { extractPagesFromPagesJson, parsePlatforms, readMotionReport } from './qa-ledger.mjs'
+import { canonicalPlatform, extractPagesFromPagesJson, parsePlatforms, readLedger, readMotionReport } from './qa-ledger.mjs'
 
 const ledgerPath = getArg('--ledger')
 const pagesJsonPath = getArg('--pages-json', '')
@@ -65,7 +65,7 @@ if (!fs.existsSync(ledgerPath)) {
 	process.exit(1)
 }
 
-const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+const ledger = readLedger(ledgerPath)
 const failures = []
 function fail(ruleId, loc, reason, fix) {
 	failures.push({ ruleId, loc, reason, fix })
@@ -104,17 +104,17 @@ if (pagesJsonPath) {
 
 const cases = allCases.filter((c) => !(c.kind === 'dialog-host' && normalizeRoute(c.route).startsWith('uni_modules/')))
 
-const platformStats = {}
+const platformStats = Object.create(null)
 for (const plat of platforms) {
 	platformStats[plat] = { total: cases.length, passed: 0, failed: 0 }
 }
 
 const frameRefRe = /(?:F\d{1,3}\b|\b\d+(?:\.\d+)?s\b|第\s*\d+\s*帧)/i
 
-for (const plat of platforms) {
-	const seenVideoHashes = new Map() // sha256 -> route
-	const seenFilmHashes = new Map() // sha256 -> route
+const seenVideoHashes = new Map() // sha256 -> [platform, route]
+const seenFilmHashes = new Map()
 
+for (const plat of platforms) {
 	for (const tc of cases) {
 		const id = tc.id || tc.route || 'unknown'
 		const expectedRoute = normalizeRoute(tc.route || '')
@@ -208,31 +208,26 @@ for (const plat of platforms) {
 					)
 				}
 
-				// 4. Duplicate video / filmstrip across distinct routes on same platform
-				if (expectedRoute) {
-					if (seenVideoHashes.has(realVideoSha) && seenVideoHashes.get(realVideoSha) !== expectedRoute) {
-						fail(
-							'DuplicateEvidenceHash',
-							loc,
-							`与路由 "${seenVideoHashes.get(realVideoSha)}" 复用了完全相同的视频文件（疑似切页失败停在旧页或复制文件充数）`,
-							`核查 ${plat} 路由导航并重新录制 /${expectedRoute} 的独立交互视频`,
-						)
+				// 4. Each artifact belongs to exactly one platform/route pair.
+				const cell = JSON.stringify([plat, expectedRoute])
+				for (const [seen, hash, kind] of [
+					[seenVideoHashes, realVideoSha, '视频文件'],
+					[seenFilmHashes, realFilmSha, '序列帧联系图'],
+				]) {
+					const prior = seen.get(hash)
+					if (prior && prior !== cell) {
+						fail('DuplicateEvidenceHash', loc, `与 ${prior} 复用了完全相同的${kind}`,
+							`在 ${plat} 重新录制 /${expectedRoute} 的独立交互视频并抽帧`)
 					} else {
-						seenVideoHashes.set(realVideoSha, expectedRoute)
-					}
-					if (seenFilmHashes.has(realFilmSha) && seenFilmHashes.get(realFilmSha) !== expectedRoute) {
-						fail(
-							'DuplicateEvidenceHash',
-							loc,
-							`与路由 "${seenFilmHashes.get(realFilmSha)}" 复用了完全相同的序列帧联系图`,
-							`核查 ${plat} 路由导航并重新抽帧生成独立联系图`,
-						)
-					} else {
-						seenFilmHashes.set(realFilmSha, expectedRoute)
+						seen.set(hash, cell)
 					}
 				}
 
-				// 5. Route assertion
+				// 5. Platform and route assertions
+				if (canonicalPlatform(rep.platform) !== plat) {
+					fail('PlatformMismatch', loc, `报告平台 "${rep.platform ?? ''}" 与台账平台 "${plat}" 不一致`,
+						`在目标平台重新采集并传入 --platform ${plat} 生成报告`)
+				}
 				const repExpected = normalizeRoute(rep.expectedRoute)
 				const repActual = normalizeRoute(rep.actualRoute)
 				if (!rep.routeMatched || !repActual || (expectedRoute && (repExpected !== expectedRoute || repActual !== expectedRoute))) {

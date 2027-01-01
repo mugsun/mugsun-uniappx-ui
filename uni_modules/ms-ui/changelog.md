@@ -1,3 +1,9 @@
+## 1.1.6 (2027-01-02)
+
+- 完成 Android 16、iOS 26.5、HarmonyOS 7.0（Mate 60）与 Web 四端真机实测与修复：解决 ms-page 滚动后弹 showMsToast 引起的顶栏越界重绘、ms-modal-page / ms-image-viewer / ms-view-tofull 状态栏重叠、ms-modal-page 鸿蒙动态挂载隐身，以及 ms-form 校验滚动、必填提示文案和 ms-between-time 底部触发条露边问题
+- 优化多端视觉与交互细节：标定明暗主题占位符与辅助字对比度，修复 ms-rolling-number / ms-countdown / ms-devtool 在 iOS 下的粗体字重，修正 ms-devtool 中文状态分类、单行时分秒、警告边框与英文单复数，补齐 ms-tabbar 鸿蒙磨砂与底部安全区去重、ms-sign-board 连续快速落笔与暗色底色对比、ms-popover 侧向限高、ms-barrage 页面显隐共享清理、ms-dropdown 空列表隐藏及 common/feedback.ts 兜底加载态归属清理
+- 改善工程接入体验：清零核心工具模块在严格 tsc --noEmit 下的 19 处报错，统一入口补齐 onMsDiagnosticsChanged 导出，升级 ms-ui-doctor.mjs 检测 app.defaultAppTheme、vapor-render-target 与 msThemeClass() 调用，并同步全套 10 个官方包及 AI 资产至 1.1.6
+
 ## 1.1.5 (2027-01-01)
 
 - 全面加固五端空值与异常数据容错：新增统一安全解析工具，修复 57 处以上属性传空值、数组含空元素及循环树引起的挂载报错与原生输入框异常，实机验证多组件同时传入空数据也能正常渲染并在数据回填后平滑恢复

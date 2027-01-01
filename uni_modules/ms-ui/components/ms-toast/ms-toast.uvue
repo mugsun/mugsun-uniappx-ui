@@ -71,7 +71,7 @@
 		customClass: '',
 	})
 
-	const emit = defineEmits(['update:visible', 'update:modelValue', 'close'])
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'close', 'after-close'])
 	const msConfig = useMsConfig()
 	const { metrics: safeMetrics } = useSafeArea()
 
@@ -91,8 +91,8 @@
 	let activeAnim: UniAnimation | null = null
 	let activeBoxAnim: UniAnimation | null = null
 	const FADE_MS = 180
-	// #ifdef MP-WEIXIN
 	const self = getCurrentInstance()
+	// #ifdef MP-WEIXIN
 	let mpEnterTimer = -1
 	// #endif
 
@@ -511,10 +511,12 @@
 		animSeq = animSeq + 1
 		const seq = animSeq
 		animateOpacity(seq, 1, 0, () => {
+			if (seq != animSeq) return
 			rendered.value = false
 			// #ifdef APP-HARMONY
 			hmLayoutReady.value = false
 			// #endif
+			emit('after-close')
 		})
 	}
 

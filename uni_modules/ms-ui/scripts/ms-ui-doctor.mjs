@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { extensionCoreImports, ignoredDirs, scriptBlocks, scriptImports, startsExpression, tokensOf, walkFiles } from './ms-ui-imports.mjs'
 
 const argv = process.argv.slice(2)
 let targetDir = '.'
@@ -34,9 +35,11 @@ if (printSnippets) {
 {
   "uni-app-x": {
     "vapor": true,
+    "vapor-render-target": "bytecode",
     "styleIsolationVersion": "2",
     "vapor-default-script-lang": "ts"
   },
+  "app": { "defaultAppTheme": "auto" },
   "web": {
     "darkmode": true
   },
@@ -105,25 +108,34 @@ if (printSnippets) {
   }
 }
 
-// 4. tsconfig.json（获得全部 151 个组件模板与实例方法 TS 提示）
+// 4. tsconfig.json（合并 include，保留已有入口。统一入口 index.ts 会自动引用组件声明）
 {
   "include": [
+    "**/*.ts",
+    "**/*.d.ts",
+    "**/*.uvue",
     "uni_modules/ms-ui/types/components.d.ts"
   ]
 }
 
-// 5. App.uvue
+// 5. main.ts（可选，v1.1.5+ 在 createSSRApp 后接入 Vue 错误）
+// import { attachMsErrorHandler } from '@/uni_modules/ms-ui'
+// const detach = attachMsErrorHandler(app)
+
+// App.uvue（合并到一次初始化，诊断默认关闭，按需启用）
 // <script setup lang="ts">
 // import { setupMsUI } from '@/uni_modules/ms-ui'
 // onLaunch(() => {
-//   setupMsUI({ themeMode: 'auto', preset: 'default', scale: 'normal', locale: 'zh-CN' })
+//   const diagnostics = { enabled: true } // 最小配置为 setupMsUI({ diagnostics })
+//   setupMsUI({ themeMode: 'auto', preset: 'default', scale: 'normal', locale: 'zh-CN', diagnostics })
 // })
 // </script>
 // <style lang="scss">
 // @import './uni_modules/ms-ui/styles/index.scss';
 // </style>
 
-// 6. pages/index/index.uvue（<ms-page> 默认开启 autoTheme，开箱适配亮暗/预设/大字）
+// 6. 不用页面壳时，从统一入口导入 msThemeClass，在根 view 绑定 :class="msThemeClass('page')"
+// pages/index/index.uvue（<ms-page> 默认开启 autoTheme，开箱适配亮暗/预设/大字）
 // <template>
 //   <ms-page title="首页">
 //     <ms-button theme="primary" @click="onTap">开始使用</ms-button>
@@ -207,25 +219,17 @@ function readJsonLoose(filePath) {
 	}
 }
 
-const ignoredDirs = new Set(['node_modules', 'unpackage', 'dist', 'target', 'uni_modules'])
-
-function walkFiles(dir, exts, out = []) {
-	if (!fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()) return out
-	for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-		if (e.name.startsWith('.') || ignoredDirs.has(e.name)) continue
-		const full = path.join(dir, e.name)
-		if (e.isDirectory()) walkFiles(full, exts, out)
-		else if (e.isFile() && exts.some((ext) => e.name.endsWith(ext))) out.push(full)
-	}
-	return out
-}
+const rootManifest = path.join(ROOT, 'manifest.json')
+const manifestPath = fs.existsSync(rootManifest) ? rootManifest : path.join(ROOT, 'src/manifest.json')
+const manifestDir = path.dirname(manifestPath)
+const modulesDir = fs.existsSync(path.join(manifestDir, 'uni_modules/ms-ui')) ? path.join(manifestDir, 'uni_modules') : path.join(ROOT, 'uni_modules')
 
 // 1. Check uni_modules/ms-ui presence & integrity
-const msUiDir = path.join(ROOT, 'uni_modules/ms-ui')
+const msUiDir = path.join(modulesDir, 'ms-ui')
 if (!fs.existsSync(msUiDir)) {
 	add(
 		'ERROR',
-		'ms-ui-missing',
+		'ms-ui-present',
 		'未找到 uni_modules/ms-ui 目录',
 		`目标工程 ${ROOT} 下缺少 uni_modules/ms-ui`,
 		'将 ms-ui 目录复制到工程根目录的 uni_modules/ms-ui',
@@ -245,6 +249,14 @@ if (!fs.existsSync(msUiDir)) {
 			'重新同步完整的 uni_modules/ms-ui 目录',
 		)
 	}
+
+	const coreImports = extensionCoreImports(modulesDir)
+	const extensionIssues = [...coreImports.missing]
+	if (coreImports.inconsistent.length) extensionIssues.push('请核对包名和 uni_modules.dependencies 中的 ms-ui 声明 ' + coreImports.inconsistent.join(', '))
+	add(coreImports.missing.length ? 'ERROR' : extensionIssues.length ? 'WARN' : 'PASS',
+		'extension-core-imports', '扩展包核心依赖',
+		extensionIssues.join('，') || `共 ${coreImports.extensions.length} 个扩展包，${coreImports.count} 处核心引用均可解析`,
+		extensionIssues.length ? '同步扩展所需的 ms-ui 核心文件，并核对扩展 package.json' : '')
 }
 
 if (hxVersion === null) {
@@ -261,7 +273,73 @@ if (hxVersion === null) {
 }
 
 // 2. Check manifest.json
-const manifestPath = path.join(ROOT, 'manifest.json')
+const appUvuePath = entryFile('App.uvue')
+const mainTsPath = entryFile('main.ts')
+const appSrc = appUvuePath ? fs.readFileSync(appUvuePath, 'utf8') : ''
+const mainSrc = mainTsPath ? fs.readFileSync(mainTsPath, 'utf8') : ''
+
+function entryFile(name) {
+	return [manifestDir, ROOT, path.join(ROOT, 'src')].map(dir => path.join(dir, name)).find(f => fs.existsSync(f))
+}
+
+const themeModes = ['light', 'dark', 'auto']
+
+// Only top-level, literal setup options are comparable to a static manifest.
+function setupThemeMode(tokens, start) {
+	if (tokens[start] === ')') return 'auto'
+	if (tokens[start] !== '{') return null
+	let depth = 0
+	let mode = 'auto'
+	for (let i = start + 1; i < tokens.length; i++) {
+		const t = tokens[i]
+		if (depth === 0 && t === '}') return mode
+		if (depth === 0 && ['{', ','].includes(tokens[i - 1])) {
+			if (t === '...' || t === '[') mode = null
+			if (['themeMode', "'themeMode'", '"themeMode"'].includes(t)) {
+				const value = tokens[i + 2]
+				mode = tokens[i + 1] === ':' && /^['"](?:light|dark|auto)['"]$/.test(value) &&
+					[',', '}'].includes(tokens[i + 3]) ? value.slice(1, -1) : null
+			}
+		}
+		if (['(', '[', '{'].includes(t)) depth++
+		if ([')', ']', '}'].includes(t)) depth--
+	}
+	return null
+}
+
+function checkAppTheme(manifest) {
+	const id = 'manifest-app-default-theme'
+	const title = 'App 启动主题'
+	const platforms = ['app-ios', 'app-android', 'app-harmony']
+	const keys = ['app', ...platforms].filter(key => manifest[key]?.defaultAppTheme !== undefined)
+	const invalid = keys.filter(key => !themeModes.includes(manifest[key].defaultAppTheme))
+	if (invalid.length) {
+		add('ERROR', id, title, invalid.join(', ') + ' 的 defaultAppTheme 无效', '只可使用 auto、light 或 dark')
+		return
+	}
+	const modes = new Set()
+	for (const script of [...scriptBlocks(appSrc, true), mainSrc]) {
+		const tokens = tokensOf(script)
+		tokens.forEach((token, i) => {
+			if (token === 'setupMsUI' && tokens[i + 1] === '(') modes.add(setupThemeMode(tokens, i + 2))
+		})
+	}
+	if (modes.size !== 1 || modes.has(null)) return
+	const [mode] = modes
+	const mismatch = keys.filter(key => manifest[key].defaultAppTheme !== mode)
+	const appDef = manifest.app?.defaultAppTheme
+	const uncovered = mode === 'light' ? [] : platforms.filter(key => !(manifest[key]?.defaultAppTheme ?? appDef))
+	if (uncovered.length || mismatch.length) {
+		const issues = []
+		if (uncovered.length) issues.push(uncovered.join('、') + ' 未设置或继承 defaultAppTheme')
+		if (mismatch.length) issues.push(mismatch.join(', ') + ' 的 defaultAppTheme 不匹配')
+		add('WARN', id, title, issues.join('，') + '，setupMsUI 使用 ' + mode,
+			'将 app.defaultAppTheme 和平台覆盖值与 themeMode 对齐为 "' + mode + '"')
+	} else {
+		add('PASS', id, title, '启动主题与 setupMsUI 一致（' + mode + '）')
+	}
+}
+
 if (!fs.existsSync(manifestPath)) {
 	add('ERROR', 'manifest-missing', '未找到 manifest.json', '目标目录不是标准 uni-app x 工程根')
 } else {
@@ -270,6 +348,12 @@ if (!fs.existsSync(manifestPath)) {
 		add('ERROR', 'manifest-invalid', 'manifest.json 解析失败', '请检查 JSON 语法')
 	} else {
 		const uax = manifest['uni-app-x'] ?? {}
+		checkAppTheme(manifest)
+		const target = Object.hasOwn(uax, 'vapor-render-target') ? uax['vapor-render-target'] : manifest['vapor-render-target']
+		const valid = target === undefined || target === 'bytecode'
+		add(valid ? 'PASS' : 'ERROR', 'vapor-render-target', '蒸汽渲染目标',
+			valid ? (target ?? 'bytecode（默认）') : 'ms-ui 需要字节码模式，当前为 ' + JSON.stringify(target),
+			valid ? '' : '在 manifest.json 的 "uni-app-x" 下设置 "vapor-render-target": "bytecode"')
 		if (uax['vapor'] === true || manifest['vapor'] === true) {
 			add('PASS', 'manifest-vapor', '已开启蒸汽模式（vapor: true）', '符合 ms-ui 运行要求')
 		} else {
@@ -330,7 +414,7 @@ if (!fs.existsSync(manifestPath)) {
 		}
 
 		const themeLoc = String(mp['themeLocation'] ?? 'theme.json')
-		if (mp['darkmode'] === true && fs.existsSync(path.join(ROOT, themeLoc))) {
+		if (mp['darkmode'] === true && fs.existsSync(path.join(manifestDir, themeLoc))) {
 			add('PASS', 'manifest-mp-darkmode', '微信小程序暗黑导航配置就绪', `darkmode: true，${themeLoc} 已存在`)
 		} else {
 			add(
@@ -338,7 +422,7 @@ if (!fs.existsSync(manifestPath)) {
 				'manifest-mp-darkmode',
 				'微信小程序未完整配置 darkmode + theme.json',
 				'缺少 darkmode / theme.json 时，小程序原生导航栏无法随暗色主题同步',
-				'在 manifest.json 的 "mp-weixin" 下配置 "darkmode": true、"themeLocation": "theme.json"，并在工程根目录创建 theme.json',
+				'在 manifest.json 的 "mp-weixin" 下配置 "darkmode": true、"themeLocation": "theme.json"，并在 manifest.json 同目录创建对应主题文件',
 			)
 		}
 	}
@@ -388,13 +472,7 @@ if (resolvedPagesPath) {
 
 // 4. Check App.uvue (index.scss + setupMsUI)
 let appHasMsStylesOrSetup = false
-const appUvuePath = fs.existsSync(path.join(ROOT, 'App.uvue'))
-	? path.join(ROOT, 'App.uvue')
-	: fs.existsSync(path.join(ROOT, 'src/App.uvue'))
-		? path.join(ROOT, 'src/App.uvue')
-		: ''
 if (appUvuePath) {
-	const appSrc = fs.readFileSync(appUvuePath, 'utf8')
 	const hasIndexScss =
 		appSrc.includes('uni_modules/ms-ui/styles/index.scss') ||
 		(appSrc.includes('uni_modules/ms-ui/styles/theme') && appSrc.includes('ms-ui'))
@@ -411,12 +489,6 @@ if (appUvuePath) {
 		)
 	}
 
-	const mainTsPath = fs.existsSync(path.join(ROOT, 'main.ts'))
-		? path.join(ROOT, 'main.ts')
-		: fs.existsSync(path.join(ROOT, 'src/main.ts'))
-			? path.join(ROOT, 'src/main.ts')
-			: ''
-	const mainSrc = mainTsPath ? fs.readFileSync(mainTsPath, 'utf8') : ''
 	const hasSetup = appSrc.includes('setupMsUI') || mainSrc.includes('setupMsUI')
 	if (hasSetup) {
 		appHasMsStylesOrSetup = true
@@ -476,31 +548,6 @@ function included(file, config) {
 	return config.include ? config.include.some(pattern => matchesFile(file, pattern)) : !config.files
 }
 
-function scriptImports(source, isSfc) {
-	const scripts = isSfc
-		? [...source.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)].map(m => m[1])
-		: [source]
-	const imports = []
-	for (const code of scripts) {
-		// Tokenize before inspecting import syntax. Quoted examples, comments and style blocks are not imports.
-		const tokens = code.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
-			?.filter(t => !t.startsWith('//') && !t.startsWith('/*')) ?? []
-		for (let i = 0; i < tokens.length; i++) {
-			const keyword = tokens[i]
-			if (!['import', 'export', 'require'].includes(keyword) || tokens[i - 1] === '.') continue
-			let j = i + 1
-			if (tokens[j] === '(' && keyword !== 'export') j++
-			else if (keyword === 'require') continue
-			else if (!/^['"]/.test(tokens[j])) {
-				while (j < tokens.length && /^[\w$*,{}]+$/.test(tokens[j]) && tokens[j] !== 'from') j++
-				if (tokens[j++] !== 'from') continue
-			} else if (keyword !== 'import') continue
-			if (/^['"]/.test(tokens[j])) imports.push(tokens[j].slice(1, -1))
-		}
-	}
-	return imports
-}
-
 function checkComponentTypes() {
 	const config = projectConfig(path.join(ROOT, 'tsconfig.json'))
 	const isDeclaration = name => name === declarations || name === 'uni_modules/ms-ui/types/components'
@@ -522,7 +569,7 @@ function checkComponentTypes() {
 				if (isDeclaration(configPath(path.dirname(file), ref))) return 'PASS'
 			}
 		}
-		for (const spec of scriptImports(source, sfc)) {
+		for (const { spec } of scriptImports(source, sfc)) {
 			const name = spec.startsWith('.') ? configPath(path.dirname(file), spec) : spec.replace(/^@\//, '')
 			if (/^uni_modules\/ms-ui(?:\/index(?:\.[jt]s)?|\/)?$/.test(name) || isDeclaration(name)) return 'PASS'
 			if (/^uni_modules\/ms-ui\/(?!styles\/).+/.test(name) && !/\.(?:s?css|sass|less|vue|uvue)$/.test(name)) level = 'INFO'
@@ -538,7 +585,7 @@ if (typesLevel === 'PASS') {
 	const subpaths = typesLevel === 'INFO'
 	add(typesLevel, 'ts-components-types', subpaths ? '仅检测到 ms-ui 子路径导入' : '未检测到 TypeScript 全局组件类型接线',
 		subpaths ? '可保留按需导入，单独接入模板和实例方法类型，不增加运行时代码' : '仅引入主题样式不会加载组件声明',
-		'在 tsconfig.json 的 files 数组中追加 "' + declarations + '"，或在已纳入编译的根目录声明文件顶部添加 /// <reference path="./' + declarations + '" />')
+		'统一入口 index.ts 自动引用组件声明。按需合并 tsconfig.json 的 "include": ["**/*.ts", "**/*.d.ts", "**/*.uvue", "' + declarations + '"]，或在已纳入编译的声明文件顶部添加 /// <reference path="./' + declarations + '" />')
 }
 
 // 5. Scan consumer code and merge page paths registered outside conventional folders.
@@ -691,23 +738,66 @@ function templateTags(source) {
 	return { tags, mpTags }
 }
 
+// Distinguish a function reference from a call, member name or object property key.
+function classReferences(source, template) {
+	const confirmed = new Set()
+	for (const { spec, bindings } of scriptImports(source, true)) {
+		if (!/(?:^|\/)(?:uni_modules\/)?ms-ui(?:\/(?:index|common\/theme)(?:\.[jt]s)?)?\/?$/.test(spec)) continue
+		for (let i = 1; i < bindings.length; i++) {
+			if (bindings[i] === 'msThemeClass' && ['{', ','].includes(bindings[i - 1])) {
+				confirmed.add(bindings[i + 1] === 'as' ? bindings[i + 2] : 'msThemeClass')
+			}
+		}
+	}
+	const names = new Set(['msThemeClass', ...confirmed])
+	const bare = new Map()
+	const bound = new Set()
+	let called = false
+	// Consume complete attributes, including quoted '>' and other attributes containing examples.
+	for (const [tag] of template.matchAll(/<[a-z][\w-]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi)) {
+		for (const [, attr, double, single] of tag.matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+			if (attr !== ':class' && attr !== 'v-bind:class') continue
+			const tokens = tokensOf(double ?? single, true)
+			for (let i = 0; i < tokens.length; i++) {
+				const name = tokens[i]
+				if (['.', '?.'].includes(tokens[i - 1])) continue
+				if (tokens[i + 1] === ':' && ['{', ','].includes(tokens[i - 1])) continue
+				bound.add(name)
+				if (!names.has(name)) continue
+				// Unwrap grouping only. In foo(msThemeClass) the parentheses belong to foo.
+				let a = i, b = i + 1
+				while (tokens[a - 1] === '(' && tokens[b] === ')' && startsExpression(tokens[a - 2])) {
+					a--
+					b++
+				}
+				const comparison = (tokens[b] === '=' || tokens[b] === '!') && tokens[b + 1] === '='
+				if (tokens[b] === '(' || (tokens[b] === '?.' && tokens[b + 1] === '(')) called = true
+				else if (!comparison && tokens[a - 1] !== 'typeof' && tokens[b] !== '&&' && tokens[b] !== '?') {
+					bare.set(name, confirmed.has(name))
+				}
+			}
+		}
+	}
+	return { bare, bound, called }
+}
+
 function hostSource(file) {
 	if (!sourceCache.has(file)) {
 		const source = fs.readFileSync(file, 'utf8')
 		const code = stripCodeCommentsPreserveLines(source)
-		const template = code.match(/<template\b[^>]*>([\s\S]*)<\/template\s*>/i)?.[1] ?? ''
+		const template = source.replace(/<!--[\s\S]*?-->/g, '').match(/<template\b[^>]*>([\s\S]*)<\/template\s*>/i)?.[1] ?? ''
 		const { tags, mpTags } = templateTags(source)
 		const imports = new Map()
 		for (const [, alias, spec] of code.matchAll(/\bimport\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]/g)) {
 			imports.set(normalizeTag(alias), spec)
 		}
-		const classBindings = [...template.matchAll(/(?:v-bind:|:)class\s*=\s*(["'])(.*?)\1/gs)].map(m => m[2]).join(' ')
-		const usesThemeClass = /\bmsThemeClass\s*\(/.test(classBindings) ||
+		const { bare, bound, called } = classReferences(source, template)
+		const usesThemeClass = called ||
 			[...code.matchAll(/\b(?:const|let)\s+(\w+)\s*=\s*(?:(?!\b(?:const|let|function)\b)[\s\S]){0,300}?\bmsThemeClass\s*\(/g)]
-				.some(([, name]) => classBindings.split(/\W+/).includes(name))
+				.some(([, name]) => bound.has(name))
 		const direct = tags.has('ms-page') || tags.has('ms-config-provider') || usesThemeClass ||
 			/\s:?auto-theme(?=[\s=/>])(?!\s*=\s*['"]false['"])/.test(template)
-		sourceCache.set(file, { direct, imports, tags, mpTags })
+		sourceCache.set(file, { direct, imports, tags, mpTags, bare })
 	}
 	return sourceCache.get(file)
 }
@@ -734,6 +824,18 @@ function themeBinding(file, unknown, seen = new Set()) {
 
 const nativeRoots = new Set(['scroll-view', 'swiper-item', 'list-view', 'list-item', 'page-container',
 	'root-portal', 'movable-area', 'movable-view', 'web-view', 'cover-view', 'rich-text', 'page-meta'])
+
+const uninvoked = []
+for (const file of pageUvueFiles) {
+	for (const [name, confirmed] of hostSource(file).bare) {
+		uninvoked.push({ page: relativePath(file), name, confirmed })
+	}
+}
+const classLevel = uninvoked.some(issue => issue.confirmed) ? 'ERROR' : uninvoked.length ? 'WARN' : 'PASS'
+add(classLevel, 'ms-theme-class-call', '页面主题函数调用',
+	uninvoked.length ? uninvoked.map(issue => issue.page + ' 未调用 ' + issue.name).join('，') :
+		`已检查 ${pageUvueFiles.size} 个页面，未发现未调用的 msThemeClass`,
+	uninvoked.length ? '在 :class 中调用函数，例如 :class="msThemeClass(\'page\')"。使用别名时调用对应别名。' : '', { uninvoked })
 
 if (appHasMsStylesOrSetup && pageUvueFiles.size > 0) {
 	const pages = []

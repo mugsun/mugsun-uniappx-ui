@@ -95,6 +95,8 @@
 	let recordTimer = -1
 	let lastScanAt = 0
 	let isDestroyed = false
+	let pickerPending = false
+	let pickerSeq = 0
 	// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
 	let cachedCtx: CameraContext | null = null
 	// #endif
@@ -200,29 +202,40 @@
 		emit('error', payload)
 	}
 
+	// success/fail 内可能同步发起下一次拍摄，旧 complete 不能解除新请求的锁。
+	function finishPicker(seq: number): boolean {
+		if (seq != pickerSeq || !pickerPending) return false
+		pickerPending = false
+		return !isDestroyed
+	}
+
 	function chooseFallbackPhoto(): void {
-		uni.chooseImage({
-			count: 1,
-			success: (res) => {
-				if (isDestroyed) {
-					return
-				}
-				const paths = res.tempFilePaths
-				if (paths != null && paths.length > 0) {
-					errorTip.value = ''
-					if (props.haptic) {
-						msConfig.triggerHaptic('light')
+		if (isDestroyed || pickerPending) return
+		pickerPending = true
+		const seq = ++pickerSeq
+		try {
+			uni.chooseImage({
+				count: 1,
+				success: (res) => {
+					if (!finishPicker(seq)) return
+					const paths = res.tempFilePaths
+					if (paths != null && paths.length > 0) {
+						errorTip.value = ''
+						if (props.haptic) msConfig.triggerHaptic('light')
+						emit('photo', { tempFilePath: paths[0], source: 'album' } as Record<string, any>)
 					}
-					emit('photo', { tempFilePath: paths[0], source: 'album' } as Record<string, any>)
-				}
-			},
-			fail: (err) => {
-				const msg = err != null && err.errMsg != null ? err.errMsg : ''
-				if (msg.indexOf('cancel') < 0) {
+				},
+				fail: (err) => {
+					if (!finishPicker(seq)) return
+					const msg = err != null && err.errMsg != null ? err.errMsg : ''
+					if (err?.errCode == 1101001 || msg.toLowerCase().indexOf('cancel') >= 0 || msg.indexOf('1101001') >= 0) return
 					fail(msg.length > 0 ? msg : msT('chooseImageFailed', '选图失败'))
-				}
-			},
-		})
+				},
+				complete: () => { finishPicker(seq) },
+			})
+		} catch (_e) {
+			if (finishPicker(seq)) fail(msT('chooseImageFailed', '选图失败'))
+		}
 	}
 
 	function onFallbackKeydown(evt: any): void {
@@ -234,28 +247,33 @@
 	}
 
 	function takePhoto(): void {
+		if (isDestroyed || pickerPending) return
 		errorTip.value = ''
 		// #ifdef APP-ANDROID || APP-IOS || MP-WEIXIN
-		const ctx = getCameraCtx()
-		if (ctx == null) {
-			fail(msT('cameraUnavailable', '相机上下文不可用'))
-			return
+		pickerPending = true
+		const seq = ++pickerSeq
+		try {
+			const ctx = getCameraCtx()
+			if (ctx == null) {
+				if (finishPicker(seq)) fail(msT('cameraUnavailable', '相机上下文不可用'))
+				return
+			}
+			ctx.takePhoto({
+				quality: safeQuality.value,
+				success: (res) => {
+					if (!finishPicker(seq)) return
+					if (props.haptic) msConfig.triggerHaptic('light')
+					emit('photo', { tempFilePath: res.tempImagePath } as Record<string, any>)
+				},
+				fail: (err) => {
+					if (!finishPicker(seq)) return
+					fail(err != null && err.errMsg != null ? err.errMsg : msT('takePhotoFailed', '拍照失败'))
+				},
+				complete: () => { finishPicker(seq) },
+			})
+		} catch (_e) {
+			if (finishPicker(seq)) fail(msT('takePhotoFailed', '拍照失败'))
 		}
-		ctx.takePhoto({
-			quality: safeQuality.value,
-			success: (res) => {
-				if (isDestroyed) {
-					return
-				}
-				if (props.haptic) {
-					msConfig.triggerHaptic('light')
-				}
-				emit('photo', { tempFilePath: res.tempImagePath } as Record<string, any>)
-			},
-			fail: (err) => {
-				fail(err != null && err.errMsg != null ? err.errMsg : msT('takePhotoFailed', '拍照失败'))
-			},
-		})
 		// #endif
 		// #ifndef APP-ANDROID || APP-IOS || MP-WEIXIN
 		if (props.fallbackChooseImage) {
@@ -492,6 +510,8 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
+		pickerPending = false
+		pickerSeq++
 		clearRecordTimer()
 		// #ifdef APP-HARMONY
 		clearHmFrameTimer()

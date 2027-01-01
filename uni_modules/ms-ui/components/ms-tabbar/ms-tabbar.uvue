@@ -108,6 +108,8 @@
 
 	const barRef = ref<UniElement | null>(null)
 	const { metrics: safeMetrics, refresh: refreshSafeArea } = useSafeArea()
+	const pageFooterInset = inject('msPageFooterInset', computed((): number => 0))
+	const pageFooterKeyboard = inject('msPageFooterKeyboard', computed((): number => 0))
 	let isDestroyed = false
 	let changeSeq = 0
 	let lastTapIndex = -1
@@ -184,7 +186,10 @@
 	})
 
 	const effectiveSafeBottom = computed((): number => {
-		return props.safeAreaInsetBottom ? safeMetrics.value.bottom : 0
+		if (!props.safeAreaInsetBottom) return 0
+		const bottom = safeMetrics.value.bottom
+		if (props.fixed) return bottom
+		return pageFooterKeyboard.value > 0 ? 0 : Math.max(0, bottom - pageFooterInset.value)
 	})
 
 	/** 精确对齐 rootStyle 的实际总占位高度（修复 shape='round' && fixed=false 高度漂移） */
@@ -243,9 +248,10 @@
 		return style
 	})
 
-	const placeholderStyle = computed((): Record<string, string | number> => ({
-		height: totalHeight.value.toString() + 'px',
-	}))
+	const placeholderStyle = computed((): Record<string, string | number> => {
+		const covered = props.fixed ? Math.min(pageFooterInset.value, effectiveSafeBottom.value) : 0
+		return { height: Math.max(0, totalHeight.value - covered) + 'px' }
+	})
 
 	function itemClass(item: TabbarItem): string {
 		const parts: string[] = ['ms-tabbar__item']
@@ -651,6 +657,9 @@
 		/* #ifdef WEB || MP-WEIXIN */
 		backdrop-filter: blur(18px);
 		-webkit-backdrop-filter: blur(18px);
+		/* #endif */
+		/* #ifdef APP-HARMONY */
+		backdrop-filter: blur(18px);
 		/* #endif */
 	}
 

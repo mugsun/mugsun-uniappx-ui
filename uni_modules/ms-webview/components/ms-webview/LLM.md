@@ -6,7 +6,7 @@
 
 | 名 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
-| src | `string` | `''` | 网页地址；仅 `http`/`https`；为空显示空态 |
+| src | `string` | `''` | 网页地址；外链只接受 `http`/`https`，为空显示空态 |
 | height | `number` | `260` | 容器高度 px（蒸汽只吃 number/pixel，禁百分比） |
 | showToolbar | `boolean` | `true` | 显示导航工具条 |
 | showCopy | `boolean` | `false` | 在工具条显示「复制链接」按钮 |
@@ -16,6 +16,7 @@
 | progressColor | `string` | `'#1677ff'` | App 端原生顶部加载进度条颜色（`webview-styles.progress.color`） |
 | allowHosts | `string[]` | `[]` | 主机白名单（精确、IPv6 或 `.suffix`）；**默认空 = 拒绝一切非空外链** |
 | allowAnyHost | `boolean` | `false` | 跳过组件级白名单（仍受微信业务域名 / `urlCheck` 约束） |
+| allowLocalStatic | `boolean` | `false` | 仅 App / Web 可显式放行 `/static/` 下的包内 HTML，微信小程序始终禁用 |
 | haptic | `boolean` | `true` | 导航与复制链接时是否触发轻触觉 |
 | customClass | `string` | `''` | 外部自定义样式类（支持 `externalClasses`） |
 
@@ -38,7 +39,8 @@
 
 ## 安全默认
 
-1. 组件层：未命中 `allowHosts` 且 `allowAnyHost=false` → 同步推导拦截态、不把 URL 交给 `<web-view>`，状态「地址未在白名单」。
+1. 外链：未命中 `allowHosts` 且 `allowAnyHost=false` → 同步推导拦截态、不把 URL 交给 `<web-view>`，状态「地址未在白名单」。
+   包内示例为 `<ms-webview src="/static/help/index.v1.html" :allow-local-static="true" />`。目录和文件名各段只接受英数字、下划线和短横线，文件名可用单点分段并以 `.html` 结尾。禁止空白、查询串、片段、编码路径和相对路径。关掉开关后卸载本地页面，仍依次触发 `blocked` 和 `error`。
 2. 微信层：演示工程 `manifest.json` → `mp-weixin.setting.urlCheck: true`；真机/提审还需在公众平台配置 **业务域名**（个人主体不可用 web-view 外链）。
 3. 禁止 `javascript:` / `file:` / `data:` 等非 http(s) scheme。
 

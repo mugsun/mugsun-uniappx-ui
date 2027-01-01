@@ -67,7 +67,7 @@
 - **151 个组件 + 9 套生产场景模板**：覆盖基础、表单、导航、展示、反馈、**AI 对话套件**（流式消息、深度思考折叠、快捷提示词、引用角标、语音输入、原生 Markdown）、可视化与业务合规套件，附带 9 套可整页复制的生产页面（`pages/scene/`）。
 - **AI-Native 与 IDE 一等公民**：随包提供 `llms.txt`、`llms-index.json`（≤ 30 KB）、`llms-full.txt`、`registry.json`、`SKILL.md`、`web-types.json` 与 `components.d.ts`，外加 388 个离线字体图标（零外链 CDN）与 16 场景双色矢量插画。
 - **旗舰原生质感 + 自适应稳帧引擎**：内置亮/暗三层表面层次、WCAG AA 对比度、4 套品牌主题、大字号与减动效无障碍；`ms-blur` 在 iOS 26+ 支持原生 `<glass-effect-view>` 液态玻璃，`perf-tier` 按设备档位与帧率自动降级保流畅。
-- **上架过审省心 + 17 项自动化门禁**：核心包 `ms-ui` 零敏感系统权限，相机/图表/网页容器/合规拆为 9 个按需扩展包；内置 `consentGranted: false` 隐私授权前置门禁，门禁包含 58 条 AST 规则与状态机属性验证。
+- **上架过审省心 + 18 项自动化门禁**：核心包 `ms-ui` 零敏感系统权限，相机/图表/网页容器/合规拆为 9 个按需扩展包；内置 `consentGranted: false` 隐私授权前置门禁，门禁包含 59 条 AST 规则与状态机属性验证。
 
 ## 60 秒快速开始
 
@@ -84,8 +84,10 @@
   "uni-app-x": {
     "vapor": true,
     "styleIsolationVersion": "2",
-    "vapor-default-script-lang": "ts"
-  }
+    "vapor-default-script-lang": "ts",
+    "vapor-render-target": "bytecode"
+  },
+  "app": { "defaultAppTheme": "auto" }
 }
 ```
 
@@ -115,9 +117,15 @@ onLaunch(() => {
 })
 ```
 
-### 3. easycom 零导入直接使用
+让 `manifest.json` 的 `app.defaultAppTheme` 与 `themeMode` 保持一致，避免启动时先显示另一套颜色。若设置了 `app-ios` 或 `app-android` 的同名选项，也要检查覆盖值。
 
-`uni_modules` 下的所有 `ms-*` 组件均由 easycom 自动按需注册，无需手动 `import`。用 `<ms-page>` 包裹页面即可默认开启暗黑、品牌预设与适老化大字（未用 `<ms-page>` 时请在根 `<view>` 绑 `:class="msThemeClass('page')"`）：
+**可选诊断（v1.1.5+）** 默认关闭。在 `main.ts` 创建应用后调用 `const detach = attachMsErrorHandler(app)`，它会保留原有 Vue 错误处理器。在上面的初始化中合并 `diagnostics: { enabled: true }`，最小写法为 `setupMsUI({ diagnostics })`。从 `@/uni_modules/ms-ui` 导入这些函数。
+
+用 `setMsDiagnosticHandler(handler)` 接收单条事件，用 `const stop = onMsDiagnosticsChanged(refresh)` 监听变化并在 `refresh` 中读取 `getMsDiagnostics()`。宿主负责上报。撤回授权会清空缓存。结束监听时调用 `stop()`，移除全局回调和错误处理器时分别调用 `setMsDiagnosticHandler(null)` 与 `detach()`。
+
+### 3. 在页面中使用组件
+
+组件由 easycom 自动注册。`<ms-page>` 默认开启 `autoTheme`，自动应用明暗主题、品牌预设和字号。自定义页面根节点时，从 `@/uni_modules/ms-ui` 导入 `msThemeClass` 并在根 `<view>` 绑定 `:class="msThemeClass('page')"`。两种页面都在 `onPageShow` 调用 `syncMsNavBar()` 同步原生导航栏。
 
 ```vue
 <template>
@@ -258,7 +266,7 @@ flowchart LR
 | 能力维度 | 实现机制与内置规范 |
 | --- | --- |
 | **纯 CSS 变量令牌** | 全组件统一消费 `var(--ms-*, #{$ms-*})`（禁止变量嵌套），亮/暗三层表面层次、浮层底色（`--ms-color-bg-elevated`）与遮罩前景色（`--ms-color-on-overlay`） |
-| **亮/暗双模式** | 页面根节点挂 `ms-theme-dark` 即可切换；配合 `<ms-page auto-theme>`、`msThemeClass()` 与 `syncMsNavBar()` 自动跟随系统并同步原生导航栏 |
+| **亮/暗双模式** | `<ms-page>` 默认开启 `autoTheme`，自定义根节点调用 `msThemeClass('page')`，在 `onPageShow` 用 `syncMsNavBar()` 同步原生导航栏 |
 | **4 套预设 + 局部换肤** | 内置 `default` / `obsidian` / `wechat` / `indigo` 4 套品牌预设；`<ms-config-provider>` 支持暗页嵌亮卡、亮页嵌暗卡及局部品牌色派生 |
 | **WCAG AA 与无障碍** | 语义色板遵循 WCAG AA 对比度；内置 `.ms-scale-lg` 适老化大字模式、纯 JS 减动效运行时（`.ms-reduced-motion`）与语义无障碍属性绑定 |
 | **自适应稳帧引擎** | `perf-tier` 按设备档位与实时帧率自动切换 `high` / `balanced` / `low`，低端机自动剥离高开销模糊与阴影 |
@@ -287,7 +295,9 @@ page {
 
 ## 本地运行与质量门禁
 
-本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全部 17 项门禁，覆盖 58 条蒸汽模式 AST 规则、样式与生命周期、回归测试、更新日志、录屏工具、TypeScript 契约及 Agent Skill 同步检查与自测。`--ci` 仅在缺少本机对标目录时跳过 `peer-copy-check`。
+本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全部 18 项门禁，覆盖 59 条蒸汽模式 AST 规则、样式与生命周期、回归测试、更新日志、录屏工具、TypeScript 契约及 Agent Skill 同步检查与自测。`--ci` 仅在缺少本机对标目录时跳过 `peer-copy-check`。
+
+第 7b 项 `module-release-parity` 按各包版本标签检查运行时改动，标签不可用时回退到 `--base <ref>`。开发时未升版会有警告。发布前运行 `npm run verify -- --release`，未升版或缺少基线都会阻止发布。版本记录或常量不一致、扩展引用缺失在两种模式下都会失败。
 
 ```bash
 npm install
@@ -303,7 +313,7 @@ npm run doctor
 | [mugsun-pc](https://github.com/mugsun/mugsun-pc) | `v1.1.0` | Vue 3.5 + Vite 7 + Element Plus 管理后台，动态菜单权限与亮暗双主题 |
 | [mugsun-core](https://github.com/mugsun/mugsun-core) | `v1.1.0` | Maven Central 公共基座（BOM + 零 Spring 工具包 + 17 个 Spring Boot 4 Starter） |
 | [mugsun-track](https://github.com/mugsun/mugsun-track) | `v1.0.0` | 自托管浏览器埋点 SDK（`@mugsun/track-web`，行为、Web Vitals、错误与会话回放） |
-| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.5`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
+| **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.6`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
 | `mugsun-app`（暂未公开） | `v1.1.0` | 跨端 uni-app x 应用基座模板，预配 `ms-ui`、暗黑主题、合规与后端对接（[文档](https://mugsun.com/app/)） |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.1.0` | 双语文档站 [mugsun.com](https://mugsun.com/) 与 `llms.txt` 源码 |
 | [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v2.0.0` | 19 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、技术文章、规划、多库迁移、TDD、巡检与审查） |

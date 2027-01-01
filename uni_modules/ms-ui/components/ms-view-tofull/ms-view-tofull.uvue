@@ -8,6 +8,7 @@
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { useMsBackStack } from '../../common/back-stack'
 	import { useWindowSize } from '../../common/window'
+	import { readMsViewportTopInset } from '../../common/safe-area'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 
 	defineOptions({
@@ -33,8 +34,8 @@
 		disabled?: boolean
 		/** 全屏固定层层级 z-index */
 		zIndex?: number
-		/** 自定义导航栏页面侵入状态栏时，是否为关闭按钮叠加状态栏顶部安全间距与微信胶囊避让 */
-		safeTop?: boolean
+		/** 顶部安全区与微信胶囊避让，null 按视口自动判断，true 强制开启，false 关闭 */
+		safeTop?: boolean | null
 		/** 打开与关闭全屏是否触发轻触觉反馈 */
 		haptic?: boolean
 		/** 外部自定义样式类 */
@@ -50,7 +51,7 @@
 		clickable: true,
 		disabled: false,
 		zIndex: 0,
-		safeTop: false,
+		safeTop: null,
 		haptic: true,
 		customClass: '',
 	})
@@ -151,32 +152,23 @@
 		return style
 	})
 
+	const closeTop = ref(0)
 	const closeStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		let topInset = 16
+		let topInset = closeTop.value > 0 ? closeTop.value + 12 : 16
 		let rightInset = 16
 		// #ifdef MP-WEIXIN
-		try {
-			const cap = uni.getMenuButtonBoundingClientRect()
-			const winW = winSize.width.value > 0 ? winSize.width.value : uni.getWindowInfo().windowWidth
-			if (cap != null && cap.bottom > 0) {
-				if (props.safeTop) {
+		if (props.safeTop == true || closeTop.value > 0) {
+			try {
+				const cap = uni.getMenuButtonBoundingClientRect()
+				const winW = winSize.width.value > 0 ? winSize.width.value : uni.getWindowInfo().windowWidth
+				if (cap != null && cap.bottom > 0) {
 					topInset = Math.round(cap.top)
 					if (cap.left > 0 && winW > cap.left) {
 						rightInset = Math.ceil(winW - cap.left) + 12
 					}
-				} else {
-					topInset = 16
 				}
-			}
-		} catch (_e) {
-			topInset = 16
-		}
-		// #endif
-		// #ifdef APP
-		if (props.safeTop) {
-			const st = uni.getWindowInfo().statusBarHeight
-			topInset = st > 0 ? st + 12 : 16
+			} catch (_e) {}
 		}
 		// #endif
 		style['top'] = topInset.toString() + 'px'
@@ -193,6 +185,9 @@
 
 	function syncViewportMetrics(): void {
 		const win = uni.getWindowInfo()
+		closeTop.value = props.safeTop == null
+			? readMsViewportTopInset()
+			: props.safeTop ? Math.max(win.safeAreaInsets?.top ?? 0, win.statusBarHeight ?? 0) : 0
 		// #ifdef WEB
 		// useMsZIndex() 分配 zIndex >= 1001（高于 Web uni-page-head 998），必须从 y=0 满屏覆盖，杜绝 44px 导航栏渗漏
 		fullTop.value = 0
@@ -445,7 +440,7 @@
 	)
 
 	watch(
-		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
+		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString() + ':' + (props.safeTop == null ? 'auto' : props.safeTop ? '1' : '0'),
 		() => {
 			if (fixed.value) {
 				syncViewportMetrics()

@@ -10,6 +10,7 @@
 		evaluateFormItemSync,
 		formValueToRawString,
 		hasTriggerRules,
+		isFormValueEmpty,
 		nextFormItemUid,
 		type MsFormBuiltinConfig,
 		type MsFormRule,
@@ -763,7 +764,7 @@
 				} else if (hasTriggerRules(effectiveRules.value, 'change')) {
 					const rawAtStart = formValueToRawString(effectiveValue.value)
 					const seq = ++validateSeq
-					evaluateAsync('change', hasBuiltinRules.value).then((msg: string) => {
+					evaluateAsync('change', hasBuiltinRules.value && !isFormValueEmpty(effectiveValue.value)).then((msg: string) => {
 						if (destroyed || seq != validateSeq || rawAtStart != formValueToRawString(effectiveValue.value)) return
 						applyValidateUi(msg)
 					})

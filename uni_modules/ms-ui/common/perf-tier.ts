@@ -10,6 +10,10 @@
  *   连续 6 窗高帧且冷却 >=8s 才逐级恢复且不越过硬件上限，杜绝抖动振荡与 rAF/定时器泄漏）。
  * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-device-info.html · api/animation-frame.md
  */
+// #ifdef MP-WEIXIN
+declare const wx: Record<string, any> | undefined
+// #endif
+
 import { ref } from 'vue'
 import { isMsConsentGranted, onMsConsentGranted } from './consent'
 
@@ -888,7 +892,7 @@ export function startMsFpsMonitor(options: MsFpsMonitorOptions | null = null): (
 			fpsHandleTimers.delete(myTimer)
 			myTimer = -1
 			release()
-		}, Math.round(options.maxDurationMs!)) as number
+		}, Math.round(options.maxDurationMs!)) as unknown as number
 		fpsHandleTimers.add(myTimer)
 	}
 

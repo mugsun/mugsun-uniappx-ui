@@ -1,6 +1,8 @@
 # ms-page
 
-统一页面骨架容器 v2：集成导航栏、页面四态（loading/ready/empty/error）、安全区、键盘避让、`autoTheme` 自动暗黑/品牌预设/大字类、独立 `#overlay` 弹层槽与 `beforeBack` 返回拦截钩子。
+页面骨架，集成导航栏、四态内容、安全区、键盘避让和独立弹层槽。
+
+在 `App.uvue` 的 `onLaunch` 或 `main.ts` 调用一次 `setupMsUI({ themeMode: 'auto' })`，让 `manifest.json` 的 `app.defaultAppTheme` 与之相同。`<ms-page>` 默认开启 `autoTheme`，无需再套主题容器。自定义根节点时，从 `@/uni_modules/ms-ui` 导入 `msThemeClass` 并绑定 `:class="msThemeClass('page')"`。两种页面均在 `onPageShow` 调用 `syncMsNavBar()` 同步原生导航栏。
 
 ## Props
 
@@ -19,7 +21,7 @@
 | `navbarFixed` | `boolean \| null` | `null` | 导航栏是否固定定位（不传时随 `navbarTransparent`） |
 | `surface` | `'page' \| 'card'` | `'page'` | 底色层级 |
 | `autoTheme` | `boolean` | `true` | 自动在页面根节点挂载 `msThemeClass()`（暗色、品牌预设、适老化大字、性能降级与减弱动效）；如需禁用可显式传 `:auto-theme="false"` |
-| `scrollable` | `boolean` | `true` | 内容区是否内置纵向滚动 |
+| `scrollable` | `boolean` | `true` | 内容区是否内置纵向滚动。支持运行时切换，关闭时取消未完成的表单定位 |
 | `scrollTop` | `number` | `0` | 滚动区纵向位置 |
 | `scrollIntoView` | `string` | `''` | 滚动到指定子元素 id |
 | `scrollWithAnimation` | `boolean` | `false` | 设置 `scrollTop` / `scrollIntoView` 时是否开启动画 |

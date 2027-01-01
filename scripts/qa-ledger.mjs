@@ -52,11 +52,44 @@ function sha256File(p) {
 	return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
 }
 
+export function canonicalPlatform(value) {
+	const name = typeof value === 'string' ? value.trim().toLowerCase() : ''
+	return name === 'app-harmony' ? 'harmony' : name
+}
+
+function uniquePlatforms(names) {
+	return [...new Set(names.map(canonicalPlatform).filter(Boolean))]
+}
+
 export function parsePlatforms(args) {
 	const index = args.indexOf('--platforms')
 	const raw = index === -1 ? 'harmony,android,ios,mp-weixin' : (args[index + 1] ?? '').trim()
 	if (raw.startsWith('--')) return []
-	return [...new Set(raw.split(',').map(name => name.trim()).filter(Boolean))]
+	return uniquePlatforms(raw.split(','))
+}
+
+// Old ledgers may use the compiler's app-harmony spelling. Never pick a winner
+// between two spellings for the same route, even if they occur in separate rows.
+export function readLedger(file) {
+	const ledger = JSON.parse(fs.readFileSync(file, 'utf8'))
+	if (Array.isArray(ledger.requiredPlatforms)) ledger.requiredPlatforms = uniquePlatforms(ledger.requiredPlatforms)
+	const names = new Map()
+	for (const tc of Array.isArray(ledger.cases) ? ledger.cases : []) {
+		const entries = Object.create(null)
+		const route = normalizeRoute(tc.route)
+		for (const [name, entry] of Object.entries(tc.platforms ?? {})) {
+			const plat = canonicalPlatform(name)
+			const cell = JSON.stringify([plat, route])
+			if (names.has(cell) && names.get(cell) !== name) {
+				console.error(`FAIL: [DuplicatePlatformAlias] ${route} contains both "${names.get(cell)}" and "${name}"`)
+				process.exit(1)
+			}
+			names.set(cell, name)
+			entries[plat] = entry
+		}
+		tc.platforms = entries
+	}
+	return ledger
 }
 
 export function readMotionReport(file) {
@@ -236,7 +269,7 @@ function cmdInit() {
 	const pages = extractPagesFromPagesJson(pagesJsonPath)
 	const now = new Date().toISOString()
 	const cases = pages.map((p) => {
-		const platObj = {}
+		const platObj = Object.create(null)
 		if (p.kind !== 'dialog-host') {
 			for (const plat of platforms) {
 				platObj[plat] = { status: 'PENDING' }
@@ -280,7 +313,7 @@ function cmdInit() {
 function cmdMark() {
 	const ledgerPath = getArg('--ledger')
 	const route = normalizeRoute(getArg('--route'))
-	const platform = getArg('--platform').trim()
+	const platform = canonicalPlatform(getArg('--platform'))
 	const videoPath = getArg('--video')
 	const filmstripPath = getArg('--filmstrip')
 	const reportPath = getArg('--report')
@@ -297,7 +330,7 @@ function cmdMark() {
 		process.exit(2)
 	}
 
-	const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+	const ledger = readLedger(ledgerPath)
 	const tc = (ledger.cases || []).find((c) => normalizeRoute(c.route) === route)
 	if (!tc) {
 		console.error(`FAIL: route "${route}" not found in ledger ${ledgerPath}`)
@@ -338,6 +371,10 @@ function cmdMark() {
 			rep = readMotionReport(reportPath)
 		} catch {
 			console.error('FAIL: [InvalidMotionReport] expected a JSON object')
+			process.exit(1)
+		}
+		if (canonicalPlatform(rep.platform) !== platform) {
+			console.error(`FAIL: [PlatformMismatch] report platform="${rep.platform ?? ''}" != expected="${platform}"`)
 			process.exit(1)
 		}
 		const realVidSha = sha256File(videoPath)
@@ -393,13 +430,13 @@ function cmdMark() {
 
 function cmdNext() {
 	const ledgerPath = getArg('--ledger')
-	const platform = getArg('--platform', '').trim()
+	const platform = canonicalPlatform(getArg('--platform'))
 	const limit = Math.max(1, Number(getArg('--limit', '10')) || 10)
 	if (!ledgerPath) {
 		console.error('Usage: node scripts/qa-ledger.mjs next --ledger <LEDGER.json> [--platform harmony] [--limit 10]')
 		process.exit(2)
 	}
-	const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+	const ledger = readLedger(ledgerPath)
 	const plats = platform ? [platform] : ledger.requiredPlatforms || ['harmony', 'android', 'ios', 'mp-weixin']
 	const navCases = (ledger.cases || []).filter((c) => c.kind !== 'dialog-host')
 	for (const p of plats) {
@@ -418,7 +455,7 @@ function cmdRender() {
 		console.error('Usage: node scripts/qa-ledger.mjs render --ledger <LEDGER.json>')
 		process.exit(2)
 	}
-	const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'))
+	const ledger = readLedger(ledgerPath)
 	const mdPath = writeLedgerFiles(ledgerPath, ledger)
 	console.log(`QA_LEDGER_RENDERED: ${mdPath}`)
 }

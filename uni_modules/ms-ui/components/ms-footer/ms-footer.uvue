@@ -77,6 +77,8 @@
 
 	const rootRef = ref<UniElement | null>(null)
 	const { metrics: safeMetrics, refresh: refreshSafeArea } = useSafeArea()
+	const pageFooterInset = inject('msPageFooterInset', computed((): number => 0))
+	const pageFooterKeyboard = inject('msPageFooterKeyboard', computed((): number => 0))
 	const { width: winWidth, height: winHeight } = useWindowSize()
 
 	watch([winWidth, winHeight], () => {
@@ -190,7 +192,9 @@
 
 	/** 始终显式输出 padding-bottom，确保动态关闭 safeArea 时 Android 蒸汽端不残留旧内联样式 */
 	const rootStyle = computed((): Record<string, string | number> => {
-		const extra = props.safeArea && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
+		const extra = props.safeArea && pageFooterKeyboard.value <= 0
+			? Math.max(0, safeMetrics.value.bottom - pageFooterInset.value)
+			: 0
 		return {
 			'padding-bottom': (BASE_PADDING_BOTTOM + extra).toString() + 'px',
 		}

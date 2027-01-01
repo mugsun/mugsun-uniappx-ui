@@ -39,6 +39,10 @@ for (const [msg, expected, page] of [
 	['E OplusPredictiveBackController: FATAL EXCEPTION: main', 'strict', route],
 	['E OplusPredictiveBackController: JSException: v1', 'strict', route],
 	['E app: NoSuchMethodException', 'strict', route],
+	['E IJankManager: slideSceneEnd unknown scene 1000 mScene:-1', null],
+	['E IJankManager: slideSceneEnd unknown scene 1001 mScene:-1', 'appErrors'],
+	['E IJankManager: slideSceneEnd unknown scene 1000 mScene:-1 TypeError', 'strict'],
+	['E app: slideSceneEnd unknown scene 1000 mScene:-1', 'appErrors'],
 	['W ServiceBindIntentUtils: Dynamic intent resolution failed: android.os.RemoteException: Failed to acquire ContentProviderClient', null, web],
 	['D ExifInterface: java.io.IOException: Invalid byte order: 3c73', null],
 	['E ExifInterface: java.io.IOException: Invalid byte order: 3c73', 'strict'],
@@ -231,7 +235,67 @@ function run(platform, args, mode = 'ok', status = 0) {
 	return result
 }
 const report = name => JSON.parse(fs.readFileSync(file(name + '/report.json'), 'utf8'))
+function checkCompileTools() {
+	const cli = file('compile-cli')
+	const log = file('compile.log')
+	const generated = '已从 uni-app x 项目编译生成鸿蒙项目'
+	const packaged = '运行包制作成功'
+	const success = generated + '\r\n' + packaged
+	function shell(script, args, status) {
+		const result = spawnSync('bash', [path.join(tools, script), ...args], {
+			cwd: tmp, encoding: 'utf8', timeout: 10000, env: { ...process.env, HX_CLI: cli },
+		})
+		assert.equal(result.status, status, result.stdout + result.stderr)
+		return result.stdout
+	}
+	function summary(text, status, ...args) {
+		fs.writeFileSync(log, text)
+		return shell('compile-summary.sh', [log, ...args], status)
+	}
+	const noisy = '\ufeff蒸汽模式 字节码 script lang: ts 当前工程12个页面\r\n' +
+		'\x1b[32m已从uni-app x项目编译生\u200b成鸿蒙项目\x1b[0m\r\n运\u200c行包制作成\u200d功'
+	assert.match(summary(noisy, 0), /蒸汽模式 字节码 script lang[:：]ts 当前工程12个页面 .*编译成功标记=1 编译错误=0/)
+	assert.match(summary('script lang：ts\nbuild COMPLETE', 0), /script lang[:：]ts .*编译成功标记=1/)
+	assert.match(summary('src/app-harmony/demo.ts\n编译成功', 0, 'android'), /编译成功标记=1/)
+	const legacyTitle = 'app-harmony rc=0 用时=5s'
+	assert.match(summary(success, 0, legacyTitle), /app-harmony rc=0 用时=5s \| .*编译成功标记=1/)
+	assert.match(summary('编译成功', 1, legacyTitle), /编译成功标记=0/)
+	for (const rc of ['bad', '', '  ', 'Infinity']) {
+		assert.match(summary('编译成功', 1, 'android', rc), /编译成功标记=1 编译错误=0/)
+	}
+	assert.match(summary('编译成功\n' + generated, 1), /编译成功标记=0/)
+	assert.match(summary('编译成功', 1, 'app-harmony'), /编译成功标记=0/)
+	assert.match(summary(packaged + '\n' + generated, 1, 'app-harmony'), /编译成功标记=0/)
+	assert.match(summary(success, 1, 'app-harmony', '7'), /编译成功标记=1 编译错误=0/)
+	const debug = summary(success + '\n未正确配置鸿蒙应用的包名，没有配置签名证书', 0, 'app-harmony', '0')
+	assert.match(debug, /鸿蒙调试提示=2/)
+	assert.match(debug, /没有配置签名证书/)
+	for (const problem of ['hvigor ERROR', 'hvigor FATAL', 'ArkTS:ERROR', 'ArkTS： FATAL', 'BUILD FAILED',
+		'ERROR TS123', 'ERROR ArkTS', '编译失败', '运行包制作失败', '生成鸿蒙项目失败', '安装鸿蒙工程依赖失败',
+		'[plugin:uni:app-uvue-css] ERROR: invalid', 'SyntaxError: v1']) {
+		const out = summary(success + '\n编译成功\n' + problem, 1, 'app-harmony')
+		assert.match(out, /编译成功标记=1 编译错误=1 样式告警=0/, problem)
+	}
+	const warning = "[plugin:uni:app-uvue-css] WARNING: Property 'x' is not supported on '<view>'"
+	assert.match(summary('编译成功\n' + warning, 0, 'app-android'), /编译错误=0 样式告警=1 属性告警=1/)
+
+	fs.writeFileSync(cli, `#!/bin/sh
+case "$2" in
+  app-ios) echo 'Build complete'; exit 7 ;;
+  app-harmony) echo '编译成功' ;;
+  app-android) echo '编译成功' ;;
+  *) exit 2 ;;
+esac`, { mode: 0o700 })
+	for (const bad of ['app-ios', 'app-harmony']) {
+		const out = shell('compile.sh', [tmp, file('logs'), bad, 'app-android'], 1)
+		assert.match(out, bad === 'app-ios' ? /app-ios rc=7 .*编译成功标记=1/ : /app-harmony rc=0 .*编译成功标记=0/)
+		assert.match(out, /app-android rc=0 .*编译成功标记=1/)
+	}
+	shell('compile.sh', [tmp, file('logs'), 'app-android'], 0)
+}
+
 try {
+	checkCompileTools()
 	const link = file('android-entry.mjs')
 	fs.symlinkSync(path.join(tools, 'android-crawl.mjs'), link)
 	const help = spawnSync(process.execPath, [link, '--help'], { encoding: 'utf8' })

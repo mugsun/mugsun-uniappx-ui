@@ -1197,25 +1197,26 @@ const suites = [
 				await page.waitForTimeout(600)
 				const graphVar = await page.evaluate(() => {
 					const c = document.querySelector('canvas')
-					if (!c || c.width === 0 || c.height === 0) return { ok: false, nonBg: 0 }
-					const ctx = c.getContext('2d')
-					if (!ctx) return { ok: false, nonBg: 0 }
+					const ctx = c && c.getContext('2d')
+					if (!ctx || !c.width || !c.height) return { ok: false, nodePixels: 0, bboxW: 0, bboxH: 0 }
 					const data = ctx.getImageData(0, 0, c.width, c.height).data
-					let nonBg = 0
-					const r0 = data[0], g0 = data[1], b0 = data[2], a0 = data[3]
-					for (let i = 0; i < data.length; i += 16) {
-						if (
-							Math.abs(data[i] - r0) > 8 ||
-							Math.abs(data[i + 1] - g0) > 8 ||
-							Math.abs(data[i + 2] - b0) > 8 ||
-							Math.abs(data[i + 3] - a0) > 8
-						) {
-							nonBg++
-						}
+					// 组织图的彩色根卡片与节点标记。5% 灰点阵和中性连线不计入节点。
+					let nodePixels = 0
+					let minX = c.width, maxX = -1, minY = c.height, maxY = -1
+					for (let i = 0; i < data.length; i += 4) {
+						const r = data[i], g = data[i + 1], b = data[i + 2]
+						if (data[i + 3] < 200 || Math.max(r, g, b) - Math.min(r, g, b) < 48) continue
+						nodePixels++
+						const x = (i / 4) % c.width, y = Math.floor(i / 4 / c.width)
+						minX = Math.min(minX, x)
+						maxX = Math.max(maxX, x)
+						minY = Math.min(minY, y)
+						maxY = Math.max(maxY, y)
 					}
-					return { ok: nonBg > 30, nonBg }
+					const bboxW = Math.max(0, maxX - minX + 1), bboxH = Math.max(0, maxY - minY + 1)
+					return { ok: nodePixels >= 80 && bboxW >= 10 && bboxH >= 10, nodePixels, bboxW, bboxH }
 				})
-				assert(graphVar.ok, 'ms-graph canvas rendered blank (nonBg pixels=' + graphVar.nonBg + ')')
+				assert(graphVar.ok, 'ms-graph canvas missing nodes ' + JSON.stringify(graphVar))
 
 				// 6. Between-time: selected range dates must NOT truncate into ellipsis
 				await openHashPage(page, BASE_URL, 'pages/demo/form/between-time', '#probe-between-time-shortcuts')

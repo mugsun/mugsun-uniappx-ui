@@ -80,3 +80,4 @@ declare const uni: {
 declare const wx: Record<string, any> | undefined
 declare const __wxConfig: Record<string, any> | undefined
 declare function getCurrentPages(): UniPage[]
+declare interface UniAnimation { cancel(): void }

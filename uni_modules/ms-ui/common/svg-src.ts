@@ -67,10 +67,7 @@ function utf8ToBase64(str: string): string {
 // #endif
 
 // #ifdef APP-HARMONY
-type PendingSvgCb = {
-	onOk: (path: string) => void
-	onFail: () => void
-}
+type PendingSvgCb = (path: string, writeFailed?: boolean) => void
 
 const MAX_HARMONY_SVG_CACHE = 256
 const harmonyPathCache = new Map<string, string>()
@@ -107,7 +104,7 @@ export function getCachedHarmonySvgPath(markup: string): string {
 
 export function writeHarmonySvgFile(
 	markup: string,
-	onOk: (path: string) => void,
+	onOk: PendingSvgCb,
 	onFail: () => void,
 	prefix: string = 'ms_illu_',
 ): void {
@@ -124,45 +121,33 @@ export function writeHarmonySvgFile(
 		} catch (_e) {}
 		return
 	}
-	const dir = typeof uni != 'undefined' && uni.env != null ? uni.env.CACHE_PATH : ''
-	if (dir == null || dir.length == 0) {
+	const cachePath = typeof uni != 'undefined' && uni.env != null ? uni.env.CACHE_PATH : ''
+	const dir = typeof cachePath == 'string' ? cachePath.trim() : ''
+	if (dir.length == 0) {
 		try {
-			onOk('data:image/svg+xml,' + encodeURIComponent(sanitizeUtf16(markup)))
-		} catch (_e) {
-			try {
-				onFail()
-			} catch (_e2) {}
-		}
+			onOk(encodeMsSvgDataUri(markup), true)
+		} catch (_e) {}
 		return
 	}
-	const targetPath = dir + '/' + prefix + hashSvg(markup) + '.svg'
+	const base = dir.replace(/\/+$/, '') + '/'
+	const targetPath = base + prefix + hashSvg(markup) + '.svg'
 	const existing = harmonyInflight.get(targetPath)
 	if (existing != null) {
-		existing.push({ onOk, onFail } as PendingSvgCb)
+		existing.push(onOk)
 		return
 	}
-	const queue: PendingSvgCb[] = [{ onOk, onFail } as PendingSvgCb]
+	const queue: PendingSvgCb[] = [onOk]
 	harmonyInflight.set(targetPath, queue)
-	const notifyOk = (path: string): void => {
-		const list = harmonyInflight.get(targetPath)
+	const finish = (written: boolean): void => {
+		// 只清理本次写入；订阅者可在失败回调里立即重试同一资源。
+		if (harmonyInflight.get(targetPath) != queue) return
 		harmonyInflight.delete(targetPath)
-		if (list != null) {
-			for (let i = 0; i < list.length; i++) {
-				try {
-					list[i].onOk(path)
-				} catch (_e) {}
-			}
-		}
-	}
-	const notifyFail = (): void => {
-		const list = harmonyInflight.get(targetPath)
-		harmonyInflight.delete(targetPath)
-		if (list != null) {
-			for (let i = 0; i < list.length; i++) {
-				try {
-					list[i].onFail()
-				} catch (_e) {}
-			}
+		if (written) setHarmonyCache(markup, targetPath)
+		const src = written ? targetPath : encodeMsSvgDataUri(markup)
+		for (let i = 0; i < queue.length; i++) {
+			try {
+				queue[i](src, !written)
+			} catch (_e) {}
 		}
 	}
 	try {
@@ -171,16 +156,11 @@ export function writeHarmonySvgFile(
 			filePath: targetPath,
 			data: markup,
 			encoding: 'utf-8',
-			success: () => {
-				setHarmonyCache(markup, targetPath)
-				notifyOk(targetPath)
-			},
-			fail: () => {
-				notifyFail()
-			},
+			success: () => finish(true),
+			fail: () => finish(false),
 		})
-	} catch (_) {
-		notifyFail()
+	} catch (_e) {
+		finish(false)
 	}
 }
 // #endif

@@ -74,6 +74,81 @@ function runNode(script, args) {
 	return { status: r.status, combined: `${r.stdout || ''}\n${r.stderr || ''}` }
 }
 
+function checkPlatformEvidence(markArgs, validCase) {
+	const dir = path.join(tmpDir, 'platform-evidence')
+	fs.mkdirSync(dir)
+	const file = path.join(dir, 'LEDGER.json')
+	const read = p => JSON.parse(fs.readFileSync(p, 'utf8'))
+	const write = fixture => fs.writeFileSync(file, JSON.stringify({ requiredPlatforms: ['app-harmony', 'android'], cases: [fixture] }))
+	const verify = () => runNode(FOUR_PLAT_GATE, ['--ledger', file, '--platforms', 'android, APP-HARMONY ,harmony',
+		'--min-video-bytes', '512', '--min-filmstrip-bytes', '512'])
+	const reportPath = path.join(dir, 'motion-report.json')
+	const mark = markArgs.slice()
+	mark[mark.indexOf('--ledger') + 1] = file
+	mark[mark.indexOf('--platform') + 1] = ' App-Harmony '
+	mark[mark.indexOf('--report') + 1] = reportPath
+	const { android, harmony } = validCase.platforms
+	const report = read(harmony.reportPath)
+	const fixture = { ...validCase, platforms: { android, 'app-harmony': { ...harmony, reportPath } } }
+	// Keep the other artifact independent and the hash valid, even when the file has a different path.
+	for (const kind of ['video', 'filmstrip']) {
+		const key = kind + 'Path', hash = kind + 'Sha256'
+		const copy = path.join(dir, 'copy' + path.extname(android[key]))
+		fs.copyFileSync(android[key], copy)
+		const duplicate = structuredClone(fixture)
+		duplicate.platforms['app-harmony'][key] = copy
+		fs.writeFileSync(reportPath, JSON.stringify({ ...report, [hash]: read(android.reportPath)[hash] }))
+		write(duplicate)
+		const result = verify()
+		assertCase('[Base-Fail] Harmony rejects Android ' + kind + ' reuse on the same route',
+			result.status === 1 && result.combined.includes('[DuplicateEvidenceHash]') &&
+			result.combined.includes('failures=1'), result.combined)
+	}
+	write(fixture)
+	for (const platform of [undefined, 'android']) {
+		fs.writeFileSync(reportPath, JSON.stringify({ ...report, platform }))
+		const result = verify()
+		assertCase('[Base-Fail] verifier rejects report platform=' + platform,
+			result.status === 1 && result.combined.includes('[PlatformMismatch]'), result.combined)
+		const original = fs.readFileSync(file, 'utf8')
+		const rejected = runNode(QA_LEDGER, mark)
+		assertCase('[Base-Fail] mark rejects report platform=' + platform + ' without writing',
+			rejected.status === 1 && rejected.combined.includes('[PlatformMismatch]') &&
+			fs.readFileSync(file, 'utf8') === original, rejected.combined)
+	}
+
+	fs.writeFileSync(reportPath, JSON.stringify({ ...report, platform: ' APP-Harmony ' }))
+	const distinct = verify()
+	assertCase('[Head-Pass] legacy app-harmony key, CLI aliases and separate Android evidence',
+		distinct.status === 0 && distinct.combined.includes('android=1/1, harmony=1/1 (failures=0)'), distinct.combined)
+	const marked = runNode(QA_LEDGER, mark)
+	const ledger = read(file)
+	const next = runNode(QA_LEDGER, ['next', '--ledger', file, '--platform', 'APP-HARMONY'])
+	assertCase('[Head-Pass] mark, next, JSON and Markdown agree on one Harmony cell',
+		marked.status === 0 && ledger.requiredPlatforms.join() === 'harmony,android' &&
+		ledger.cases[0].platforms.harmony?.status === 'PASS' && !ledger.cases[0].platforms['app-harmony'] &&
+		next.status === 0 && next.combined.includes('[harmony] remaining=0/1') &&
+		fs.readFileSync(path.join(dir, 'LEDGER.md'), 'utf8').includes('| `harmony` | 1 |'), marked.combined + next.combined)
+
+	fixture.platforms.harmony = { status: 'PENDING' }
+	write(fixture)
+	const conflict = verify()
+	assertCase('[Base-Fail] verifier rejects conflicting Harmony aliases',
+		conflict.status === 1 && conflict.combined.includes('[DuplicatePlatformAlias]'), conflict.combined)
+	const original = fs.readFileSync(file, 'utf8')
+	const rejected = runNode(QA_LEDGER, mark)
+	assertCase('[Base-Fail] mark cannot overwrite conflicting Harmony aliases',
+		rejected.status === 1 && rejected.combined.includes('[DuplicatePlatformAlias]') &&
+		fs.readFileSync(file, 'utf8') === original, rejected.combined)
+	fs.writeFileSync(file, JSON.stringify({ cases: [
+		{ route: validCase.route, platforms: { android, harmony } },
+		{ route: '/' + validCase.route + '?v=1', platforms: { android, 'app-harmony': harmony } },
+	] }))
+	const split = verify()
+	assertCase('[Base-Fail] aliases in separate rows cannot claim the same normalized route',
+		split.status === 1 && split.combined.includes('[DuplicatePlatformAlias]'), split.combined)
+}
+
 function checkInvalidReports(markArgs, ledgerPath, validCase, plat) {
 	const original = fs.readFileSync(ledgerPath, 'utf8')
 	const mdPath = path.join(path.dirname(ledgerPath), 'LEDGER.md')
@@ -252,6 +327,7 @@ try {
 		'motion',
 	])
 	const rep5 = JSON.parse(fs.readFileSync(path.join(out5, 'valid-interactive-motion-report.json'), 'utf8'))
+	assertCase('[Head-Pass] motion report records --platform', rep5.platform === 'ios', r5.combined)
 	assertCase(
 		'[Head-Pass] video-motion-gate passes real local-motion video with watermark & SHA-256',
 		r5.status === 0 &&
@@ -498,6 +574,14 @@ try {
 	const ledgerOutDir = path.join(tmpDir, 'qa-ledger-e2e')
 	const initRes = runNode(QA_LEDGER, ['init', '--out', ledgerOutDir, '--pages-json', twoPagesJson])
 	const e2eLedgerPath = path.join(ledgerOutDir, 'LEDGER.json')
+	const aliasOut = path.join(tmpDir, 'alias-platforms')
+	const aliasInit = runNode(QA_LEDGER, ['init', '--out', aliasOut, '--pages-json', twoPagesJson,
+		'--platforms', ' APP-Harmony,custom-foo,harmony '])
+	const alias = JSON.parse(fs.readFileSync(path.join(aliasOut, 'LEDGER.json'), 'utf8'))
+	assertCase('[Head-Pass] init folds Harmony aliases while preserving custom platforms',
+		aliasInit.status === 0 && alias.requiredPlatforms.join() === 'harmony,custom-foo' &&
+		alias.cases.filter(c => c.kind === 'page').every(c => Object.keys(c.platforms).join() === 'harmony,custom-foo'),
+		aliasInit.combined)
 	const uniqueOut = path.join(tmpDir, 'unique-platforms')
 	const uniqueInit = runNode(QA_LEDGER, ['init', '--out', uniqueOut, '--pages-json', twoPagesJson,
 		'--platforms', ' ios,custom-os, ios ,android,custom-os, '])
@@ -566,6 +650,7 @@ try {
 				'APPROVE',
 			]
 			if (ri === 0 && plat === platforms[0]) {
+				checkPlatformEvidence(markArgs, validCases[ri])
 				checkInvalidReports(markArgs, e2eLedgerPath, validCases[ri], plat)
 				for (const [flag, replacement] of [
 					['--actions'], ['--runtime-errors'], ['--log-capture-status'], ['--log-capture-status', 'failed'], ['--actions', '0'],

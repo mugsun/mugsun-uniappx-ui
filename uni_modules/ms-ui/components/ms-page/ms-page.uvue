@@ -5,6 +5,7 @@
 	import { msActiveDark, msPrimaryHex } from '../../common/brand'
 	import { msThemeClass } from '../../common/theme'
 	import { useSafeArea } from '../../common/safe-area'
+	import { MS_SCROLL_HOST, type MsScrollHost, type MsScrollHostFrame } from '../../common/scroll-host'
 	import { useKeyboard } from '../../common/keyboard'
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
@@ -240,6 +241,8 @@
 		return style
 	})
 
+	const pageInstance = getCurrentInstance()
+	const scrollRef = ref<UniElement | null>(null)
 	const innerScrollTop = ref(props.scrollTop)
 	const detectedOffline = ref(false)
 	const networkType = ref('unknown')
@@ -269,6 +272,8 @@
 	watch(
 		(): number => props.scrollTop,
 		(next: number) => {
+			cancelHostScroll()
+			lastScrollY = next
 			innerScrollTop.value = next
 		},
 	)
@@ -456,7 +461,7 @@
 		emit('retry')
 	}
 
-	let lastScrollY = 0
+	let lastScrollY = props.scrollTop
 	let scrollResetTimer = -1
 
 	function clearScrollResetTimer(): void {
@@ -498,6 +503,137 @@
 		// #endif
 	}
 
+	let scrollMeasureSeq = 0
+	let scrollMeasureTimer = -1
+	let pendingMeasure: ((frame: MsScrollHostFrame | null) => void) | null = null
+
+	function finishScrollMeasure(frame: MsScrollHostFrame | null): void {
+		if (scrollMeasureTimer != -1) clearTimeout(scrollMeasureTimer)
+		scrollMeasureTimer = -1
+		const resolve = pendingMeasure
+		pendingMeasure = null
+		if (resolve != null) resolve(frame)
+	}
+
+	function cancelHostScroll(): void {
+		scrollSeq = scrollSeq + 1
+		clearScrollResetTimer()
+		finishScrollMeasure(null)
+	}
+
+	function measureScrollFrame(): Promise<MsScrollHostFrame | null> {
+		const measureId = ++scrollMeasureSeq
+		finishScrollMeasure(null)
+		if (isDestroyed || !props.scrollable) return Promise.resolve(null)
+		const seq = scrollSeq
+		return new Promise<MsScrollHostFrame | null>((resolve) => {
+			pendingMeasure = resolve
+			const isCurrent = (): boolean =>
+				!isDestroyed && props.scrollable && seq == scrollSeq && measureId == scrollMeasureSeq
+			const finish = (top: number | null): void => {
+				if (pendingMeasure != resolve) return
+				finishScrollMeasure(isCurrent() && top != null && Number.isFinite(top)
+					? { top, scrollTop: lastScrollY, isCurrent }
+					: null)
+			}
+			const cancel = (): void => finish(null)
+			scrollMeasureTimer = setTimeout(cancel, 500)
+			const queryRect = (): void => {
+				if (pendingMeasure != resolve) return
+				const proxy = pageInstance?.proxy
+				if (proxy == null) {
+					cancel()
+					return
+				}
+				try {
+					const query = uni.createSelectorQuery().in(proxy)
+					const node = query.select('.ms-page__scroll')
+					// 同批读取矩形与实时偏移。各端回调顺序不同，缺少偏移能力时保留最近位置。
+					let top: number | null = null
+					let offset: number | null = null
+					let offsetReady = typeof node.scrollOffset != 'function'
+					const settle = (): void => {
+						if (!offsetReady || top == null || pendingMeasure != resolve) return
+						if (isCurrent() && offset != null) lastScrollY = offset
+						finish(top)
+					}
+					if (!offsetReady) {
+						try {
+							node.scrollOffset((res: any) => {
+								const y = res?.scrollTop
+								if (typeof y == 'number' && Number.isFinite(y)) offset = y
+								offsetReady = true
+								settle()
+							})
+						} catch (_e) {
+							offsetReady = true
+						}
+					}
+					node.boundingClientRect((rect: any) => {
+						if (pendingMeasure != resolve) return
+						if (!Number.isFinite(rect?.top)) {
+							cancel()
+							return
+						}
+						top = rect.top
+						if (!offsetReady) {
+							// 部分平台提供 scrollOffset 却不回调，短暂等待后沿用最近的滚动位置。
+							if (scrollMeasureTimer != -1) clearTimeout(scrollMeasureTimer)
+							scrollMeasureTimer = setTimeout(() => finish(top), 40)
+							return
+						}
+						settle()
+					})
+					query.exec()
+				} catch (_e) {
+					cancel()
+				}
+			}
+			// #ifndef MP-WEIXIN
+			try {
+				const el = scrollRef.value
+				if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+					const pending = el.getBoundingClientRectAsync()
+					if (pending != null) {
+						pending.then((rect: DOMRect) => {
+							if (rect != null && Number.isFinite(rect.top)) finish(rect.top)
+							else queryRect()
+						}, queryRect)
+						return
+					}
+				}
+			} catch (_e) {}
+			// #endif
+			queryRect()
+		})
+	}
+
+	function scrollToOffset(top: number): void {
+		if (isDestroyed || !props.scrollable || !Number.isFinite(top)) return
+		cancelHostScroll()
+		const target = Math.max(0, top)
+		if (innerScrollTop.value == target && Math.abs(lastScrollY - target) >= 0.5) {
+			// 用户手势滚走后，先回写真实位置，跨帧再发相同的目标值。
+			const seq = scrollSeq
+			innerScrollTop.value = lastScrollY
+			scrollResetTimer = setTimeout(() => {
+				scrollResetTimer = -1
+				if (isDestroyed || !props.scrollable || seq != scrollSeq) return
+				innerScrollTop.value = target
+				lastScrollY = target
+			}, 32)
+			return
+		}
+		innerScrollTop.value = target
+		lastScrollY = target
+	}
+
+	provide<MsScrollHost>(MS_SCROLL_HOST, { measure: measureScrollFrame, scrollTo: scrollToOffset })
+	watch((): boolean => props.scrollable, () => {
+		cancelHostScroll()
+		lastScrollY = innerScrollTop.value
+	})
+
 	function onScroll(event: UniScrollEvent): void {
 		const top = event != null && event.detail != null ? event.detail.scrollTop : 0
 		if (typeof top == 'number' && top >= 0) {
@@ -537,8 +673,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
-		scrollSeq = scrollSeq + 1
-		clearScrollResetTimer()
+		cancelHostScroll()
 		bypassNextBack = false
 		clearBypassTimer()
 		stopNetworkWatch()
@@ -615,6 +750,7 @@
 		<template v-else-if="scrollable">
 			<!-- #ifdef APP-ANDROID -->
 			<scroll-view
+				ref="scrollRef"
 				class="ms-page__scroll"
 				direction="vertical"
 				:scroll-top="innerScrollTop"
@@ -641,6 +777,7 @@
 			<!-- #endif -->
 			<!-- #ifndef APP-ANDROID -->
 			<scroll-view
+				ref="scrollRef"
 				class="ms-page__scroll"
 				direction="vertical"
 				:scroll-top="innerScrollTop"
@@ -716,6 +853,9 @@
 		flex: 1;
 		min-height: 0;
 		width: 100%;
+		/* #ifdef APP-ANDROID */
+		overflow: hidden;
+		/* #endif */
 	}
 
 	.ms-page__body {

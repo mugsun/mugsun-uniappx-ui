@@ -820,6 +820,27 @@
 
 	const isClosing = ref(false)
 
+	function finishClose(index: number): void {
+		clearHideTimer()
+		isClosing.value = false
+		activeIndex.value = -1
+		draft.value = [] as string[]
+		panelSlidIn.value = false
+		overlayMounted.value = false
+		if (index >= 0) emit('close', index)
+	}
+
+	function closeEmptyMenus(): void {
+		// 作废仍在测量中的 open 以及进行中的退场回调。
+		animSeq++
+		clearSettleTimers()
+		// #ifdef MP-WEIXIN
+		mpFadeStop(maskFadeJob)
+		mpFadeStop(panelFadeJob)
+		// #endif
+		finishClose(activeIndex.value)
+	}
+
 	function close(): void {
 		if (activeIndex.value < 0 && !overlayMounted.value) {
 			animSeq++
@@ -836,15 +857,7 @@
 			if (isDestroyed || seq != animSeq || !isClosing.value) {
 				return
 			}
-			clearHideTimer()
-			isClosing.value = false
-			activeIndex.value = -1
-			draft.value = [] as string[]
-			panelSlidIn.value = false
-			overlayMounted.value = false
-			if (index >= 0) {
-				emit('close', index)
-			}
+			finishClose(index)
 		}
 		if (props.showOverlay) {
 			animateOpacity(maskElId(), 1, 0, null)
@@ -1061,6 +1074,10 @@
 		(): string => JSON.stringify([props.modelValue, sourceSlotCount(), normalizedMenus.value, normalizedOptions.value]),
 		() => {
 			initSelection(props.modelValue == null)
+			if (normalizedMenus.value.length == 0) {
+				closeEmptyMenus()
+				return
+			}
 			if (overlayMounted.value) {
 				// 外部值只同步已提交的选择，打开中的草稿只剔除失效项。
 				if (editableMenu() != null) pruneDraft()
@@ -1104,7 +1121,7 @@
 </script>
 
 <template>
-	<view :class="rootClass">
+	<view v-if="normalizedMenus.length > 0 || overlayMounted" :class="rootClass">
 		<view ref="barRef" class="ms-dropdown__bar">
 			<view
 				v-for="menu in normalizedMenus"

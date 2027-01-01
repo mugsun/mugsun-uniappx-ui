@@ -127,6 +127,13 @@
 		return props.mode
 	})
 
+	const slots = useSlots()
+
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
+
+	const showLabel = computed((): boolean => !formField.inFormItem || props.label.length > 0)
 	const resolvedLabel = computed((): string => {
 		if (props.label.length > 0) {
 			return props.label
@@ -280,6 +287,7 @@
 
 	const boxClass = computed((): string => {
 		const parts: string[] = ['ms-china-input__box']
+		if (formField.inFormItem) parts.push('ms-china-input__form-surface')
 		if (effectiveMode.value == 'idcard' && !effectiveDisabled.value) {
 			parts.push('ms-china-input__box--tap')
 		}
@@ -306,6 +314,7 @@
 
 	function plateCellClass(slotIdx: number, ch: string): string {
 		const parts: string[] = ['ms-china-input__plate-cell']
+		if (formField.inFormItem) parts.push('ms-china-input__form-surface')
 		if (slotIdx == 7) {
 			parts.push(ch.length > 0 ? 'ms-china-input__plate-cell--nev-on' : 'ms-china-input__plate-cell--nev')
 		}
@@ -355,7 +364,7 @@
 	)
 
 	function onPhoneInput(evt: UniInputEvent): string | void {
-		if (effectiveDisabled.value) {
+		if (destroyed || effectiveDisabled.value || effectiveMode.value != 'phone') {
 			return
 		}
 		const typed = msSafeString(evt.detail.value)
@@ -376,7 +385,7 @@
 	}
 
 	function onPhoneFocus(): void {
-		if (effectiveDisabled.value) {
+		if (destroyed || effectiveDisabled.value || effectiveMode.value != 'phone') {
 			return
 		}
 		focused.value = true
@@ -384,9 +393,7 @@
 		emit('focus')
 	}
 
-	function onPhoneBlur(): void {
-		focused.value = false
-		inputFocus.value = false
+	function notifyBlur(): void {
 		if (rawVal.value.length > 0) {
 			touched.value = true
 		}
@@ -394,13 +401,22 @@
 		emit('blur')
 	}
 
+	function onPhoneBlur(): void {
+		if (destroyed || (!focused.value && !inputFocus.value)) return
+		focused.value = false
+		inputFocus.value = false
+		notifyBlur()
+	}
+
+	let focusSeq = 0
 	function onMaskedPhoneTap(): void {
 		if (effectiveDisabled.value) {
 			return
 		}
 		masked.value = false
+		const seq = ++focusSeq
 		msNextTick(() => {
-			if (destroyed) return
+			if (destroyed || seq != focusSeq || effectiveMode.value != 'phone') return
 			if (!effectiveDisabled.value) inputFocus.value = true
 		}, instance)
 	}
@@ -410,7 +426,7 @@
 	// #endif
 
 	function openKeyboard(): void {
-		if (effectiveDisabled.value) {
+		if (destroyed || effectiveDisabled.value || effectiveMode.value == 'phone') {
 			return
 		}
 		if (masked.value) {
@@ -427,9 +443,11 @@
 			mpKbTimer = -1
 		}
 		if (needMount) {
+			const seq = focusSeq
 			mpKbTimer = setTimeout(() => {
+				if (destroyed || seq != focusSeq) return
 				mpKbTimer = -1
-				if (!destroyed && !effectiveDisabled.value) kbOpen.value = true
+				if (!effectiveDisabled.value && effectiveMode.value != 'phone') kbOpen.value = true
 			}, 24) as number
 		} else {
 			kbOpen.value = true
@@ -442,7 +460,7 @@
 	}
 
 	function onKbVisibleChange(vis: boolean): void {
-		if (vis && effectiveDisabled.value) return
+		if (destroyed || (vis && (effectiveDisabled.value || effectiveMode.value == 'phone'))) return
 		// #ifdef MP-WEIXIN
 		if (!vis && mpKbTimer != -1) {
 			clearTimeout(mpKbTimer)
@@ -451,33 +469,40 @@
 		// #endif
 		if (vis == kbOpen.value) return
 		kbOpen.value = vis
-		if (!vis) {
-			if (rawVal.value.length > 0) {
-				touched.value = true
-			}
-			formField.notifyBlur()
-			emit('blur')
-		}
+		if (!vis) notifyBlur()
 	}
 
-	watch(effectiveDisabled, (disabled: boolean) => {
-		if (!disabled) return
-		if (focused.value || inputFocus.value) {
-			inputFocus.value = false
-			focused.value = false
-			uni.hideKeyboard()
-		}
+	function closeInput(): void {
+		focusSeq++
+		const nativeActive = focused.value || inputFocus.value
+		const needsBlur = nativeActive || kbOpen.value
 		// #ifdef MP-WEIXIN
 		if (mpKbTimer != -1) {
 			clearTimeout(mpKbTimer)
 			mpKbTimer = -1
 		}
 		// #endif
-		if (kbOpen.value) onKbVisibleChange(false)
+		kbOpen.value = false
+		inputFocus.value = false
+		focused.value = false
+		if (nativeActive) {
+			try {
+				uni.hideKeyboard()
+			} catch (_e) {}
+		}
+		if (needsBlur) notifyBlur()
+	}
+
+	watch(effectiveMode, () => {
+		closeInput()
+	})
+
+	watch(effectiveDisabled, (disabled: boolean) => {
+		if (disabled) closeInput()
 	})
 
 	function onKbUpdate(val: string): void {
-		if (effectiveDisabled.value) return
+		if (destroyed || !kbOpen.value || effectiveDisabled.value || effectiveMode.value == 'phone') return
 		commit(val)
 	}
 
@@ -556,8 +581,11 @@
 
 <template>
 	<view ref="rootRef" :class="rootClass">
-		<view class="ms-china-input__head">
-			<view class="ms-china-input__label-row">
+		<view
+			v-if="showLabel || canToggleMask || (clearable && !effectiveDisabled && rawVal.length > 0) || hasSlot('action')"
+			:class="showLabel ? 'ms-china-input__head' : 'ms-china-input__head ms-china-input__head--actions-only'"
+		>
+			<view v-if="showLabel" class="ms-china-input__label-row">
 				<text v-if="required" class="ms-china-input__req">*</text>
 				<text class="ms-china-input__label" flatten>{{ resolvedLabel }}</text>
 			</view>
@@ -752,6 +780,10 @@
 		justify-content: space-between;
 		min-height: 36px;
 		margin-bottom: $ms-space-1;
+	}
+
+	.ms-china-input__head--actions-only {
+		justify-content: flex-end;
 	}
 
 	.ms-china-input__label-row {
@@ -999,6 +1031,10 @@
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
 		align-items: center;
 		justify-content: center;
+	}
+
+	.ms-china-input__form-surface {
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
 	}
 
 	.ms-china-input__plate-cell--active {

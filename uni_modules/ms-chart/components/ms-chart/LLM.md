@@ -10,6 +10,7 @@
 | list | `Record<string, any>[]` | `[]` | 每项 `label` + `value`；散点可用 `x`/`y` |
 | compareList | `Record<string, any>[]` | `[]` | 第二系列（折线/面积/柱）；饼/雷达/散点/漏斗忽略 |
 | height | `number` | `220` | 画布高度 px |
+| bordered | `boolean` | `true` | 图表外框。嵌入已有边框的卡片时传 `:bordered="false"` |
 | showGrid | `boolean` | `true` | 直角系横向网格与刻度 |
 | showLabel | `boolean` | `true` | 数值 / 占比标签 |
 | showLegend | `boolean` | `false` | 饼图下方图例；多系列时为可点隐系列图例 |

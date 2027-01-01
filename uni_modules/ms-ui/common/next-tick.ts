@@ -25,14 +25,14 @@ export function msNextTick(fn: () => void, instance?: any): void {
 	}
 	const proxy = instance != null ? (instance.proxy != null ? instance.proxy : instance) : null
 	if (proxy != null && typeof proxy.$nextTick == 'function') {
-		timer = setTimeout(run, 36)
+		timer = setTimeout(run, 36) as unknown as number
 		try {
 			proxy.$nextTick(run)
 		} catch (_e) {
 			run()
 		}
 	} else {
-		timer = setTimeout(run, 24)
+		timer = setTimeout(run, 24) as unknown as number
 	}
 	// #endif
 	// #ifndef MP-WEIXIN

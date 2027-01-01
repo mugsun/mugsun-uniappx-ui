@@ -81,6 +81,8 @@
 		correctedNoticeText?: string
 		/** true 经 ms-popup 底部弹出，false 直接内联渲染面板 */
 		usePopup?: boolean
+		/** 弹窗模式下显示内置触发区，外部控制弹窗时可关闭 */
+		showTrigger?: boolean
 		/** 可选列单位后缀 */
 		columnUnits?: string[]
 		/** 一行表单标题（传非空且未写默认槽时以表单行形态渲染） */
@@ -117,6 +119,7 @@
 		invertedNoticeText: '开始晚于结束，确认时将自动调整起止顺序',
 		correctedNoticeText: '已自动调整起止顺序',
 		usePopup: true,
+		showTrigger: true,
 		columnUnits: (): string[] => [] as string[],
 		fieldLabel: '',
 		placeholder: '请选择时间区间',
@@ -726,7 +729,7 @@
 <template>
 	<view :class="rootClass">
 		<view
-			v-if="usePopup"
+			v-if="usePopup && showTrigger"
 			:class="effectiveDisabled ? (formField.formItemDisabled.value ? 'ms-between-time__trigger ms-between-time__trigger--disabled' : 'ms-between-time__trigger ms-between-time__trigger--disabled ms-between-time__trigger--disabled-fade') : 'ms-between-time__trigger'"
 			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: effectiveDisabled ? -1 : 0, 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': safeFieldLabel.length > 0 ? safeFieldLabel : _i18nTitle })"
 			@click="open"

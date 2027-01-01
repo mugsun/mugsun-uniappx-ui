@@ -28,14 +28,15 @@
 		preview: string
 	}
 
+	type EntryLevel = 'success' | 'warning' | 'error'
+
 	type NormalizedEntry = {
 		origIndex: number
 		key: string
 		api: string
 		status: string
 		time: string
-		isError: boolean
-		isSuccess: boolean
+		level: EntryLevel
 		isSlow: boolean
 		detail: string
 		raw: Record<string, any>
@@ -250,28 +251,24 @@
 		return stringifySafe(row[key])
 	}
 
-	function isErrorStatus(statusText: string): boolean {
-		const trimmed = statusText.trim()
-		if (trimmed.length == 0 || trimmed == '—') {
-			return false
+	function classifyStatus(statusText: string, explicitLevel?: string): EntryLevel {
+		const level = typeof explicitLevel == 'string' ? explicitLevel.trim().toLowerCase() : ''
+		if (level == 'error' || level == 'danger' || level == 'fatal') return 'error'
+		if (level == 'warn' || level == 'warning') return 'warning'
+		if (level == 'success' || level == 'ok') return 'success'
+
+		const status = String(statusText).trim().toLowerCase()
+		const http = status.match(/^(?:http(?:\/\d(?:\.\d)?)?\s+)?(\d{3})(?:\s|$)/)
+		if (http != null) {
+			const code = Number(http[1])
+			if (code >= 400 || code == 0) return 'error'
+			if (code >= 200 && code < 300) return 'success'
+			return 'warning'
 		}
-		const upper = trimmed.toUpperCase()
-		if (
-			upper == '0' ||
-			upper.startsWith('-') ||
-			upper.includes('ERR') ||
-			upper.includes('TIMEOUT') ||
-			upper.includes('FAIL') ||
-			upper.includes('ABORT') ||
-			upper.includes('CANCEL')
-		) {
-			return true
-		}
-		const n = parseInt(trimmed, 10)
-		if (!isNaN(n) && (n <= 0 || n >= 400)) {
-			return true
-		}
-		return false
+		if (/^0$|^-\d+(?:\s|$)|^err(?:or)?_|失败|错误|异常|超时|拒绝|err(?:or)?\b|timeout|timed out|fail|abort|cancel|denied|reject/.test(status)) return 'error'
+		if (/拦截|警告|warn|block|(?:未能?|不|没有)(?:完成|成功|读|加载)|\bnot\s+(?:loaded|read|done|completed?|success(?:ful)?|ok)\b/.test(status)) return 'warning'
+		if (/成功|已读|已加载|完成|\b(?:ok|success|successful|succeeded|loaded|done|completed?|read)\b/.test(status)) return 'success'
+		return 'warning'
 	}
 
 	function buildRowDetail(row: Record<string, any>): string {
@@ -291,31 +288,53 @@
 		return parts.join('  |  ')
 	}
 
-	function isSuccessStatus(statusText: string): boolean {
-		const n = parseInt(statusText.trim(), 10)
-		return !isNaN(n) && n >= 200 && n < 300
+	// 只格式化展示列，事件、复制报告和行标识保留原时间。
+	function displayEntryTime(timeText: string): string {
+		const raw = String(timeText).trim()
+		const epoch = /^(?:\d{10}|\d{13})$/.test(raw)
+		if (!epoch && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/i.test(raw)) return raw
+		const ts = epoch ? Number(raw) * (raw.length == 10 ? 1000 : 1) : Date.parse(raw)
+		return Number.isFinite(ts) ? diagnosticTime(ts) : raw
 	}
 
 	function isSlowDuration(timeText: string): boolean {
-		const m = timeText.match(/(\d+(?:\.\d+)?)/)
+		const m = String(timeText).trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s)$/i)
 		if (m == null) return false
-		const ms = parseFloat(m[1])
-		return !isNaN(ms) && ms >= 500
+		const ms = Number(m[1]) * (m[2].toLowerCase() == 's' ? 1000 : 1)
+		return Number.isFinite(ms) && ms >= 500
+	}
+
+	function detailClass(level: string): string {
+		if (level == 'error') return 'ms-devtool__detail ms-devtool__detail--error'
+		if (level == 'warning' || level == 'warn') return 'ms-devtool__detail ms-devtool__detail--warning'
+		return 'ms-devtool__detail'
+	}
+
+	function itemCountText(count: number, storage: boolean): string {
+		const unit = storage
+			? msConfig.t(count == 1 ? 'devtoolItemUnit' : 'devtoolItemsUnit', '项')
+			: msConfig.t(count == 1 ? 'devCountOne' : 'devCountUnit', '条')
+		return count.toString() + ' ' + unit
 	}
 
 	function statusPillClass(entry: NormalizedEntry): string {
-		if (entry.isError) return 'ms-devtool__status-pill ms-devtool__status-pill--error'
-		if (entry.isSuccess) return 'ms-devtool__status-pill ms-devtool__status-pill--ok'
+		if (entry.level == 'error') return 'ms-devtool__status-pill ms-devtool__status-pill--error'
+		if (entry.level == 'success') return 'ms-devtool__status-pill ms-devtool__status-pill--ok'
 		return 'ms-devtool__status-pill ms-devtool__status-pill--warn'
 	}
 
 	function statusPillTextClass(entry: NormalizedEntry): string {
-		if (entry.isError) return 'ms-devtool__status-text ms-devtool__status-text--error'
-		if (entry.isSuccess) return 'ms-devtool__status-text ms-devtool__status-text--ok'
+		if (entry.level == 'error') return 'ms-devtool__status-text ms-devtool__status-text--error'
+		if (entry.level == 'success') return 'ms-devtool__status-text ms-devtool__status-text--ok'
 		return 'ms-devtool__status-text ms-devtool__status-text--warn'
 	}
 
 	const safeEntries = computed(() => msSafeArray(props.entries))
+	const storageCount = ref(0)
+	const badgeText = computed((): string => {
+		if (activeTab.value == 'storage') return itemCountText(storageCount.value, true)
+		return itemCountText(activeTab.value == 'diagnostics' ? diagnosticEvents.value.length : safeEntries.value.length, false)
+	})
 	const safeHost = computed((): string => msSafeString(props.host))
 	const normalizedEntries = computed((): NormalizedEntry[] => {
 		const out: NormalizedEntry[] = []
@@ -333,15 +352,14 @@
 				explicitId != null && ('' + explicitId).length > 0
 					? 'id-' + ('' + explicitId)
 					: 'row-' + i.toString() + '-' + api + '-' + status + '-' + time
-			const err = isErrorStatus(status)
+			const level = classifyStatus(status, row['level'])
 			out.push({
 				origIndex: i,
 				key,
 				api,
 				status,
 				time,
-				isError: err,
-				isSuccess: !err && isSuccessStatus(status),
+				level,
 				isSlow: isSlowDuration(time),
 				detail: buildRowDetail(row),
 				raw: row,
@@ -354,7 +372,7 @@
 		let count = 0
 		const list = normalizedEntries.value
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].isError) {
+			if (list[i].level == 'error') {
 				count = count + 1
 			}
 		}
@@ -368,7 +386,7 @@
 		const out: NormalizedEntry[] = []
 		const list = normalizedEntries.value
 		for (let i = 0; i < list.length; i++) {
-			if (list[i].isError) {
+			if (list[i].level == 'error') {
 				out.push(list[i])
 			}
 		}
@@ -490,7 +508,8 @@
 			const info = uni.getStorageInfoSync()
 			const keys = info != null && Array.isArray(info.keys) ? (info.keys as string[]) : ([] as string[])
 			const sizeKb = info != null && typeof info.currentSize == 'number' ? Math.round(info.currentSize) : 0
-			storageSummary.value = keys.length.toString() + ' ' + msConfig.t('devtoolItemsUnit', '项') + ' · ' + sizeKb.toString() + ' KB'
+			storageCount.value = keys.length
+			storageSummary.value = itemCountText(keys.length, true) + ' · ' + sizeKb.toString() + ' KB'
 			const items: StorageItem[] = []
 			const limit = keys.length > 50 ? 50 : keys.length
 			for (let i = 0; i < limit; i++) {
@@ -505,6 +524,7 @@
 			}
 			storageItems.value = items
 		} catch (_err) {
+			storageCount.value = 0
 			storageSummary.value = msConfig.t('devtoolUnavailable', '不可用')
 			storageItems.value = [] as StorageItem[]
 		}
@@ -948,7 +968,7 @@
 							<text class="ms-devtool__bar-title" flatten>{{ _i18nTitle }}</text>
 						</view>
 						<view class="ms-devtool__bar-count" flatten>
-							<text class="ms-devtool__bar-badge" flatten>{{ activeTab == 'diagnostics' ? diagnosticEvents.length : safeEntries.length }} {{ msConfig.t('devCountUnit') }}</text>
+							<text class="ms-devtool__bar-badge">{{ badgeText }}</text>
 						</view>
 						<view :class="isOpen ? 'ms-devtool__bar-chevron ms-devtool__bar-chevron--open' : 'ms-devtool__bar-chevron'">
 							<ms-icon name="chevron-down" size="md" tone="tertiary" :pressable="false" />
@@ -1059,9 +1079,9 @@
 									<view :class="statusPillClass(item)" flatten>
 										<text :class="statusPillTextClass(item)" flatten>{{ item.status }}</text>
 									</view>
-									<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ item.time }}</text>
+									<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ displayEntryTime(item.time) }}</text>
 								</view>
-								<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
+								<view v-if="expandedKey == item.key && item.detail.length > 0" :class="detailClass(item.level)">
 									<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
 								</view>
 								<view v-if="idx < displayEntries.length - 1" class="ms-devtool__row-line" />
@@ -1083,7 +1103,7 @@
 						</list-view>
 						<list-view v-else-if="activeTab == 'diagnostics' && visibleDiagnostics.length > 0" class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
 							<list-item v-for="(item, di) in visibleDiagnostics" :key="di" :type="3" class="ms-devtool__entry">
-								<view class="ms-devtool__detail">
+								<view :class="detailClass(item.level)">
 									<text class="ms-devtool__diag-title">{{ msConfig.t(levelKeys[item.level]) }} · {{ item.component }} · {{ diagnosticTime(item.timestamp) }}</text>
 									<text class="ms-devtool__detail-text">{{ msConfig.t(codeKeys[item.code]) }}</text>
 									<text class="ms-devtool__detail-text">{{ msConfig.t('devDiagCode') }} · {{ item.code }}</text>
@@ -1115,9 +1135,9 @@
 										<view :class="statusPillClass(item)" flatten>
 											<text :class="statusPillTextClass(item)" flatten>{{ item.status }}</text>
 										</view>
-										<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ item.time }}</text>
+										<text :class="item.isSlow ? 'ms-devtool__cell ms-devtool__cell--time ms-devtool__cell--slow' : 'ms-devtool__cell ms-devtool__cell--time'" flatten>{{ displayEntryTime(item.time) }}</text>
 									</view>
-									<view v-if="expandedKey == item.key && item.detail.length > 0" class="ms-devtool__detail">
+									<view v-if="expandedKey == item.key && item.detail.length > 0" :class="detailClass(item.level)">
 										<text class="ms-devtool__detail-text" flatten>{{ item.detail }}</text>
 									</view>
 									<view v-if="idx < displayEntries.length - 1" class="ms-devtool__row-line" />
@@ -1125,7 +1145,7 @@
 								<text v-if="isFilteredEmpty" class="ms-devtool__empty">{{ errorOnly ? msConfig.t('devEmptyError') : msConfig.t('devEmptyLog') }}</text>
 							</template>
 							<template v-else-if="activeTab == 'diagnostics'">
-								<view v-for="(item, di) in visibleDiagnostics" :key="di" class="ms-devtool__detail">
+								<view v-for="(item, di) in visibleDiagnostics" :key="di" :class="detailClass(item.level)">
 									<text class="ms-devtool__diag-title">{{ msConfig.t(levelKeys[item.level]) }} · {{ item.component }} · {{ diagnosticTime(item.timestamp) }}</text>
 									<text class="ms-devtool__detail-text">{{ msConfig.t(codeKeys[item.code]) }}</text>
 									<text class="ms-devtool__detail-text">{{ msConfig.t('devDiagCode') }} · {{ item.code }}</text>
@@ -1567,6 +1587,14 @@
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 	}
 
+	.ms-devtool__detail--warning {
+		border-left-color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+	}
+
+	.ms-devtool__detail--error {
+		border-left-color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+	}
+
 	.ms-devtool__diag-title {
 		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
 		font-weight: $ms-font-weight-semibold;
@@ -1623,9 +1651,16 @@
 	}
 
 	.ms-devtool__status-text {
+		/* #ifdef APP-ANDROID || APP-HARMONY */
 		font-family: monospace;
+		/* #endif */
 		font-size: var(--ms-font-xs, #{$ms-font-xs});
+		/* #ifdef APP-IOS */
+		font-weight: bold;
+		/* #endif */
+		/* #ifndef APP-IOS */
 		font-weight: $ms-font-weight-semibold;
+		/* #endif */
 		/* #ifndef APP */
 		font-variant-numeric: tabular-nums;
 		/* #endif */
@@ -1644,7 +1679,10 @@
 	}
 
 	.ms-devtool__cell--time {
-		width: 60px;
+		width: 68px;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		text-align: right;
 		font-size: var(--ms-font-xs, #{$ms-font-xs});
 		color: var(--ms-color-text-tertiary, #{$ms-color-text-tertiary});
@@ -1656,7 +1694,12 @@
 
 	.ms-devtool__cell--slow {
 		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+		/* #ifdef APP-IOS */
+		font-weight: bold;
+		/* #endif */
+		/* #ifndef APP-IOS */
 		font-weight: $ms-font-weight-semibold;
+		/* #endif */
 	}
 
 	.ms-devtool__cell--storage {

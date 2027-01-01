@@ -7,15 +7,15 @@ metadata:
   author: mugsun
   version: "2.0.0"
   group: stack
-  ms_ui_version: "1.1.5"
-  addon_version: "1.1.3"
+  ms_ui_version: "1.1.6"
+  addon_version: "1.1.6"
 ---
 
 # Mugsun UI 消费端开发
 
 先确认目标端、页面类型和隐私边界。已知信息直接复用。
 只改宿主工程。组件库维护、发布和全库验收交给上游。
-下面的命令都在包含 manifest.json 的工程根目录运行。
+在工程根运行命令，manifest.json 也可放在 src。
 应用业务流程交 `mugsun-app`，PC 管理台交 `mugsun-pc`，单体接口交 `mugsun-boot`。
 Harness v3.0 MCP · 可用 mugsun_inspect_ui_component、mugsun_get_recipe、mugsun_scaffold_feature 与 mugsun_check_file。
 
@@ -29,7 +29,7 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
 记录现有告警，核对已安装核心包与扩展包的 package.json。
 配置、选包、主题或数据绑定前，读 [包、配置与契约](references/packages-and-tokens.md)。
 保留入口页和已有工程参数，按需合并配置。
-开启 Vapor、TS、样式隔离 2.0、web.darkmode 和微信按需注入。
+开启 Vapor bytecode、标准 TS、样式隔离 2.0、web.darkmode 和微信按需注入。
 确认 theme.json、全局样式和组件类型声明已接线。
 
 ## 2. 两层查证，缺一不可
@@ -49,7 +49,8 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
 ## 3. 编写与接线
 
 写模板、样式、手势或异步逻辑前读 [Vapor 与 Android 红线](references/vapor-android16-redlines.md)。
-按包与契约中的 `ms-page` 示例接线。
+让 app.defaultAppTheme 与 setupMsUI 的 themeMode 一致。<ms-page> 默认开启 autoTheme，自定义根用 `:class="msThemeClass('page')"`。在 onPageShow 调用 syncMsNavBar()。
+v1.1.5+ 诊断默认关闭。按需接入 attachMsErrorHandler(app)，合并 setupMsUI({ diagnostics })。setMsDiagnosticHandler 接收事件，onMsDiagnosticsChanged 返回取消订阅函数。
 
 - 弹窗放 #overlay，固定输入栏放 #footer，底部安全区只留一份。
 - 局部暗色用 ms-config-provider，令牌带回退值。
@@ -60,7 +61,7 @@ node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
 
 ### 隐私生命周期
 
-- App.uvue 启动时 setupMsUI({ consentGranted: false })。
+- App.uvue 启动时只初始化一次，按需合并 setupMsUI({ themeMode: 'auto', consentGranted: false })。
 - 页面读取共享 msConsentGranted，重进时保持一致。
 - 用 ms-kits 的 ms-privacy-modal 展示说明，接受后 grantMsConsent()。
 - 拒绝保持关闭。撤回调 revokeMsConsent()，同步清理宿主缓存和监听。

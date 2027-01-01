@@ -55,6 +55,7 @@ export {
 	configureMsDiagnostics,
 	setMsDiagnosticHandler,
 	onMsDiagnostic,
+	onMsDiagnosticsChanged,
 	getMsDiagnostics,
 	clearMsDiagnostics,
 	emitMsDiagnostic,

@@ -72,7 +72,7 @@ export function styleKeyDiff(expr, bindings, active, tree) {
 				vars = null
 			} else if (s.type === 'VariableDeclaration') {
 				for (const d of s.declarations) {
-					if (!d.id.name) continue
+					if (!active(d) || !d.id.name) continue
 					const v = unwrap(d.init)
 					vars.set(d.id.name, v?.type === 'StringLiteral' ? v : resolve(v, vars))
 				}

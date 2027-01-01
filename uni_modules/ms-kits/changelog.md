@@ -1,3 +1,8 @@
+## 1.1.6 (2027-01-02)
+
+- 修复 ms-china-input 嵌入 ms-form-item 时的重复标签与输入区底色差异，切换输入模式时自动收起自定义键盘与焦点
+- 补齐 ms-auth-bar、ms-pay-sheet、ms-privacy-modal 的空值与异常列表容错，同步 MS_KITS_VERSION 至 1.1.6
+
 ## 1.1.3 (2026-12-31)
 
 - 升级 `ms-pay-sheet` 微信绿/支付宝蓝品牌识别色与 PIN 输入渠道快照锁，防切渠道串单

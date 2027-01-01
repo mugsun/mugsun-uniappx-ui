@@ -85,7 +85,7 @@ function testPattern(pattern: RegExp | string, raw: string): boolean {
 
 function fallbackRuleMsg(rule: MsFormRule, fallback: string): string {
 	const msg = rule.message
-	if (msg != null && msg.length > 0) return msg
+	if (typeof msg == 'string' && msg.trim().length > 0) return msg
 	return fallback
 }
 
@@ -102,12 +102,28 @@ export function hasTriggerRules(rules: MsFormRule[], target: MsFormRuleTrigger):
 	return false
 }
 
-export function evaluateBuiltinRules(cfg: MsFormBuiltinConfig): string {
+function requiredRuleMessage(rules: MsFormRule[], trigger: MsFormRuleTrigger): string {
+	let fallback = ''
+	for (const rule of rules) {
+		const msg = rule.message
+		if (rule.required != true || typeof msg != 'string' || msg.trim().length == 0) continue
+		const ruleTrigger: MsFormRuleTrigger = rule.trigger != null ? rule.trigger : 'submit'
+		if (ruleTrigger == trigger) return msg
+		if (fallback.length == 0) fallback = msg
+	}
+	return fallback
+}
+
+export function evaluateBuiltinRules(
+	cfg: MsFormBuiltinConfig,
+	rules: MsFormRule[] = [],
+	trigger: MsFormRuleTrigger = 'submit',
+): string {
 	if (cfg.errorMessage.length > 0) return cfg.errorMessage
 	const empty = isFormValueEmpty(cfg.value)
 	if (cfg.required && empty) {
 		if (cfg.message.length > 0) return cfg.message
-		return requiredErrText(cfg.label)
+		return requiredRuleMessage(rules, trigger) || requiredErrText(cfg.label)
 	}
 	if (empty) return ''
 
@@ -209,7 +225,7 @@ export function evaluateFormItemSync(
 ): string {
 	if (cfg.errorMessage.length > 0) return cfg.errorMessage
 	if (trigger == 'submit' || includeBuiltin) {
-		const builtinErr = evaluateBuiltinRules(cfg)
+		const builtinErr = evaluateBuiltinRules(cfg, rules, trigger)
 		if (builtinErr.length > 0) return builtinErr
 	}
 	const numericRule = cfg.rule == 'number'
@@ -246,7 +262,7 @@ export async function evaluateFormItemAsync(
 ): Promise<string> {
 	if (cfg.errorMessage.length > 0) return cfg.errorMessage
 	if (trigger == 'submit' || includeBuiltin) {
-		const builtinErr = evaluateBuiltinRules(cfg)
+		const builtinErr = evaluateBuiltinRules(cfg, rules, trigger)
 		if (builtinErr.length > 0) return builtinErr
 	}
 	const numericRule = cfg.rule == 'number'

@@ -12,7 +12,9 @@
 </style>
 ```
 
-### 2. 在 `main.ts` 可选调用 `setupMsUI`
+### 2. 在启动时调用一次 `setupMsUI`
+
+可放在 `App.uvue` 的 `onLaunch` 或 `main.ts`。在 `manifest.json` 的 `app` 节点合并 `"defaultAppTheme": "auto"`，使 `app.defaultAppTheme` 和平台覆盖值与 `themeMode` 一致。
 
 ```ts
 import { setupMsUI, grantMsConsent, revokeMsConsent } from '@/uni_modules/ms-ui'
@@ -30,17 +32,25 @@ setupMsUI({
 
 用户撤回时调用 `revokeMsConsent()`（等同于 `setMsConsentGranted(false)`）同步复位 UI 内存授权。宿主负责清理持久授权、网络与推送监听。再次同意时调用 `grantMsConsent()`。
 
+**可选诊断（v1.1.5+）** 默认关闭。创建应用后用 `const detach = attachMsErrorHandler(app)` 接入 Vue 错误，保留原有处理器。把 `const diagnostics = { enabled: true }` 传给 `setupMsUI({ diagnostics })`，已有初始化时合并参数。用 `setMsDiagnosticHandler(handler)` 接收事件，`onMsDiagnosticsChanged(refresh)` 返回取消订阅函数，回调内可读 `getMsDiagnostics()`。撤回授权清空缓存，宿主自行管理上报。移除全局回调时传 `null`，恢复错误处理器时调用 `detach()`。
+
 ### 3. 在页面使用 `<ms-page>` v2
+
+组件由 easycom 自动注册。`<ms-page>` 默认开启 `autoTheme`，自动应用明暗主题、品牌预设和字号。自定义页面根节点时，从 `@/uni_modules/ms-ui` 导入 `msThemeClass` 并在根 `<view>` 绑定 `:class="msThemeClass('page')"`。两种页面都在 `onPageShow` 调用 `syncMsNavBar()` 同步原生导航栏。
 
 ```vue
 <template>
-	<ms-page title="首页" auto-theme :before-back="onBeforeBack">
+	<ms-page title="首页" :before-back="onBeforeBack">
 		<ms-button @click="onSubmit">立即提交</ms-button>
 		<template #overlay>
 			<ms-popup v-model="showSheet" placement="bottom" title="操作" />
 		</template>
 	</ms-page>
 </template>
+<script setup lang="ts">
+import { syncMsNavBar } from '@/uni_modules/ms-ui'
+onPageShow(() => { syncMsNavBar() })
+</script>
 ```
 
 ## 核心设计约束（AI 写码必读）
@@ -65,5 +75,6 @@ setupMsUI({
 - **方法查询**　`llms-index.json` 的 `p`、`e` 分别最多列出 6 个属性和 5 个事件。`x` 列出全部公开方法名，以逗号分隔，无方法时省略。完整名单与 `registry.json` 的 `items[].expose` 一致，参数和返回值见组件文档。
 - **模板依赖**　`registryDependencies` 包括内部模板引用及跨目录子组件的所属组件，`optionalDependencies` 是其中按需安装的子集。例如 `ms-chat` 仅渲染 Markdown 正文时需要 `ms-markdown`。
 - **IDE 类型补全**：`types/components.d.ts`（含 `defineExpose` 实例方法）· `web-types.json`
+- 上游 `verify-all` 共 18 项门禁，包含 59 条 AST 规则。
 - **下游工程体检**：`node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .`
 - **单组件文档**：`uni_modules/ms-ui/components/ms-<name>/LLM.md`

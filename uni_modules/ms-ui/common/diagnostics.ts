@@ -18,6 +18,7 @@ export type MsDiagnosticInput = {
 	code: MsDiagnosticCode
 	level: MsDiagnosticLevel
 	component: string
+	/** 零个人信息（PII）固定文案：忽略原始 message，始终输出 messages[code]。 */
 	message?: string
 	detail?: MsDiagnosticDetail
 }
@@ -253,7 +254,8 @@ export function emitMsDiagnostic(event: MsDiagnosticInput): void {
 	}
 }
 
-export function msWarnOnce(component: string, code: MsDiagnosticCode, message: string, detail: MsDiagnosticDetail | null = null): void {
+/** 零个人信息（PII）固定文案：忽略兼容参数 message，始终输出 messages[code]。 */
+export function msWarnOnce(component: string, code: MsDiagnosticCode, message: string = "", detail: MsDiagnosticDetail | null = null): void {
 	if ((!isActive() && !devWarnings) || !isMsConsentGranted() || delivering || !validCode(code)) return
 	const name = componentName(component)
 	const key = name + ':' + code

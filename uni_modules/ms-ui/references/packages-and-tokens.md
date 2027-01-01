@@ -4,7 +4,7 @@
 
 ## 包清单
 
-核心 ms-ui 1.1.5 提供 137 个组件。九个 1.1.3 扩展提供 14 个组件，合计 151 个。以 registry.json 的 module 和已安装 package.json 为准。
+核心 ms-ui 1.1.6 提供 137 个组件。九个 1.1.6 扩展提供 14 个组件，合计 151 个。以 registry.json 的 module 和已安装 package.json 为准。
 
 | 包 | 数量 | 标签或范围 |
 |---|---:|---|
@@ -33,6 +33,7 @@
     "vapor-default-script-lang": "ts",
     "styleIsolationVersion": "2"
   },
+  "app": { "defaultAppTheme": "auto" },
   "web": { "darkmode": true },
   "mp-weixin": {
     "optimization": { "subPackages": false },
@@ -100,7 +101,7 @@
 按现有工程二选一，追加到原数组，保留已有入口。doctor 支持 include 或显式 files，也可识别统一入口导入。检查 exclude 是否排除了 include 命中的声明。
 
 ```json
-{ "include": ["App.uvue", "main.ts", "pages/**/*.uvue", "uni_modules/ms-ui/types/components.d.ts"] }
+{ "include": ["**/*.ts", "**/*.d.ts", "**/*.uvue", "uni_modules/ms-ui/types/components.d.ts"] }
 ```
 
 ```json
@@ -110,6 +111,10 @@
 ### App.uvue 与主题
 
 在全局 `<style lang="scss">` 顶部加入 `@import './uni_modules/ms-ui/styles/index.scss';`。在启动回调合并一次 `setupMsUI({ themeMode: 'auto', preset: 'default', consentGranted: false })`。从 `@/uni_modules/ms-ui` 导入，避免重复初始化。品牌可选 default、obsidian、wechat、indigo。局部主题用 ms-config-provider；大字用 scale lg，减动效用 reducedMotion。
+
+让 `app.defaultAppTheme` 及 iOS、Android 的覆盖值与 `themeMode` 一致。页面使用 `<ms-page>` 默认的 `autoTheme`。自定义根节点导入并调用 `msThemeClass`，写成 `:class="msThemeClass('page')"`。页面显示时调用 `syncMsNavBar()`。
+
+v1.1.5+ 可选诊断默认关闭。在 main.ts 创建应用后接入 `const detach = attachMsErrorHandler(app)`，启动配置合并 `diagnostics: { enabled: true }`。用 `setMsDiagnosticHandler(handler)` 接收单条事件，`const stop = onMsDiagnosticsChanged(refresh)` 监听变化。释放时按需调用 `stop()`、`setMsDiagnosticHandler(null)` 和 `detach()`。
 
 读取共享 ref `msConsentGranted`，在脚本中取 .value。用户同意后调用 grantMsConsent()，撤回时调用 revokeMsConsent()。UI 库只复位内存授权。宿主负责清除持久记录、停止监听与待处理任务，关闭预览并清掉敏感草稿。不要把重新进入页面当作重新授权。
 
@@ -136,12 +141,15 @@
 
 ```vue
 <template>
-  <ms-page auto-theme>
+  <ms-page>
     <text>内容</text>
     <template #footer><text>底栏</text></template>
     <template #overlay><view /></template>
   </ms-page>
 </template>
 <script setup lang="ts">
+import { syncMsNavBar } from '@/uni_modules/ms-ui'
+onPageShow(() => { syncMsNavBar() })
 </script>
 ```
+- **v1.1.6** 覆盖 Android 16、iOS 26.5、HarmonyOS 7.0（Mate 60）与 Web 四端像素级真机复测修复：消除 iOS ms-webview 卸载闪退、Android 滚动后弹 Toast 顶栏越界重绘与全屏浮层状态栏遮挡、鸿蒙 ms-modal-page 动挂载隐身；同步全套 10 包至 1.1.6 并新增第 59 条 AST 门禁与发布一致性校验。
