@@ -67,7 +67,7 @@
 - **151 个组件 + 9 套生产场景模板**：覆盖基础、表单、导航、展示、反馈、**AI 对话套件**（流式消息、深度思考折叠、快捷提示词、引用角标、语音输入、原生 Markdown）、可视化与业务合规套件，附带 9 套可整页复制的生产页面（`pages/scene/`）。
 - **AI-Native 与 IDE 一等公民**：随包提供 `llms.txt`、`llms-index.json`（≤ 30 KB）、`llms-full.txt`、`registry.json`、`SKILL.md`、`web-types.json` 与 `components.d.ts`，外加 388 个离线字体图标（零外链 CDN）与 16 场景双色矢量插画。
 - **旗舰原生质感 + 自适应稳帧引擎**：内置亮/暗三层表面层次、WCAG AA 对比度、4 套品牌主题、大字号与减动效无障碍；`ms-blur` 在 iOS 26+ 支持原生 `<glass-effect-view>` 液态玻璃，`perf-tier` 按设备档位与帧率自动降级保流畅。
-- **上架过审省心 + 12 项自动化门禁**：核心包 `ms-ui` 零敏感系统权限，相机/图表/网页容器/合规拆为 9 个按需扩展包；内置 `consentGranted: false` 隐私授权前置门禁，全库通过 48 项 AST 检查与状态机属性证明。
+- **上架过审省心 + 17 项自动化门禁**：核心包 `ms-ui` 零敏感系统权限，相机/图表/网页容器/合规拆为 9 个按需扩展包；内置 `consentGranted: false` 隐私授权前置门禁，门禁包含 58 条 AST 规则与状态机属性验证。
 
 ## 60 秒快速开始
 
@@ -281,13 +281,13 @@ page {
 
 ## AI 编程助手与 TypeScript 补全
 
-- **Agent Skill 一键接入**：安装 [mugsun-skills](https://github.com/mugsun/mugsun-skills) 中的 [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md)（或直接复制本仓 [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) 至项目的 `.agents/skills/`、`.claude/skills/` 或 `.cursor/skills/`），AI 编程助手即可自动遵循蒸汽模式规范、精准检索 151 个组件 API 并调用 `ms-ui-doctor.mjs` 体检。
+- **Agent Skill 一键接入**：安装 [mugsun-skills](https://github.com/mugsun/mugsun-skills) 中的 [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/skills/mugsun-ui/SKILL.md)（或直接复制本仓整个 [`skills/ms-ui/`](./skills/ms-ui/) 目录（含 `references/`）至项目的 `.agents/skills/`、`.claude/skills/` 或 `.cursor/skills/`），AI 编程助手即可自动遵循蒸汽模式规范、精准检索 151 个组件 API 并调用 `ms-ui-doctor.mjs` 体检。
 - **结构化 AI 索引**：在线文档提供 [uniappx/llms.txt](https://mugsun.com/uniappx/llms.txt) 与 [llms-full.txt](https://mugsun.com/uniappx/llms-full.txt)，核心包随包附带 `llms-index.json`（≤ 30 KB）与 `registry.json`。
 - **TypeScript 模板补全与蒸汽字节码说明**：在业务工程 `tsconfig.json` 的 `include` 中添加 `"uni_modules/ms-ui/types/components.d.ts"`（或在 `App.uvue` 引入 `@/uni_modules/ms-ui`），即可获得全部 151 个组件的属性、事件、插槽与 `defineExpose` 方法提示。本库面向 uni-app x **蒸汽字节码模式 + 标准 TypeScript**（`vapor-render-target: "bytecode"`, `vapor-default-script-lang: "ts"`），内部按需使用 `WeakMap` 与标准 TS 泛型，不面向非字节码纯原生 UTS 转译模式。
 
 ## 本地运行与质量门禁
 
-本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全量自动化质量门禁（串联 13 项检查：48 项蒸汽 AST 规范检查、负样本自测、主题/截断/生命周期/演示页/未定义类名/`ref-in-for`、`peer-copy-check`（`--ci` 模式无对标目录时跳过）、Changelog 校验、四端录屏门禁自测、状态机属性证明与 `tsconfig.contracts.json` 严格 TypeScript 契约校验）：
+本演示仓库是标准 HBuilderX uni-app x 工程（不含 `npm run dev` / `npm run build` Vite 脚本）。请使用 HBuilderX 5.38+ 打开仓库根目录运行至浏览器、微信开发者工具、Android、iOS 或 HarmonyOS。提交 PR 前请运行全部 17 项门禁，覆盖 58 条蒸汽模式 AST 规则、样式与生命周期、回归测试、更新日志、录屏工具、TypeScript 契约及 Agent Skill 同步检查与自测。`--ci` 仅在缺少本机对标目录时跳过 `peer-copy-check`。
 
 ```bash
 npm install
@@ -306,7 +306,7 @@ npm run doctor
 | **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.5`** | **原生 uni-app x 蒸汽模式五端 UI 组件库（151 个组件 + 9 套场景模板）** |
 | `mugsun-app`（暂未公开） | `v1.1.0` | 跨端 uni-app x 应用基座模板，预配 `ms-ui`、暗黑主题、合规与后端对接（[文档](https://mugsun.com/app/)） |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.1.0` | 双语文档站 [mugsun.com](https://mugsun.com/) 与 `llms.txt` 源码 |
-| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.1.0` | 13 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、技术文章、规划、多库迁移、TDD、巡检与审查） |
+| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v2.0.0` | 19 套 Agent Skills 工程化协作技能包（含 `mugsun-ui` 蒸汽开发、技术文章、规划、多库迁移、TDD、巡检与审查） |
 
 > ⭐ **100% MIT 开源，无加密包、无商业墙。** 如果 Mugsun UI 帮你的 uni-app x 项目省下了搭建与适配时间，欢迎点亮右上角的 **Star**，或在 [Issues](https://github.com/mugsun/mugsun-uniappx-ui/issues) 提出建议与需求。
 

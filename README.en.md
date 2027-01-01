@@ -67,7 +67,7 @@
 - **151 components + 9 copy-ready scene templates**: Covers basic controls, forms, navigation, data display, feedback, **AI chat blocks** (streaming bubbles, reasoning accordion, prompt chips, citations, voice input, native Markdown), visualization, and compliance flows — plus 9 full production pages under `pages/scene/`.
 - **AI-Native & IDE first-class**: Ships with `llms.txt`, `llms-index.json` (≤ 30 KB), `llms-full.txt`, `registry.json`, `SKILL.md`, `web-types.json`, and `components.d.ts`, alongside 388 bundled offline font icons (zero external CDN) and 16 dual-tone SVG illustrations.
 - **Native polish with adaptive frame rates**: Built-in 3-tier light/dark surfaces, WCAG AA contrast, 4 brand presets, large-font scaling, and reduced-motion runtime. `ms-blur` taps iOS 26 native Liquid Glass (`<glass-effect-view>`), while `perf-tier` automatically steps down heavy effects on low-end hardware.
-- **Store-review friendly & 12 automated quality gates**: Core `ms-ui` requests zero sensitive permissions, isolating camera, charts, webview, and compliance flows into 9 opt-in packages. A built-in `consentGranted: false` gate delays OS device reads until consent, backed by 48 AST checks and state-machine proofs.
+- **Store-review friendly & 17 automated quality gates**: Core `ms-ui` requests zero sensitive permissions, isolating camera, charts, webview, and compliance flows into 9 opt-in packages. A built-in `consentGranted: false` gate delays OS device reads until consent, backed by 58 AST checks and state-machine proofs.
 
 ## 60-Second Quick Start
 
@@ -281,13 +281,13 @@ See the [`ms-ui` guide](./uni_modules/ms-ui/README.md) and [online documentation
 
 ## AI Coding Assistant & TypeScript IntelliSense
 
-- **1-Step Agent Skill**: Install [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/mugsun-ui/SKILL.md) from [mugsun-skills](https://github.com/mugsun/mugsun-skills) (or copy [`skills/ms-ui/SKILL.md`](./skills/ms-ui/SKILL.md) into `.agents/skills/`, `.claude/skills/`, or `.cursor/skills/`) so your AI assistant enforces Vapor guardrails, looks up exact APIs across all 151 components, and runs `ms-ui-doctor.mjs`.
+- **1-Step Agent Skill**: Install [`mugsun-ui`](https://github.com/mugsun/mugsun-skills/blob/main/skills/mugsun-ui/SKILL.md) from [mugsun-skills](https://github.com/mugsun/mugsun-skills) (or copy the entire [`skills/ms-ui/`](./skills/ms-ui/) directory, including `references/`, into `.agents/skills/`, `.claude/skills/`, or `.cursor/skills/`) so your AI assistant enforces Vapor guardrails, looks up exact APIs across all 151 components, and runs `ms-ui-doctor.mjs`.
 - **LLM-Ready Index**: Online docs expose [en/uniappx/llms.txt](https://mugsun.com/en/uniappx/llms.txt) and [llms-full.txt](https://mugsun.com/en/uniappx/llms-full.txt); `uni_modules/ms-ui` ships compact `llms-index.json` (≤ 30 KB) and `registry.json`.
 - **Full Template Typing**: Add `"uni_modules/ms-ui/types/components.d.ts"` to your `tsconfig.json` `include` array (or import `@/uni_modules/ms-ui` in `App.uvue`) for typed props, emits, slots, and `defineExpose` methods across all 151 components.
 
 ## Local Development & Quality Gates
 
-This demo repository is an HBuilderX uni-app x project (there is no `npm run dev` / `npm run build` Vite script). Open the repository root in HBuilderX 5.38+ to run it in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run the 12-gate verification suite (48 Vapor AST checks, negative-sample self-test, theme/truncate/lifecycle/demo/undefined-classes/`ref-in-for`, `peer-copy-check` (skipped under `--ci` without a local peer directory), changelog check, 4-platform video gate self-test, and state-machine property proofs):
+This demo repository is an HBuilderX uni-app x project (there is no `npm run dev` / `npm run build` Vite script). Open the repository root in HBuilderX 5.38+ to run it in a browser, WeChat DevTools, or on Android, iOS, and HarmonyOS. Before opening a pull request, run all 17 gates. They cover 58 Vapor AST checks, UI and lifecycle checks, regression tests, the changelog, video tooling, TypeScript contracts, and Agent Skill sync and tests. With `--ci`, only `peer-copy-check` can be skipped when the local peer directory is unavailable.
 
 ```bash
 npm install
@@ -306,7 +306,7 @@ npm run doctor
 | **[mugsun-uniappx-ui](https://github.com/mugsun/mugsun-uniappx-ui)** | **`v1.1.5`** | **Native uni-app x Vapor UI library for 5 platforms (151 components + 9 scene templates)** |
 | `mugsun-app` (private) | `v1.1.0` | Cross-platform uni-app x starter app pre-wired with `ms-ui`, themes, compliance, and backend integration ([docs](https://mugsun.com/en/app/)) |
 | [mugsun-docs](https://github.com/mugsun/mugsun-docs) | `v1.1.0` | Bilingual documentation site [mugsun.com](https://mugsun.com/en/) & `llms.txt` source |
-| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v1.1.0` | 13 Agent Skills for AI coding workflows (including `mugsun-ui`, `mugsun-article`, planning, SQL migrations, TDD, patrol & review) |
+| [mugsun-skills](https://github.com/mugsun/mugsun-skills) | `v2.0.0` | 19 Agent Skills for AI coding workflows (including `mugsun-ui`, `mugsun-article`, planning, SQL migrations, TDD, patrol & review) |
 
 > ⭐ **100% MIT open source — no paywalls, no encrypted bundles.** If Mugsun UI saves your team engineering time on uni-app x, give the repository a **Star** or open an [Issue](https://github.com/mugsun/mugsun-uniappx-ui/issues) with feedback and feature requests.
 

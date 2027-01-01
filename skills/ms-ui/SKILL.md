@@ -1,93 +1,79 @@
 ---
 name: ms-ui
-description: Downstream consumer integration guide for ms-ui (uni-app x Vapor mode UI library, HBuilderX >= 5.38). Use when building pages or components with ms-* tags, configuring themes/presets/scale/i18n/consent/reducedMotion, or diagnosing uni-app x Vapor style isolation issues.
+description: Builds Mugsun Vapor screens when integrating ms-ui components in uni-app x. 为移动页面选包、接入表单、明暗主题和隐私授权。不处理桌面管理台或应用业务编排。
+license: MIT
+compatibility: uni-app x Vapor, HBuilderX >= 5.38 (5.39+ recommended), TypeScript, Node.js for doctor
+metadata:
+  author: mugsun
+  version: "2.0.0"
+  group: stack
+  ms_ui_version: "1.1.5"
+  addon_version: "1.1.3"
 ---
 
-# ms-ui Consumer Skill (uni-app x Vapor Mode)
+# Mugsun UI 消费端开发
 
-> **Environment Floor**: HBuilderX ≥ 5.38 (recommended ≥ 5.39), `<script setup lang="ts">`, Style Isolation 2.0 (`isolated`), pure CSS variable token consumption.
+先确认目标端、页面类型和隐私边界。已知信息直接复用。
+只改宿主工程。组件库维护、发布和全库验收交给上游。
+下面的命令都在包含 manifest.json 的工程根目录运行。
+应用业务流程交 `mugsun-app`，PC 管理台交 `mugsun-pc`，单体接口交 `mugsun-boot`。
+Harness v3.0 MCP · 可用 mugsun_inspect_ui_component、mugsun_get_recipe、mugsun_scaffold_feature 与 mugsun_check_file。
 
-## 1. Zero-Friction Setup
+## 1. 记录基线
 
-### `App.uvue` (Required — 1 line)
-
-```scss
-<style lang="scss">
-	@import './uni_modules/ms-ui/styles/index.scss';
-</style>
-```
-
-> Includes light/dark theme variables, 4 brand presets (`default`/`obsidian`/`wechat`/`indigo`), `.ms-scale-lg` accessibility font scale, and `.ms-reduced-motion` runtime classes.
-
-### `main.ts` (Recommended)
-
-```ts
-import { setupMsUI, grantMsConsent } from '@/uni_modules/ms-ui'
-
-setupMsUI({
-	preset: 'obsidian',       // 'default' | 'obsidian' | 'wechat' | 'indigo'
-	themeMode: 'auto',        // 'auto' | 'light' | 'dark'
-	scale: 'normal',          // 'normal' | 'lg'
-	locale: 'zh-CN',          // 'zh-CN' | 'en-US' | any custom registered locale
-	haptic: true,
-	reducedMotion: 'auto',    // 'auto' | true | false
-	consentGranted: false,    // Delay OS device/theme APIs until user agrees to privacy policy
-})
-
-// Call once user accepts privacy policy:
-// grantMsConsent()
-```
-
-### `pages.json` (Optional — Global Top-Level Dialogs)
-
-Register `ms-feedback-dialog` in `pages.json` to enable `uni.openDialogPage` overlays above native navbar & tabBar:
-
-```json
-{
-	"path": "uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog",
-	"style": { "navigationStyle": "custom", "disableScroll": true }
-}
-```
-
-If omitted, `showMsToast` / `showMsModal` / `showMsActionSheet` / `showMsLoading` automatically fall back to `<ms-feedback-host />` (if mounted) or native `uni.show*` APIs.
-
-## 2. `<ms-page>` v2 Best Practices
-
-- **Decoupled Bundle**: `<ms-page>` no longer statically bundles `<ms-toast>`/`<ms-modal>`/`<ms-action-sheet>`. On MP-Weixin, mount `<ms-feedback-host ref="hostRef" />` only on pages that need in-page custom feedback fallback.
-- **Auto Theme Root**: Pass `auto-theme` to automatically attach `msThemeClass()` (`ms-theme-dark`, `ms-preset-*`, `ms-scale-lg`, `ms-reduced-motion`) to the page root.
-- **Persistent `#overlay` Slot**: Put page-level `<ms-popup>` / `<ms-modal>` / `<ms-drawer>` inside `#overlay` so they render outside `<scroll-view>` and survive `status="loading" | "empty" | "error"` switches without clipping or destruction.
-- **Navigation Interception**: Use `:before-back="confirmLeave"` and wire `onBackPress((opts) => pageRef.value?.handleBackPress(opts) ?? false)` (loop-safe).
-- **TabBar Multi-Page Host**: Call `pageRef.value?.activateFeedbackHost()` (or `hostRef.value?.activateFeedbackHost()`) inside `onPageShow` on TabBar pages.
-
-## 3. API Conventions & Global Capabilities
-
-- **Unified `v-model` & Aliases**: Interactive controls accept both `v-model` (`modelValue`) and `:value`; overlays accept `v-model` and `v-model:visible`. Compatible prop aliases: `border`↔`bordered`, `position`↔`placement`, `danger`↔`error`, `primary`↔`brand`, `closeOnClickOverlay`↔`closeOnOverlayClick`, `desc`↔`description`.
-- **Contrast Rule**: On dark scrims/overlays/inverse icons, always use `var(--ms-color-on-overlay, #{$ms-color-on-overlay})` (`#ffffff`), NEVER `--ms-color-on-primary` (which flips dark in Obsidian Dark). Elevated overlays use `var(--ms-color-bg-elevated, #{$ms-color-bg-elevated})`.
-- **v1.1.0 Tokens & Optical Hairlines**: Use dedicated `--ms-color-control-border` (unselected control borders), `--ms-color-placeholder` (placeholder text), and high-contrast semantic text tokens `--ms-color-danger-text` / `--ms-color-success-text` / `--ms-color-warning-text`; dividers and separators use `0.5px` optical hairlines (`scaleY(0.5)` / `scaleX(0.5)`).
-- **v1.1.0 Defaults & New Props**:
-  - `ms-button`: default `shape="rectangle"` (`8px` radius; pass `shape="round"` for pill).
-  - `ms-modal`: default `buttonLayout="flush"` (full-bleed `0.5px` hairline action bar; `inset` / `vertical` supported).
-  - `ms-divider`: default `hairline=true`; `ms-overlay`: default `fullScreen=true` (covers Web 44px navbar; pass `:full-screen="false"` to leave navbar uncovered).
-  - `ms-form` / `ms-form-item`: new `errorIcon` (default `false`) and `errorAlign` (`'auto' | 'left' | 'right'`) with context inheritance.
-  - `ms-card`: new `headerBorder` (default `false`); `ms-title`: new `tone="tertiary"`; `ms-permission-banner` (`ms-kits`): new `tone` (`'default' | 'primary' | 'warning' | 'danger'`).
-- **Custom 3rd-Language i18n**: Call `registerMsMessages('ja-JP', { ... })` + `setMsLocale('ja-JP')`; un-overridden keys automatically fall back to `en-US` (never leaking Chinese).
-- **Motion Sensitivity**: Control globally via `setMsReducedMotion(true)` or locally via `<ms-config-provider :reduced-motion="true">`. NEVER write `@media (prefers-reduced-motion)` in Vapor `.uvue`/`.scss`.
-
-## 4. Vapor Mode Redlines (Do Not Violate)
-
-1. Use `==` / `!=` (not `===` / `!==`) in `.uvue`/`.ts` compiled by UTS/Vapor strict checks.
-2. Never put `flatten` on nodes with `v-if` / `v-else` / `v-show` / `ref` / `@click` / `:flatten` / `selectable` / `hover-class` / CSS `@keyframes`.
-3. Every `var(--ms-*, fallback)` must include a fallback token from `tokens-core.scss` or `tokens.scss`; never nest `--a: var(--b)`.
-4. `@keyframes` names must be lowercase kebab-case; never use relational CSS selectors (`.a .b`, `.a > .b`).
-5. `word-break: break-word` is forbidden on App Vapor (use `normal` / `break-all` or guard with `#ifndef APP`).
-6. Keep `uni_modules/ms-ui` free of sensitive permission APIs (location/payment/share/record belong in `uni_modules/ms-kits`).
-
-## 5. Self-Diagnosis
-
-Run the zero-dependency doctor script against your app root before shipping:
-
-```bash
+```sh
 node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs .
+node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets
 ```
 
-For full component lookup, inspect `llms-index.json` (<= 30 KB), `llms.txt`, or `llms-full.txt` in `uni_modules/ms-ui/`.
+记录现有告警，核对已安装核心包与扩展包的 package.json。
+配置、选包、主题或数据绑定前，读 [包、配置与契约](references/packages-and-tokens.md)。
+保留入口页和已有工程参数，按需合并配置。
+开启 Vapor、TS、样式隔离 2.0、web.darkmode 和微信按需注入。
+确认 theme.json、全局样式和组件类型声明已接线。
+
+## 2. 两层查证，缺一不可
+
+在 uni_modules/ms-ui 下限定查询，避免输出整份大文件。
+- 发现候选组件及所属包时只查 llms-index.json。
+- p <= 6，e <= 5，索引含 0 slots。缺项不能证明 API 不存在。
+- x 只有公开方法名。不可从名称推断签名或默认值。
+- 确认契约时按标签查 web-types.json 的 attributes、js.events、slots。
+- 查 registry.json 的 module、files、依赖和 expose，确认扩展已安装。
+- 用 llms-full.txt 对应条目核实 props、事件、插槽和方法。
+- 数组项、枚举、事件载荷和泛型再查 types/index.ts 或组件声明。
+- v-model 同时核对 modelValue 和 update:modelValue，具名模型同理。
+- 命名导入核对 index.ts。证据不足先定位定义，禁止猜测。
+- ms-tabs 对象用 name 标识，AI 消息用 MsChatMessageInput。
+
+## 3. 编写与接线
+
+写模板、样式、手势或异步逻辑前读 [Vapor 与 Android 红线](references/vapor-android16-redlines.md)。
+按包与契约中的 `ms-page` 示例接线。
+
+- 弹窗放 #overlay，固定输入栏放 #footer，底部安全区只留一份。
+- 局部暗色用 ms-config-provider，令牌带回退值。
+- 微信根据 --print-snippets 登记内部静态子组件。
+- 在 pages.json 的 globalStyle 或页面 style 合并 mp-weixin.usingComponents。
+- 仅登记命中的子项。manifest 的开关不能代替具体映射。
+- 按需注册 ms-feedback-dialog，禁止把它设为首页。
+
+### 隐私生命周期
+
+- App.uvue 启动时 setupMsUI({ consentGranted: false })。
+- 页面读取共享 msConsentGranted，重进时保持一致。
+- 用 ms-kits 的 ms-privacy-modal 展示说明，接受后 grantMsConsent()。
+- 拒绝保持关闭。撤回调 revokeMsConsent()，同步清理宿主缓存和监听。
+- 授权前不启动敏感采集，权限用途预览关闭自动监听。
+
+## 4. 复核
+
+```sh
+node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --strict
+```
+
+要求退出码 0、0 ERROR、0 WARN。对改动页复核完整契约。
+按实际目标端验证 Web、微信、Android、iOS、HarmonyOS。
+测试进页、交互、返回、卸载、重进与授权撤回。
+检查亮暗、354px 窄屏、大字、键盘、手势安全区及微信主包。
+交付列明文件、版本、真实命令结果、已测平台和未验证项。

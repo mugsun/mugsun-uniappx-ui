@@ -24,7 +24,7 @@ setupMsUI({
 	locale: 'zh-CN',         // 'zh-CN' | 'en-US' | 自定义第三语言
 	haptic: true,
 	reducedMotion: 'auto',   // 'auto' | true | false（纯 JS 运行时，无 @media）
-	consentGranted: true,    // 设为 false 可在隐私同意前阻断全部设备/系统主题采集，同意后调 grantMsConsent()
+	consentGranted: false,   // 默认阻断设备与系统主题采集，用户同意隐私政策后调用 grantMsConsent()
 })
 ```
 

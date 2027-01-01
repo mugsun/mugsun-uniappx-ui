@@ -112,6 +112,16 @@ const gates = [
 		name: '10. tsc-contracts (TypeScript strict public API contracts)',
 		...resolveTsc(ROOT),
 	},
+	{
+		name: '11. sync-ms-ui-skill --check',
+		cmd: 'node',
+		args: ['scripts/sync-ms-ui-skill.mjs', '--check'],
+	},
+	{
+		name: '12. test-sync-ms-ui-skill',
+		cmd: 'node',
+		args: ['scripts/test-sync-ms-ui-skill.mjs'],
+	},
 ]
 
 console.log(`VERIFY_ALL: ${gates.length} gates`)
