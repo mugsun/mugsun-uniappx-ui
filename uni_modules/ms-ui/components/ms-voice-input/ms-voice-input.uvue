@@ -5,6 +5,7 @@
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-recorder-manager.html
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
+	import { msNextTick } from '../../common/next-tick'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
@@ -107,6 +108,7 @@
 
 	let startY = 0
 	let startedAt = 0
+	let hudSeq = 0
 	let activeTouchId = -1
 	let wavePhase = 0
 	let secTimer = -1
@@ -288,40 +290,46 @@
 			top: top.toString() + 'px',
 		}
 		hudReady.value = true
-		nextTick(() => {
-			if (!destroyed && recording.value) {
+		const seq = hudSeq
+		msNextTick(() => {
+			if (!destroyed && seq == hudSeq && recording.value) {
 				paintWaveBars()
 			}
-		})
+		}, instance)
 	}
 
 	function positionHud(): void {
+		if (destroyed || !recording.value) return
+		const seq = ++hudSeq
 		hudReady.value = false
 		// #ifdef MP-WEIXIN
 		const proxy = instance?.proxy
-		if (proxy != null) {
-			uni
-				.createSelectorQuery()
-				.in(proxy)
-				.select('.ms-voice')
-				.boundingClientRect((rect: any) => {
-					if (rect != null && typeof rect.top == 'number') {
-						applyHudRect(rect.left ?? 16, rect.top, rect.width ?? 300)
-					} else {
-						hudReady.value = true
-					}
-				})
-				.exec()
+		if (proxy == null) {
+			hudReady.value = true
 			return
 		}
+		uni.createSelectorQuery()
+			.in(proxy)
+			.select('.ms-voice')
+			.boundingClientRect((rect: any) => {
+				if (destroyed || !recording.value || seq != hudSeq) return
+				if (rect != null && typeof rect.top == 'number') {
+					applyHudRect(rect.left ?? 16, rect.top, rect.width ?? 300)
+				} else {
+					hudReady.value = true
+				}
+			})
+			.exec()
 		// #endif
+		// #ifndef MP-WEIXIN
 		const el = btnRef.value
-		if (el == null) {
+		if (el == null || typeof el.getBoundingClientRectAsync != 'function') {
 			hudReady.value = true
 			return
 		}
 		el.getBoundingClientRectAsync()
 			?.then((rect) => {
+				if (destroyed || !recording.value || seq != hudSeq) return
 				if (rect != null) {
 					applyHudRect(rect.left, rect.top, rect.width)
 				} else {
@@ -329,13 +337,15 @@
 				}
 			})
 			.catch(() => {
-				if (!destroyed && recording.value) {
+				if (!destroyed && recording.value && seq == hudSeq) {
 					hudReady.value = true
 				}
 			})
+		// #endif
 	}
 
 	function teardownActiveRecording(): void {
+		hudSeq++
 		clearTimers()
 		recording.value = false
 		canceling.value = false
@@ -548,7 +558,7 @@
 	// #endif
 
 	function beginHold(clientY: number): void {
-		if (props.disabled || recording.value) {
+		if (destroyed || props.disabled || recording.value) {
 			return
 		}
 		clearShortTipTimer()
@@ -562,6 +572,7 @@
 		seconds.value = 0
 		wavePhase = 0
 		positionHud()
+		const seq = hudSeq
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
@@ -585,13 +596,14 @@
 			// #endif
 		}
 		emit('start')
+		if (destroyed || !recording.value || seq != hudSeq) return
 		syncA11y()
 		clearTimers()
-		nextTick(() => {
-			if (!destroyed && recording.value) {
+		msNextTick(() => {
+			if (!destroyed && seq == hudSeq && recording.value) {
 				paintWaveBars()
 			}
-		})
+		}, instance)
 		if (!msConfig.reducedMotion.value) {
 			waveTimer = setInterval(() => {
 				if (destroyed || !recording.value) {

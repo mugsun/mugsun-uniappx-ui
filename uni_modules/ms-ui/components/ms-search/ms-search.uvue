@@ -5,6 +5,7 @@
 	 * 合法 <view> 历史清空热区、静态节点 flatten、role="search" 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { msSafeString, msSafeTrim } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useMsFormField } from '../../common/form-field'
 	import { msPlaceholderStyle } from '../../common/brand'
@@ -137,7 +138,7 @@
 	const actionRef = ref<UniElement | null>(null)
 	const clearRef = ref<UniElement | null>(null)
 
-	const innerValue = ref<string>(props.modelValue)
+	const innerValue = ref<string>(msSafeString(props.modelValue))
 	const isFocused = ref<boolean>(false)
 	const focused = ref<boolean>(props.autoFocus && !effectiveDisabled.value && !effectiveReadonly.value)
 	const actionKeepAlive = ref<boolean>(false)
@@ -379,14 +380,15 @@
 
 	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
 
+	const historyKey = computed((): string => msSafeTrim(props.historyKey))
 	const showHistory = computed((): boolean => {
-		if (props.historyKey.length == 0 || historyList.value.length == 0 || effectiveDisabled.value || effectiveReadonly.value) return false
+		if (historyKey.value.length == 0 || historyList.value.length == 0 || effectiveDisabled.value || effectiveReadonly.value) return false
 		if (props.historyShowMode == 'focus') return isFocused.value || actionKeepAlive.value
 		return true
 	})
 
 	function loadHistory(): void {
-		const key = props.historyKey.trim()
+		const key = historyKey.value
 		if (key.length == 0) {
 			historyList.value = [] as string[]
 			return
@@ -416,7 +418,7 @@
 	}
 
 	function saveHistory(list: string[]): void {
-		const key = props.historyKey.trim()
+		const key = historyKey.value
 		if (key.length == 0) return
 		try {
 			uni.setStorageSync(key, JSON.stringify(list))
@@ -424,8 +426,8 @@
 	}
 
 	function addHistory(raw: string): void {
-		const key = props.historyKey.trim()
-		const word = raw.trim()
+		const key = historyKey.value
+		const word = msSafeTrim(raw)
 		if (key.length == 0 || word.length == 0) return
 		const limit = props.historyMax > 0 ? props.historyMax : 8
 		const lower = word.toLowerCase()
@@ -438,7 +440,7 @@
 	}
 
 	function removeHistory(word: string): void {
-		if (props.historyKey.trim().length == 0) return
+		if (historyKey.value.length == 0) return
 		clearBlurDelay()
 		const target = word.trim().toLowerCase()
 		const next = historyList.value.filter((item: string) => item.trim().toLowerCase() != target)
@@ -452,13 +454,13 @@
 	}
 
 	function clearHistory(): void {
-		if (props.historyKey.trim().length == 0) return
+		if (historyKey.value.length == 0) return
 		clearBlurDelay()
 		actionKeepAlive.value = false
 		if (props.haptic) msConfig.triggerHaptic('light')
 		historyList.value = [] as string[]
 		try {
-			uni.removeStorageSync(props.historyKey.trim())
+			uni.removeStorageSync(historyKey.value)
 		} catch (_e) {
 			saveHistory([] as string[])
 		}
@@ -484,7 +486,7 @@
 
 	function onInput(evt: UniInputEvent): void {
 		if (effectiveDisabled.value || effectiveReadonly.value) return
-		const value = evt.detail.value
+		const value = msSafeString(evt.detail.value)
 		const hadClear = showClear.value
 		innerValue.value = value
 		emit('update:modelValue', value)
@@ -536,7 +538,7 @@
 
 	function onConfirm(evt: UniInputConfirmEvent): void {
 		clearDebounce()
-		const val = evt.detail.value
+		const val = msSafeString(evt.detail.value)
 		addHistory(val)
 		emit('confirm', val)
 	}
@@ -683,7 +685,8 @@
 
 	watch(
 		(): string => props.modelValue,
-		(next: string) => {
+		(raw: string) => {
+			const next = msSafeString(raw)
 			if (next != innerValue.value) innerValue.value = next
 		},
 	)
@@ -696,13 +699,13 @@
 	)
 
 	watch(
-		(): string => props.historyKey,
+		historyKey,
 		() => loadHistory(),
 	)
 
 	onMounted(() => {
 		isDestroy = false
-		innerValue.value = props.modelValue
+		innerValue.value = msSafeString(props.modelValue)
 		loadHistory()
 		syncMsA11y(wrapRef.value, { role: 'search', 'aria-label': _i18nPlaceholder.value })
 		measureCenterGlide()
@@ -737,7 +740,7 @@
 					v-else
 					:ref="(el: any) => { inputRef = el; bindMsA11y(el, { 'aria-label': _i18nPlaceholder }) }"
 					:class="controlClass"
-					:value="innerValue"
+					:value="msSafeString(innerValue)"
 					type="text"
 					:focus="focused"
 					:placeholder="useCenterGlide && !isFocused ? '' : _i18nPlaceholder"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeNumber, msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 悬浮操作按钮：接入 useSafeArea 自动避让状态栏、底部手势条与微信小程序右上角胶囊；
 	 * 模板 panelRef + $nextTick 根治小程序展开面板隐形；bottom-center 触摸穿透隔离不拦页面点击；
@@ -110,9 +111,16 @@
 
 	const emit = defineEmits(['click', 'action', 'expand-change', 'update:expanded'])
 	const msConfig = useMsConfig()
+	const safeText = computed((): string => msSafeString(props.text))
+	const safeExpandedIcon = computed((): string => msSafeString(props.expandedIcon))
+	const safeTintColor = computed((): string => msSafeString(props.tintColor))
+	// #ifdef MP-WEIXIN
+	const safeOpenType = computed((): string => msSafeString(props.openType))
+	// #endif
 	const resolvedAriaLabel = computed((): string => {
-		if (props.ariaLabel.length > 0) return props.ariaLabel
-		if (props.text.length > 0) return props.text
+		const label = msSafeString(props.ariaLabel)
+		if (label.length > 0) return label
+		if (safeText.value.length > 0) return safeText.value
 		return msConfig.t('a11yFab', '悬浮操作按钮')
 	})
 
@@ -123,11 +131,15 @@
 	const buttonRef = ref<UniElement | null>(null)
 	const panelRef = ref<UniElement | null>(null)
 
+	const slots = useSlots()
+	const hasDefaultSlot = computed((): boolean => slots.default != null)
+	const safeActions = computed((): FabAction[] => msSafeArray(props.actions).filter((act: FabAction): boolean => msSafeRecord(act) != null))
 	const safeMetrics = ref(getMsSafeArea())
-	const initialOpen = computed((): boolean => (props.expandable || props.actions.length > 0) && props.expanded)
-	const open = ref<boolean>(initialOpen.value)
-	const panelMounted = ref<boolean>(initialOpen.value)
-	const panelShown = ref<boolean>(initialOpen.value)
+	const hasExpandable = computed((): boolean => props.expandable || safeActions.value.length > 0)
+	const initialOpen = hasExpandable.value && props.expanded
+	const open = ref<boolean>(initialOpen)
+	const panelMounted = ref<boolean>(initialOpen)
+	const panelShown = ref<boolean>(initialOpen)
 	const dragX = ref<number>(0)
 	const dragY = ref<number>(0)
 
@@ -154,25 +166,24 @@
 
 	const FADE_MS = 200
 
-	const hasExpandable = computed((): boolean => props.expandable || props.actions.length > 0)
 	const menuOpen = computed((): boolean => hasExpandable.value && open.value)
 	useMsBackStack(menuOpen, () => {
 		if (menuOpen.value) setExpanded(false, true)
 	})
-	const isPill = computed((): boolean => props.text.length > 0)
+	const isPill = computed((): boolean => safeText.value.length > 0)
 	const resolvedPos = computed((): Position => {
-		return props.placement.length > 0 ? (props.placement as Position) : props.position
+		return msSafeString(props.placement).length > 0 ? (props.placement as Position) : props.position
 	})
 
 	const isTopPos = computed((): boolean => resolvedPos.value == 'top-left' || resolvedPos.value == 'top-right')
 	const isPlusIcon = computed((): boolean => props.icon == 'add-line' || props.icon == 'add')
 	const activeIconName = computed((): string => {
 		if (!hasExpandable.value || !open.value) return props.icon
-		if (props.expandedIcon.length > 0) return props.expandedIcon
+		if (safeExpandedIcon.value.length > 0) return safeExpandedIcon.value
 		return isPlusIcon.value ? props.icon : 'close-line'
 	})
 	const shouldRotateIcon = computed((): boolean => {
-		return hasExpandable.value && open.value && props.expandedIcon.length == 0 && isPlusIcon.value
+		return hasExpandable.value && open.value && safeExpandedIcon.value.length == 0 && isPlusIcon.value
 	})
 
 	const insetPx = computed((): number => {
@@ -182,8 +193,13 @@
 	})
 
 	const rootStyle = computed((): Record<string, string | number> => {
+		const centered = resolvedPos.value == 'bottom-center'
 		const st: Record<string, string | number> = {
-			'z-index': props.zIndex.toString(),
+			top: 'auto',
+			bottom: 'auto',
+			left: centered ? '0px' : 'auto',
+			right: centered ? '0px' : 'auto',
+			'z-index': msSafeNumber(props.zIndex, 100).toString(),
 		}
 		const base = insetPx.value
 		const safe = safeMetrics.value
@@ -268,7 +284,7 @@
 	})
 
 	const safeGlassStyle = computed((): 'regular' | 'clear' => (props.glassStyle == 'clear' ? 'clear' : 'regular'))
-	const safeGlassTint = computed((): string => (props.tintColor.length > 0 ? props.tintColor : 'transparent'))
+	const safeGlassTint = computed((): string => (safeTintColor.value.length > 0 ? safeTintColor.value : 'transparent'))
 	const effectiveGlass = computed((): boolean => props.glass && msConfig.allowGlass.value)
 	const glassDegraded = computed((): boolean => props.glass && !msConfig.allowGlass.value)
 	const iconTone = computed((): string => (props.glass ? 'primary' : 'on-primary'))
@@ -295,8 +311,8 @@
 	const buttonStyle = computed((): Record<string, string | number> => {
 		const st: Record<string, string | number> = {}
 		// #ifndef APP-IOS
-		if (effectiveGlass.value && props.tintColor.length > 0) {
-			st['background-color'] = props.tintColor
+		if (effectiveGlass.value && safeTintColor.value.length > 0) {
+			st['background-color'] = safeTintColor.value
 		}
 		// #endif
 		return st
@@ -652,13 +668,26 @@
 		}
 	}
 
-	watch(
-		(): boolean => props.expanded,
-		(next: boolean) => {
-			if (!hasExpandable.value) return
-			setExpanded(next, false)
-		},
-	)
+	function resetPanel(): void {
+		animSeq++
+		clearTimers()
+		cancelPanelAnim()
+		open.value = false
+		panelMounted.value = false
+		panelShown.value = false
+		// #ifdef WEB
+		syncEscListener(false)
+		// #endif
+	}
+
+	watch([hasExpandable, (): boolean => props.expanded], () => {
+		if (hasExpandable.value) {
+			setExpanded(props.expanded, false)
+		} else {
+			resetPanel()
+		}
+		syncA11y()
+	})
 
 	watch(
 		(): string => winSize.width.value.toString() + 'x' + winSize.height.value.toString(),
@@ -688,15 +717,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
-		animSeq = animSeq + 1
-		clearTimers()
-		cancelPanelAnim()
-		// #ifdef WEB
-		syncEscListener(false)
-		// #endif
-		// #ifdef MP-WEIXIN
-		mpFadeStop(panelFadeJob)
-		// #endif
+		resetPanel()
 	})
 
 	defineExpose({
@@ -725,9 +746,10 @@
 			@touchcancel="onDragEnd"
 		>
 			<view v-if="hasExpandable" v-show="panelMounted" :ref="(el: any) => { panelRef = el; bindMsA11y(el, { role: 'menu' }) }" :class="panelClass">
-				<slot>
+				<slot v-if="hasDefaultSlot" />
+				<template v-else>
 					<view
-						v-for="(act, idx) in actions"
+						v-for="(act, idx) in safeActions"
 						:key="act.key ?? idx"
 						:class="act.disabled ? 'ms-fab__action ms-fab__action--disabled' : 'ms-fab__action'"
 						:ref="(el: any) => bindMsA11y(el, { role: 'menuitem', tabindex: act.disabled ? -1 : 0, 'aria-disabled': act.disabled ? 'true' : 'false' })"
@@ -748,7 +770,7 @@
 							:class="act.icon != null && act.icon.length > 0 ? 'ms-fab__action-text ms-fab__action-text--gap' : 'ms-fab__action-text'"
 						>{{ act.text }}</text>
 					</view>
-				</slot>
+				</template>
 			</view>
 
 			<!-- #ifdef APP-IOS -->
@@ -769,7 +791,7 @@
 					<view :class="iconWrapClass">
 						<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
 					</view>
-					<text v-if="isPill" :class="labelClass">{{ text }}</text>
+					<text v-if="isPill" :class="labelClass">{{ safeText }}</text>
 				</glass-effect-view>
 				<glass-effect-view
 					v-else
@@ -781,7 +803,7 @@
 					<view :class="iconWrapClass">
 						<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
 					</view>
-					<text v-if="isPill" :class="labelClass">{{ text }}</text>
+					<text v-if="isPill" :class="labelClass">{{ safeText }}</text>
 				</glass-effect-view>
 			</view>
 			<view
@@ -796,7 +818,7 @@
 				<view :class="iconWrapClass">
 					<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
 				</view>
-				<text v-if="isPill" :class="labelClass">{{ text }}</text>
+				<text v-if="isPill" :class="labelClass">{{ safeText }}</text>
 			</view>
 			<!-- #endif -->
 			<!-- #ifndef APP-IOS -->
@@ -814,12 +836,12 @@
 				<view :class="iconWrapClass">
 					<ms-icon :name="activeIconName" size="md" :tone="iconTone" :pressable="false" />
 				</view>
-				<text v-if="isPill" :class="labelClass">{{ text }}</text>
+				<text v-if="isPill" :class="labelClass">{{ safeText }}</text>
 				<!-- #ifdef MP-WEIXIN -->
 				<button
-					v-if="openType.length > 0 && !disabled"
+					v-if="safeOpenType.length > 0 && !disabled"
 					class="ms-fab__mp-btn"
-					:open-type="openType"
+					:open-type="safeOpenType"
 					@click.stop="onTap"
 				/>
 				<!-- #endif -->
@@ -902,7 +924,9 @@
 		left: 0;
 		right: 0;
 		align-items: center;
+		/* #ifndef APP */
 		pointer-events: none;
+		/* #endif */
 	}
 
 	.ms-fab__panel {

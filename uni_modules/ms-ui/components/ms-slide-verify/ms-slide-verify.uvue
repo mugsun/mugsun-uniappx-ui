@@ -738,7 +738,7 @@
 	}
 	// #endif
 
-	function reset(): void {
+	function resetState(): void {
 		clearFailTimer()
 		verifySeq = verifySeq + 1
 		activeTouchId = null
@@ -751,9 +751,14 @@
 		liveOffset = 0
 		status.value = 'idle'
 		applyDirectSlide(0)
+		syncA11y()
+	}
+
+	function reset(): void {
+		if (destroyed) return
+		resetState()
 		emit('update:modelValue', false)
 		emit('reset')
-		syncA11y()
 	}
 
 	watch(
@@ -767,7 +772,7 @@
 				syncDirectSlide()
 				syncA11y()
 			} else if (!next && isSuccess.value) {
-				reset()
+				resetState()
 			}
 		},
 	)

@@ -1,3 +1,5 @@
+import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
+
 export type TreeFlatRow = {
 	id: string
 	label: string
@@ -26,6 +28,15 @@ export type TreeFilterResult = {
 	matchedSet: Set<string>
 }
 
+// 仅排除当前路径上的祖先，允许同一对象出现在其他分支。
+export function safeTreeNodes(
+	nodes: Record<string, any>[],
+	ancestors: Set<Record<string, any>> | null = null,
+	parent: Record<string, any> | null = null,
+): Record<string, any>[] {
+	return msSafeArray(nodes).filter(node => msSafeRecord(node) != null && node != parent && !ancestors?.has(node))
+}
+
 function readString(row: Record<string, any>, key: string): string {
 	const value = row[key]
 	return value == null ? '' : '' + value
@@ -41,27 +52,21 @@ export function readChildren(
 	idKey: string = 'id',
 	loadedMap: Map<string, Record<string, any>[]> | null = null,
 	childrenKey: string = 'children',
+	ancestors: Set<Record<string, any>> | null = null,
 ): Record<string, any>[] {
-	const raw = row[childrenKey]
-	if (Array.isArray(raw) && raw.length > 0) {
-		return raw as Record<string, any>[]
-	}
-	if (loadedMap != null) {
-		const id = readString(row, idKey)
-		const cached = loadedMap.get(id)
-		if (cached != null) {
-			return cached
-		}
-	}
-	return [] as Record<string, any>[]
+	if (msSafeRecord(row) == null) return []
+	const children = safeTreeNodes(row[childrenKey], ancestors, row)
+	if (children.length > 0) return children
+	if (loadedMap == null) return []
+	return safeTreeNodes(loadedMap.get(readString(row, idKey)) ?? [], ancestors, row)
 }
 
 export function hasNativeChildren(
 	row: Record<string, any>,
 	childrenKey: string = 'children',
+	ancestors: Set<Record<string, any>> | null = null,
 ): boolean {
-	const raw = row[childrenKey]
-	return Array.isArray(raw) && raw.length > 0
+	return msSafeRecord(row) != null && safeTreeNodes(row[childrenKey], ancestors, row).length > 0
 }
 
 export function nodeHasChildren(
@@ -70,8 +75,10 @@ export function nodeHasChildren(
 	hasChildrenKey: string,
 	loadedMap: Map<string, Record<string, any>[]> | null = null,
 	childrenKey: string = 'children',
+	ancestors: Set<Record<string, any>> | null = null,
 ): boolean {
-	const children = readChildren(row, idKey, loadedMap, childrenKey)
+	if (msSafeRecord(row) == null) return false
+	const children = readChildren(row, idKey, loadedMap, childrenKey, ancestors)
 	if (children.length > 0) {
 		return true
 	}
@@ -91,20 +98,23 @@ export function collectAncestorIds(
 	idKey: string,
 	loadedMap: Map<string, Record<string, any>[]> | null = null,
 	childrenKey: string = 'children',
+	ancestors: Set<Record<string, any>> = new Set<Record<string, any>>(),
 ): string[] {
-	for (let i = 0; i < list.length; i++) {
-		const node = list[i]
+	const nodes = msSafeArray(list)
+	for (let i = 0; i < nodes.length; i++) {
+		const node = msSafeRecord(nodes[i])
+		if (node == null || ancestors.has(node)) continue
 		const id = readString(node, idKey)
 		if (id == targetId) {
 			return [id] as string[]
 		}
-		const children = readChildren(node, idKey, loadedMap, childrenKey)
-		if (children.length > 0) {
-			const childResult = collectAncestorIds(children, targetId, idKey, loadedMap, childrenKey)
-			if (childResult.length > 0) {
-				childResult.push(id)
-				return childResult
-			}
+		ancestors.add(node)
+		const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
+		const childResult = children.length > 0 ? collectAncestorIds(children, targetId, idKey, loadedMap, childrenKey, ancestors) : []
+		ancestors.delete(node)
+		if (childResult.length > 0) {
+			childResult.push(id)
+			return childResult
 		}
 	}
 	return [] as string[]
@@ -118,6 +128,7 @@ export function buildParentMap(
 	childrenKey: string = 'children',
 ): Map<string, string> {
 	const map = new Map<string, string>()
+	const ancestors = new Set<Record<string, any>>()
 	const walk = (nodes: Record<string, any>[], parentId: string): void => {
 		for (let i = 0; i < nodes.length; i++) {
 			const node = nodes[i]
@@ -125,13 +136,15 @@ export function buildParentMap(
 			if (id.length > 0) {
 				map.set(id, parentId)
 			}
-			const children = readChildren(node, idKey, loadedMap, childrenKey)
+			ancestors.add(node)
+			const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
 			if (children.length > 0) {
 				walk(children, id)
 			}
+			ancestors.delete(node)
 		}
 	}
-	walk(list, '')
+	walk(safeTreeNodes(list), '')
 	return map
 }
 
@@ -154,13 +167,9 @@ export function expandFolderIds(
 		if (cur.length == 0 || !parentMap.has(cur)) {
 			continue
 		}
-		let guard = 0
-		while (cur.length > 0 && guard < 128) {
-			guard++
-			if (!seen.has(cur)) {
-				seen.add(cur)
-				next.push(cur)
-			}
+		while (cur.length > 0 && !seen.has(cur)) {
+			seen.add(cur)
+			next.push(cur)
 			const p = parentMap.get(cur)
 			cur = p != null ? p : ''
 		}
@@ -184,6 +193,7 @@ export function computeFilterSets(
 	if (q.length == 0) {
 		return { visibleSet, expandSet, matchedSet } as TreeFilterResult
 	}
+	const ancestors = new Set<Record<string, any>>()
 	const walk = (nodes: Record<string, any>[]): boolean => {
 		let anyMatch = false
 		for (let i = 0; i < nodes.length; i++) {
@@ -191,8 +201,10 @@ export function computeFilterSets(
 			const id = readString(node, idKey)
 			const label = readString(node, labelKey).toLowerCase()
 			const selfHit = label.indexOf(q) >= 0
-			const children = readChildren(node, idKey, loadedMap, childrenKey)
+			ancestors.add(node)
+			const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
 			const childHit = children.length > 0 ? walk(children) : false
+			ancestors.delete(node)
 			if (selfHit) {
 				matchedSet.add(id)
 			}
@@ -206,7 +218,7 @@ export function computeFilterSets(
 		}
 		return anyMatch
 	}
-	walk(list)
+	walk(safeTreeNodes(list))
 	return { visibleSet, expandSet, matchedSet } as TreeFilterResult
 }
 
@@ -223,7 +235,7 @@ export function flattenVisible(
 ): TreeFlatRow[] {
 	const openSet = new Set<string>(folderIds)
 	const rows: TreeFlatRow[] = [] as TreeFlatRow[]
-	walkVisible(list, openSet, idKey, labelKey, hasChildrenKey, loadedMap, childrenKey, visibleFilterSet, 0, rows)
+	walkVisible(safeTreeNodes(list), openSet, idKey, labelKey, hasChildrenKey, loadedMap, childrenKey, visibleFilterSet, 0, rows)
 	return rows
 }
 
@@ -238,6 +250,7 @@ function walkVisible(
 	visibleFilterSet: Set<string> | null,
 	depth: number,
 	out: TreeFlatRow[],
+	ancestors: Set<Record<string, any>> = new Set<Record<string, any>>(),
 ): void {
 	for (let i = 0; i < nodes.length; i++) {
 		const node = nodes[i]
@@ -245,8 +258,9 @@ function walkVisible(
 		if (visibleFilterSet != null && !visibleFilterSet.has(id)) {
 			continue
 		}
-		const children = readChildren(node, idKey, loadedMap, childrenKey)
-		const hasKids = nodeHasChildren(node, idKey, hasChildrenKey, loadedMap, childrenKey)
+		ancestors.add(node)
+		const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
+		const hasKids = children.length > 0 || (loadedMap?.has(id) != true && readBoolean(node, hasChildrenKey))
 		const expanded = hasKids && openSet.has(id)
 		out.push({
 			id: id,
@@ -269,8 +283,10 @@ function walkVisible(
 				visibleFilterSet,
 				depth + 1,
 				out,
+				ancestors,
 			)
 		}
+		ancestors.delete(node)
 	}
 }
 
@@ -282,13 +298,17 @@ export function collectSubtreeIds(
 	childrenKey: string = 'children',
 ): Set<string> {
 	const out = new Set<string>()
+	if (msSafeRecord(node) == null) return out
+	const ancestors = new Set<Record<string, any>>()
 	const walk = (cur: Record<string, any>): void => {
 		const id = readString(cur, idKey)
 		if (id.length > 0) out.add(id)
-		const children = readChildren(cur, idKey, loadedMap, childrenKey)
+		ancestors.add(cur)
+		const children = readChildren(cur, idKey, loadedMap, childrenKey, ancestors)
 		for (let i = 0; i < children.length; i++) {
 			walk(children[i])
 		}
+		ancestors.delete(cur)
 	}
 	walk(node)
 	return out
@@ -302,6 +322,7 @@ export function allDescendantIds(
 	childrenKey: string = 'children',
 ): string[] {
 	const result: string[] = [] as string[]
+	if (msSafeRecord(node) == null) return result
 	collectDescendants(node, idKey, loadedMap, childrenKey, result)
 	return result
 }
@@ -312,8 +333,10 @@ function collectDescendants(
 	loadedMap: Map<string, Record<string, any>[]> | null,
 	childrenKey: string,
 	out: string[],
+	ancestors: Set<Record<string, any>> = new Set<Record<string, any>>(),
 ): void {
-	const children = readChildren(node, idKey, loadedMap, childrenKey)
+	ancestors.add(node)
+	const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
 	for (let i = 0; i < children.length; i++) {
 		const child = children[i]
 		if (readBoolean(child, 'disabled')) {
@@ -323,8 +346,9 @@ function collectDescendants(
 		if (id.length > 0) {
 			out.push(id)
 		}
-		collectDescendants(child, idKey, loadedMap, childrenKey, out)
+		collectDescendants(child, idKey, loadedMap, childrenKey, out, ancestors)
 	}
+	ancestors.delete(node)
 }
 
 /**
@@ -341,6 +365,7 @@ export function computeLinkStates(
 	const checkedSet = new Set<string>()
 	const indeterminateSet = new Set<string>()
 
+	const ancestors = new Set<Record<string, any>>()
 	const walk = (nodes: Record<string, any>[]): { total: number; checked: number; anyHalf: boolean } => {
 		let total = 0
 		let checked = 0
@@ -349,7 +374,8 @@ export function computeLinkStates(
 			const node = nodes[i]
 			const id = readString(node, idKey)
 			const disabled = readBoolean(node, 'disabled')
-			const children = readChildren(node, idKey, loadedMap, childrenKey)
+			ancestors.add(node)
+			const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
 			if (disabled) {
 				if (id.length > 0 && selectedSet.has(id)) {
 					checkedSet.add(id)
@@ -358,6 +384,7 @@ export function computeLinkStates(
 				if (children.length > 0) {
 					walk(children)
 				}
+				ancestors.delete(node)
 				continue
 			}
 			if (children.length > 0) {
@@ -388,11 +415,12 @@ export function computeLinkStates(
 					checked = checked + 1
 				}
 			}
+			ancestors.delete(node)
 		}
 		return { total, checked, anyHalf }
 	}
 
-	walk(list)
+	walk(safeTreeNodes(list))
 	return { checkedSet, indeterminateSet } as TreeLinkStates
 }
 
@@ -404,6 +432,7 @@ export function isIndeterminate(
 	loadedMap: Map<string, Record<string, any>[]> | null = null,
 	childrenKey: string = 'children',
 ): boolean {
+	if (msSafeRecord(node) == null) return false
 	const states = computeLinkStates([node], selected, idKey, loadedMap, childrenKey)
 	const id = readString(node, idKey)
 	return states.indeterminateSet.has(id)
@@ -415,19 +444,20 @@ export function findNode(
 	idKey: string,
 	loadedMap: Map<string, Record<string, any>[]> | null = null,
 	childrenKey: string = 'children',
+	ancestors: Set<Record<string, any>> = new Set<Record<string, any>>(),
 ): Record<string, any> | null {
-	for (let i = 0; i < list.length; i++) {
-		const node = list[i]
+	const nodes = msSafeArray(list)
+	for (let i = 0; i < nodes.length; i++) {
+		const node = msSafeRecord(nodes[i])
+		if (node == null || ancestors.has(node)) continue
 		if (readString(node, idKey) == id) {
 			return node
 		}
-		const children = readChildren(node, idKey, loadedMap, childrenKey)
-		if (children.length > 0) {
-			const found = findNode(children, id, idKey, loadedMap, childrenKey)
-			if (found != null) {
-				return found
-			}
-		}
+		ancestors.add(node)
+		const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
+		const found = children.length > 0 ? findNode(children, id, idKey, loadedMap, childrenKey, ancestors) : null
+		ancestors.delete(node)
+		if (found != null) return found
 	}
 	return null
 }
@@ -443,6 +473,7 @@ export function syncParentChecked(
 	childrenKey: string = 'children',
 ): string[] {
 	const set = new Set<string>(selected)
+	const ancestors = new Set<Record<string, any>>()
 	const walk = (nodes: Record<string, any>[]): { total: number; checked: number } => {
 		let total = 0
 		let checked = 0
@@ -452,7 +483,8 @@ export function syncParentChecked(
 				continue
 			}
 			const id = readString(node, idKey)
-			const children = readChildren(node, idKey, loadedMap, childrenKey)
+			ancestors.add(node)
+			const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
 			if (children.length > 0) {
 				const sub = walk(children)
 				if (sub.total > 0) {
@@ -470,10 +502,11 @@ export function syncParentChecked(
 					checked = checked + 1
 				}
 			}
+			ancestors.delete(node)
 		}
 		return { total, checked }
 	}
-	walk(list)
+	walk(safeTreeNodes(list))
 	const out: string[] = [] as string[]
 	set.forEach((v: string) => {
 		out.push(v)
@@ -497,6 +530,7 @@ function classifyWalk(
 	parentIds: string[],
 	leafIds: string[],
 	halfCheckedIds: string[],
+	ancestors: Set<Record<string, any>> = new Set<Record<string, any>>(),
 ): ClassifyStat {
 	let total = 0
 	let checked = 0
@@ -505,8 +539,9 @@ function classifyWalk(
 		const node = nodes[i]
 		const id = readString(node, idKey)
 		const disabled = readBoolean(node, 'disabled')
-		const children = readChildren(node, idKey, loadedMap, childrenKey)
-		const isParent = nodeHasChildren(node, idKey, hasChildrenKey, loadedMap, childrenKey)
+		ancestors.add(node)
+		const children = readChildren(node, idKey, loadedMap, childrenKey, ancestors)
+		const isParent = children.length > 0 || (loadedMap?.has(id) != true && readBoolean(node, hasChildrenKey))
 		const selfChecked = id.length > 0 && checkedSet.has(id)
 
 		let childStat: ClassifyStat = {
@@ -525,11 +560,13 @@ function classifyWalk(
 				parentIds,
 				leafIds,
 				halfCheckedIds,
+				ancestors,
 			)
 			if (!disabled) {
 				childStat = subStat
 			}
 		}
+		ancestors.delete(node)
 
 		let selfHalf = false
 		if (isParent) {
@@ -594,7 +631,7 @@ export function classifyChecked(
 	const leafIds: string[] = [] as string[]
 	const halfCheckedIds: string[] = [] as string[]
 	classifyWalk(
-		list,
+		safeTreeNodes(list),
 		checkedSet,
 		idKey,
 		hasChildrenKey,

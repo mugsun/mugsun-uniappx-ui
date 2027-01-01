@@ -9,6 +9,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { msT } from './i18n'
 import { msHaptic } from './haptic'
+import { msSafeArray, msSafeIndex, msSafeRecord } from './runtime-safe'
 
 export type MsToastType = 'text' | 'success' | 'warning' | 'error' | 'loading'
 
@@ -115,6 +116,7 @@ export type MsFeedbackDialogSession = {
 	dialogPage: UniPage | null
 	createdAt?: number
 	expiresAt?: number
+	onCloseFailed?: () => void
 	isMountedAlive?: () => boolean
 	resolveModal?: (ok: boolean) => void
 	resolveSheet?: (index: number) => void
@@ -225,27 +227,16 @@ export function closeMsFeedbackDialogSession(id: string, modalResult: boolean = 
 	const page = session.dialogPage
 	session.dialogPage = null
 	if (page != null) {
+		let failed = false
+		const onFailure = (): void => {
+			if (failed) return
+			failed = true
+			session.onCloseFailed?.()
+		}
 		try {
-			uni.closeDialogPage({
-				dialogPage: page,
-				fail: () => {
-					if (sessions.size == 0) {
-						try {
-							uni.closeDialogPage({})
-						} catch (_e) {
-							/* ignore */
-						}
-					}
-				},
-			})
+			uni.closeDialogPage({ dialogPage: page, fail: onFailure })
 		} catch (_e) {
-			if (sessions.size == 0) {
-				try {
-					uni.closeDialogPage({})
-				} catch (_e2) {
-					/* ignore already closed */
-				}
-			}
+			onFailure()
 		}
 	}
 	// #endif
@@ -260,35 +251,50 @@ export function closeMsFeedbackDialogSession(id: string, modalResult: boolean = 
 	return true
 }
 
-/** 供 dialogPage 在 onLoad 发现会话已被提前取消/关闭时立即自关闭，防止透明全屏阻断 */
-export function dismissOrphanMsFeedbackDialogPage(dialogPage: any | null): void {
-	// #ifdef WEB || APP
-	if (typeof uni == 'undefined' || typeof uni.closeDialogPage != 'function') {
-		return
-	}
-	if (dialogPage == null) {
-		if (sessions.size == 0) {
-			try {
-				uni.closeDialogPage({})
-			} catch (_e) {}
+export type MsOrphanPageKind = 'root' | 'back' | 'dialog' | 'unknown'
+
+/** 仅依据页面对象身份进行归类。同路由可以有多个实例。 */
+export function getMsOrphanPageKind(dialogPage: any | null): MsOrphanPageKind {
+	if (dialogPage == null || typeof dialogPage != 'object') return 'unknown'
+	try {
+		if (typeof dialogPage.getParentPage == 'function' && dialogPage.getParentPage() != null) return 'dialog'
+	} catch (_e) {}
+	try {
+		const pages = getCurrentPages()
+		if (!Array.isArray(pages) || pages.length == 0) return 'unknown'
+		const top = pages[pages.length - 1] as any
+		if (top == dialogPage || top?.$page == dialogPage) return pages.length == 1 ? 'root' : 'back'
+		const host = top?.$page ?? top
+		if (typeof host?.getDialogPages == 'function') {
+			const dialogs = host.getDialogPages()
+			if (Array.isArray(dialogs) && dialogs.indexOf(dialogPage) >= 0) return 'dialog'
 		}
-		return
+	} catch (_e) {}
+	return 'unknown'
+}
+
+/** 只关闭可确认身份的弹窗，普通路由只能回退当前栈顶。 */
+export function dismissOrphanMsFeedbackDialogPage(dialogPage: any | null, onRecovery?: () => void): void {
+	const kind = getMsOrphanPageKind(dialogPage)
+	let recovered = false
+	const recover = (): void => {
+		if (recovered) return
+		recovered = true
+		if (onRecovery != null) onRecovery()
 	}
 	try {
-		uni.closeDialogPage({
-			dialogPage: dialogPage,
-			fail: () => {
-				if (sessions.size == 0) {
-					try {
-						uni.closeDialogPage({})
-					} catch (_e) {}
-				}
-			},
-		})
-	} catch (e) {
-		/* ignore already closed */
-	}
-	// #endif
+		// #ifdef WEB || APP
+		if (kind == 'dialog' && typeof uni != 'undefined' && typeof uni.closeDialogPage == 'function') {
+			uni.closeDialogPage({ dialogPage, fail: recover })
+			return
+		}
+		// #endif
+		if (kind == 'back' && typeof uni != 'undefined' && typeof uni.navigateBack == 'function') {
+			uni.navigateBack({ delta: 1, fail: recover })
+			return
+		}
+	} catch (_e) {}
+	recover()
 }
 
 function openDialogWithFallback(session: MsFeedbackDialogSession, fallback: () => void): void {
@@ -581,44 +587,54 @@ export function msModal(input: string | MsModalOptions): Promise<boolean> {
 }
 
 export function msActionSheet(opts: MsActionSheetOptions): Promise<number> {
-	const safeActions = opts != null && Array.isArray(opts.actions) ? opts.actions : ([] as MsActionSheetOptionItem[])
-	const safeOpts: MsActionSheetOptions =
-		opts != null ? ({ ...opts, actions: safeActions } as MsActionSheetOptions) : ({ actions: safeActions } as MsActionSheetOptions)
+	const actions = msSafeArray(opts?.actions)
+	const safeActions: MsActionSheetOptionItem[] = []
+	const sourceIndexes: number[] = []
+	for (let i = 0; i < actions.length; i++) {
+		const item = msSafeRecord<MsActionSheetOptionItem>(actions[i])
+		if (item == null) continue
+		const label = item.label
+		if (typeof label != 'string' && typeof label != 'number' && typeof label != 'boolean') continue
+		safeActions.push({ ...item, label: String(label) })
+		sourceIndexes.push(item.disabled == true ? -1 : i)
+	}
+	if (safeActions.length == 0) return Promise.resolve(-1)
+	const safeOpts: MsActionSheetOptions = { ...opts, actions: safeActions }
 	return new Promise<number>((resolve) => {
+		// 三种呈现方式都返回调用方原数组中的位置。
+		const resolveIndex = (index: number): void => {
+			resolve(sourceIndexes[msSafeIndex(index, safeActions.length)] ?? -1)
+		}
 		const session: MsFeedbackDialogSession = {
 			id: nextSessionId(),
 			kind: 'action-sheet',
 			sheet: safeOpts,
 			settled: false,
 			dialogPage: null,
-			resolveSheet: resolve,
+			resolveSheet: resolveIndex,
 		}
 		openDialogWithFallback(session, () => {
 			const host = activeHost()
 			if (host != null) {
-				Promise.resolve(host.showActionSheet(safeOpts))
-					.then((idx: number) => {
-						resolve(typeof idx == 'number' ? idx : -1)
-					})
+				Promise.resolve().then(() => host.showActionSheet(safeOpts))
+					.then(resolveIndex)
 					.catch(() => {
 						resolve(-1)
 					})
 				return
 			}
-			if (safeActions.length == 0 || typeof uni == 'undefined' || typeof uni.showActionSheet != 'function') {
+			if (typeof uni == 'undefined' || typeof uni.showActionSheet != 'function') {
 				resolve(-1)
 				return
 			}
 			const itemList: string[] = []
 			// 原生列表只接受文本，保留禁用项的位置并将其点击映射为取消。
-			const sourceIndexes: number[] = []
 			const maxNative = safeActions.length > 6 ? 6 : safeActions.length
 			for (let i = 0; i < maxNative; i++) {
 				const item = safeActions[i]
-				const disabled = item == null || item.disabled == true
-				const label = item != null && item.label != null ? String(item.label) : ''
+				const disabled = item.disabled == true
+				const label = item.label
 				itemList.push(disabled ? label + '（' + msT('devtoolUnavailable', '不可用') + '）' : label)
-				sourceIndexes.push(disabled ? -1 : i)
 			}
 			try {
 				uni.showActionSheet({
@@ -626,7 +642,7 @@ export function msActionSheet(opts: MsActionSheetOptions): Promise<number> {
 					itemList: itemList,
 					success: (res) => {
 						const index = res != null && typeof res.tapIndex == 'number' ? res.tapIndex : -1
-						resolve(sourceIndexes[index] ?? -1)
+						resolveIndex(index < maxNative ? index : -1)
 					},
 					fail: () => {
 						resolve(-1)

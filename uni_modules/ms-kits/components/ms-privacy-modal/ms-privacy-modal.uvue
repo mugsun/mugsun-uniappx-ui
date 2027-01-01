@@ -5,6 +5,7 @@
 	 * - 支持协议 version 版本号持久化校验（版本更新自动重弹）、autoCheckOnMount 自动检查、长正文限高滚动与防 Esc/遮罩绕过。
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeString } from '../../../ms-ui/common/runtime-safe'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { useWindowSize } from '../../../ms-ui/common/window'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
@@ -145,9 +146,8 @@
 	})
 
 	const resolvedSummary = computed((): string => {
-		if (props.summary.length > 0) {
-			return props.summary
-		}
+		const summary = msSafeString(props.summary)
+		if (summary.length > 0) return summary
 		return msConfig.t(
 			'privacyDefaultSummary',
 			'感谢使用{app}。为了向您提供更安全的基础服务，我们会在您使用对应功能时申请必要权限并保护您的个人信息。请仔细阅读并同意以下条款：',
@@ -161,6 +161,8 @@
 	const bodyContentRef = ref<UniElement | null>(null)
 	const measuredBodyH = ref<number>(0)
 	let measureTimer = -1
+	let visibilitySeq = 0
+	let measureSeq = 0
 
 	function clearMeasureTimer(): void {
 		if (measureTimer != -1) {
@@ -171,15 +173,15 @@
 
 	function measureAndroidBody(): void {
 		// #ifdef APP-ANDROID
+		if (destroyed || !shown.value || !useScrollBody.value) return
+		const seq = ++measureSeq
 		const el = bodyContentRef.value
 		if (el == null) {
 			return
 		}
 		el.getBoundingClientRectAsync()
 			.then((rect: DOMRect) => {
-				if (destroyed || !shown.value) {
-					return
-				}
+				if (destroyed || !shown.value || !useScrollBody.value || seq != measureSeq || bodyContentRef.value != el) return
 				if (rect != null && rect.height > 0) {
 					measuredBodyH.value = Math.ceil(rect.height)
 				}
@@ -348,33 +350,38 @@
 	}
 
 	watch(
-		(): string => (shown.value ? '1' : '0') + '|' + _i18nTitle.value + '|' + _i18nRejectText.value,
+		[shown, _i18nTitle, _i18nRejectText, resolvedSummary, useScrollBody],
 		() => {
-			if (shown.value) {
-				nextTick(() => {
-					syncMsA11y(dialogRef.value, {
-						role: 'dialog',
-						'aria-modal': 'true',
-						'aria-label': _i18nTitle.value,
-					})
-					syncMsA11y(rejectRef.value, {
-						role: 'button',
-						'aria-label': _i18nRejectText.value,
-					})
-					// #ifdef APP-ANDROID
-					clearMeasureTimer()
-					measureTimer = setTimeout(() => {
-						measureTimer = -1
-						if (!destroyed && shown.value) {
-							measureAndroidBody()
-						}
-					}, 36)
-					// #endif
+			const epoch = ++visibilitySeq
+			measureSeq++
+			clearMeasureTimer()
+			if (destroyed) return
+			if (!shown.value || !useScrollBody.value) measuredBodyH.value = 0
+			if (!shown.value) return
+			// #ifdef WEB || APP-ANDROID
+			nextTick(() => {
+				if (destroyed || !shown.value || epoch != visibilitySeq) return
+				// #ifdef WEB
+				syncMsA11y(dialogRef.value, {
+					role: 'dialog',
+					'aria-modal': 'true',
+					'aria-label': _i18nTitle.value,
 				})
-			} else {
-				clearMeasureTimer()
-				measuredBodyH.value = 0
-			}
+				syncMsA11y(rejectRef.value, {
+					role: 'button',
+					'aria-label': _i18nRejectText.value,
+				})
+				// #endif
+				// #ifdef APP-ANDROID
+				if (!useScrollBody.value) return
+				measureTimer = setTimeout(() => {
+					measureTimer = -1
+					if (destroyed || !shown.value || epoch != visibilitySeq) return
+					measureAndroidBody()
+				}, 36)
+				// #endif
+			})
+			// #endif
 		},
 		{ immediate: true },
 	)
@@ -423,6 +430,8 @@
 
 	onBeforeUnmount(() => {
 		destroyed = true
+		visibilitySeq++
+		measureSeq++
 		clearMeasureTimer()
 		// #ifdef MP-WEIXIN
 		if (unregisterMpPrivacy != null) {

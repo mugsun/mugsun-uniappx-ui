@@ -44,6 +44,7 @@ export type DateBounds = {
 	max: MsDateParts
 }
 
+import { msSafeArray, msSafeRecord, msSafeTrim } from '../../common/runtime-safe'
 import { msT } from '../../common/i18n'
 
 /** 列单位随语言环境自适应（支持传入作用域翻译器 msConfig.t） */
@@ -195,7 +196,7 @@ function extractNumberTokens(raw: string): number[] {
  * 缺失的高精度位按 fillEnd 自动补齐（下界 00:00:00，上界 23:59:59），永不抛异常。
  */
 export function parseDateTime(raw: string, fillEnd: boolean, fallback: MsDateParts): MsDateParts {
-	const trimmed = raw.trim()
+	const trimmed = msSafeTrim(raw)
 	if (trimmed.length == 0) {
 		return cloneParts(fallback)
 	}
@@ -293,7 +294,7 @@ export function defaultFormatForMode(mode: MsBetweenTimeMode): string {
 
 export function formatDateTime(parts: MsDateParts, mode: MsBetweenTimeMode, format: string): string {
 	const safe = clampPartsDay(parts)
-	const tpl = format.trim().length > 0 ? format.trim() : defaultFormatForMode(mode)
+	const tpl = msSafeTrim(format) || defaultFormatForMode(mode)
 	let out = tpl
 	out = out.split('YYYY').join(safe.year.toString())
 	out = out.split('MM').join(pad2(safe.month))
@@ -405,8 +406,9 @@ export function resolveShortcuts(
 		second: 59,
 	} as MsDateParts
 
-	for (let i = 0; i < shortcuts.length; i++) {
-		const item = shortcuts[i]
+	const items = msSafeArray(shortcuts)
+	for (let i = 0; i < items.length; i++) {
+		const item = items[i]
 		if (typeof item == 'string') {
 			const preset = item as MsBetweenTimePreset
 			const built = buildPresetRange(preset, base, t)
@@ -424,8 +426,9 @@ export function resolveShortcuts(
 				end: e,
 			} as ResolvedShortcut)
 		} else {
-			const opt = item as MsBetweenTimeShortcutOption
-			const label = opt.label.trim()
+			const opt = msSafeRecord<MsBetweenTimeShortcutOption>(item)
+			if (opt == null) continue
+			const label = msSafeTrim(opt.label)
 			if (label.length == 0) {
 				continue
 			}

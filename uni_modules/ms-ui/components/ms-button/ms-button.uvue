@@ -154,6 +154,7 @@
 	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
 	const hasRestingContent = computed((): boolean => !props.iconOnly && (hasDefaultSlot.value || countdownLeft.value > 0 || props.icon.length > 0))
 	const isPressed = ref(false)
+	let destroyed = false
 	let countdownTimer = -1
 	let lastClickAt = 0
 
@@ -165,13 +166,15 @@
 	}
 
 	function startCountdown(seconds?: number): void {
-		const sec = seconds != null ? seconds! : props.countdown
-		if (sec <= 0) {
-			return
-		}
+		const sec = seconds != null ? seconds : props.countdown
+		if (destroyed || !Number.isFinite(sec) || sec <= 0 || sec > Number.MAX_SAFE_INTEGER) return
 		clearCountdownTimer()
 		countdownLeft.value = sec
 		countdownTimer = setInterval(() => {
+			if (destroyed || !Number.isFinite(countdownLeft.value)) {
+				clearCountdownTimer()
+				return
+			}
 			if (countdownLeft.value <= 1) {
 				clearCountdownTimer()
 				countdownLeft.value = 0
@@ -711,6 +714,7 @@
 	// #endif
 
 	onBeforeUnmount(() => {
+		destroyed = true
 		clearCountdownTimer()
 		// #ifdef APP-HARMONY
 		if (harmonyLoadTimer != -1) {

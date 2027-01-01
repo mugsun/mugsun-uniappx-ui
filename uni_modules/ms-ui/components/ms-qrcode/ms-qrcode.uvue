@@ -10,6 +10,7 @@
 	 * cite: unielement.md#animate · unielement.md#takesnapshot · save-image-to-photos-album · set-clipboard-data
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { msNextTick } from '../../common/next-tick'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -69,6 +70,8 @@
 
 	const emit = defineEmits(['refresh', 'click', 'copy', 'save', 'error'])
 	const msConfig = useMsConfig()
+	const qrValue = computed((): string => msSafeString(props.value))
+	const logoSrc = computed((): string => msSafeString(props.logo))
 
 	const isExpired = computed((): boolean => {
 		return props.status == 'expired'
@@ -84,12 +87,13 @@
 
 	function copyValue(): Promise<boolean> {
 		return new Promise<boolean>((resolve) => {
-			if (props.value.length == 0) {
+			const value = qrValue.value
+			if (isDestroy || value.length == 0) {
 				resolve(false)
 				return
 			}
 			uni.setClipboardData({
-				data: props.value,
+				data: value,
 				success: () => {
 					if (isDestroy) {
 						resolve(false)
@@ -98,7 +102,7 @@
 					if (props.haptic) {
 						msConfig.triggerHaptic('light')
 					}
-					emit('copy', props.value)
+					emit('copy', value)
 					resolve(true)
 				},
 				fail: () => {
@@ -113,7 +117,7 @@
 
 	function onBoardTap(): void {
 		emit('click')
-		if (props.copyable && props.status == 'active' && props.value.length > 0) {
+		if (props.copyable && props.status == 'active' && qrValue.value.length > 0) {
 			copyValue()
 		}
 	}
@@ -134,7 +138,7 @@
 	}
 
 	const isBoardInteractive = computed((): boolean => {
-		return props.copyable && props.status == 'active' && props.value.length > 0
+		return props.copyable && props.status == 'active' && qrValue.value.length > 0
 	})
 
 	const rootClass = computed((): string => {
@@ -166,14 +170,14 @@
 
 	/** 带中心 Logo 时自动抬高至 H 级纠错（30% 容错），防止中间遮挡导致扫码失败 */
 	const effectiveLevel = computed((): string => {
-		if (props.logo.length > 0 && (props.level == 'L' || props.level == 'M')) {
+		if (logoSrc.value.length > 0 && (props.level == 'L' || props.level == 'M')) {
 			return 'H'
 		}
 		return props.level
 	})
 
 	const qrMatrix = computed((): boolean[][] => {
-		return encodeQrMatrix(props.value, effectiveLevel.value)
+		return encodeQrMatrix(qrValue.value, effectiveLevel.value)
 	})
 
 	const hasCode = computed((): boolean => {
@@ -181,7 +185,7 @@
 	})
 
 	const showLogo = computed((): boolean => {
-		return props.logo.length > 0 && props.status == 'active' && hasCode.value
+		return logoSrc.value.length > 0 && props.status == 'active' && hasCode.value
 	})
 
 	const showMask = computed((): boolean => {
@@ -220,6 +224,9 @@
 	let fadeTimer = -1
 	let canvasRetryTimer = -1
 	let canvasRetryCount = 0
+	let canvasMounted = false
+	let canvasInitSeq = 0
+	let drawSeq = 0
 	let animSeq = 0
 	let isDestroy = false
 	let qrCtx: CanvasRenderingContext2D | null = null
@@ -253,9 +260,10 @@
 			return
 		}
 		const matrix = qrMatrix.value
-		if (props.value.length > 0 && matrix.length == 0) {
-			emit('error', { reason: 'encode_failed', value: props.value })
+		if (qrValue.value.length > 0 && matrix.length == 0) {
+			emit('error', { reason: 'encode_failed', value: qrValue.value })
 		}
+		if (isDestroy || qrCtx == null || qrCanvas == null) return
 		const dprRaw = uni.getWindowInfo().pixelRatio
 		const dpr = dprRaw > 0 ? dprRaw : 2
 		const fallbackSize = sizePx()
@@ -309,9 +317,10 @@
 		}
 		ctx.restore()
 		// #ifdef MP-WEIXIN
+		const seq = ++logoDrawSeq
 		mpLogoBaked.value = false
 		const syncMpPreview = (): void => {
-			if (isDestroy || qrCanvas == null) {
+			if (isDestroy || seq != logoDrawSeq || qrCanvas == null) {
 				return
 			}
 			try {
@@ -326,8 +335,8 @@
 				// 忽略不支持 toDataURL 的旧基础库
 			}
 		}
-		if (props.logo.length > 0 && matrix.length > 0) {
-			const seq = ++logoDrawSeq
+		const logo = logoSrc.value
+		if (logo.length > 0 && matrix.length > 0) {
 			const paintLogoOnCanvas = (resolvedSrc: string): void => {
 				if (isDestroy || seq != logoDrawSeq || qrCtx == null || qrCanvas == null) {
 					return
@@ -382,13 +391,14 @@
 				}
 			}
 			uni.getImageInfo({
-				src: props.logo,
+				src: logo,
 				success: (info) => {
-					const p = info.path != null && info.path.length > 0 ? info.path : props.logo
+					if (isDestroy || seq != logoDrawSeq) return
+					const p = info.path != null && info.path.length > 0 ? info.path : logo
 					paintLogoOnCanvas(p)
 				},
 				fail: () => {
-					paintLogoOnCanvas(props.logo)
+					paintLogoOnCanvas(logo)
 				},
 			})
 		} else {
@@ -397,46 +407,56 @@
 		// #endif
 	}
 
+	function scheduleCanvasInit(delay: number): void {
+		clearCanvasRetryTimer()
+		const seq = canvasInitSeq
+		canvasRetryTimer = setTimeout(() => {
+			if (isDestroy || seq != canvasInitSeq || canvasReady || canvasInitPending) return
+			canvasRetryTimer = -1
+			initQrCanvas()
+		}, delay)
+	}
+
 	function initQrCanvas(): void {
-		if (isDestroy || canvasReady || canvasInitPending || instance == null || instance.proxy == null) {
-			return
-		}
+		if (isDestroy || !canvasMounted || canvasReady || canvasInitPending || instance == null || instance.proxy == null) return
+		clearCanvasRetryTimer()
+		// 初始化与内容重绘独立计序。等待画布期间更换内容，拿到画布时只绘制最新值。
+		const seq = ++canvasInitSeq
 		canvasInitPending = true
+		const isCurrent = (): boolean => !isDestroy && seq == canvasInitSeq && canvasInitPending && !canvasReady
 		const retryInit = (): void => {
+			if (!isCurrent()) return
 			canvasInitPending = false
-			if (!isDestroy && canvasRetryCount < 4) {
-				canvasRetryCount = canvasRetryCount + 1
-				clearCanvasRetryTimer()
-				canvasRetryTimer = setTimeout(() => {
-					canvasRetryTimer = -1
-					initQrCanvas()
-				}, 160)
+			if (canvasRetryCount >= 4) return
+			canvasRetryCount++
+			scheduleCanvasInit(160)
+		}
+		const finishInit = (ctx: CanvasRenderingContext2D | null, canvas: UniCanvasElement | null): void => {
+			if (!isCurrent()) return
+			if (ctx == null || canvas == null) {
+				retryInit()
+				return
 			}
+			canvasInitPending = false
+			qrCtx = ctx
+			qrCanvas = canvas
+			canvasReady = true
+			const version = drawSeq
+			drawQrOnCanvas()
+			if (!isDestroy && version == drawSeq) fadeInBoard()
 		}
 		// #ifdef MP-WEIXIN
 		uni.createSelectorQuery()
 			.in(instance.proxy)
 			.select('#' + canvasId)
 			.fields({ node: true, size: true } as any, (res: any) => {
-				canvasInitPending = false
-				if (isDestroy) {
-					return
-				}
+				if (!isCurrent()) return
 				const node = res != null ? res.node : null
 				if (node == null) {
 					retryInit()
 					return
 				}
-				const local = node.getContext('2d') as CanvasRenderingContext2D | null
-				if (local == null) {
-					retryInit()
-					return
-				}
-				qrCtx = local
-				qrCanvas = node
-				canvasReady = true
-				drawQrOnCanvas()
-				fadeInBoard()
+				finishInit(node.getContext('2d'), node)
 			})
 			.exec()
 		// #endif
@@ -445,19 +465,9 @@
 			id: canvasId,
 			component: instance.proxy,
 			success: (context) => {
-				canvasInitPending = false
-				if (isDestroy) {
-					return
-				}
+				if (!isCurrent()) return
 				const local = context.getContext('2d')
-				if (local == null) {
-					return
-				}
-				qrCtx = local
-				qrCanvas = local.canvas
-				canvasReady = true
-				drawQrOnCanvas()
-				fadeInBoard()
+				finishInit(local, local != null ? local.canvas : null)
 			},
 			fail: () => {
 				retryInit()
@@ -503,10 +513,10 @@
 
 	/** cite: unielement.md#animate —— 点阵就绪后淡入（带 animSeq 防竞态；显式写 '1' 严守蒸汽红线） */
 	function fadeInBoard(): void {
-		if (!hasCode.value) {
-			return
-		}
+		if (isDestroy) return
+		const seq = ++animSeq
 		clearFadeTimer()
+		if (!hasCode.value) return
 		const dur = msConfig.motionDuration(FADE_MS)
 		if (dur <= 0) {
 			const el = rootRef.value ?? uni.getElementById(rootElId())
@@ -515,8 +525,6 @@
 			}
 			return
 		}
-		animSeq = animSeq + 1
-		const seq = animSeq
 		// #ifdef MP-WEIXIN
 		msNextTick(() => {
 			if (isDestroy || seq != animSeq) {
@@ -527,10 +535,10 @@
 				return
 			}
 			mpFadePlay(fadeJob, el, ['0', '1'], dur, 'ease-out', false, null)
-		})
+		}, instance)
 		// #endif
 		// #ifndef MP-WEIXIN
-		nextTick(() => {
+		msNextTick(() => {
 			if (isDestroy || seq != animSeq) {
 				return
 			}
@@ -569,7 +577,7 @@
 					style.setProperty('opacity', '1')
 				}
 			}, dur + 24) as number
-		})
+		}, instance)
 		// #endif
 	}
 
@@ -598,7 +606,7 @@
 			// #endif
 			// #ifdef WEB
 			try {
-				const matrix = encodeQrMatrix(props.value, effectiveLevel.value)
+				const matrix = encodeQrMatrix(qrValue.value, effectiveLevel.value)
 				if (matrix.length == 0) {
 					resolve('')
 					return
@@ -632,9 +640,9 @@
 				}
 				// 预先保存纯净无污染的码图 DataURL，防止跨域 Logo 污染 canvas 后二次 toDataURL 抛错挂起
 				const cleanDataUrl = canvas.toDataURL('image/png')
-				if (showLogo.value && props.logo.length > 0) {
+				if (showLogo.value && logoSrc.value.length > 0) {
 					const logoImg = new window.Image()
-					if (props.logo.startsWith('http://') || props.logo.startsWith('https://')) {
+					if (logoSrc.value.startsWith('http://') || logoSrc.value.startsWith('https://')) {
 						logoImg.crossOrigin = 'anonymous'
 					}
 					logoImg.onload = () => {
@@ -670,7 +678,7 @@
 					logoImg.onerror = () => {
 						resolve(isDestroy ? '' : cleanDataUrl)
 					}
-					logoImg.src = props.logo
+					logoImg.src = logoSrc.value
 					return
 				}
 				resolve(cleanDataUrl)
@@ -773,15 +781,19 @@
 	}
 
 	watch(
-		(): string => props.value + '\n' + props.level + '\n' + props.size + '\n' + props.logo + '\n' + (props.margin ? '1' : '0') + '\n' + props.color + '\n' + props.bgColor,
+		(): string => qrValue.value + '\n' + props.level + '\n' + props.size + '\n' + logoSrc.value + '\n' + (props.margin ? '1' : '0') + '\n' + props.color + '\n' + props.bgColor,
 		() => {
+			if (isDestroy) return
+			const seq = ++drawSeq
+			logoDrawSeq++
 			if (canvasReady) {
-				nextTick(() => {
+				msNextTick(() => {
+					if (isDestroy || seq != drawSeq) return
 					drawQrOnCanvas()
-					if (props.animated) {
+					if (!isDestroy && seq == drawSeq && props.animated) {
 						fadeInBoard()
 					}
-				})
+				}, instance)
 			} else {
 				initQrCanvas()
 			}
@@ -803,24 +815,29 @@
 	)
 
 	onMounted(() => {
+		canvasMounted = true
 		syncA11y()
 		// #ifdef MP-WEIXIN
-		clearCanvasRetryTimer()
-		canvasRetryTimer = setTimeout(() => {
-			canvasRetryTimer = -1
-			initQrCanvas()
-		}, 120)
+		scheduleCanvasInit(120)
 		// #endif
 		// #ifndef MP-WEIXIN
-		nextTick(() => {
-			initQrCanvas()
-		})
+		msNextTick(() => {
+			if (!isDestroy) initQrCanvas()
+		}, instance)
 		// #endif
 	})
 
 	onBeforeUnmount(() => {
 		isDestroy = true
-		animSeq = animSeq + 1
+		canvasMounted = false
+		canvasInitSeq++
+		canvasInitPending = false
+		canvasReady = false
+		drawSeq++
+		animSeq++
+		logoDrawSeq++
+		qrCtx = null
+		qrCanvas = null
 		clearFadeTimer()
 		clearCanvasRetryTimer()
 	})
@@ -859,7 +876,7 @@
 			/>
 			<view v-if="showLogo && !(mpLogoBaked && mpPreviewUrl.length > 0)" class="ms-qrcode__logo-wrap">
 				<view class="ms-qrcode__logo-frame" flatten>
-					<image :class="logoClass" :src="logo" mode="aspectFit" flatten />
+					<image :class="logoClass" :src="logoSrc" mode="aspectFit" flatten />
 				</view>
 			</view>
 			<!-- #endif -->
@@ -867,7 +884,7 @@
 			<canvas :id="canvasId" type="2d" class="ms-qrcode__canvas" />
 			<view v-if="showLogo" class="ms-qrcode__logo-wrap">
 				<view class="ms-qrcode__logo-frame" flatten>
-					<image :class="logoClass" :src="logo" mode="aspectFit" flatten />
+					<image :class="logoClass" :src="logoSrc" mode="aspectFit" flatten />
 				</view>
 			</view>
 			<!-- #endif -->

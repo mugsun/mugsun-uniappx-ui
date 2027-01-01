@@ -6,6 +6,8 @@
 	 * - plate：普通 7 位蓝牌/特种牌 / 8 位新能源绿牌（带 · 分隔与激活槽位光标）+ 懒挂载专用车牌键盘
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
+	import { msNextTick } from '../../../ms-ui/common/next-tick'
+	import { msSafeString } from '../../../ms-ui/common/runtime-safe'
 	import { msPlaceholderStyle } from '../../../ms-ui/common/brand'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
@@ -98,7 +100,7 @@
 	const phonePlaceholderStyle = computed((): string => msPlaceholderStyle(14, '', 0, msConfig.isDark.value))
 
 	const rootRef = ref<UniElement | null>(null)
-	const rawVal = ref(props.modelValue)
+	const rawVal = ref(msSafeString(props.modelValue))
 	const masked = ref(false)
 	const focused = ref(false)
 	const inputFocus = ref(false)
@@ -340,6 +342,8 @@
 		formField.notifyChange()
 	}
 
+	const instance = getCurrentInstance()
+	let destroyed = false
 	const phoneInputVal = ref(displayText.value)
 	watch(
 		(): string => displayText.value,
@@ -354,14 +358,15 @@
 		if (effectiveDisabled.value) {
 			return
 		}
-		const typed = evt.detail.value
+		const typed = msSafeString(evt.detail.value)
 		commit(typed)
 		const synced = displayText.value
 		if (typed != synced) {
 			phoneInputVal.value = typed
-			nextTick(() => {
+			msNextTick(() => {
+				if (destroyed) return
 				phoneInputVal.value = displayText.value
-			})
+			}, instance)
 		} else {
 			phoneInputVal.value = synced
 		}
@@ -394,14 +399,14 @@
 			return
 		}
 		masked.value = false
-		nextTick(() => {
+		msNextTick(() => {
+			if (destroyed) return
 			if (!effectiveDisabled.value) inputFocus.value = true
-		})
+		}, instance)
 	}
 
 	// #ifdef MP-WEIXIN
 	let mpKbTimer = -1
-	let destroyed = false
 	// #endif
 
 	function openKeyboard(): void {
@@ -514,7 +519,8 @@
 
 	watch(
 		(): string => props.modelValue,
-		(next: string) => {
+		(raw: string) => {
+			const next = msSafeString(raw)
 			if (next != rawVal.value) {
 				rawVal.value = next
 				if (!canToggleMask.value && masked.value) {
@@ -532,8 +538,8 @@
 	})
 
 	onBeforeUnmount(() => {
-		// #ifdef MP-WEIXIN
 		destroyed = true
+		// #ifdef MP-WEIXIN
 		if (mpKbTimer != -1) {
 			clearTimeout(mpKbTimer)
 			mpKbTimer = -1
@@ -595,7 +601,7 @@
 				class="ms-china-input__native"
 				type="number"
 				:focus="inputFocus"
-				:value="phoneInputVal"
+				:value="msSafeString(phoneInputVal)"
 				:placeholder="resolvedPlaceholder"
 				:placeholder-style="phonePlaceholderStyle"
 				placeholder-class="ms-china-input__ph"
@@ -614,7 +620,7 @@
 				class="ms-china-input__native"
 				type="tel"
 				:focus="inputFocus"
-				:value="phoneInputVal"
+				:value="msSafeString(phoneInputVal)"
 				:placeholder="resolvedPlaceholder"
 				:placeholder-style="phonePlaceholderStyle"
 				placeholder-class="ms-china-input__ph"

@@ -82,7 +82,18 @@ case "$(keyguard)" in
 esac
 
 LOCAL="$REPO/unpackage/dist/dev/app-android/bytes"
-APPDIR=$("$ADB" -s "$SERIAL" shell run-as "$PKG" ls "/data/data/$PKG/apps" 2>/dev/null | tr -d '\r' | head -1)
+APPID=$(python3 -c '
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8-sig") as manifest:
+    appid = json.load(manifest).get("appid")
+    if isinstance(appid, str) and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", appid):
+        print(appid)
+' "$REPO/manifest.json" 2>/dev/null)
+if [ -n "$APPID" ] && "$ADB" -s "$SERIAL" shell run-as "$PKG" ls -d "/data/data/$PKG/apps/$APPID/" >/dev/null 2>&1; then
+	APPDIR="$APPID"
+else
+	APPDIR=$("$ADB" -s "$SERIAL" shell run-as "$PKG" ls "/data/data/$PKG/apps" 2>/dev/null | tr -d '\r' | head -1)
+fi
 if [ -z "$APPDIR" ] || [ ! -d "$LOCAL" ]; then
 	echo "读不到编译产物：本机目录或设备上的应用目录不存在（先跑 launch app-android）"
 	exit 1

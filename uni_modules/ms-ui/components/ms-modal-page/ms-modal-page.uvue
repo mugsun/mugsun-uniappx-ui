@@ -172,7 +172,7 @@
 	const closeAriaLabel = computed((): string => msConfig.t('close', '关闭'))
 
 	const panelStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
+		const style: Record<string, string | number> = { top: '0px' }
 		if (!isWideScreen.value && effectiveOverlayClose.value) {
 			let baseTop = safeMetrics.value.top
 			// #ifdef WEB
@@ -192,9 +192,12 @@
 	const hostStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		// #ifdef APP-HARMONY || APP-ANDROID
-		if (rendered.value) {
-			style['z-index'] = effectiveZIndex.value.toString()
-		}
+		style['z-index'] = rendered.value ? effectiveZIndex.value.toString() : '0'
+		// #endif
+		// #ifdef APP-ANDROID
+		style['width'] = rendered.value ? '100%' : '0px'
+		style['height'] = rendered.value ? '100%' : '0px'
+		style['pointer-events'] = rendered.value ? 'auto' : 'none'
 		// #endif
 		return style
 	})
@@ -209,12 +212,12 @@
 	})
 
 	const rootStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		style['z-index'] = effectiveZIndex.value.toString()
-		if (!rendered.value) {
-			style['display'] = 'none'
+		const active = rendered.value
+		return {
+			display: active ? 'flex' : 'none',
+			'z-index': active ? effectiveZIndex.value.toString() : '0',
+			'pointer-events': active ? 'auto' : 'none',
 		}
-		return style
 	})
 
 	const showNav = computed((): boolean => {
@@ -229,9 +232,7 @@
 				: 0
 		style['padding-top'] = topPad.toString() + 'px'
 		style['height'] = (46 + topPad).toString() + 'px'
-		if (mpCapsuleRightInset.value > 0) {
-			style['padding-right'] = mpCapsuleRightInset.value.toString() + 'px'
-		}
+		style['padding-right'] = mpCapsuleRightInset.value > 0 ? mpCapsuleRightInset.value.toString() + 'px' : '4px'
 		return style
 	})
 
@@ -242,15 +243,9 @@
 				? safeMetrics.value.top
 				: 0
 		const basePad = props.scrollable ? 16 : 0
-		if (basePad + topPad > 0) {
-			style['padding-top'] = (basePad + topPad).toString() + 'px'
-		}
-		if (!hasFooterSlot.value) {
-			const botPad = !isWideScreen.value && props.safeBottom && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
-			if (basePad + botPad > 0) {
-				style['padding-bottom'] = (basePad + botPad).toString() + 'px'
-			}
-		}
+		const botPad = !hasFooterSlot.value && !isWideScreen.value && props.safeBottom && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
+		style['padding-top'] = (basePad + topPad).toString() + 'px'
+		style['padding-bottom'] = (basePad + botPad).toString() + 'px'
 		return style
 	})
 
@@ -538,19 +533,6 @@
 		/* #endif */
 	}
 
-	/* #ifdef APP-ANDROID */
-	.ms-modal-page-host--closed {
-		width: 0;
-		height: 0;
-	}
-
-	.ms-modal-page-host--open {
-		right: 0;
-		bottom: 0;
-		pointer-events: auto;
-	}
-	/* #endif */
-
 	/* #ifdef APP-HARMONY */
 	.ms-modal-page-host--closed {
 		right: 0;
@@ -620,7 +602,12 @@
 	}
 
 	.ms-modal-page__panel--shown {
+		/* #ifdef APP */
 		transform: translateY(0px);
+		/* #endif */
+		/* #ifndef APP */
+		transform: none;
+		/* #endif */
 	}
 
 	.ms-modal-page__panel--no-motion {

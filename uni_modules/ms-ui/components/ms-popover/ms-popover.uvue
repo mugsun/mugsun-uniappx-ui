@@ -1,9 +1,13 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeBool, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { normalizeMsTheme } from '../../common/semantic'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
-	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
+	import { useMsBackStack } from '../../common/back-stack'
+	// #ifdef WEB
+	import { pushMsWebEsc, removeMsWebEsc } from '../../common/back-stack'
+	// #endif
 	import { registerMsPopoverOpen, unregisterMsPopoverOpen } from '../../common/popover-registry'
 	import { msNextTick } from '../../common/next-tick'
 
@@ -135,8 +139,9 @@
 	const EXIT_MS = 140
 	const idPrefix = 'mspo' + Math.floor(Math.random() * 100000000).toString()
 
+	const isDisabled = computed((): boolean => msSafeBool(props.disabled))
 	const controlledVisible = computed((): boolean => {
-		return props.modelValue != null ? props.modelValue! : props.visible
+		return msSafeBool(props.modelValue ?? props.visible)
 	})
 
 	const innerVisible = ref<boolean>(controlledVisible.value)
@@ -174,8 +179,9 @@
 
 	const actionRows = computed((): ActionRow[] => {
 		const out: ActionRow[] = []
-		for (let i = 0; i < props.actions.length; i++) {
-			const raw = props.actions[i]
+		const actions = msSafeArray(props.actions)
+		for (let i = 0; i < actions.length; i++) {
+			const raw = actions[i]
 			if (typeof raw == 'string') {
 				const s = raw as string
 				out.push({
@@ -188,7 +194,8 @@
 				} as ActionRow)
 				continue
 			}
-			const obj = raw as Record<string, any>
+			const obj = msSafeRecord(raw)
+			if (obj == null) continue
 			const text = readStr(obj, 'text')
 			const val = obj['value'] == null ? text : obj['value'].toString()
 			out.push({
@@ -214,8 +221,9 @@
 		return 'top-right'
 	}
 
+	const safeContent = computed((): string => msSafeString(props.content))
 	const basePlacement = computed((): Placement => {
-		return props.position.length > 0 ? (props.position as Placement) : props.placement
+		return msSafeString(props.position).length > 0 ? (props.position as Placement) : props.placement
 	})
 
 	const actualPlacement = computed((): Placement => {
@@ -310,7 +318,7 @@
 
 	const triggerClass = computed((): string => {
 		const parts: string[] = ['ms-popover__trigger']
-		if (props.disabled) parts.push('ms-popover__trigger--disabled')
+		if (isDisabled.value) parts.push('ms-popover__trigger--disabled')
 		if (msConfig.reducedMotion.value) parts.push('ms-popover__trigger--no-motion')
 		return parts.join(' ')
 	})
@@ -332,10 +340,10 @@
 			style['min-width'] = bubbleMaxWidth.value.toString() + 'px'
 		}
 		// #ifdef APP-HARMONY
-		if (!hasActions.value && slots['content'] == null && props.content.length > 0) {
+		if (!hasActions.value && slots['content'] == null && safeContent.value.length > 0) {
 			let units = 0
-			for (let i = 0; i < props.content.length; i++) {
-				units = units + (props.content.charCodeAt(i) > 255 ? 2 : 1)
+			for (let i = 0; i < safeContent.value.length; i++) {
+				units = units + (safeContent.value.charCodeAt(i) > 255 ? 2 : 1)
 			}
 			const maxW = bubbleMaxWidth.value
 			const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
@@ -529,10 +537,10 @@
 						if (hasActions.value) {
 							popW = popW > 0 ? popW : Math.min(maxW, 152)
 							popH = popH > 0 ? popH : actionRows.value.length * 44 + 8
-						} else if (props.content.length > 0) {
+						} else if (safeContent.value.length > 0) {
 							let units = 0
-							for (let i = 0; i < props.content.length; i++) {
-								units = units + (props.content.charCodeAt(i) > 255 ? 2 : 1)
+							for (let i = 0; i < safeContent.value.length; i++) {
+								units = units + (safeContent.value.charCodeAt(i) > 255 ? 2 : 1)
 							}
 							const estW = Math.min(maxW, Math.max(48, Math.ceil(units * 7.6) + 28))
 							const innerW = Math.max(24, estW - 24)
@@ -730,7 +738,7 @@
 	}
 
 	function onTriggerTap(): void {
-		if (props.disabled) {
+		if (isDisabled.value) {
 			return
 		}
 		if (!innerVisible.value && props.haptic) {
@@ -782,7 +790,7 @@
 			msConfig.triggerHaptic(row.danger ? 'medium' : 'light')
 		}
 		emit('select', {
-			item: props.actions[row.index],
+			item: msSafeArray(props.actions)[row.index],
 			index: row.index,
 			value: row.value,
 			text: row.text,
@@ -819,7 +827,7 @@
 	)
 
 	watch(
-		(): string => props.content,
+		(): string => safeContent.value,
 		() => {
 			if (rendered.value && innerVisible.value) {
 				reposition()
@@ -828,7 +836,7 @@
 	)
 
 	watch(
-		(): number => props.actions.length,
+		(): number => actionRows.value.length,
 		() => {
 			if (rendered.value && innerVisible.value) {
 				reposition()
@@ -845,10 +853,11 @@
 		},
 	)
 
+	// #ifdef WEB
 	function syncA11y(): void {
 		syncMsA11y(triggerRef.value, {
 			'aria-expanded': innerVisible.value ? 'true' : 'false',
-			'aria-disabled': props.disabled ? 'true' : 'false',
+			'aria-disabled': isDisabled.value ? 'true' : 'false',
 		})
 		syncMsA11y(bubbleRef.value, {
 			role: hasActions.value ? 'menu' : 'tooltip',
@@ -856,7 +865,7 @@
 	}
 
 	watch(
-		(): string => innerVisible.value.toString() + '|' + rendered.value.toString() + '|' + props.disabled.toString(),
+		(): string => innerVisible.value.toString() + '|' + rendered.value.toString() + '|' + isDisabled.value.toString(),
 		() => {
 			nextTick(() => {
 				syncA11y()
@@ -876,8 +885,12 @@
 		{ immediate: true },
 	)
 
+	// #endif
+
 	onMounted(() => {
+		// #ifdef WEB
 		syncA11y()
+		// #endif
 		if (controlledVisible.value) {
 			innerVisible.value = true
 			startOpen()
@@ -888,7 +901,9 @@
 		disposed = true
 		openSeq = openSeq + 1
 		clearAllTimers()
+		// #ifdef WEB
 		removeMsWebEsc(idPrefix)
+		// #endif
 		unregisterMsPopoverOpen(idPrefix)
 	})
 
@@ -905,7 +920,7 @@
 			ref="triggerRef"
 			:id="triggerElId()"
 			:class="triggerClass"
-			:hover-class="disabled ? 'none' : 'ms-popover__trigger--pressed'"
+			:hover-class="isDisabled ? 'none' : 'ms-popover__trigger--pressed'"
 			:hover-start-time="0"
 			:hover-stay-time="70"
 			@click="onTriggerTap"
@@ -962,7 +977,7 @@
 								<text :class="actionTextClass(row)" flatten>{{ row.text }}</text>
 							</view>
 						</view>
-						<text v-else :class="contentClass" :style="contentStyle">{{ content }}</text>
+						<text v-else :class="contentClass" :style="contentStyle">{{ safeContent }}</text>
 					</slot>
 				</view>
 				<view v-if="showArrow && isTop && isBorderedArrow" :class="arrowWrapClass" :style="arrowStyle">

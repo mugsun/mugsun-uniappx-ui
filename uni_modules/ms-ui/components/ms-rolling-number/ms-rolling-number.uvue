@@ -100,7 +100,7 @@
 		return msConfig.resolveSize(props.size, 'md', ['xs', 'sm', 'md', 'lg', 'xl'])
 	})
 
-	const scaleLarge = ref<boolean>(msActiveFontScaleLg.value)
+	const scaleLarge = ref<boolean>(false)
 	// #ifdef WEB
 	let scaleObserver: MutationObserver | null = null
 	function refreshScaleFlag(): void {
@@ -280,9 +280,13 @@
 		return out
 	})
 
+	const rollWindowStyle = computed((): Record<string, string | number> => {
+		return { height: rollHeightPx.value.toString() + 'px' }
+	})
+
 	const rollCellStyle = computed((): Record<string, string | number> => {
 		const h = rollHeightPx.value.toString() + 'px'
-		return { height: h, lineHeight: h }
+		return { height: h, 'line-height': h }
 	})
 
 	const resolvedAriaLabel = computed((): string => {
@@ -505,13 +509,32 @@
 	function setupVisibilityObserver(): void {
 		disconnectObserver()
 		if (isDestroy || !props.playOnVisible || visibleTriggered) return
-		const proxy = instance?.proxy
-		if (proxy == null || typeof uni.createIntersectionObserver != 'function') {
+		const startVisible = (): void => {
+			if (isDestroy || visibleTriggered) return
 			visibleTriggered = true
-			if (safeNum(props.value) != safeNum(props.start)) tweenTo(props.value)
-			return
+			disconnectObserver()
+			play()
 		}
 		try {
+			// #ifdef WEB
+			const raw = rootRef.value as any
+			const target = raw?.$el ?? raw
+			if (target == null || typeof Element == 'undefined' || !(target instanceof Element) || typeof IntersectionObserver == 'undefined') {
+				startVisible()
+				return
+			}
+			const webObserver = new IntersectionObserver((entries) => {
+				if (io == webObserver && entries.some(entry => entry.isIntersecting)) startVisible()
+			})
+			io = webObserver
+			webObserver.observe(target)
+			// #endif
+			// #ifndef WEB
+			const proxy = instance?.proxy
+			if (proxy == null || typeof uni.createIntersectionObserver != 'function') {
+				startVisible()
+				return
+			}
 			// #ifdef MP
 			const mpScope = (proxy as any).$scope
 			io =
@@ -523,17 +546,11 @@
 			io = uni.createIntersectionObserver(proxy)
 			// #endif
 			io.relativeToViewport({ bottom: 0 }).observe('.ms-rolling-number', (res: any) => {
-				if (isDestroy || visibleTriggered) return
-				const ratio = res != null && typeof res.intersectionRatio == 'number' ? res.intersectionRatio : 0
-				if (ratio > 0) {
-					visibleTriggered = true
-					disconnectObserver()
-					play()
-				}
+				if (res != null && res.intersectionRatio > 0) startVisible()
 			})
+			// #endif
 		} catch (_e) {
-			visibleTriggered = true
-			if (safeNum(props.value) != safeNum(props.start)) tweenTo(props.value)
+			startVisible()
 		}
 	}
 
@@ -631,7 +648,7 @@
 		<slot :value="display" :formatted-value="text">
 			<view v-if="mode == 'roll'" class="ms-rolling-number__roll-row">
 				<template v-for="slotItem in rollSlots" :key="slotItem.key">
-					<view v-if="slotItem.isDigit" class="ms-rolling-number__wheel" :style="rollCellStyle">
+					<view v-if="slotItem.isDigit" class="ms-rolling-number__wheel" :style="rollWindowStyle">
 						<view class="ms-rolling-number__track" :style="rollTrackStyle(slotItem.digit)">
 							<text
 								v-for="d in rollDigits"

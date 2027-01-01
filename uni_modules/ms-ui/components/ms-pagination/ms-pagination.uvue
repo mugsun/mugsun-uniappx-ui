@@ -303,6 +303,18 @@
 			: 'ms-pagination__label ms-pagination__label--idle'
 	}
 
+	function commitPage(target: number): void {
+		if (innerValue.value == target) return
+		innerValue.value = target
+		emit('update:value', target)
+		emit('update:modelValue', target)
+		emit('change', target, innerPageSize.value)
+	}
+
+	watch(totalPages, (limit: number) => {
+		if (limit > 0 && innerValue.value > limit) commitPage(limit)
+	})
+
 	function go(page: number): void {
 		if (props.disabled || totalPages.value <= 0) return
 		let target = Math.round(page)
@@ -310,10 +322,7 @@
 		if (target > totalPages.value) target = totalPages.value
 		if (target == current.value) return
 		if (props.haptic) msConfig.triggerHaptic('light')
-		innerValue.value = target
-		emit('update:value', target)
-		emit('update:modelValue', target)
-		emit('change', target, innerPageSize.value)
+		commitPage(target)
 	}
 
 	function onItemTap(item: DerivedPageItem): void {
@@ -340,10 +349,7 @@
 		emit('page-size-change', size)
 		const maxP = props.total > 0 ? Math.ceil(props.total / size) : 0
 		if (maxP > 0 && prevPage > maxP) {
-			innerValue.value = maxP
-			emit('update:value', maxP)
-			emit('update:modelValue', maxP)
-			emit('change', maxP, size)
+			commitPage(maxP)
 		}
 	}
 

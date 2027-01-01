@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { bindMsA11y } from '../../common/a11y'
 	/**
 	 * 弹幕层：支持多轨错峰防撞调度、增量追加不中断在飞弹幕、暂停/继续精确时间轴冻结、点击穿透保护与可选单条点击反馈。
@@ -110,6 +111,10 @@
 		style['min-height'] = layerH.value.toString() + 'px'
 		return style
 	})
+
+	const validList = computed((): BarrageInput[] => msSafeArray(props.list).filter(
+		item => typeof item == 'string' || msSafeRecord(item) != null,
+	))
 
 	function readStr(obj: Record<string, any>, key: string): string {
 		const v = obj[key]
@@ -256,8 +261,8 @@
 					return
 				}
 				emit('complete')
-				if (props.loop && props.list.length > 0) {
-					enqueueBatch(props.list)
+				if (props.loop && validList.value.length > 0) {
+					enqueueBatch(validList.value)
 				}
 			}, left + 80)
 		}
@@ -398,6 +403,7 @@
 	}
 
 	function push(item: BarrageInput): void {
+		if (item == null) return
 		enqueueBatch([item] as BarrageInput[])
 	}
 
@@ -416,8 +422,8 @@
 		clockStart = Date.now()
 		pausedAcc = 0
 		pauseBegan = isPaused.value ? clockStart : -1
-		lastListSnapshot = props.list.map((x: BarrageInput): string => itemKeyOf(x))
-		enqueueBatch(props.list)
+		lastListSnapshot = validList.value.map((x: BarrageInput): string => itemKeyOf(x))
+		enqueueBatch(validList.value)
 	}
 
 	function freeze(): void {
@@ -630,9 +636,9 @@
 
 	/** 识别纯末尾追加（不重置在飞弹幕），只有真正修改/替换旧项或改配置时才 rebuild */
 	watch(
-		(): string => props.list.map((x: BarrageInput): string => itemKeyOf(x)).join('\u0001'),
+		(): string => validList.value.map((x: BarrageInput): string => itemKeyOf(x)).join('\u0001'),
 		() => {
-			const curKeys = props.list.map((x: BarrageInput): string => itemKeyOf(x))
+			const curKeys = validList.value.map((x: BarrageInput): string => itemKeyOf(x))
 			let isPureAppend = curKeys.length > lastListSnapshot.length && lastListSnapshot.length > 0
 			if (isPureAppend) {
 				for (let i = 0; i < lastListSnapshot.length; i++) {
@@ -643,7 +649,7 @@
 				}
 			}
 			if (isPureAppend) {
-				const added = props.list.slice(lastListSnapshot.length)
+				const added = validList.value.slice(lastListSnapshot.length)
 				lastListSnapshot = curKeys
 				enqueueBatch(added)
 			} else {

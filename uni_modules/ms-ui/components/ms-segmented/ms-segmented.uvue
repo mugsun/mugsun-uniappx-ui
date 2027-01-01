@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { useMsFormField } from '../../common/form-field'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -56,6 +57,10 @@
 
 	const emit = defineEmits(['change', 'update:value', 'update:modelValue'])
 	const msConfig = useMsConfig()
+	const formField = useMsFormField()
+	const fieldLocked = computed((): boolean =>
+		props.disabled || formField.formDisabled.value || formField.formItemDisabled.value || formField.formReadonly.value,
+	)
 	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
 
 	const innerVal = ref<number | string>(props.modelValue != null ? props.modelValue! : (props.value != null ? props.value! : 0))
@@ -181,7 +186,7 @@
 			parts.push('ms-segmented__slider--anim')
 		}
 		const activeItem = normalized.value[currentIdx.value]
-		if (!props.disabled && activeItem != null && activeItem.disabled) {
+		if (!fieldLocked.value && activeItem != null && activeItem.disabled) {
 			parts.push('ms-segmented__slider--disabled')
 		}
 		return parts.join(' ')
@@ -256,14 +261,14 @@
 		if (props.block) {
 			parts.push('ms-segmented__group--block')
 		}
-		if (props.disabled) {
+		if (fieldLocked.value) {
 			parts.push('ms-segmented__group--disabled')
 		}
 		return parts.join(' ')
 	})
 
 	function isDisabled(item: SegmentedItem): boolean {
-		return props.disabled || item.disabled
+		return fieldLocked.value || item.disabled
 	}
 
 	function isActive(item: SegmentedItem): boolean {
@@ -279,7 +284,7 @@
 		} else if (!isDisabled(item)) {
 			parts.push('ms-segmented__item--idle')
 		}
-		if (item.disabled && !props.disabled) {
+		if (item.disabled && !fieldLocked.value) {
 			parts.push('ms-segmented__item--disabled')
 		}
 		if (msConfig.reducedMotion.value) {
@@ -344,7 +349,7 @@
 	}
 
 	function onItemKeydown(evt: any, item: SegmentedItem): void {
-		if (props.disabled) return
+		if (isDestroyed || isDisabled(item)) return
 		const key = evt != null && typeof evt.key == 'string' ? (evt.key as string) : ''
 		if (key == 'Enter' || key == ' ') {
 			if (evt != null && typeof evt.preventDefault == 'function') evt.preventDefault()
@@ -379,7 +384,7 @@
 	}
 
 	function onTap(item: SegmentedItem): void {
-		if (isDisabled(item) || isActive(item)) {
+		if (isDestroyed || isDisabled(item) || isActive(item)) {
 			return
 		}
 		if (props.haptic) {
@@ -392,6 +397,8 @@
 		emit('update:value', emittedVal)
 		emit('update:modelValue', emittedVal)
 		emit('change', emittedVal)
+		formField.notifyChange()
+		formField.notifyBlur()
 	}
 
 	function resize(): void {

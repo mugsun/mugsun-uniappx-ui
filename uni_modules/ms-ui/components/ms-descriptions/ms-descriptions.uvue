@@ -4,6 +4,7 @@
 	 *
 	 * - 支持单列 / 双列（340px 以下窄屏自动回落单列）、水平 / 垂直排布、带边框表格态、等宽数字与一键复制。
 	 */
+	import { msSafeArray, msSafeBool, msSafeNumber, msSafeRecord, msSafeString } from '../../common/runtime-safe'
 	import type { MsCompactSize, MsDescriptionItem } from '../../types'
 	import { useMsConfig } from '../../common/config-context'
 	import { showMsToast } from '../../common/feedback'
@@ -93,28 +94,31 @@
 
 	const rows = computed((): CellEntry[][] => {
 		const col = effectiveCol.value
-		const list = props.items
+		const list = msSafeArray(props.items)
 		const out: CellEntry[][] = []
 		let cur: CellEntry[] = []
 		let used = 0
 
 		for (let i = 0; i < list.length; i++) {
-			const it = list[i]
-			const span = it.span != null && it.span >= col ? col : 1
+			const it = msSafeRecord<MsDescriptionItem>(list[i])
+			if (it == null) continue
+			const span = msSafeNumber(it.span) >= col ? col : 1
 			if (used + span > col && cur.length > 0) {
 				out.push(cur)
 				cur = []
 				used = 0
 			}
-			const rawVal = it.value != null ? it.value.toString() : '—'
+			const label = msSafeString(it.label)
+			const value: unknown = it.value
+			const rawVal = typeof value == 'string' || typeof value == 'number' || typeof value == 'boolean' ? String(value) : '—'
 			cur.push({
-				key: 'desc-' + i.toString() + '-' + it.label,
+				key: 'desc-' + i.toString() + '-' + label,
 				index: i,
-				label: it.label,
+				label,
 				value: rawVal,
-				tone: it.tone != null && it.tone.length > 0 ? it.tone : 'default',
-				copyable: it.copyable == true,
-				mono: it.mono == true,
+				tone: msSafeString(it.tone) || 'default',
+				copyable: msSafeBool(it.copyable),
+				mono: msSafeBool(it.mono),
 				span,
 				raw: it,
 			})

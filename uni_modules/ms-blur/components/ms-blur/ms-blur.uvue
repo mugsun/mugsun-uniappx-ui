@@ -132,49 +132,48 @@
 		}
 	})
 
+	const clearGlass = computed((): boolean => effectiveGlass.value && safeGlassStyle.value == 'clear')
+	const useThemeBg = computed((): boolean => {
+		// #ifndef APP-IOS
+		if (clearGlass.value && !hasExplicitAlpha.value) return false
+		// #endif
+		return isAuto.value
+	})
+
 	const bgClass = computed((): string => {
-		if (isPerfLow.value) {
-			return isAuto.value ? 'ms-blur__bg ms-blur__bg--elevated' : 'ms-blur__bg'
-		}
-		if (isAuto.value) {
-			if (effectiveGlass.value && safeGlassStyle.value == 'clear' && !hasExplicitAlpha.value) {
-				return 'ms-blur__bg ms-blur__bg--auto-solid'
-			}
-			return hasExplicitAlpha.value ? 'ms-blur__bg ms-blur__bg--auto-solid' : 'ms-blur__bg ms-blur__bg--auto'
-		}
-		return 'ms-blur__bg'
+		if (isPerfLow.value) return 'ms-blur__bg ms-blur__bg--elevated'
+		return hasExplicitAlpha.value || clearGlass.value ? 'ms-blur__bg ms-blur__bg--auto-solid' : 'ms-blur__bg ms-blur__bg--auto'
+	})
+
+	const bgAlpha = computed((): number => {
+		const fallback = clearGlass.value ? 0.42 : 0.85
+		const raw = hasExplicitAlpha.value ? (props.opacity as number) : fallback
+		return Math.min(1, Math.max(0, raw))
 	})
 
 	const bgStyle = computed((): Record<string, any> => {
-		const style: Record<string, any> = {}
-		if (isPerfLow.value) {
-			if (!isAuto.value) {
-				style['background-color'] = safeTint.value == 'dark' ? '#1c1c1e' : '#ffffff'
-			}
-			return style
-		}
+		const dim = hasExplicitAlpha.value || clearGlass.value
+		return { opacity: !isPerfLow.value && dim ? bgAlpha.value : 1 }
+	})
+
+	const explicitBgStyle = computed((): Record<string, any> => {
+		const dark = safeTint.value == 'dark'
+		if (isPerfLow.value) return { opacity: 1, 'background-color': dark ? '#1c1c1e' : '#ffffff' }
 		// #ifndef APP-IOS
-		if (effectiveGlass.value && safeGlassStyle.value == 'clear' && !hasExplicitAlpha.value) {
-			style['background-color'] = 'rgba(15, 23, 42, 0.56)'
-			return style
+		if (clearGlass.value && !hasExplicitAlpha.value) {
+			return { opacity: 1, 'background-color': 'rgba(15, 23, 42, 0.56)' }
 		}
 		// #endif
-		const defaultAlpha = effectiveGlass.value && safeGlassStyle.value == 'clear' ? 0.42 : 0.85
-		const rawAlpha = hasExplicitAlpha.value ? (props.opacity as number) : defaultAlpha
-		const alpha = rawAlpha < 0 ? 0 : rawAlpha > 1 ? 1 : rawAlpha
-		if (isAuto.value) {
-			if (hasExplicitAlpha.value || (effectiveGlass.value && safeGlassStyle.value == 'clear')) {
-				style['opacity'] = alpha
-			}
-		} else {
-			const base = safeTint.value == 'dark' ? '28, 28, 30' : '255, 255, 255'
-			style['background-color'] = 'rgba(' + base + ', ' + alpha.toString() + ')'
-		}
-		return style
+		const base = dark ? '28, 28, 30' : '255, 255, 255'
+		return { opacity: 1, 'background-color': 'rgba(' + base + ', ' + bgAlpha.value.toString() + ')' }
 	})
 
 	const rootStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
+		style['backdrop-filter'] = 'none'
+		// #ifdef WEB || MP
+		style['-webkit-backdrop-filter'] = 'none'
+		// #endif
 		const safeRadius = props.radius < 0 ? 0 : props.radius
 		style['border-radius'] = safeRadius.toString() + 'px'
 		// #ifdef APP-IOS
@@ -302,13 +301,15 @@
 		:hover-stay-time="70"
 		@click="onTap"
 	>
-		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="useThemeBg" key="theme" :class="bgClass" :style="bgStyle" />
+		<view v-else key="explicit" class="ms-blur__bg" :style="explicitBgStyle" />
 		<view class="ms-blur__content">
 			<slot></slot>
 		</view>
 	</view>
 	<view v-else ref="rootRef" :class="rootClass" :style="rootStyle">
-		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="useThemeBg" key="theme" :class="bgClass" :style="bgStyle" />
+		<view v-else key="explicit" class="ms-blur__bg" :style="explicitBgStyle" />
 		<view class="ms-blur__content">
 			<slot></slot>
 		</view>
@@ -327,14 +328,16 @@
 		@keydown.enter.prevent="onTap"
 		@keydown.space.prevent="onTap"
 	>
-		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="useThemeBg" key="theme" :class="bgClass" :style="bgStyle" />
+		<view v-else key="explicit" class="ms-blur__bg" :style="explicitBgStyle" />
 		<view v-if="showGlassTintLayer" class="ms-blur__tint" :style="glassTintStyle"></view>
 		<view class="ms-blur__content">
 			<slot></slot>
 		</view>
 	</view>
 	<view v-else ref="rootRef" :class="rootClass" :style="rootStyle">
-		<view :class="bgClass" :style="bgStyle"></view>
+		<view v-if="useThemeBg" key="theme" :class="bgClass" :style="bgStyle" />
+		<view v-else key="explicit" class="ms-blur__bg" :style="explicitBgStyle" />
 		<view v-if="showGlassTintLayer" class="ms-blur__tint" :style="glassTintStyle"></view>
 		<view class="ms-blur__content">
 			<slot></slot>

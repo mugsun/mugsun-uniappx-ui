@@ -663,9 +663,13 @@
 			if (v) {
 				openFade()
 				scheduleClose()
+				// #ifdef WEB
+				const seq = animSeq
 				nextTick(() => {
+					if (isDestroy || seq != animSeq || !rendered.value) return
 					syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
 				})
+				// #endif
 			} else {
 				clearTimer()
 				closeFade()
@@ -709,9 +713,13 @@
 			bindWebEsc(true)
 			// #endif
 			openFade()
+			// #ifdef WEB
+			const seq = animSeq
 			nextTick(() => {
+				if (isDestroy || seq != animSeq || !rendered.value) return
 				syncMsA11y(rootRef.value, { role: 'status', 'aria-live': 'polite' })
 			})
+			// #endif
 		}
 		scheduleClose()
 	})

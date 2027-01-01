@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeTrim } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	/**
 	 * 日历选择：
@@ -243,8 +244,9 @@
 	/** 预建 O(1) 禁用日期 Set 与标记 Map */
 	const disabledSet = computed((): Set<string> => {
 		const s = new Set<string>()
-		for (let i = 0; i < props.disabledDates.length; i++) {
-			const k = props.disabledDates[i].trim()
+		const dates = msSafeArray(props.disabledDates)
+		for (let i = 0; i < dates.length; i++) {
+			const k = msSafeTrim(dates[i])
 			if (k.length > 0) s.add(k)
 		}
 		return s
@@ -252,10 +254,11 @@
 
 	const marksMap = computed((): Map<string, { prefix: string; suffix: string }> => {
 		const m = new Map<string, { prefix: string; suffix: string }>()
-		for (let i = 0; i < props.marks.length; i++) {
-			const row = props.marks[i]
+		const marks = msSafeArray(props.marks)
+		for (let i = 0; i < marks.length; i++) {
+			const row = msSafeRecord(marks[i])
 			if (row == null) continue
-			const dateKey = row['date'] == null ? '' : String(row['date']).trim()
+			const dateKey = msSafeTrim(row['date'])
 			if (dateKey.length == 0) continue
 			const prefix = row['prefix'] == null ? '' : String(row['prefix'])
 			let suffix = row['suffix'] == null ? '' : String(row['suffix'])

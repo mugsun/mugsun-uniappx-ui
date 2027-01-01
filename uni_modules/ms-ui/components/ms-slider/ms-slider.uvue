@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeNumber, msSafeArrayEqual } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
@@ -88,8 +89,17 @@
 	/* 刻度珠直径：大于轨道，已越过的点描主色边，不切断填充 */
 	const MARK_SIZE = 6
 
+	const rawMin = computed((): number => msSafeNumber(props.min, 0))
+	const rawMax = computed((): number => msSafeNumber(props.max, 100))
+	const safeMin = computed((): number => Math.min(rawMin.value, rawMax.value))
+	const safeMax = computed((): number => Math.max(rawMin.value, rawMax.value))
+	const safeStep = computed((): number => {
+		const step = msSafeNumber(props.step, 1)
+		return step > 0 ? step : 1
+	})
+
 	function precisionFactor(): number {
-		const stride = props.step > 0 ? props.step : 1
+		const stride = safeStep.value
 		const s = stride.toString()
 		const dot = s.indexOf('.')
 		const dec = dot >= 0 ? s.length - dot - 1 : 0
@@ -98,23 +108,25 @@
 	}
 
 	function snap(value: number): number {
-		const stride = props.step > 0 ? props.step : 1
-		const steps = Math.round((value - props.min) / stride)
-		let next = props.min + steps * stride
-		if (next < props.min) {
-			next = props.min
+		value = msSafeNumber(value, safeMin.value)
+		const stride = safeStep.value
+		const steps = Math.round((value - safeMin.value) / stride)
+		let next = safeMin.value + steps * stride
+		if (next < safeMin.value) {
+			next = safeMin.value
 		}
-		if (next > props.max) {
-			next = props.max
+		if (next > safeMax.value) {
+			next = safeMax.value
 		}
 		const factor = precisionFactor()
 		return Math.round(next * factor) / factor
 	}
 
 	function defaultRangePair(): number[] {
-		if (props.rangeValue.length >= 2) {
-			let l = snap(props.rangeValue[0])
-			let h = snap(props.rangeValue[1])
+		const pair = msSafeArray(props.rangeValue)
+		if (pair.length >= 2) {
+			let l = snap(msSafeNumber(pair[0], safeMin.value))
+			let h = snap(msSafeNumber(pair[1], safeMax.value))
 			if (l > h) {
 				const tmp = l
 				l = h
@@ -122,13 +134,14 @@
 			}
 			return [l, h] as number[]
 		}
-		return [snap(props.min), snap(props.max)] as number[]
+		return [snap(safeMin.value), snap(safeMax.value)] as number[]
 	}
 
 	const winSize = useWindowSize()
 	const current = ref(snap(props.modelValue))
-	const low = ref(defaultRangePair()[0])
-	const high = ref(defaultRangePair()[1])
+	const initialRange = defaultRangePair()
+	const low = ref(initialRange[0])
+	const high = ref(initialRange[1])
 	const trackWidth = ref(0)
 	const trackLeft = ref(0)
 	const dragging = ref(false)
@@ -179,11 +192,11 @@
 	}
 
 	function ratioOf(val: number): number {
-		const span = props.max - props.min
+		const span = safeMax.value - safeMin.value
 		if (span <= 0) {
 			return 0
 		}
-		const r = (val - props.min) / span
+		const r = (val - safeMin.value) / span
 		return r < 0 ? 0 : r > 1 ? 1 : r
 	}
 
@@ -488,8 +501,8 @@
 		return current.value.toString() + props.unit
 	})
 
-	const minText = computed((): string => props.min.toString() + props.unit)
-	const maxText = computed((): string => props.max.toString() + props.unit)
+	const minText = computed((): string => safeMin.value.toString() + props.unit)
+	const maxText = computed((): string => safeMax.value.toString() + props.unit)
 
 	const LABEL_CHAR = 8
 
@@ -499,13 +512,13 @@
 	})
 
 	function markLeft(mark: number): number {
-		const span = props.max - props.min
+		const span = safeMax.value - safeMin.value
 		if (span <= 0 || trackWidth.value <= 0) {
 			return 0
 		}
-		const clamped = mark < props.min ? props.min : mark > props.max ? props.max : mark
+		const clamped = mark < safeMin.value ? safeMin.value : mark > safeMax.value ? safeMax.value : mark
 		const usable = usableWidth()
-		return thumbInset() + Math.round(((clamped - props.min) / span) * usable) + thumbSize() / 2 - MARK_SIZE / 2
+		return thumbInset() + Math.round(((clamped - safeMin.value) / span) * usable) + thumbSize() / 2 - MARK_SIZE / 2
 	}
 
 	function markActive(mark: number): boolean {
@@ -522,8 +535,8 @@
 	function syncA11y(): void {
 		syncMsA11y(trackRef.value, {
 			role: 'slider',
-			'aria-valuemin': props.min.toString(),
-			'aria-valuemax': props.max.toString(),
+			'aria-valuemin': safeMin.value.toString(),
+			'aria-valuemax': safeMax.value.toString(),
 			'aria-valuenow': (props.range ? low.value : current.value).toString(),
 			'aria-valuetext': labelText.value,
 			'aria-disabled': _effDisabled.value ? 'true' : 'false',
@@ -548,7 +561,7 @@
 			return
 		}
 		current.value = snapped
-		fireSliderHaptic(snapped == props.min || snapped == props.max)
+		fireSliderHaptic(snapped == safeMin.value || snapped == safeMax.value)
 		emit('update:modelValue', snapped)
 		if (isDragMove) {
 			emit('changing', snapped)
@@ -567,7 +580,7 @@
 			return
 		}
 		low.value = snapped
-		fireSliderHaptic(snapped == props.min || snapped == high.value)
+		fireSliderHaptic(snapped == safeMin.value || snapped == high.value)
 		emitRange(isDragMove)
 	}
 
@@ -580,19 +593,19 @@
 			return
 		}
 		high.value = snapped
-		fireSliderHaptic(snapped == props.max || snapped == low.value)
+		fireSliderHaptic(snapped == safeMax.value || snapped == low.value)
 		emitRange(isDragMove)
 	}
 
 	function valueFromOffset(offsetX: number): number {
 		const usable = usableWidth()
 		if (usable <= 0) {
-			return props.min
+			return safeMin.value
 		}
 		let pos = offsetX - thumbInset() - thumbSize() / 2
 		if (pos < 0) pos = 0
 		if (pos > usable) pos = usable
-		return props.min + (pos / usable) * (props.max - props.min)
+		return safeMin.value + (pos / usable) * (safeMax.value - safeMin.value)
 	}
 
 	function applyOffset(offsetX: number, isDragMove: boolean = false): void {
@@ -617,11 +630,11 @@
 			return
 		}
 		if (low.value == high.value) {
-			if (low.value >= props.max) {
+			if (low.value >= safeMax.value) {
 				activeThumb.value = 'low'
 				return
 			}
-			if (high.value <= props.min) {
+			if (high.value <= safeMin.value) {
 				activeThumb.value = 'high'
 				return
 			}
@@ -727,19 +740,19 @@
 		if (_effDisabled.value) {
 			return
 		}
-		const stride = props.step > 0 ? props.step : 1
+		const stride = safeStep.value
 		let delta = 0
 		if (evt.key == 'ArrowRight' || evt.key == 'ArrowUp') delta = stride
 		else if (evt.key == 'ArrowLeft' || evt.key == 'ArrowDown') delta = -stride
 		else if (evt.key == 'Home') {
 			evt.preventDefault()
-			if (props.range) commitLow(props.min)
-			else commit(props.min)
+			if (props.range) commitLow(safeMin.value)
+			else commit(safeMin.value)
 			return
 		} else if (evt.key == 'End') {
 			evt.preventDefault()
-			if (props.range) commitHigh(props.max)
-			else commit(props.max)
+			if (props.range) commitHigh(safeMax.value)
+			else commit(safeMax.value)
 			return
 		} else {
 			return
@@ -900,7 +913,7 @@
 	}
 
 	watch(
-		(): string => props.min.toString() + ':' + props.max.toString() + ':' + props.step.toString(),
+		(): string => safeMin.value.toString() + ':' + safeMax.value.toString() + ':' + safeStep.value.toString(),
 		() => {
 			if (props.range) {
 				let nextLow = snap(low.value)
@@ -928,18 +941,12 @@
 	)
 
 	watch(
-		(): number[] => props.rangeValue,
-		(next: number[]) => {
-			if (!props.range || next.length < 2) return
-			let nextLow = snap(next[0])
-			let nextHigh = snap(next[1])
-			if (nextLow > nextHigh) {
-				const tmp = nextLow
-				nextLow = nextHigh
-				nextHigh = tmp
-			}
-			low.value = nextLow
-			high.value = nextHigh
+		(): number[] => msSafeArray(props.rangeValue).slice(0, 2),
+		(next: number[], prev: number[]) => {
+			if (!props.range || msSafeArrayEqual(next, prev)) return
+			const pair = defaultRangePair()
+			low.value = pair[0]
+			high.value = pair[1]
 			syncA11y()
 		},
 	)
@@ -953,6 +960,10 @@
 
 	watch(
 		(): string =>
+			safeMin.value.toString() +
+			':' +
+			safeMax.value.toString() +
+			':' +
 			current.value.toString() +
 			':' +
 			low.value.toString() +

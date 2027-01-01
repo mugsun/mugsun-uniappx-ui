@@ -2,7 +2,7 @@
 /**
  * ms-ui-doctor — 零依赖下游工程一键体检脚本（纯 Node fs/path，可直接随 uni_modules/ms-ui 分发）。
  * 用法：
- *   node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs [目标工程根目录] [--strict] [--json]
+ *   node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs [目标工程根目录] [--hx-version <ver>] [--strict] [--json]
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,8 +13,12 @@ let strictMode = false
 let jsonMode = false
 let printSnippets = false
 
-for (const a of argv) {
-	if (a === '--strict') strictMode = true
+let hxVersion = null
+for (let i = 0; i < argv.length; i++) {
+	const a = argv[i]
+	if (a === '--hx-version') hxVersion = argv[i + 1]?.startsWith('-') ? '' : argv[++i] ?? ''
+	else if (a.startsWith('--hx-version=')) hxVersion = a.slice('--hx-version='.length)
+	else if (a === '--strict') strictMode = true
 	else if (a === '--json') jsonMode = true
 	else if (a === '--print-snippets') printSnippets = true
 	else if (!a.startsWith('-')) targetDir = a
@@ -243,6 +247,19 @@ if (!fs.existsSync(msUiDir)) {
 	}
 }
 
+if (hxVersion === null) {
+	add('INFO', 'hx-version', '未指定 HBuilderX 版本', '可传入 --hx-version 5.39 检查版本')
+} else {
+	const match = /^(\d+)\.(\d+)(?:\.\d+)*(?:-alpha)?$/.exec(hxVersion)
+	const major = Number(match?.[1])
+	const minor = Number(match?.[2])
+	if (!match || major < 5 || (major === 5 && minor < 38)) {
+		add('ERROR', 'hx-version', '请使用 HBuilderX 5.38 或更高版本', hxVersion || '缺少数字版本号', '建议升级至 5.39 或更高版本')
+	} else {
+		add('PASS', 'hx-version', 'HBuilderX ' + hxVersion, major === 5 && minor === 38 ? '满足最低要求，建议升级至 5.39 或更高版本' : '满足推荐版本要求')
+	}
+}
+
 // 2. Check manifest.json
 const manifestPath = path.join(ROOT, 'manifest.json')
 if (!fs.existsSync(manifestPath)) {
@@ -291,7 +308,15 @@ if (!fs.existsSync(manifestPath)) {
 			)
 		}
 
+		const webDark = manifest.web?.darkmode === true
+		add(webDark ? 'PASS' : 'WARN', 'manifest-web-darkmode', 'Web 暗黑模式',
+			webDark ? '已开启' : '请设置 manifest.json 的 web.darkmode 为 true')
+
 		const mp = manifest['mp-weixin'] ?? {}
+		const risk = mp.optimization?.subPackages === true
+		add(risk ? 'WARN' : 'PASS', 'manifest-mp-subpackage-risk', '微信小程序分包优化',
+			risk ? '可能丢失组件登记，编译后运行 mp-using-check.mjs，详见 upstream-issues.md #4' : '未开启高风险分包优化',
+			risk ? '设置 mp-weixin.optimization.subPackages 为 false' : '')
 		if (mp['lazyCodeLoading'] === 'requiredComponents') {
 			add('PASS', 'manifest-mp-lazy', '微信小程序已启用按需注入', 'lazyCodeLoading: "requiredComponents"')
 		} else {
@@ -326,9 +351,17 @@ const resolvedPagesPath = fs.existsSync(pagesPath) ? pagesPath : fs.existsSync(s
 const pagesObj = resolvedPagesPath ? readJsonLoose(resolvedPagesPath) : null
 if (resolvedPagesPath) {
 	const pagesList = Array.isArray(pagesObj?.pages) ? pagesObj.pages : []
-	const dialogEntry = pagesList.find(
-		(p) => p && typeof p.path === 'string' && p.path.includes('uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog'),
-	)
+	const dialogRoute = 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog'
+	const pageRoute = (p) => typeof p?.path === 'string' ? p.path.trim().replace(/^\/+/, '').replace(/\.uvue$/, '') : ''
+	const dialogEntry = pagesList.find(p => pageRoute(p) === dialogRoute)
+	const homeRoute = pageRoute(pagesList[0])
+	if (!homeRoute) {
+		add('WARN', 'pages-feedback-dialog-first', '冷启动入口检查', '未找到有效的首页路径', '在 pages[0] 配置业务首页')
+	} else if (homeRoute === dialogRoute) {
+		add('ERROR', 'pages-feedback-dialog-first', '冷启动入口检查', '弹窗宿主页占用了首页，冷启动可能显示空弹窗', '将业务首页移至 pages[0]')
+	} else {
+		add('PASS', 'pages-feedback-dialog-first', '冷启动入口检查', '首页不是弹窗宿主页')
+	}
 	if (dialogEntry) {
 		if (dialogEntry.style?.disableScroll === true) {
 			add('PASS', 'pages-feedback-dialog', '已注册全局顶层弹窗页 ms-feedback-dialog', 'showMsToast / showMsModal 可覆盖原生导航栏与 tabBar（disableScroll: true）')

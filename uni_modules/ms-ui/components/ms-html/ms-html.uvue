@@ -4,6 +4,7 @@
 	 * 全端统一采用纯 TS 轻子集安全词法清洗与扁平块树渲染，支持安全行内色/对齐、嵌套引用/列表、
 	 * 代码块横向滚动与一键复制、配图懒加载防抖占位、全宽表格（含 colspan 与单元格图片）及 App 长文原生 <rich-text mode="native"> 通道。
 	 */
+	import { msSafeString } from '../../common/runtime-safe'
 	import { msT } from '../../common/i18n'
 	import {
 		MsHtmlBlock,
@@ -70,25 +71,44 @@
 	const slots = useSlots()
 	const rootRef = ref<UniElement | null>(null)
 	const renderVersion = ref<number>(1)
+	const imageDocRev = ref<number>(0)
 	const copiedCodeIdx = ref<number>(-1)
 	const loadedImgMap = ref<Record<string, boolean>>({})
 	const failedImgMap = ref<Record<string, boolean>>({})
 	let copyTimer = -1
+	let isHtmlDestroyed = false
+	let copySeq = 0
+	const htmlContent = computed((): string => msSafeString(props.content))
+	watch(htmlContent, () => {
+		if (isHtmlDestroyed) return
+		imageDocRev.value++
+		loadedImgMap.value = {}
+		failedImgMap.value = {}
+	})
+
+	function cancelCopy(): void {
+		copySeq++
+		if (copyTimer != -1) {
+			clearTimeout(copyTimer)
+			copyTimer = -1
+		}
+	}
 
 	const parsed = computed((): MsHtmlParseResult => {
-		return parseHtml(props.content, props.space)
+		return parseHtml(htmlContent.value, props.space)
 	})
 
 	const isEmpty = computed((): boolean => {
-		return props.content.trim().length == 0 || parsed.value.safeHtml.trim().length == 0
+		return htmlContent.value.trim().length == 0 || parsed.value.safeHtml.trim().length == 0
 	})
 
 	const hasEmptyContent = computed((): boolean => {
 		return slots['empty'] != null || props.emptyText.length > 0
 	})
 
-	const blocks = computed((): MsHtmlBlock[] => {
-		return parsed.value.blocks
+	const blocks = computed(() => {
+		const rev = imageDocRev.value
+		return parsed.value.blocks.map((block: MsHtmlBlock) => ({ ...block, imageDocRev: rev }))
 	})
 
 	const baseFontSize = computed((): number => {
@@ -110,7 +130,7 @@
 	})
 
 	const useNativeRichText = computed((): boolean => {
-		return props.nativeRichText || props.content.length >= 4000
+		return props.nativeRichText || htmlContent.value.length >= 4000
 	})
 
 	const nativeThemedHtml = computed((): string => {
@@ -121,7 +141,6 @@
 	// #ifdef APP-HARMONY
 	const hmBlocksNudge = ref(false)
 	let hmBlocksTimer = -1
-	let isHtmlDestroyed = false
 	const hmBlocksStyle = computed((): Record<string, string> => {
 		return hmBlocksNudge.value ? { paddingBottom: '1px' } : {}
 	})
@@ -138,11 +157,46 @@
 	}
 	// #endif
 
+	// Android 蒸汽嵌套 text 首次排版可能不完整，待新节点稳定后重排一次。
+	// #ifdef APP-ANDROID
+	const settled = ref(false)
+	let settleTimer = -1
+	function clearSettleTimer(): void {
+		if (settleTimer != -1) {
+			clearTimeout(settleTimer)
+			settleTimer = -1
+		}
+	}
+	function scheduleSettle(): void {
+		clearSettleTimer()
+		settled.value = false
+		if (isHtmlDestroyed || useNativeRichText.value || isEmpty.value) return
+		const version = renderVersion.value
+		settleTimer = setTimeout(() => {
+			if (isHtmlDestroyed || version != renderVersion.value) return
+			settleTimer = -1
+			settled.value = true
+		}, 100)
+	}
+	// #endif
+	const nestClass = computed((): string => {
+		// #ifdef APP-ANDROID
+		if (settled.value) return ' ms-html__nested--settled'
+		// #endif
+		return ''
+	})
+
 	watch(
-		() => [props.content, props.space, props.selectable, effectiveSize.value],
+		() => [htmlContent.value, props.space, props.selectable, effectiveSize.value, props.nativeRichText],
 		() => {
-			// #ifndef APP
+			if (isHtmlDestroyed) return
+			cancelCopy()
+			copiedCodeIdx.value = -1
+			// #ifndef APP-HARMONY
 			renderVersion.value = renderVersion.value + 1
+			// #endif
+			// #ifdef APP-ANDROID
+			scheduleSettle()
 			// #endif
 			// #ifdef APP-HARMONY
 			triggerHmBlocksNudge()
@@ -158,15 +212,18 @@
 
 	onMounted(() => {
 		syncA11y()
+		// #ifdef APP-ANDROID
+		scheduleSettle()
+		// #endif
 	})
 
 	onBeforeUnmount(() => {
-		if (copyTimer != -1) {
-			clearTimeout(copyTimer)
-			copyTimer = -1
-		}
-		// #ifdef APP-HARMONY
 		isHtmlDestroyed = true
+		cancelCopy()
+		// #ifdef APP-ANDROID
+		clearSettleTimer()
+		// #endif
+		// #ifdef APP-HARMONY
 		if (hmBlocksTimer != -1) {
 			clearTimeout(hmBlocksTimer)
 			hmBlocksTimer = -1
@@ -251,38 +308,43 @@
 		}
 	}
 
-	function onImageLoad(src: string): void {
+	function onImageLoad(src: string, rev: number): void {
+		if (isHtmlDestroyed || rev != imageDocRev.value) return
 		if (loadedImgMap.value[src] != true) {
 			loadedImgMap.value = { ...loadedImgMap.value, [src]: true }
 		}
 	}
 
-	function onImageError(src: string): void {
+	function onImageError(src: string, rev: number): void {
+		if (isHtmlDestroyed || rev != imageDocRev.value) return
 		if (failedImgMap.value[src] != true) {
 			failedImgMap.value = { ...failedImgMap.value, [src]: true }
 		}
 	}
 
 	function onCopyCodeTap(code: string, blockIdx: number): void {
+		if (isHtmlDestroyed) return
 		if (code.length == 0) {
 			return
 		}
+		cancelCopy()
+		copiedCodeIdx.value = -1
+		const seq = copySeq
 		uni.setClipboardData({
 			data: code,
 			showToast: false,
 			success: () => {
+				if (isHtmlDestroyed || seq != copySeq) return
 				if (props.haptic) {
 					msConfig.triggerHaptic('light')
 				}
 				copiedCodeIdx.value = blockIdx
-				emit('code-copy', code)
-				if (copyTimer != -1) {
-					clearTimeout(copyTimer)
-				}
 				copyTimer = setTimeout(() => {
+					if (isHtmlDestroyed || seq != copySeq) return
 					copyTimer = -1
 					copiedCodeIdx.value = -1
 				}, 1800)
+				emit('code-copy', code)
 			},
 			fail: () => {},
 		})
@@ -462,7 +524,7 @@
 		<view v-else-if="!isEmpty" class="ms-html__blocks" :style="hmBlocksStyle">
 		<!-- #endif -->
 		<!-- #ifdef APP-ANDROID || APP-IOS -->
-		<view v-else-if="!isEmpty" class="ms-html__blocks">
+		<view v-else-if="!isEmpty" :key="renderVersion" class="ms-html__blocks">
 		<!-- #endif -->
 		<!-- #ifndef APP -->
 		<view v-else-if="!isEmpty" :key="renderVersion" class="ms-html__blocks">
@@ -474,9 +536,9 @@
 			>
 				<text
 					v-if="block.kind == 'heading'"
-					:class="headingClass(block.level)"
+					:class="headingClass(block.level) + nestClass"
 					:style="blockAlignStyle(block)"
-					:selectable="selectable"
+					:user-select="selectable"
 				>
 					<text
 						v-for="(run, ri) in block.runs"
@@ -490,9 +552,9 @@
 
 				<text
 					v-else-if="block.kind == 'paragraph'"
-					:class="'ms-html__p ' + bodySizeClass"
+					:class="'ms-html__p ' + bodySizeClass + nestClass"
 					:style="blockAlignStyle(block)"
-					:selectable="selectable"
+					:user-select="selectable"
 				>
 					<text
 						v-for="(run, ri) in block.runs"
@@ -515,7 +577,7 @@
 						<view class="ms-html__li-bullet" />
 					</view>
 					<text v-else :class="'ms-html__li-marker ' + bodySizeClass">{{ block.marker }}</text>
-					<text :class="'ms-html__li-body ' + bodySizeClass" :selectable="selectable">
+					<text :class="'ms-html__li-body ' + bodySizeClass + nestClass" :user-select="selectable">
 						<text
 							v-for="(run, ri) in block.runs"
 							:key="ri"
@@ -532,7 +594,7 @@
 				<view v-else-if="block.kind == 'blockquote'" class="ms-html__quote">
 					<view class="ms-html__quote-bar" flatten />
 					<view class="ms-html__quote-body">
-						<text :class="'ms-html__quote-text ' + bodySizeClass" :style="blockAlignStyle(block)" :selectable="selectable">
+						<text :class="'ms-html__quote-text ' + bodySizeClass + nestClass" :style="blockAlignStyle(block)" :user-select="selectable">
 							<text
 								v-for="(run, ri) in block.runs"
 								:key="ri"
@@ -566,7 +628,7 @@
 							v-for="(codeLine, cli) in splitCodeLines(block.text)"
 							:key="cli"
 							class="ms-html__code-text"
-							:selectable="selectable"
+							:user-select="selectable"
 							>{{ codeLine }}</text
 						>
 					</view>
@@ -584,12 +646,13 @@
 				>
 					<image
 						v-if="!failedImgMap[block.src]"
+						:key="block.imageDocRev"
 						:class="loadedImgMap[block.src] ? 'ms-html__img' : 'ms-html__img ms-html__img--pending'"
 						:src="block.src"
 						mode="widthFix"
 						:lazy-load="true"
-						@load="onImageLoad(block.src)"
-						@error="onImageError(block.src)"
+						@load="onImageLoad(block.src, block.imageDocRev)"
+						@error="onImageError(block.src, block.imageDocRev)"
 					/>
 					<view v-else class="ms-html__img-fallback">
 						<text class="ms-html__img-fallback-text" flatten>{{ block.alt.length > 0 ? block.alt : msT('imageLoadFailed', '图片加载失败') }}</text>
@@ -619,9 +682,9 @@
 							>
 								<text
 									v-if="cell.runs.length > 0"
-									:class="cell.isHeader ? 'ms-html__cell-text ms-html__cell-text--head' : 'ms-html__cell-text'"
+									:class="(cell.isHeader ? 'ms-html__cell-text ms-html__cell-text--head' : 'ms-html__cell-text') + nestClass"
 									:style="cellTextStyle(cell)"
-									:selectable="selectable"
+									:user-select="selectable"
 								>
 									<text
 										v-for="(cRun, cri) in cell.runs"
@@ -636,7 +699,7 @@
 									v-else-if="cell.text.length > 0"
 									:class="cell.isHeader ? 'ms-html__cell-text ms-html__cell-text--head' : 'ms-html__cell-text'"
 									:style="cellTextStyle(cell)"
-									:selectable="selectable"
+									:user-select="selectable"
 								>
 									{{ cell.text }}
 								</text>
@@ -816,9 +879,17 @@
 		text-decoration-line: line-through;
 	}
 
+	/* #ifdef APP-ANDROID */
+	.ms-html__nested--settled {
+		letter-spacing: 0.01px;
+	}
+	/* #endif */
+
 	.ms-html__run--code {
 		color: var(--ms-color-text, #{$ms-color-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-bg-muted, #{$ms-color-bg-muted});
+		/* #endif */
 		font-weight: $ms-font-weight-medium;
 		/* #ifndef APP */
 		padding: 1px 5px;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * ms-ui 一键全量质量门禁（串联全部 13 项静态、架构、状态机与录屏门禁自测，任意一项失败即非零退出）：
+ * ms-ui 一键全量质量门禁（串联全部静态、架构、状态机与录屏门禁自测，任意一项失败即非零退出）：
  * 用法：node scripts/verify-all.mjs [--base <sha|ref>] [--ci]
  */
 import { execFileSync } from 'node:child_process'
@@ -38,12 +38,12 @@ const changelogBase = resolveDefaultBase()
 
 const gates = [
 	{
-		name: '1. systemic-audit (AST 51-check)',
+		name: '1. systemic-audit',
 		cmd: 'node',
 		args: ['scripts/systemic-audit.mjs'],
 	},
 	{
-		name: '1b. test-systemic-audit (Base-Fail self-test)',
+		name: '1b. test-systemic-audit (positive & negative self-test)',
 		cmd: 'node',
 		args: ['scripts/test-systemic-audit.mjs'],
 	},
@@ -99,9 +99,14 @@ const gates = [
 		args: ['tests/contracts/state-machine-properties.mjs'],
 	},
 	{
-		name: '9b. android-audit-regressions (Android 16 real-device 53-contract suite)',
+		name: '9b. android-audit-regressions',
 		cmd: 'node',
 		args: ['tests/contracts/android-audit-regressions.mjs'],
+	},
+	{
+		name: '9c. crawl-tooling (offline Android/iOS/Web)',
+		cmd: 'node',
+		args: ['tests/contracts/crawl-tooling.mjs'],
 	},
 	{
 		name: '10. tsc-contracts (TypeScript strict public API contracts)',
@@ -109,6 +114,7 @@ const gates = [
 	},
 ]
 
+console.log(`VERIFY_ALL: ${gates.length} gates`)
 let failed = 0
 let skipped = 0
 for (const g of gates) {

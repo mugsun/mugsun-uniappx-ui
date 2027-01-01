@@ -7,6 +7,7 @@
 	 * 线性极差权重映射、点击词条高亮反馈、海报导出（exportImage / saveToAlbum）、ARIA 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { msSafeArray, msSafeNumber, msSafeRecord } from '../../common/runtime-safe'
 	import {
 		computeCloudLayout,
 		type CloudLayoutOptions,
@@ -81,6 +82,11 @@
 		customClass: '',
 	})
 
+	const safeHeight = computed((): number => msSafeNumber(props.height, 180))
+	const safeMinFontSize = computed((): number => msSafeNumber(props.minFontSize, 12))
+	const safeMaxFontSize = computed((): number => msSafeNumber(props.maxFontSize, 30))
+	const safeGap = computed((): number => msSafeNumber(props.gap, 2))
+
 	const emit = defineEmits(['complete', 'word-click', 'save'])
 
 	const instance = getCurrentInstance()
@@ -93,7 +99,10 @@
 	let boardEl: UniCanvasElement | null = null
 	let boardGen = 0
 	let asking = false
+	const validList = computed(() => msSafeArray(props.list).filter(row => msSafeRecord(row) != null))
 	let gone = false
+	let mounted = false
+	let pendingRedraw = false
 	let drawTimer = -1
 	let drawDue = 0
 	let lastPlaced: CloudPlacedWord[] = [] as CloudPlacedWord[]
@@ -106,7 +115,7 @@
 
 	let stopThemeObserver: (() => void) | null = null
 
-	const isEmpty = computed((): boolean => props.list.length == 0)
+	const isEmpty = computed((): boolean => validList.value.length == 0)
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-text-cloud', 'custom-class']
@@ -121,7 +130,7 @@
 
 	const rootStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		style['height'] = props.height.toString() + 'px'
+		style['height'] = safeHeight.value.toString() + 'px'
 		return style
 	})
 
@@ -212,14 +221,14 @@
 				label = _i18nEmptyText.value
 			} else {
 				const preview: string[] = [] as string[]
-				const lim = props.list.length < 5 ? props.list.length : 5
+				const lim = validList.value.length < 5 ? validList.value.length : 5
 				for (let i = 0; i < lim; i++) {
-					const t = props.list[i]?.['text']
+					const t = validList.value[i]?.['text']
 					if (t != null && String(t).length > 0) {
 						preview.push(String(t))
 					}
 				}
-				const base = msTF('a11yTextCloudWords', { count: props.list.length }, '词云，共 {count} 个词条')
+				const base = msTF('a11yTextCloudWords', { count: validList.value.length }, '词云，共 {count} 个词条')
 				const sep = msConfig.locale.value == 'en-US' ? ': ' : '：'
 				const joiner = msConfig.locale.value == 'en-US' ? ', ' : '、'
 				label = base + (preview.length > 0 ? sep + preview.join(joiner) : '')
@@ -337,7 +346,7 @@
 	function paintWithSize(ctx: CanvasRenderingContext2D, board: UniCanvasElement, cw: number, ch: number): void {
 		if (gone || isEmpty.value) return
 		const safeW = cw > 24 ? cw : Math.max(200, winWidth.value - 32)
-		const safeH = ch > 24 ? ch : props.height
+		const safeH = ch > 24 ? ch : safeHeight.value
 		lastCanvasW = safeW
 		lastCanvasH = safeH
 		refreshDarkState(false)
@@ -345,16 +354,16 @@
 		const options: CloudLayoutOptions = {
 			width: safeW,
 			height: safeH,
-			minFontSize: props.minFontSize,
-			maxFontSize: props.maxFontSize,
-			gap: props.gap,
+			minFontSize: safeMinFontSize.value,
+			maxFontSize: safeMaxFontSize.value,
+			gap: safeGap.value,
 			palette: resolvePalette(props.palette),
 			rotate: resolveRotate(props.rotate),
 			dark: isDarkMode.value,
 			brandPrimary: resolveLivePrimaryHex(isDarkMode.value),
 		} as CloudLayoutOptions
 
-		const placed = computeCloudLayout(props.list, options, (text: string, fs: number): number => {
+		const placed = computeCloudLayout(validList.value, options, (text: string, fs: number): number => {
 			ctx.font = buildFontSpec(fs)
 			return ctx.measureText(text).width
 		})
@@ -364,7 +373,7 @@
 
 		emit('complete', {
 			placed: placed.length,
-			total: props.list.length,
+			total: validList.value.length,
 		})
 	}
 
@@ -372,7 +381,7 @@
 		// #ifdef WEB
 		const box = board.getBoundingClientRect()
 		const w = box != null && box.width > 0 ? box.width : board.offsetWidth
-		const h = box != null && box.height > 0 ? box.height : props.height
+		const h = box != null && box.height > 0 ? box.height : safeHeight.value
 		paintWithSize(ctx, board, w, h)
 		// #endif
 		// #ifdef APP
@@ -382,15 +391,15 @@
 				.then((rect: DOMRect) => {
 					if (gone || boardCtx == null || boardEl == null) return
 					const w = rect.width > 2 ? rect.width - 2 : board.offsetWidth
-					const h = rect.height > 2 ? rect.height - 2 : props.height
+					const h = rect.height > 2 ? rect.height - 2 : safeHeight.value
 					paintWithSize(boardCtx!, boardEl!, w, h)
 				})
 				.catch(() => {
 					if (gone || boardCtx == null || boardEl == null) return
-					paintWithSize(boardCtx!, boardEl!, board.offsetWidth, props.height)
+					paintWithSize(boardCtx!, boardEl!, board.offsetWidth, safeHeight.value)
 				})
 		} else {
-			paintWithSize(ctx, board, board.offsetWidth, props.height)
+			paintWithSize(ctx, board, board.offsetWidth, safeHeight.value)
 		}
 		// #endif
 		// #ifdef MP-WEIXIN
@@ -403,7 +412,7 @@
 				.exec((ret) => {
 					if (gone || boardCtx == null || boardEl == null) return
 					let w = 0
-					let h = props.height
+					let h = safeHeight.value
 					if (ret != null && ret.length > 0 && ret[0] != null) {
 						const rect = ret[0] as Record<string, any>
 						if (typeof rect['width'] == 'number' && rect['width'] > 2) {
@@ -416,7 +425,7 @@
 					paintWithSize(boardCtx!, boardEl!, w, h)
 				})
 		} else {
-			paintWithSize(ctx, board, winWidth.value - 32, props.height)
+			paintWithSize(ctx, board, winWidth.value - 32, safeHeight.value)
 		}
 		// #endif
 	}
@@ -428,7 +437,12 @@
 	}
 
 	function draw(): void {
-		if (gone || isEmpty.value) {
+		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
+			return
+		}
+		if (isEmpty.value) {
 			return
 		}
 		const ctx = boardCtx
@@ -473,7 +487,7 @@
 			drawTimer = -1
 			draw()
 			const left = drawDue - Date.now()
-			if (left > FRAME_MS) {
+			if (!gone && left > FRAME_MS) {
 				armDraw(left)
 			}
 		}, delay)
@@ -481,6 +495,10 @@
 
 	function scheduleDraw(delay: number): void {
 		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
+			return
+		}
 		const due = Date.now() + delay
 		if (due > drawDue) {
 			drawDue = due
@@ -498,12 +516,12 @@
 	}
 
 	function drawKey(): string {
-		const n = props.list.length
+		const n = validList.value.length
 		const parts: string[] = [
-			props.height.toString(),
-			props.minFontSize.toString(),
-			props.maxFontSize.toString(),
-			props.gap.toString(),
+			safeHeight.value.toString(),
+			safeMinFontSize.value.toString(),
+			safeMaxFontSize.value.toString(),
+			safeGap.value.toString(),
 			props.palette,
 			props.rotate,
 			props.theme,
@@ -512,7 +530,7 @@
 			n.toString(),
 		]
 		for (let i = 0; i < n; i++) {
-			const row = props.list[i]
+			const row = validList.value[i]
 			const t = row?.['text']
 			const w = row?.['weight']
 			const c = row?.['color']
@@ -734,10 +752,12 @@
 	})
 
 	onMounted(() => {
+		mounted = true
 		refreshDarkState(false)
 		syncA11y()
 		stopThemeObserver = attachMsThemeObserver(rootRef, () => refreshDarkState(true))
-		scheduleDraw(80)
+		scheduleDraw(pendingRedraw ? 0 : 80)
+		pendingRedraw = false
 	})
 
 	watch([msPrimaryLight, msPrimaryDark], () => {
@@ -748,6 +768,8 @@
 
 	onBeforeUnmount(() => {
 		gone = true
+		mounted = false
+		pendingRedraw = false
 		clearDrawTimer()
 		if (stopThemeObserver != null) {
 			stopThemeObserver()

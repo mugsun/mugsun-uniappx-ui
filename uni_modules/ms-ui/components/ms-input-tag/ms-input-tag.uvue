@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeArrayEqual, msSafeTrim, msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 标签输入：零 :key 重建 <input>（受控回写 + confirm-hold + hold-keyboard 消除键盘闪跳与中文 IME 打断）、
 	 * 单一 <slot name="tag">（column-reverse 兼顾 inside/outside 且 100% 兼容微信小程序插槽投影）、
@@ -217,7 +218,10 @@
 	const showClearAll = computed((): boolean => props.clearable && !isBlocked.value && (tags.value.length > 0 || keyword.value.length > 0))
 	const countText = computed((): string => tags.value.length.toString() + '/' + props.maxCount.toString())
 	// 批量输入需先完整接收原文，再按单个标签执行长度限制。
-	const safeMaxLength = computed((): number => (props.separators.length == 0 && props.maxLength > 0 ? props.maxLength : -1))
+	const safeSeparators = computed((): string[] =>
+		msSafeArray(props.separators).filter((s: string): boolean => typeof s == 'string' && s.length > 0),
+	)
+	const safeMaxLength = computed((): number => (safeSeparators.value.length == 0 && props.maxLength > 0 ? props.maxLength : -1))
 	const safeCursorSpacing = computed((): number => (props.cursorSpacing > 0 ? props.cursorSpacing : 0))
 
 	const tagSnapshot = computed((): string[] => tags.value.slice())
@@ -337,20 +341,19 @@
 
 	function processDraft(raw: string): string {
 		hasRemainder = false
-		if (props.separators.length > 0 && raw.length > 0) {
+		if (safeSeparators.value.length > 0 && raw.length > 0) {
 			let delimiter = ''
-			for (let i = 0; i < props.separators.length; i++) {
-				const sep = props.separators[i]
-				if (sep.length > 0 && raw.indexOf(sep) >= 0) {
+			for (let i = 0; i < safeSeparators.value.length; i++) {
+				const sep = safeSeparators.value[i]
+				if (raw.indexOf(sep) >= 0) {
 					delimiter = sep
 					break
 				}
 			}
 			if (delimiter.length > 0) {
 				let pieces: string[] = [raw]
-				for (let i = 0; i < props.separators.length; i++) {
-					const sep = props.separators[i]
-					if (sep.length == 0) continue
+				for (let i = 0; i < safeSeparators.value.length; i++) {
+					const sep = safeSeparators.value[i]
 					const nextPieces: string[] = [] as string[]
 					for (let j = 0; j < pieces.length; j++) {
 						const split = pieces[j].split(sep)
@@ -407,7 +410,7 @@
 		if (isBlocked.value) return
 		if (hasRemainder) {
 			if (!keepFocus) return
-			if (props.separators.some((sep: string): boolean => sep.length > 0 && keyword.value.includes(sep))) {
+			if (safeSeparators.value.some((sep: string): boolean => keyword.value.includes(sep))) {
 				processDraft(keyword.value)
 				return
 			}
@@ -450,17 +453,13 @@
 	}
 	// #endif
 
-	function syncFromProps(): void {
-		tags.value = props.modelValue.slice()
+	function modelSnapshot(): string[] {
+		return msSafeArray(props.modelValue).filter((tag: string): boolean => typeof tag == 'string')
 	}
 
-	watch(
-		(): string => props.modelValue.join('\u0001'),
-		(sig: string) => {
-			if (sig == tags.value.join('\u0001')) return
-			syncFromProps()
-		},
-	)
+	watch(modelSnapshot, (next: string[]) => {
+		if (!msSafeArrayEqual(next, tags.value)) tags.value = next
+	})
 
 	function focus(): void {
 		if (isBlocked.value) return
@@ -505,7 +504,8 @@
 	}
 
 	function add(tag: string): void {
-		commitSingle(tag, false)
+		const clean = msSafeTrim(tag)
+		if (clean.length > 0) commitSingle(clean, false)
 	}
 
 	function syncA11y(): void {
@@ -532,7 +532,7 @@
 	)
 	// #endif
 
-	syncFromProps()
+	tags.value = modelSnapshot()
 
 	onMounted(() => {
 		isDestroy = false
@@ -577,7 +577,7 @@
 				<input
 					ref="inputRef"
 					:class="controlClass"
-					:value="inputBindVal"
+					:value="msSafeString(inputBindVal)"
 					type="text"
 					:maxlength="safeMaxLength"
 					:placeholder="_i18nPlaceholder"
@@ -680,7 +680,7 @@
 				<input
 					ref="inputRef"
 					:class="controlClass"
-					:value="inputBindVal"
+					:value="msSafeString(inputBindVal)"
 					type="text"
 					:maxlength="safeMaxLength"
 					:placeholder="_i18nPlaceholder"

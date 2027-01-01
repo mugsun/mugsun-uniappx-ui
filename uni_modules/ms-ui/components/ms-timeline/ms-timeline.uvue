@@ -2,6 +2,7 @@
 	/**
 	 * 时间轴：垂直展示物流轨迹、审批节点、动态记录等按时间排序的事件流。
 	 */
+	import { msSafeArray, msSafeBool, msSafeRecord, msSafeString } from '../../common/runtime-safe'
 	import type { MsCompactSize, MsTimelineItem } from '../../types'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -82,30 +83,34 @@
 	}
 
 	const displayItems = computed((): ResolvedNode[] => {
-		const src = props.items
+		const src = msSafeArray(props.items)
 		const total = src.length
 		const out: ResolvedNode[] = []
 		for (let i = 0; i < total; i++) {
 			const idx = props.reverse ? total - 1 - i : i
-			const it = src[idx]
-			const prevDashed = i > 0 ? out[i - 1].dashed : false
-			const tone = it.tone != null && it.tone.length > 0 ? it.tone : it.active == true ? 'primary' : 'default'
+			const it = msSafeRecord<MsTimelineItem>(src[idx])
+			if (it == null) continue
+			const prevDashed = out.length > 0 && out[out.length - 1].dashed
+			const title = msSafeString(it.title)
+			const active = msSafeBool(it.active)
+			const tone = msSafeString(it.tone) || (active ? 'primary' : 'default')
 			out.push({
-				key: 'tl-' + idx.toString() + '-' + it.title,
-				title: it.title,
-				desc: it.desc ?? '',
-				time: it.time ?? '',
+				key: 'tl-' + idx.toString() + '-' + title,
+				title,
+				desc: msSafeString(it.desc),
+				time: msSafeString(it.time),
 				tone,
-				icon: it.icon ?? '',
-				active: it.active == true,
-				dashed: it.lineStyle == 'dashed',
+				icon: msSafeString(it.icon),
+				active,
+				dashed: msSafeString(it.lineStyle) == 'dashed',
 				prevDashed,
-				isFirst: i == 0,
-				isLast: i == total - 1 && !props.pending,
+				isFirst: out.length == 0,
+				isLast: false,
 				raw: it,
 				originIndex: idx,
 			})
 		}
+		if (out.length > 0 && !props.pending) out[out.length - 1].isLast = true
 		return out
 	})
 

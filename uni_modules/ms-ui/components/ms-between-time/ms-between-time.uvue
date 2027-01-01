@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeString, msSafeTrim, msSafeArrayEqual } from '../../common/runtime-safe'
 	import { bindMsA11y } from '../../common/a11y'
 	/**
 	 * 时间区间选择器：静态列选项与滚轮选中下标彻底解耦、共用面板子组件消除双份重复模板、
@@ -127,6 +128,7 @@
 	const emit = defineEmits(['update:modelValue', 'update:visible', 'change', 'confirm', 'cancel', 'clear'])
 	const msConfig = useMsConfig()
 
+	const safeFieldLabel = computed((): string => msSafeString(props.fieldLabel))
 	const _i18nTitle = computed((): string => msConfig.tDefault(props.title, '选择时间区间', 'betweenTimeTitle'))
 	const _i18nCancelText = computed((): string => msConfig.tDefault(props.cancelText, '取消', 'cancel'))
 	const _i18nConfirmText = computed((): string => msConfig.tDefault(props.confirmText, '确定', 'confirm'))
@@ -184,8 +186,8 @@
 	const wheelValue = ref<number[]>([] as number[])
 
 	function syncConfirmedFromProp(): void {
-		const raw = props.modelValue
-		if (raw != null && raw.length >= 2 && raw[0].trim().length > 0 && raw[1].trim().length > 0) {
+		const raw = msSafeArray(props.modelValue)
+		if (raw.length >= 2 && msSafeTrim(raw[0]).length > 0 && msSafeTrim(raw[1]).length > 0) {
 			const b = bounds.value
 			const s = parseDateTime(raw[0], false, b.min)
 			const e = parseDateTime(raw[1], true, b.max)
@@ -301,9 +303,8 @@
 	})
 
 	function unitAt(index: number): string {
-		if (props.columnUnits.length > index && props.columnUnits[index].length > 0) {
-			return props.columnUnits[index]
-		}
+		const unit = msSafeString(msSafeArray(props.columnUnits)[index])
+		if (unit.length > 0) return unit
 		const _loc = msConfig.locale.value
 		return getDefaultColumnUnits(msConfig.t)[index]
 	}
@@ -656,8 +657,9 @@
 	})
 
 	watch(
-		(): string => props.modelValue.join('|'),
-		() => {
+		(): string[] => msSafeArray(props.modelValue).slice(),
+		(next: string[], prev: string[]) => {
+			if (msSafeArrayEqual(next, prev)) return
 			syncConfirmedFromProp()
 			if (!props.usePopup || !innerVisible.value) {
 				initDraftFromConfirmed()
@@ -726,19 +728,19 @@
 		<view
 			v-if="usePopup"
 			:class="effectiveDisabled ? (formField.formItemDisabled.value ? 'ms-between-time__trigger ms-between-time__trigger--disabled' : 'ms-between-time__trigger ms-between-time__trigger--disabled ms-between-time__trigger--disabled-fade') : 'ms-between-time__trigger'"
-			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: effectiveDisabled ? -1 : 0, 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': fieldLabel.length > 0 ? fieldLabel : _i18nTitle })"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: effectiveDisabled ? -1 : 0, 'aria-disabled': effectiveDisabled ? 'true' : 'false', 'aria-label': safeFieldLabel.length > 0 ? safeFieldLabel : _i18nTitle })"
 			@click="open"
 			@keydown="onTriggerKeydown"
 		>
 			<slot :visible="innerVisible" :start="confirmedStart" :end="confirmedEnd" :text="displayText" :disabled="effectiveDisabled">
 				<view
-					v-if="fieldLabel.length > 0"
+					v-if="safeFieldLabel.length > 0"
 					class="ms-between-time__cell"
 					:hover-class="effectiveDisabled ? 'none' : 'ms-between-time__field--pressed'"
 					:hover-start-time="0"
 					:hover-stay-time="70"
 				>
-					<text class="ms-between-time__cell-title">{{ fieldLabel }}</text>
+					<text class="ms-between-time__cell-title">{{ safeFieldLabel }}</text>
 					<text
 						:class="
 							hasValue

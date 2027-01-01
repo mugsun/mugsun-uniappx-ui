@@ -7,6 +7,8 @@
 	 * - 追踪跳转后真实 currentUrl（复制链接拿到最新地址），修复 IPv6/首尾空格校验，支持 #toolbar/#empty/#blocked/#error 插槽与静态 flatten。
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeTrim } from '../../../ms-ui/common/runtime-safe'
+	import { emitMsDiagnostic } from '../../../ms-ui/common/diagnostics'
 	import { msPrimaryHex } from '../../../ms-ui/common/brand'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
@@ -91,12 +93,15 @@
 	const statusRef = ref<UniElement | null>(null)
 	const frameId = 'ms-webview-' + Math.floor(Math.random() * 100000000).toString()
 	const reloadKey = ref(0)
+	const frameRevisions = computed((): number[] => [reloadKey.value])
+	let frameSource = msSafeTrim(props.src)
 	const statusText = ref('')
 	const statusKind = ref('idle')
 	const currentUrl = ref('')
 	let loadTimeoutTimer = -1
 	let loadSeq = 0
 	let isDestroyed = false
+	let stoppingFrame = false
 	// #ifdef APP-HARMONY
 	const hmFrameNudge = ref(false)
 	let hmFrameTimer = -1
@@ -113,7 +118,7 @@
 	}
 	// #endif
 
-	const trimmedSrc = computed((): string => props.src.trim())
+	const trimmedSrc = computed((): string => msSafeTrim(props.src))
 
 	function isSrcAllowed(url: string): boolean {
 		return isUrlAllowed(url, props.allowHosts, props.allowAnyHost)
@@ -195,7 +200,10 @@
 	})
 
 	const frameStyle = computed((): Record<string, any> => {
-		const style: Record<string, any> = {}
+		const style: Record<string, any> = { height: 'auto', flex: 'none' }
+		// #ifdef APP-HARMONY
+		style['paddingBottom'] = '0px'
+		// #endif
 		if (props.height > 0) {
 			let h = props.height
 			// #ifdef APP-HARMONY
@@ -203,7 +211,7 @@
 			// #endif
 			style['height'] = h.toString() + 'px'
 		} else {
-			style['flex'] = '1'
+			style['flex'] = 1
 			// #ifdef APP-HARMONY
 			if (hmFrameNudge.value) style['paddingBottom'] = '1px'
 			// #endif
@@ -261,127 +269,6 @@
 		emit('error', payload)
 	}
 
-	function applySrcState(nextRaw: string): void {
-		const next = nextRaw.trim()
-		clearLoadTimeout()
-		// #ifdef APP-HARMONY
-		nudgeHmFrame()
-		// #endif
-		if (next.length == 0) {
-			statusKind.value = 'idle'
-			statusText.value = ''
-			currentUrl.value = ''
-			return
-		}
-		if (!isSrcAllowed(next)) {
-			statusKind.value = 'blocked'
-			statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
-			currentUrl.value = ''
-			emitBlocked(next)
-			return
-		}
-		currentUrl.value = next
-		statusKind.value = 'loading'
-		statusText.value = _i18nLoadingText.value
-		armWebLoadTimeout()
-	}
-
-	watch(
-		(): string => props.src,
-		(next: string) => {
-			applySrcState(next)
-		},
-	)
-
-	watch(
-		(): string => JSON.stringify([props.allowAnyHost, props.allowHosts]),
-		() => {
-			if (statusKind.value == 'loaded' && hasSrc.value && isSrcAllowed(currentUrl.value)) {
-				clearLoadTimeout()
-				return
-			}
-			if (statusKind.value == 'loaded' && hasSrc.value) reloadKey.value++
-			applySrcState(props.src)
-		},
-	)
-
-	watch(
-		(): string => msConfig.locale.value,
-		() => {
-			if (statusKind.value == 'loading') {
-				statusText.value = _i18nLoadingText.value
-			} else if (statusKind.value == 'loaded') {
-				statusText.value = msConfig.t('webviewLoaded', '已加载')
-			} else if (statusKind.value == 'blocked') {
-				statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
-			} else if (statusKind.value == 'error') {
-				statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
-			}
-		},
-	)
-
-	onMounted(() => {
-		// 仅在初始已判定拦截时补发一次 blocked/error，避免覆盖极速缓存 @load 状态
-		if (statusKind.value == 'blocked' && trimmedSrc.value.length > 0) {
-			emitBlocked(trimmedSrc.value)
-		} else if (statusKind.value == 'loading') {
-			armWebLoadTimeout()
-		}
-		nextTick(() => {
-			syncMsA11y(statusRef.value, { role: 'status', 'aria-live': 'polite' })
-		})
-	})
-
-	onBeforeUnmount(() => {
-		isDestroyed = true
-		clearLoadTimeout()
-		// #ifdef APP-HARMONY
-		if (hmFrameTimer != -1) {
-			clearTimeout(hmFrameTimer)
-			hmFrameTimer = -1
-		}
-		// #endif
-	})
-
-	function onLoad(event: UniWebViewLoadEvent): void {
-		if (isDestroyed || !hasSrc.value) {
-			return
-		}
-		clearLoadTimeout()
-		statusKind.value = 'loaded'
-		statusText.value = msConfig.t('webviewLoaded', '已加载')
-		const detailAny = event.detail as any
-		const rawUrl = detailAny != null ? (detailAny['url'] ?? detailAny['src']) : null
-		const loaded = typeof rawUrl == 'string' ? (rawUrl as string) : ''
-		if (loaded.length > 0) {
-			currentUrl.value = loaded
-		}
-		const payload: Record<string, any> = { url: loaded.length > 0 ? loaded : currentUrl.value }
-		emit('load', payload)
-	}
-
-	function onError(event: UniWebViewErrorEvent): void {
-		if (isDestroyed || !hasSrc.value) {
-			return
-		}
-		clearLoadTimeout()
-		statusKind.value = 'error'
-		statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
-		const payload: Record<string, any> = { errMsg: event.detail.errMsg }
-		emit('error', payload)
-	}
-
-	function onMessage(event: UniWebViewMessageEvent): void {
-		if (isDestroyed) {
-			return
-		}
-		const payload: Record<string, any> = {
-			count: event.detail.data.length,
-			data: event.detail.data,
-		}
-		emit('message', payload)
-	}
-
 	function callNative(action: string): boolean {
 		// #ifdef APP
 		const proxy = instance != null ? instance.proxy : null
@@ -429,7 +316,155 @@
 		// #endif
 	}
 
+	function stopFrameSilently(): void {
+		// #ifdef APP
+		if (stoppingFrame || currentUrl.value.length == 0) return
+		stoppingFrame = true
+		try {
+			callNative('stop')
+		} catch (_e) {
+			// 原生视图可能已先于组件卸载。
+		} finally {
+			stoppingFrame = false
+		}
+		// #endif
+	}
+
+	function applySrcState(nextRaw: string, remount: boolean = false): void {
+		if (isDestroyed) return
+		const nextSource = msSafeTrim(nextRaw)
+		const replaceFrame = remount || nextSource != frameSource
+		if (currentUrl.value.length > 0 && statusKind.value != 'error' &&
+			(replaceFrame || nextSource != currentUrl.value || !isSrcAllowed(nextSource))) {
+			stopFrameSilently()
+		}
+		if (replaceFrame) {
+			frameSource = nextSource
+			reloadKey.value++
+		}
+		clearLoadTimeout()
+		// #ifdef APP-HARMONY
+		nudgeHmFrame()
+		// #endif
+		if (nextSource.length == 0) {
+			statusKind.value = 'idle'
+			statusText.value = ''
+			currentUrl.value = ''
+			return
+		}
+		if (!isSrcAllowed(nextSource)) {
+			statusKind.value = 'blocked'
+			statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
+			currentUrl.value = ''
+			emitBlocked(nextSource)
+			return
+		}
+		currentUrl.value = nextSource
+		statusKind.value = 'loading'
+		statusText.value = _i18nLoadingText.value
+		armWebLoadTimeout()
+	}
+
+	watch(
+		(): string => trimmedSrc.value,
+		(next: string) => {
+			applySrcState(next)
+		},
+	)
+
+	watch(
+		(): string => JSON.stringify([props.allowAnyHost, props.allowHosts]),
+		() => {
+			const settled = statusKind.value == 'loaded' || statusKind.value == 'idle'
+			if (settled && hasSrc.value && isSrcAllowed(currentUrl.value)) {
+				clearLoadTimeout()
+				return
+			}
+			const remount = settled || statusKind.value == 'error' || statusKind.value == 'blocked' || !hasSrc.value
+			applySrcState(props.src, remount)
+		},
+	)
+
+	watch(
+		(): string => msConfig.locale.value,
+		() => {
+			if (statusKind.value == 'loading') {
+				statusText.value = _i18nLoadingText.value
+			} else if (statusKind.value == 'loaded') {
+				statusText.value = msConfig.t('webviewLoaded', '已加载')
+			} else if (statusKind.value == 'blocked') {
+				statusText.value = msConfig.t('webviewBlocked', '地址未在白名单')
+			} else if (statusKind.value == 'error') {
+				statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
+			}
+		},
+	)
+
+	onMounted(() => {
+		// 仅在初始已判定拦截时补发一次 blocked/error，避免覆盖极速缓存 @load 状态
+		if (statusKind.value == 'blocked' && trimmedSrc.value.length > 0) {
+			emitBlocked(trimmedSrc.value)
+		} else if (statusKind.value == 'loading') {
+			armWebLoadTimeout()
+		}
+		nextTick(() => {
+			if (isDestroyed) return
+			syncMsA11y(statusRef.value, { role: 'status', 'aria-live': 'polite' })
+		})
+	})
+
+	onBeforeUnmount(() => {
+		isDestroyed = true
+		clearLoadTimeout()
+		stopFrameSilently()
+		// #ifdef APP-HARMONY
+		if (hmFrameTimer != -1) {
+			clearTimeout(hmFrameTimer)
+			hmFrameTimer = -1
+		}
+		// #endif
+	})
+
+	function onLoad(event: UniWebViewLoadEvent, frameRev: number): void {
+		if (frameRev != reloadKey.value || isDestroyed || stoppingFrame || !hasSrc.value) return
+		if (statusKind.value == 'error' || statusKind.value == 'idle') return
+		clearLoadTimeout()
+		statusKind.value = 'loaded'
+		statusText.value = msConfig.t('webviewLoaded', '已加载')
+		const detailAny = event.detail as any
+		const rawUrl = detailAny != null ? (detailAny['url'] ?? detailAny['src']) : null
+		const loaded = typeof rawUrl == 'string' ? (rawUrl as string) : ''
+		if (loaded.length > 0) {
+			currentUrl.value = loaded
+		}
+		const payload: Record<string, any> = { url: loaded.length > 0 ? loaded : currentUrl.value }
+		emit('load', payload)
+	}
+
+	function onError(event: UniWebViewErrorEvent, frameRev: number): void {
+		if (frameRev != reloadKey.value || isDestroyed || stoppingFrame || !hasSrc.value) return
+		if (statusKind.value == 'error' || statusKind.value == 'idle') return
+		clearLoadTimeout()
+		statusKind.value = 'error'
+		statusText.value = msConfig.t('webviewLoadFailed', '加载失败')
+		stopFrameSilently()
+		const payload: Record<string, any> = { errMsg: event.detail.errMsg }
+		const errCode = (event.detail as any).errCode
+		if (typeof errCode == 'number' && Number.isFinite(errCode)) payload['errCode'] = errCode
+		emitMsDiagnostic({ code: 'webview-error', level: 'error', component: 'ms-webview', detail: { phase: 'interaction' } })
+		emit('error', payload)
+	}
+
+	function onMessage(event: UniWebViewMessageEvent, frameRev: number): void {
+		if (frameRev != reloadKey.value || isDestroyed || stoppingFrame || !hasSrc.value) return
+		if (statusKind.value == 'error' || statusKind.value == 'idle') return
+		const data = msSafeArray(event.detail?.data)
+		const payload: Record<string, any> = { count: data.length, data }
+		emit('message', payload)
+	}
+
 	function evalJS(js: string): void {
+		if (isDestroyed) return
 		if (!hasSrc.value || js.length == 0) {
 			return
 		}
@@ -448,6 +483,7 @@
 	}
 
 	function copyUrl(): Promise<boolean> {
+		if (isDestroyed) return Promise.resolve(false)
 		return new Promise<boolean>((resolve) => {
 			const url = currentUrl.value.length > 0 ? currentUrl.value : safeSrc.value
 			if (url.length == 0) {
@@ -478,17 +514,27 @@
 	}
 
 	function nav(action: string): void {
+		if (isDestroyed) return
 		if (!hasSrc.value) {
 			return
 		}
-		const handled = callNative(action)
+		// 错误态已卸载原生视图，迟到的停止请求不能重新挂载它。
+		if (action == 'stop' && statusKind.value == 'error') return
+		if (stoppingFrame) return
+		let handled = false
+		stoppingFrame = action == 'stop'
+		try {
+			handled = callNative(action)
+		} finally {
+			stoppingFrame = false
+		}
 		if (!handled) {
 			return
 		}
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
-		if (action == 'reload') {
+		if (action == 'reload' || (statusKind.value == 'idle' && (action == 'back' || action == 'forward'))) {
 			statusKind.value = 'loading'
 			statusText.value = _i18nLoadingText.value
 			armWebLoadTimeout()
@@ -501,6 +547,7 @@
 	}
 
 	function reload(): void {
+		if (isDestroyed) return
 		if (!hasSrc.value) {
 			return
 		}
@@ -607,17 +654,19 @@
 			<view v-if="statusKind == 'loading' && hasSrc && !isMpInline" class="ms-webview__progress">
 				<view class="ms-webview__progress-bar" :style="progressBarStyle" />
 			</view>
-			<web-view
-				v-if="hasSrc && statusKind != 'error' && !isMpInline"
-				:key="reloadKey"
-				:id="frameId"
-				class="ms-webview__view"
-				:src="safeSrc"
-				:webview-styles="webviewStyles"
-				@load="onLoad"
-				@error="onError"
-				@message="onMessage"
-			></web-view>
+			<template v-if="hasSrc && statusKind != 'error' && !isMpInline">
+				<web-view
+					v-for="frameRev in frameRevisions"
+					:key="frameRev"
+					:id="frameId"
+					class="ms-webview__view"
+					:src="safeSrc"
+					:webview-styles="webviewStyles"
+					@load="onLoad($event, frameRev)"
+					@error="onError($event, frameRev)"
+					@message="onMessage($event, frameRev)"
+				></web-view>
+			</template>
 			<view v-else-if="hasSrc && statusKind != 'error' && isMpInline" class="ms-webview__fallback ms-webview__inline-card">
 				<IllustrationArt name="network" :width="84" :height="76" />
 				<text class="ms-webview__empty ms-webview__inline-tip">{{ webMpInlineTipLabel }}</text>

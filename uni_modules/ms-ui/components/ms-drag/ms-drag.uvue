@@ -94,6 +94,7 @@
 	let lastDragEndAt = 0
 	let lastSourceSig = ''
 	let measureTimer = -1
+	let measureSeq = 0
 	let edgeScrollTimer = -1
 	let harmonyReflowTimer = -1
 	let harmonyLayoutFlip = 0
@@ -171,6 +172,7 @@
 	}
 
 	function pushChildStyle(child: DragChild): void {
+		if (isDestroy) return
 		const r = ensureChildStyleRef(child.id)
 		r.value = buildChildStyle(child)
 		// 仅拖动项落位时校正直写位置（原槽位未变时，响应式 diff 可能跳过 transform）。
@@ -188,6 +190,7 @@
 	}
 
 	function reflowExcept(exceptId: string): void {
+		if (isDestroy) return
 		for (let i = 0; i < orderIds.value.length; i++) {
 			const id = orderIds.value[i]
 			if (id == exceptId) {
@@ -277,6 +280,7 @@
 	}
 
 	function rebuildOrderIds(): void {
+		if (isDestroy) return
 		rebuildPending = false
 		// #ifdef APP-HARMONY
 		harmonyLayoutFlip = harmonyLayoutFlip == 0 ? 1 : 0
@@ -295,6 +299,7 @@
 
 	/** 合并同帧内多个子项 :order 更新，避免父列表换序中途出现重复 order 导致节点叠压或错位 */
 	function scheduleRebuildOrder(): void {
+		if (isDestroy) return
 		if (rebuildPending) {
 			return
 		}
@@ -324,6 +329,7 @@
 	}
 
 	function registerChild(id: string, order: number, disabled: boolean, el: UniElement | null): void {
+		if (isDestroy) return
 		const existing = childMap.get(id)
 		const resolvedEl = el != null ? el : (existing != null ? existing.el : null)
 		const child: DragChild = {
@@ -360,6 +366,7 @@
 	}
 
 	function updateChildEl(id: string, el: UniElement | null): void {
+		if (isDestroy) return
 		if (el == null) {
 			return
 		}
@@ -372,6 +379,7 @@
 	function unregisterChild(id: string): void {
 		childMap.delete(id)
 		childStyleMap.delete(id)
+		if (isDestroy) return
 		const idx = children.value.findIndex((x: DragChild): boolean => x.id == id)
 		if (idx >= 0) {
 			children.value.splice(idx, 1)
@@ -446,6 +454,7 @@
 	}
 
 	function applyRect(w: number, l: number, t: number, b: number): void {
+		if (isDestroy) return
 		const cols = props.col > 0 ? props.col : 1
 		const prevLeft = boxLeft.value
 		const prevTop = boxTop.value
@@ -474,15 +483,21 @@
 	}
 
 	async function measure(): Promise<void> {
+		if (isDestroy) return
+		const seq = ++measureSeq
 		// #ifdef MP-WEIXIN
 		await new Promise<void>((resolve) => {
-			const proxy = instance != null ? instance.proxy : null
-			const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+			const proxy = instance?.proxy
+			if (proxy == null) {
+				resolve()
+				return
+			}
+			const query = uni.createSelectorQuery().in(proxy)
 			query
 				.select('.ms-drag')
 				.boundingClientRect()
 				.exec((ret) => {
-					if (!isDestroy && ret.length > 0 && ret[0] != null) {
+					if (!isDestroy && seq == measureSeq && ret != null && ret.length > 0 && ret[0] != null) {
 						const box = ret[0] as NodeInfo
 						if (box.width != null && box.left != null && box.top != null && box.bottom != null) {
 							applyRect(box.width, box.left, box.top, box.bottom)
@@ -500,7 +515,7 @@
 		}
 		try {
 			const rect = await el.getBoundingClientRectAsync()
-			if (isDestroy) {
+			if (isDestroy || seq != measureSeq) {
 				return
 			}
 			applyRect(rect.width, rect.left, rect.top, rect.bottom)
@@ -532,11 +547,13 @@
 	}
 
 	function syncRectNow(): void {
+		if (isDestroy) return
 		// #ifdef WEB
 		const el = rootRef.value
 		if (el != null) {
 			const rect = el.getBoundingClientRect()
 			if (rect.width > 0) {
+				measureSeq++
 				applyRect(rect.width, rect.left, rect.top, rect.bottom)
 			}
 		}
@@ -672,6 +689,7 @@
 	}
 
 	function beginDrag(x: number, y: number): void {
+		if (isDestroy) return
 		clearPressTimer()
 		if (props.disabled || dragging.value) {
 			return
@@ -797,6 +815,7 @@
 	}
 
 	function onLongPress(evt: UniTouchEvent): void {
+		if (isDestroy) return
 		const changed = evt?.changedTouches ?? []
 		if (props.disabled || changed.length == 0) {
 			return
@@ -806,6 +825,7 @@
 	}
 
 	function onTouchStart(evt: UniTouchEvent): void {
+		if (isDestroy) return
 		const touches = evt?.touches ?? []
 		if (props.disabled || dragging.value || touches.length == 0) {
 			return
@@ -827,6 +847,7 @@
 		clearPressTimer()
 		pressTimer = setTimeout(() => {
 			pressTimer = -1
+			if (isDestroy) return
 			if (!props.disabled && !dragging.value) {
 				beginDrag(pressLastX, pressLastY)
 			}
@@ -1048,6 +1069,7 @@
 	)
 
 	function applyDragA11y(): void {
+		if (isDestroy) return
 		syncMsA11y(rootRef.value, {
 			role: 'list',
 			'aria-label': msConfig.t('a11yDragList', '可拖拽排序列表'),
@@ -1079,6 +1101,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		measureSeq++
 		webPending = false
 		clearEdgeScrollTimer()
 		// #ifdef WEB

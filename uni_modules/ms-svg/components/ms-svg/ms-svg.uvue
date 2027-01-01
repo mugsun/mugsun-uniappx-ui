@@ -70,6 +70,7 @@
 	const rootRef = ref<UniElement | null>(null)
 	const hasError = ref(false)
 	let isDestroy = false
+	let a11ySeq = 0
 	// #ifdef APP-HARMONY
 	const harmonyFileSrc = ref('')
 	const harmonyPending = ref(false)
@@ -118,9 +119,7 @@
 		const h = props.pressable ? Math.max(boxHeight.value, 36) : boxHeight.value
 		style['width'] = w.toString() + 'px'
 		style['height'] = h.toString() + 'px'
-		if (props.rotate != 0) {
-			style['transform'] = 'rotate(' + props.rotate.toString() + 'deg)'
-		}
+		style['transform'] = props.rotate != 0 ? 'rotate(' + props.rotate.toString() + 'deg)' : 'rotate(0deg)'
 		return style
 	})
 
@@ -243,12 +242,14 @@
 	)
 
 	function onLoad(event: UniImageLoadEvent): void {
+		if (isDestroy) return
 		hasError.value = false
 		committedSrc.value = resolvedSrc.value
 		emit('load', { width: event.detail.width, height: event.detail.height } as Record<string, any>)
 	}
 
 	function onError(event: UniImageErrorEvent): void {
+		if (isDestroy) return
 		hasError.value = true
 		committedSrc.value = ''
 		emit('error', { errMsg: event.detail.errMsg } as Record<string, any>)
@@ -276,6 +277,7 @@
 	}
 
 	function syncA11y(): void {
+		if (isDestroy) return
 		const decorative = !props.pressable && props.alt.length == 0
 		syncMsA11y(rootRef.value, {
 			role: props.pressable ? 'button' : decorative ? 'presentation' : 'img',
@@ -293,7 +295,9 @@
 	watch(
 		(): string => (props.pressable ? '1' : '0') + '|' + props.alt + '|' + resolvedSrc.value,
 		() => {
+			const seq = ++a11ySeq
 			nextTick(() => {
+				if (isDestroy || seq != a11ySeq) return
 				syncA11y()
 			})
 		},
@@ -307,6 +311,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		a11ySeq++
 	})
 </script>
 

@@ -247,12 +247,17 @@
 				}
 			}
 		}
-		if (dragging.value || dragOffsetY.value != 0) {
+		if (shown.value && effectivePlacement.value == 'bottom' && (dragging.value || dragOffsetY.value != 0)) {
 			style['transform'] = 'translateY(' + Math.round(dragOffsetY.value).toString() + 'px)'
 			if (dragging.value) {
 				style['transition-duration'] = '0ms'
 			}
 		} else if (shown.value) {
+			// #ifndef APP
+			// 过渡到 none 后不再为内部 fixed 元素建立包含块。
+			style['transform'] = 'none'
+			// #endif
+			// #ifdef APP
 			if (effectivePlacement.value == 'bottom' || effectivePlacement.value == 'top') {
 				style['transform'] = 'translateY(0px)'
 			} else if (effectivePlacement.value == 'left' || effectivePlacement.value == 'right') {
@@ -260,6 +265,7 @@
 			} else if (effectivePlacement.value == 'center') {
 				style['transform'] = 'scale(1)'
 			}
+			// #endif
 		}
 		if (msConfig.reducedMotion.value) {
 			style['transition-duration'] = '0ms'
@@ -515,6 +521,7 @@
 	})
 
 	function applyDirectDragY(px: number): void {
+		if (!shown.value || effectivePlacement.value != 'bottom') return
 		liveDragY = px
 		// #ifndef MP-WEIXIN
 		const el = contentRef.value
@@ -532,8 +539,18 @@
 		// #ifndef MP-WEIXIN
 		const el = contentRef.value
 		if (el != null && el.style != null) {
-			el.style.setProperty('transition-duration', '')
-			el.style.setProperty('transform', 'translateY(0px)')
+			const duration = contentStyle.value['transition-duration']
+			el.style.setProperty('transition-duration', duration == null ? '' : duration.toString())
+			if (shown.value && effectivePlacement.value == 'bottom') {
+				// #ifdef APP
+				el.style.setProperty('transform', 'translateY(0px)')
+				// #endif
+				// #ifdef WEB
+				el.style.setProperty('transform', 'none')
+				// #endif
+			} else {
+				el.style.setProperty('transform', '')
+			}
 		}
 		// #endif
 		dragOffsetY.value = 0
@@ -542,7 +559,7 @@
 	function onMaskTouchMove(): void {}
 
 	function beginSwipe(y: number): void {
-		if (!canSwipeClose.value || closingGuard) {
+		if (!shown.value || !canSwipeClose.value || closingGuard) {
 			return
 		}
 		dragging.value = true
@@ -576,7 +593,9 @@
 			// #ifndef MP-WEIXIN
 			const el = contentRef.value
 			if (el != null && el.style != null) {
-				el.style.setProperty('transition-duration', '')
+				const duration = contentStyle.value['transition-duration']
+				el.style.setProperty('transition-duration', duration == null ? '' : duration.toString())
+				if (!shown.value || effectivePlacement.value != 'bottom') el.style.setProperty('transform', '')
 			}
 			// #endif
 			close()
@@ -936,7 +955,7 @@
 		shown.value = false
 		closingCenter.value = false
 		dragging.value = false
-		dragOffsetY.value = 0
+		resetDirectDrag()
 		// #ifdef APP-HARMONY
 		hmLayoutReady.value = false
 		maskOpacity.value = '0.01'

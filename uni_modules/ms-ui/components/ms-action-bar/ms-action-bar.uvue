@@ -63,7 +63,9 @@
 
 	const slots = useSlots()
 	const barRef = ref<UniElement | null>(null)
-	const hasLeftSlot = computed((): boolean => slots['left'] != null)
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
 	const winSize = useWindowSize()
 	const safeBottom = ref(getMsSafeArea().bottom)
 	let isDestroyed = false
@@ -194,8 +196,11 @@
 			<view v-if="bordered" :class="topLineClass" />
 			<view v-if="effectiveBlur" class="ms-action-bar__bg" />
 			<view :class="narrowCompact ? 'ms-action-bar__inner ms-action-bar__inner--narrow' : 'ms-action-bar__inner'">
-				<view v-if="icons.length > 0 || hasLeftSlot" :class="narrowCompact ? 'ms-action-bar__left ms-action-bar__left--narrow' : 'ms-action-bar__left'">
-					<slot name="left">
+				<view v-if="hasSlot('left') || icons.length > 0" :class="narrowCompact ? 'ms-action-bar__left ms-action-bar__left--narrow' : 'ms-action-bar__left'">
+					<template v-if="hasSlot('left')">
+						<slot name="left" />
+					</template>
+					<template v-else>
 						<view
 							v-for="(item, idx) in icons"
 							:key="item.key"
@@ -234,11 +239,14 @@
 								>{{ item.label }}</text>
 							</view>
 						</view>
-					</slot>
+					</template>
 				</view>
 
 				<view class="ms-action-bar__right">
-					<slot name="right">
+					<template v-if="hasSlot('right')">
+						<slot name="right" />
+					</template>
+					<template v-else>
 						<view
 							v-for="(btn, idx) in buttons"
 							:key="btn.key"
@@ -261,7 +269,7 @@
 								@click="onButtonTap(btn, idx)"
 							>{{ btn.text }}</ms-button>
 						</view>
-					</slot>
+					</template>
 				</view>
 			</view>
 		</view>

@@ -173,6 +173,7 @@
 
 	/** 容器高度单次布局就位（零逐帧 height 回流），内层内容纯 GPU opacity + translateY 丝滑进出 */
 	function playEnter(): void {
+		if (destroyed) return
 		const seq = ++animSeq
 		clearTimers()
 		bodyMounted.value = true
@@ -195,6 +196,7 @@
 	}
 
 	function playLeave(): void {
+		if (destroyed) return
 		if (!bodyMounted.value) return
 		const seq = ++animSeq
 		clearTimers()
@@ -228,6 +230,7 @@
 	}
 
 	function syncA11y(): void {
+		if (destroyed) return
 		syncMsA11y(headerRef.value, {
 			role: 'button',
 			'aria-expanded': props.expanded ? 'true' : 'false',

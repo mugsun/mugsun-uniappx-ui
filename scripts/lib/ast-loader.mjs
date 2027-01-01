@@ -32,6 +32,7 @@ function resolvePkg(pkgName) {
 
 const sfcMod = require(resolvePkg('@vue/compiler-sfc'))
 const babelParser = require(resolvePkg('@babel/parser'))
+export const { walkIdentifiers, extractIdentifiers } = sfcMod
 
 export function parseUvueSfc(source, filename = 'anonymous.uvue') {
 	return sfcMod.parse(source, { filename })

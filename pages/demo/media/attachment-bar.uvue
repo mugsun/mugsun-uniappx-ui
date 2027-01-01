@@ -15,7 +15,7 @@
 				<text class="demo-part-title">默认态</text>
 			</view>
 			<ms-sheet radius="lg" padding="md" class="demo-section">
-				<ms-attachment-bar :items="defaultFiles" />
+				<ms-attachment-bar :items="defaultFiles" :show-add="false" @remove="onDefaultRemove" />
 			</ms-sheet>
 		</view>
 
@@ -53,7 +53,7 @@
 					<ms-attachment-bar id="probe-attach-img" :items="imageStates" :show-add="false" @retry="onImageRetry" @preview="onPreview" />
 				</ms-config-provider>
 				<view class="demo-subsection">
-					<ms-attachment-bar id="probe-attach-disabled" :items="defaultFiles" :disabled="true" />
+					<ms-attachment-bar id="probe-attach-disabled" :items="disabledFiles" :disabled="true" />
 				</view>
 			</ms-sheet>
 		</view>
@@ -80,6 +80,7 @@
 		{ id: 'def-img', type: 'image', name: '设计稿.png', url: '/static/demo-cover-coast.jpg', sizeText: '1.2MB', status: 'ready' },
 		{ id: 'def-pdf', type: 'file', name: '产品方案.pdf', sizeText: '420KB', status: 'ready' },
 	])
+	const disabledFiles = defaultFiles.value.slice()
 	const files = ref<FileItem[]>([
 		{ id: 'f2', type: 'file', name: '需求评审纪要.pdf', sizeText: '1.4MB', status: 'uploading', progress: 65 },
 		{ id: 'f3', type: 'file', name: '数据报表.xlsx', sizeText: '312KB', status: 'error' },
@@ -108,6 +109,11 @@
 			status: 'ready',
 		})
 		statusText.value = '已添加附件，当前共 ' + files.value.length.toString() + ' 项'
+	}
+
+	function onDefaultRemove(item: FileItem, idx: number): void {
+		defaultFiles.value.splice(idx, 1)
+		statusText.value = '已移除「' + item.name + '」'
 	}
 
 	function onRemove(item: FileItem, idx: number): void {

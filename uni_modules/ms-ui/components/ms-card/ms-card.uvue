@@ -61,6 +61,9 @@
 	const emit = defineEmits(['click', 'status'])
 	const msConfig = useMsConfig()
 	const slots = useSlots()
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
 
 	const rootClass = computed((): string => {
 		const parts = ['ms-card', 'ms-card--radius-' + props.radius, 'custom-class']
@@ -93,15 +96,9 @@
 		return 'ms-card__inner ms-card--radius-' + props.radius
 	})
 
-	const hasBody = computed((): boolean => {
-		return (
-			hasHeader.value ||
-			hasSubtitle.value ||
-			props.content.length > 0 ||
-			slots['default'] != null ||
-			slots['footer'] != null
-		)
-	})
+	function hasBody(): boolean {
+		return hasMainContent() || hasFooter()
+	}
 
 	const cardHoverClass = computed((): string => {
 		if (!props.clickable) return 'none'
@@ -113,38 +110,33 @@
 		return msConfig.t('moreActions', '更多操作')
 	})
 
-	const hasHeader = computed((): boolean => {
-		return (
-			props.title.length > 0 ||
-			props.statusIcon.length > 0 ||
-			slots['title'] != null ||
-			slots['status'] != null
-		)
-	})
+	function hasHeader(): boolean {
+		return props.title.length > 0 || props.statusIcon.length > 0 || hasSlot('title') || hasSlot('status')
+	}
 
-	const hasSubtitle = computed((): boolean => {
-		return props.subtitle.length > 0 || slots['subtitle'] != null
-	})
+	function hasSubtitle(): boolean {
+		return props.subtitle.length > 0 || hasSlot('subtitle')
+	}
 
-	const hasFooter = computed((): boolean => {
-		return slots['footer'] != null
-	})
+	function hasFooter(): boolean {
+		return hasSlot('footer')
+	}
 
-	const hasMainContent = computed((): boolean => {
-		return hasHeader.value || hasSubtitle.value || props.content.length > 0 || slots['default'] != null
-	})
+	function hasMainContent(): boolean {
+		return hasHeader() || hasSubtitle() || props.content.length > 0 || hasSlot('default')
+	}
 
-	const showHeaderDivider = computed((): boolean => {
-		return props.headerBorder && hasHeader.value && (hasSubtitle.value || props.content.length > 0 || slots['default'] != null || hasFooter.value)
-	})
+	function showHeaderDivider(): boolean {
+		return props.headerBorder && hasHeader() && (hasSubtitle() || props.content.length > 0 || hasSlot('default') || hasFooter())
+	}
 
-	const subtitleClass = computed((): string => {
-		return hasHeader.value ? 'ms-card__subtitle ms-card__subtitle--gap' : 'ms-card__subtitle'
-	})
+	function subtitleClass(): string {
+		return hasHeader() ? 'ms-card__subtitle ms-card__subtitle--gap' : 'ms-card__subtitle'
+	}
 
-	const contentClass = computed((): string => {
-		return hasHeader.value || hasSubtitle.value ? 'ms-card__content ms-card__content--gap' : 'ms-card__content'
-	})
+	function contentClass(): string {
+		return hasHeader() || hasSubtitle() ? 'ms-card__content ms-card__content--gap' : 'ms-card__content'
+	}
 
 	const imageClass = computed((): string => {
 		return 'ms-card__image ms-card__image--' + props.imageHeight
@@ -197,38 +189,33 @@
 		@keydown="onCardKeydown"
 	>
 		<view :class="innerClass">
-			<slot name="image">
-				<image v-if="image.length > 0" :class="imageClass" :src="image" mode="aspectFill" />
-			</slot>
-			<view v-if="hasBody" class="ms-card__body">
-				<view v-if="hasHeader" class="ms-card__header">
-					<slot name="title">
-						<text v-if="title.length > 0" class="ms-card__title">{{ title }}</text>
-					</slot>
-					<slot name="status">
-						<view
-							v-if="statusIcon.length > 0"
-							class="ms-card__status"
-							:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': statusAriaLabel })"
-							hover-class="ms-card__status--pressed"
-							:hover-start-time="0"
-							:hover-stay-time="70"
-							@click.stop="onStatusClick"
-							@keydown.stop="onStatusKeydown"
-						>
-							<ms-icon :name="statusIcon" size="md" tone="tertiary" :pressable="false" />
-						</view>
-					</slot>
+			<slot v-if="hasSlot('image')" name="image" />
+			<image v-else-if="image.length > 0" :class="imageClass" :src="image" mode="aspectFill" />
+			<view v-if="hasBody()" class="ms-card__body">
+				<view v-if="hasHeader()" class="ms-card__header">
+					<slot v-if="hasSlot('title')" name="title" />
+					<text v-else-if="title.length > 0" class="ms-card__title">{{ title }}</text>
+					<slot v-if="hasSlot('status')" name="status" />
+					<view
+						v-else-if="statusIcon.length > 0"
+						class="ms-card__status"
+						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: '0', 'aria-label': statusAriaLabel })"
+						hover-class="ms-card__status--pressed"
+						:hover-start-time="0"
+						:hover-stay-time="70"
+						@click.stop="onStatusClick"
+						@keydown.stop="onStatusKeydown"
+					>
+						<ms-icon :name="statusIcon" size="md" tone="tertiary" :pressable="false" />
+					</view>
 				</view>
-				<view v-if="showHeaderDivider" class="ms-card__header-divider" />
-				<slot name="subtitle">
-					<text v-if="subtitle.length > 0" :class="subtitleClass">{{ subtitle }}</text>
-				</slot>
-				<slot>
-					<text v-if="content.length > 0" :class="contentClass">{{ content }}</text>
-				</slot>
-				<view v-if="hasFooter" :class="hasMainContent ? 'ms-card__footer ms-card__footer--separated' : 'ms-card__footer'">
-					<view v-if="hasMainContent" class="ms-card__footer-hairline" />
+				<view v-if="showHeaderDivider()" class="ms-card__header-divider" />
+				<slot v-if="hasSlot('subtitle')" name="subtitle" />
+				<text v-else-if="subtitle.length > 0" :class="subtitleClass()">{{ subtitle }}</text>
+				<slot v-if="hasSlot('default')" />
+				<text v-else-if="content.length > 0" :class="contentClass()">{{ content }}</text>
+				<view v-if="hasFooter()" :class="hasMainContent() ? 'ms-card__footer ms-card__footer--separated' : 'ms-card__footer'">
+					<view v-if="hasMainContent()" class="ms-card__footer-hairline" />
 					<slot name="footer" />
 				</view>
 			</view>
@@ -256,9 +243,11 @@
 
 	.ms-card--clickable {
 		transform: scale(1);
+		/* #ifndef APP-ANDROID */
 		transition-property: opacity, transform, background-color;
 		transition-duration: var(--ms-motion-duration-fast, #{$ms-motion-duration-fast});
 		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */

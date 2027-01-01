@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeBool, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -113,7 +114,9 @@
 	const emit = defineEmits(['update:visible', 'update:modelValue', 'update:inputValue', 'confirm', 'cancel', 'close'])
 	const slots = useSlots()
 	const { width: winWidth, height: winHeight } = useWindowSize()
-	const { bodyText, textHeight } = useMsModalTextHeight((): string => props.content, (): number => winWidth.value)
+	const safeTitle = computed((): string => msSafeString(props.title))
+	const safeContent = computed((): string => msSafeString(props.content))
+	const { bodyText, textHeight } = useMsModalTextHeight((): string => safeContent.value, (): number => winWidth.value)
 	const modalRef = ref<UniElement | null>(null)
 	const innerLoading = ref<boolean>(false)
 	const draftInput = ref<string>(props.inputValue)
@@ -130,11 +133,11 @@
 
 	const msConfig = useMsConfig()
 	const isOpen = computed((): boolean => {
-		return props.modelValue != null ? props.modelValue! : props.visible
+		return msSafeBool(props.modelValue ?? props.visible)
 	})
 
 	const resolvedInputPlaceholder = computed((): string => {
-		return props.inputPlaceholder.length > 0 ? props.inputPlaceholder : msConfig.t('inputPlaceholder', '请输入内容')
+		return msSafeString(props.inputPlaceholder) || msConfig.t('inputPlaceholder', '请输入内容')
 	})
 
 	function onPromptInput(val: string): void {
@@ -143,14 +146,16 @@
 	}
 
 	const resolvedConfirmText = computed((): string => {
-		return props.confirmText.length > 0
-			? msConfig.tDefault(props.confirmText, '确定', 'confirm')
+		const text = msSafeString(props.confirmText)
+		return text.length > 0
+			? msConfig.tDefault(text, '确定', 'confirm')
 			: msConfig.t('confirm', '确定')
 	})
 
 	const resolvedCancelText = computed((): string => {
-		return props.cancelText.length > 0
-			? msConfig.tDefault(props.cancelText, '取消', 'cancel')
+		const text = msSafeString(props.cancelText)
+		return text.length > 0
+			? msConfig.tDefault(text, '取消', 'cancel')
 			: msConfig.t('cancel', '取消')
 	})
 
@@ -185,7 +190,7 @@
 
 	const modalMainClass = computed((): string => {
 		const parts: string[] = ['ms-modal__main']
-		if (props.closeBtn && props.title.length == 0) {
+		if (props.closeBtn && safeTitle.value.length == 0) {
 			parts.push('ms-modal__main--no-title-closable')
 		}
 		if (!isFlushFooter.value) {
@@ -203,7 +208,7 @@
 	})
 
 	const slotClass = computed((): string => {
-		if (props.title.length > 0 || props.content.length > 0) {
+		if (safeTitle.value.length > 0 || safeContent.value.length > 0) {
 			return 'ms-modal__slot ms-modal__slot--spaced'
 		}
 		return 'ms-modal__slot'
@@ -269,7 +274,7 @@
 
 	const closeBtnClass = computed((): string => {
 		const parts: string[] = ['ms-modal__close']
-		if (props.title.length > 0) {
+		if (safeTitle.value.length > 0) {
 			parts.push('ms-modal__close--aligned')
 		}
 		if (msConfig.reducedMotion.value) {
@@ -412,7 +417,7 @@
 		syncMsA11y(modalRef.value, {
 			role: 'dialog',
 			'aria-modal': 'true',
-			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yModal', '对话框'),
+			'aria-label': safeTitle.value.length > 0 ? safeTitle.value : msConfig.t('a11yModal', '对话框'),
 		})
 	}
 
@@ -441,8 +446,9 @@
 		},
 	)
 
+	// #ifdef WEB
 	watch(
-		(): string => isOpen.value.toString() + '|' + props.title + '|' + msConfig.locale.value,
+		(): string => isOpen.value.toString() + '|' + safeTitle.value + '|' + msConfig.locale.value,
 		() => {
 			if (isOpen.value) {
 				nextTick(() => {
@@ -457,6 +463,8 @@
 			syncA11y()
 		}
 	})
+
+	// #endif
 
 	onBeforeUnmount(() => {
 		isDestroy = true
@@ -493,9 +501,9 @@
 				</view>
 			</view>
 			<view :class="modalMainClass">
-				<text v-if="title.length > 0" :class="titleClass">{{ title }}</text>
+				<text v-if="safeTitle.length > 0" :class="titleClass">{{ safeTitle }}</text>
 				<scroll-view v-if="useScroll" class="ms-modal__scroll" direction="vertical" :show-scrollbar="false" :style="scrollStyle">
-					<text v-if="content.length > 0" ref="bodyText" class="ms-modal__content ms-modal__content--left">{{ content }}</text>
+					<text v-if="safeContent.length > 0" ref="bodyText" class="ms-modal__content ms-modal__content--left">{{ safeContent }}</text>
 					<view v-if="editable" class="ms-modal__prompt">
 						<ms-input
 							:model-value="draftInput"
@@ -511,7 +519,7 @@
 					</view>
 				</scroll-view>
 				<view v-else class="ms-modal__body">
-					<text v-if="content.length > 0" ref="bodyText" class="ms-modal__content">{{ content }}</text>
+					<text v-if="safeContent.length > 0" ref="bodyText" class="ms-modal__content">{{ safeContent }}</text>
 					<view v-if="editable" class="ms-modal__prompt">
 						<ms-input
 							:model-value="draftInput"

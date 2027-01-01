@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeBool } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useMsFormField } from '../../common/form-field'
@@ -64,7 +65,7 @@
 	const hasDefaultSlot = computed((): boolean => slots['default'] != null)
 	const rootRef = ref<UniElement | null>(null)
 
-	const innerChecked = ref(props.modelValue)
+	const innerChecked = ref(msSafeBool(props.modelValue))
 
 	const inGroupFlag = inject<boolean>('msRadioInGroup', false)
 	const groupChecked = inject<(value: RadioValue) => boolean>(
@@ -256,9 +257,11 @@
 	watch(
 		(): boolean => props.modelValue,
 		(next: boolean) => {
-			innerChecked.value = next
+			innerChecked.value = msSafeBool(next)
 		},
 	)
+
+	// #ifdef WEB
 	function syncA11y(): void {
 		syncMsA11y(rootRef.value, {
 			role: 'radio',
@@ -278,6 +281,7 @@
 	onMounted(() => {
 		syncA11y()
 	})
+	// #endif
 </script>
 
 <template>

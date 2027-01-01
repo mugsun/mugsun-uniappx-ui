@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeBool, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y } from '../../common/a11y'
@@ -27,6 +28,7 @@
 		tone: string
 		disabled: boolean
 		index: number
+		position: number
 		raw: any
 	}
 
@@ -116,8 +118,9 @@
 
 	const normalized = computed((): SheetItem[] => {
 		const list: SheetItem[] = []
-		for (let i = 0; i < props.items.length; i++) {
-			const raw = props.items[i]
+		const items = msSafeArray(props.items)
+		for (let i = 0; i < items.length; i++) {
+			const raw = items[i]
 			if (typeof raw == 'string') {
 				list.push({
 					label: raw as string,
@@ -125,13 +128,14 @@
 					icon: '',
 					tone: 'default',
 					disabled: false,
+					position: list.length,
 					index: i,
 					raw,
 				} as SheetItem)
 				continue
 			}
-			const row = raw as Record<string, any>
-			const disabled = row['disabled']
+			const row = msSafeRecord(raw)
+			if (row == null) continue
 			const tone = readString(row, 'tone')
 			const normTone = tone.length > 0 ? normalizeMsTone(tone, 'default') : 'default'
 			list.push({
@@ -139,7 +143,8 @@
 				description: readString(row, 'description') || readString(row, 'desc'),
 				icon: readString(row, 'icon'),
 				tone: normTone,
-				disabled: disabled == null ? false : (disabled as boolean),
+				disabled: msSafeBool(row['disabled']),
+				position: list.length,
 				index: i,
 				raw,
 			} as SheetItem)
@@ -200,7 +205,7 @@
 			if (item.description.length > 0) {
 				parts.push('ms-action-sheet__item--tall')
 			}
-			if (item.index == normalized.value.length - 1) {
+			if (item.position == normalized.value.length - 1) {
 				parts.push('ms-action-sheet__item--last')
 			}
 		}
@@ -380,7 +385,10 @@
 	// #ifdef WEB
 	const sheetKeys = createMsSheetKeyboard((index: number) => {
 		if (index == -1 && props.showCancel) onCancel()
-		else if (index >= 0 && index < normalized.value.length) onSelect(normalized.value[index])
+		else if (index >= 0) {
+			const item = normalized.value.find(entry => entry.index == index)
+			if (item != null) onSelect(item)
+		}
 	})
 	watch([isOpen, sheetRef], () => {
 		if (isOpen.value && sheetRef.value != null) {
@@ -459,7 +467,7 @@
 								{{ item.description }}
 							</text>
 						</view>
-						<view v-if="item.index < normalized.length - 1" class="ms-action-sheet__divider" />
+						<view v-if="item.position < normalized.length - 1" class="ms-action-sheet__divider" />
 					</view>
 				</view>
 			</scroll-view>
@@ -510,7 +518,7 @@
 							{{ item.description }}
 						</text>
 					</view>
-					<view v-if="item.index < normalized.length - 1" class="ms-action-sheet__divider" />
+					<view v-if="item.position < normalized.length - 1" class="ms-action-sheet__divider" />
 				</view>
 			</view>
 			<view v-else :class="listClass">

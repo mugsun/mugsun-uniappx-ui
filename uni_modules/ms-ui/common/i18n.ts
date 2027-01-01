@@ -4,6 +4,7 @@
  * 也可通过 registerMsMessages() 扩展自定义语言包。
  */
 import { ref } from 'vue'
+import { msSafeRecord, msSafeTrim } from './runtime-safe'
 
 export type MsLocale = 'zh-CN' | 'en-US' | (string & {})
 
@@ -159,6 +160,30 @@ const zhMessages: Map<string, string> = new Map([
 	['devNetwork', '网络'],
 	['devErrors', '异常'],
 	['devStorage', '存储'],
+	['devDiagnostics', '诊断'],
+	['devDiagLevel', '级别'],
+	['devDiagCode', '错误码'],
+	['devDiagInfo', '信息'],
+	['devDiagWarn', '警告'],
+	['devDiagError', '错误'],
+	['devDiagDisabled', '诊断未启用'],
+	['devDiagConsent', '授权后可查看诊断记录'],
+	['devDiagEmpty', '暂无诊断记录'],
+	['devDiagNoMatch', '没有符合条件的诊断记录'],
+	['devDiagCopy', '复制诊断'],
+	['devDiagClear', '清空诊断'],
+	['devDiagPropNull', '空属性已回退至默认值'],
+	['devDiagParent', '缺少父组件'],
+	['devDiagOption', '选项无效'],
+	['devDiagOrphan', '弹窗会话已失效'],
+	['devDiagMedia', '媒体加载失败'],
+	['devDiagWebview', '网页视图异常'],
+	['devDiagSlow', '交互响应较慢'],
+	['devDiagLifecycle', '生命周期回调异常'],
+	['devDiagVue', 'Vue 运行时异常'],
+	['devDiagFont', '图标字体加载失败'],
+	['feedbackExpired', '此弹窗已失效'],
+	['returnHome', '返回首页'],
 	['devCountUnit', '条'],
 	['devEmptyStorage', '暂无本地存储'],
 	['devEmptyError', '暂无异常记录'],
@@ -715,6 +740,30 @@ const enMessages: Map<string, string> = new Map([
 	['devNetwork', 'Network'],
 	['devErrors', 'Errors'],
 	['devStorage', 'Storage'],
+	['devDiagnostics', 'Diagnostics'],
+	['devDiagLevel', 'Level'],
+	['devDiagCode', 'Code'],
+	['devDiagInfo', 'Info'],
+	['devDiagWarn', 'Warning'],
+	['devDiagError', 'Error'],
+	['devDiagDisabled', 'Diagnostics are disabled'],
+	['devDiagConsent', 'Consent is required to view diagnostics'],
+	['devDiagEmpty', 'No diagnostics yet'],
+	['devDiagNoMatch', 'No matching diagnostics'],
+	['devDiagCopy', 'Copy diagnostics'],
+	['devDiagClear', 'Clear diagnostics'],
+	['devDiagPropNull', 'Null prop recovered'],
+	['devDiagParent', 'Required parent missing'],
+	['devDiagOption', 'Invalid option'],
+	['devDiagOrphan', 'Dialog session expired'],
+	['devDiagMedia', 'Media failed to load'],
+	['devDiagWebview', 'Web view error'],
+	['devDiagSlow', 'Slow interaction'],
+	['devDiagLifecycle', 'Lifecycle callback failed'],
+	['devDiagVue', 'Vue runtime error'],
+	['devDiagFont', 'Icon font failed to load'],
+	['feedbackExpired', 'This dialog has expired'],
+	['returnHome', 'Return home'],
 	['devCountUnit', 'items'],
 	['devEmptyStorage', 'No local storage'],
 	['devEmptyError', 'No error logs'],
@@ -1130,24 +1179,27 @@ const enMessages: Map<string, string> = new Map([
 const customMessages: Map<string, Map<string, string>> = new Map()
 
 export function setMsLocale(locale: MsLocale): void {
-	msLocale.value = locale
+	const name = msSafeTrim(locale)
+	if (name.length > 0) msLocale.value = name
 }
 
 export function getMsLocale(): MsLocale {
-	return msLocale.value
+	return msSafeTrim(msLocale.value) || 'zh-CN'
 }
 
 export function registerMsMessages(locale: string, entries: Record<string, string>): void {
-	let bucket = customMessages.get(locale)
+	const name = msSafeTrim(locale)
+	if (name.length == 0 || msSafeRecord(entries) == null) return
+	let bucket = customMessages.get(name)
 	if (bucket == null) {
 		bucket = new Map<string, string>()
-		customMessages.set(locale, bucket)
+		customMessages.set(name, bucket)
 	}
 	const keys = Object.keys(entries)
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i]
 		const v = entries[k]
-		if (v != null) {
+		if (typeof v == 'string') {
 			bucket.set(k, v)
 		}
 	}
@@ -1156,7 +1208,7 @@ export function registerMsMessages(locale: string, entries: Record<string, strin
 export function msT(key: string, fallback: string = '', localeOverride: string = ''): string {
 	const safeKey = typeof key == 'string' ? key : ''
 	const safeFallback = typeof fallback == 'string' ? fallback : ''
-	const loc = typeof localeOverride == 'string' && localeOverride.length > 0 ? localeOverride : msLocale.value
+	const loc = msSafeTrim(localeOverride) || getMsLocale()
 	const custom = customMessages.get(loc)
 	if (custom != null && custom.has(safeKey)) {
 		return custom.get(safeKey) ?? safeFallback

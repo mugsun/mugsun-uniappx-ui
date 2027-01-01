@@ -49,9 +49,20 @@ export function reactive(v) { return v }
 const context = new Map()
 export function provide(k, v) { context.set(k, v) }
 export function inject(k, d) { return context.has(k) ? context.get(k) : d }
-export function watch(src, cb, opts) { if (opts && opts.immediate) cb(typeof src === 'function' ? src() : src.value, undefined); return () => {} }
+export function watch(src, cb, opts) {
+	if (opts?.immediate) cb(typeof src === 'function' ? src() : src.value, undefined)
+	if (opts?.flush !== 'sync' || typeof src === 'function') return () => {}
+	let current = src.value
+	Object.defineProperty(src, 'value', {
+		configurable: true, get: () => current,
+		set(v) { const prev = current; current = v; if (!Object.is(prev, v)) cb(v, prev) }
+	})
+	return () => Object.defineProperty(src, 'value', { value: current, writable: true })
+}
 export function nextTick(fn) { if (fn) fn(); return Promise.resolve() }
-export function getCurrentInstance() { return null }
+let currentInstance = null
+export function setCurrentInstance(value) { currentInstance = value }
+export function getCurrentInstance() { return currentInstance }
 export function onMounted(fn) { fn() }
 export function onBeforeUnmount() {}
 export const unmounts = []
@@ -84,8 +95,22 @@ function assert(cond, msg) {
 	if (!cond) throw new Error(msg)
 }
 
-const COMMON_FILES = [
+const RUNTIME_FILE = 'uni_modules/ms-ui/common/runtime-safe.ts'
+const I18N_FILES = [RUNTIME_FILE, 'uni_modules/ms-ui/common/i18n.ts']
+const BACK_FILES = [
+	RUNTIME_FILE,
 	'uni_modules/ms-ui/common/consent.ts',
+	'uni_modules/ms-ui/common/diagnostics.ts',
+	'uni_modules/ms-ui/common/back-stack.ts',
+]
+const WINDOW_FILES = [
+	'uni_modules/ms-ui/common/next-tick.ts',
+	'uni_modules/ms-ui/common/safe-area.ts',
+	'uni_modules/ms-ui/common/window.ts',
+]
+const COMMON_FILES = [
+	...BACK_FILES,
+	...WINDOW_FILES,
 	'uni_modules/ms-ui/common/haptic.ts',
 	'uni_modules/ms-ui/common/i18n.ts',
 	'uni_modules/ms-ui/common/motion.ts',
@@ -97,7 +122,6 @@ const COMMON_FILES = [
 	'uni_modules/ms-ui/common/theme-observer.ts',
 	'uni_modules/ms-ui/common/feedback.ts',
 	'uni_modules/ms-ui/common/svg-src.ts',
-	'uni_modules/ms-ui/common/back-stack.ts',
 	'uni_modules/ms-ui/common/config-context.ts',
 ]
 
@@ -138,6 +162,543 @@ async function test(name, fn) {
 		else globalThis.cancelAnimationFrame = origCAF
 	}
 }
+
+await test('[runtime-safe] strict primitives, array identity, records, integer bounds and positional Object.is', async () => {
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE])
+	try {
+		const s = await env.importMod('runtime-safe.ts')
+		const hostile = { toString() { throw Error('v1') } }
+		assert(s.msSafeString(hostile, 'v1') === 'v1' && s.msSafeString(' a ') === ' a ', 'unexpected string conversion')
+		assert(s.msSafeTrim(' a ') === 'a' && s.msSafeTrim(null, 'v1') === 'v1', 'invalid trim')
+		assert(s.msSafeNumber(0, 3) === 0 && s.msSafeNumber('4', 3) === 3 && s.msSafeNumber(NaN, Infinity) === 0, 'invalid number')
+		assert(s.msSafeBool(false, true) === false && s.msSafeBool('true') === false && s.msSafeBool(null, true), 'truthiness coercion')
+		const arr = Object.freeze([1, 2])
+		assert(s.msSafeArray(arr) === arr && s.msSafeArray(null).length === 0 && s.msSafeArray(hostile).length === 0, 'invalid array fallback')
+		assert(s.msSafeRecord(hostile) === hostile && [null, arr, 1, 'a'].every(v => s.msSafeRecord(v) === null), 'invalid record')
+		assert(s.msSafeIndex(0, 1) === 0 && s.msSafeIndex(2, 3) === 2, 'rejected valid index')
+		for (const v of [-1, 1.1, '1', null, Infinity, NaN, 0]) {
+			assert(s.msSafeIndex(0, v) === -1 && s.msSafeIndex(v, v === 0 ? 0 : 2) === -1, 'bad index or length')
+		}
+		assert(s.msSafeIndex(2, 2) === -1, 'accepted out-of-bounds index')
+		assert(s.msSafeArrayEqual(null, null) === true && s.msSafeArrayEqual(null, undefined) === true, 'nullish equality')
+		assert(s.msSafeArrayEqual(null, []) === false && !s.msSafeArrayEqual([], undefined), 'empty arrays are present')
+		assert(!s.msSafeArrayEqual(hostile, hostile) && !s.msSafeArrayEqual([], {}), 'non-array passed identity check')
+		const unreadable = Object.defineProperty([], '0', { get() { throw Error('identity path read an element') } })
+		assert(s.msSafeArrayEqual(unreadable, unreadable) && s.msSafeArrayEqual([NaN], [NaN]), 'Object.is fast path or NaN equality')
+		assert(s.msSafeArrayEqual([hostile], [hostile]) && !s.msSafeArrayEqual([{}], [{}]), 'object identity')
+		assert(!s.msSafeArrayEqual([0], [-0]) && !s.msSafeArrayEqual(arr, [2, 1]) && !s.msSafeArrayEqual(arr, [1]), 'positional equality')
+	} finally { env.cleanup() }
+})
+
+await test('[consent L03] duplicate subscriptions own independent, idempotent detach handles', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const c = await env.importMod('consent.ts')
+		let grants = 0, revokes = 0
+		const grant = () => grants++
+		const revoke = () => revokes++
+		const off = c.onMsConsentGranted(grant)
+		const off2 = c.onMsConsentGranted(grant)
+		c.onMsConsentRevoked(() => { throw Error('v1') })
+		const remove = c.onMsConsentRevoked(revoke)
+		c.onMsConsentRevoked(revoke)
+		c.revokeMsConsent()
+		c.revokeMsConsent()
+		assert(revokes === 2, 'revocation must notify both registrations once, synchronously')
+		off()
+		off()
+		remove()
+		c.grantMsConsent()
+		c.revokeMsConsent()
+		off2()
+		c.grantMsConsent()
+		assert(grants === 1 && revokes === 3, 'callbacks were removed by identity instead of registration')
+	} finally { env.cleanup() }
+})
+
+await test('[consent P2-03] reentrant grant waits for every revocation cleanup', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const c = await env.importMod('consent.ts')
+		const order = []
+		c.onMsConsentGranted(() => order.push('grant'))
+		c.onMsConsentRevoked(() => {
+			order.push('first')
+			c.grantMsConsent()
+			c.grantMsConsent()
+			if (c.isMsConsentGranted()) order.push('granted')
+		})
+		c.onMsConsentRevoked(() => { throw Error('v1') })
+		c.onMsConsentRevoked(() => order.push('last'))
+		c.revokeMsConsent()
+		assert(order.join(',') === 'first,granted,last,grant', 'grant interrupted cleanup or ran twice')
+		c.onMsConsentRevoked(() => c.revokeMsConsent())
+		c.revokeMsConsent()
+		assert(!c.isMsConsentGranted() && order.at(-1) === 'last', 'superseded grant fired')
+	} finally { env.cleanup() }
+})
+
+await test('[consent P1-02] a nested revoke and grant supersede the outer grant', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const c = await env.importMod('consent.ts')
+		c.revokeMsConsent()
+		const order = []
+		c.onMsConsentGranted(() => {
+			order.push('A')
+			if (order.length === 1) {
+				c.revokeMsConsent()
+				c.grantMsConsent()
+			}
+		})
+		c.onMsConsentRevoked(() => order.push('cleanup'))
+		c.onMsConsentGranted(() => order.push('B'))
+		c.grantMsConsent()
+		assert(order.join() === 'A,cleanup,A,B', 'superseded grant delivered B again: ' + order.join())
+	} finally { env.cleanup() }
+})
+
+await test('[consent C2A-03] sync watcher replaces a grant before dispatch', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const c = await env.importMod('consent.ts')
+		const { watch } = await env.importMod('vue-stub.mjs')
+		c.revokeMsConsent()
+		const order = []
+		c.onMsConsentGranted(() => order.push('granted'))
+		c.onMsConsentRevoked(() => order.push('revoked'))
+		let nested = false
+		const stop = watch(c.msConsentGranted, granted => {
+			if (granted && !nested) {
+				nested = true
+				c.revokeMsConsent()
+				c.grantMsConsent()
+			}
+		}, { flush: 'sync' })
+		c.grantMsConsent()
+		stop()
+		assert(order.join() === 'revoked,granted' && c.isMsConsentGranted(), 'unexpected notifications ' + order.join())
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics P1-01] a second-pass clear reaches earlier observers', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		d.configureMsDiagnostics({ enabled: true })
+		const counts = []
+		d.onMsDiagnosticsChanged(() => counts.push(d.getMsDiagnostics().length))
+		d.onMsDiagnosticsChanged(() => {
+			if (counts.length === 1) d.configureMsDiagnostics({ capacity: 2 })
+			if (counts.length === 2) d.clearMsDiagnostics()
+		})
+		d.emitMsDiagnostic({ level: 'info', code: 'slow-interaction', component: 'ms-ui' })
+		assert(counts.join() === '1,1,0', 'stale observer counts: ' + counts.join())
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics P1-01] equivalent normalized options and handlers stay silent', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const handler = () => {}
+		d.configureMsDiagnostics({ enabled: true, devWarnings: true, capacity: 2, handler })
+		let changes = 0
+		d.onMsDiagnosticsChanged(() => { changes++ })
+		d.configureMsDiagnostics({ enabled: true, devWarnings: true, capacity: 2.5, handler })
+		d.configureMsDiagnostics({})
+		d.setMsDiagnosticHandler(handler)
+		assert(changes === 0, 'no-op writes notified observers: ' + changes)
+		d.setMsDiagnosticHandler(null)
+		d.setMsDiagnosticHandler(null)
+		d.configureMsDiagnostics(null)
+		d.configureMsDiagnostics(null)
+		assert(changes === 2, 'handler removal and reset must notify once each')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics P2-02] earlier passive observers see nested clears without endless repeats', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		d.configureMsDiagnostics({ enabled: true })
+		const counts = []
+		d.onMsDiagnosticsChanged(() => counts.push(d.getMsDiagnostics().length))
+		d.onMsDiagnosticsChanged(() => d.clearMsDiagnostics())
+		d.emitMsDiagnostic({ level: 'info', code: 'slow-interaction', component: 'ms-ui' })
+		d.clearMsDiagnostics()
+		assert(counts.join(',') === '1,0', 'nested clear left an earlier observer stale or repeated an empty clear')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] inactive by default, bounded chronological snapshots and closed metadata', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const input = { level: 'info', code: 'invalid-option', component: 'v1', message: 'raw-v1',
+			detail: { phase: 'render', durationBucket: '100-299', recovered: false, extra: 'raw-v1' } }
+		d.emitMsDiagnostic(input)
+		assert(!d.isMsDiagnosticsEnabled() && d.getMsDiagnostics().length === 0, 'collected by default')
+		d.configureMsDiagnostics({ enabled: true, capacity: 2 })
+		d.emitMsDiagnostic({ ...input, code: 'toString' })
+		d.emitMsDiagnostic({ ...input, code: ['invalid-option'] })
+		d.emitMsDiagnostic({ ...input, level: 'debug' })
+		assert(d.getMsDiagnostics().length === 0, 'invalid event accepted')
+		d.emitMsDiagnostic(input)
+		const event = d.getMsDiagnostics()[0]
+		assert(event.component === 'ms-ui' && !!event.message && !JSON.stringify(event).includes('raw-v1'), 'raw field leaked')
+		assert(JSON.stringify(event.metadata) === '{"phase":"render","durationBucket":"100-299","recovered":"false"}', 'metadata not restricted')
+		event.metadata.phase = 'v1'
+		event.message = 'v1'
+		input.message = 'v2'
+		d.emitMsDiagnostic({ ...input, detail: { phase: 'v1', recovered: 'true', durationBucket: 'v1' } })
+		const pair = d.getMsDiagnostics()
+		assert(pair[0].metadata.phase === 'render' && !Object.keys(pair[1].metadata).length && pair[0].message === pair[1].message, 'snapshot alias or unsafe metadata')
+		const emit = i => d.emitMsDiagnostic({ ...input, component: 'ms-v' + i })
+		for (let i = 0; i < 5; i++) emit(i)
+		assert(d.getMsDiagnostics().map(e => e.component).join() === 'ms-v3,ms-v4', 'ring order after wrap')
+		d.configureMsDiagnostics({ capacity: 0 })
+		assert(d.getMsDiagnostics().length === 1 && d.getMsDiagnostics()[0].component === 'ms-v4', 'failed to keep newest event')
+		d.configureMsDiagnostics({ capacity: 999 })
+		for (let i = 0; i < 201; i++) emit(i)
+		assert(d.getMsDiagnostics().length === 200 && d.getMsDiagnostics()[0].component === 'ms-v1', 'ring maximum')
+		d.configureMsDiagnostics(null)
+		assert(!d.isMsDiagnosticsEnabled() && !d.getMsDiagnostics().length, 'null must purge and disable')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] callback isolation, reentrancy, unsubscribe during dispatch and revocation', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const c = await env.importMod('consent.ts')
+		const input = { level: 'error', code: 'media-load-error', component: 'ms-media', detail: { phase: 'render' } }
+		const seen = []
+		let calls = 0, events = 0
+		d.setMsDiagnosticHandler(event => {
+			calls++
+			event.metadata.phase = 'v1'
+			d.emitMsDiagnostic(input)
+			throw Error('v1')
+		})
+		d.emitMsDiagnostic(input)
+		assert(calls === 1 && d.getMsDiagnostics().length === 1, 'handler alone must opt in and block reentry')
+		const off = d.onMsDiagnostic(event => {
+			remove()
+			event.component = 'v1'
+			throw Error('v1')
+		})
+		const remove = d.onMsDiagnostic(event => seen.push(event))
+		const unsubscribe = d.onMsDiagnostic(() => { events++ })
+		d.emitMsDiagnostic(input)
+		d.emitMsDiagnostic(input)
+		assert(calls === 3 && seen.length === 1 && seen[0].component === 'ms-media' && seen[0].metadata.phase === 'render', 'subscriber isolation or copy failed')
+		off()
+		off()
+		d.setMsDiagnosticHandler(null)
+		const warn = () => d.msWarnOnce('ms-media', 'media-load-error', 'raw-v1')
+		d.clearMsDiagnostics()
+		assert(events === 2, 'clear delivered a synthetic event')
+		warn()
+		warn()
+		assert(d.getMsDiagnostics().length === 1 && d.getMsDiagnostics()[0].level === 'warn', 'warning dedupe failed')
+		c.revokeMsConsent()
+		warn()
+		d.emitMsDiagnostic(input)
+		c.grantMsConsent()
+		assert(!d.getMsDiagnostics().length, 'revoke must purge without an intervening read')
+		warn()
+		assert(d.getMsDiagnostics().length === 1, 'revocation retained dedupe keys')
+		unsubscribe()
+		assert(!d.isMsDiagnosticsEnabled(), 'last unsubscribe did not deactivate diagnostics')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] passive snapshot observers survive reset without activating collection', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const input = { level: 'info', code: 'slow-interaction', component: 'ms-ui' }
+		const changes = []
+		const offThrowing = d.onMsDiagnosticsChanged(() => { throw Error('v1') })
+		const read = () => changes.push([d.isMsDiagnosticsEnabled(), d.getMsDiagnostics().length])
+		const off = d.onMsDiagnosticsChanged(read)
+		const duplicate = d.onMsDiagnosticsChanged(read)
+		duplicate()
+		duplicate()
+		d.emitMsDiagnostic(input)
+		assert(!d.isMsDiagnosticsEnabled() && !changes.length && !d.getMsDiagnostics().length, 'passive listener opted in')
+		d.configureMsDiagnostics({ enabled: true, handler: null })
+		d.emitMsDiagnostic(input)
+		d.emitMsDiagnostic(input)
+		d.configureMsDiagnostics({ capacity: 1 })
+		d.clearMsDiagnostics()
+		d.configureMsDiagnostics({ enabled: false })
+		d.setMsDiagnosticHandler(() => {})
+		d.configureMsDiagnostics(null)
+		d.configureMsDiagnostics({ enabled: true })
+		d.emitMsDiagnostic(input)
+		const expected = [[true, 0], [true, 1], [true, 2], [true, 1], [true, 0],
+			[false, 0], [true, 0], [false, 0], [true, 0], [true, 1]]
+		assert(JSON.stringify(changes) === JSON.stringify(expected), 'missed, duplicated or stale snapshot notification')
+		offThrowing()
+		off()
+		off()
+		const events = []
+		const unsubscribe = d.onMsDiagnostic(event => events.push(event))
+		d.configureMsDiagnostics(null)
+		assert(!d.getMsDiagnostics().length && d.isMsDiagnosticsEnabled(), 'reset lost an explicit subscriber')
+		d.emitMsDiagnostic(input)
+		assert(events.length === 1 && events[0].code === input.code && changes.length === expected.length, 'subscriber lifetime mismatch')
+		unsubscribe()
+		assert(!d.isMsDiagnosticsEnabled(), 'reset failed to disable configured collection')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] Vue error delegation preserves arguments and detaches only its own wrapper', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const received = []
+		const original = (...args) => received.push(args)
+		const app = { config: { errorHandler: original } }
+		const detach = d.attachMsErrorHandler(app)
+		const wrapped = app.config.errorHandler
+		const detachAgain = d.attachMsErrorHandler(app)
+		assert(app.config.errorHandler === wrapped, 'double wrapped')
+		const error = Error('raw-v1'), instance = { value: 'raw-v1' }
+		wrapped(error, instance, 'raw-v1')
+		assert(!d.getMsDiagnostics().length && received.length === 1, 'inactive bridge swallowed error')
+		d.configureMsDiagnostics({ enabled: true })
+		wrapped(error, instance, 'raw-v1')
+		assert(received.length === 2 && received[1][0] === error && received[1][1] === instance && received[1][2] === 'raw-v1', 'delegation changed')
+		const events = d.getMsDiagnostics()
+		assert(events.length === 1 && events[0].code === 'vue-runtime-error' && !JSON.stringify(events).includes('raw-v1'), 'unsafe Vue event')
+		detach()
+		detachAgain()
+		detach()
+		assert(app.config.errorHandler === original, 'previous callback not restored')
+		const remove = d.attachMsErrorHandler(app)
+		const replacement = () => {}
+		app.config.errorHandler = replacement
+		remove()
+		assert(app.config.errorHandler === replacement, 'overwrote another integration')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] Vue bridge without a previous handler reports errors and restores the empty slot', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	const original = console.error
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		for (const invalid of [null, undefined, {}, { config: null }]) d.attachMsErrorHandler(invalid)()
+		const app = { config: {} }, reported = []
+		const error = Error('v1')
+		console.error = value => reported.push(value)
+		const detach = d.attachMsErrorHandler(app)
+		app.config.errorHandler(error, null, 'v1')
+		assert(reported.length === 1 && reported[0] === error && !d.getMsDiagnostics().length, 'uncaught Vue error was swallowed')
+		console.error = () => { throw Error('v2') }
+		d.configureMsDiagnostics({ enabled: true })
+		app.config.errorHandler(error, null, 'v1')
+		assert(d.getMsDiagnostics()[0].code === 'vue-runtime-error', 'failed console interfered with diagnostics')
+		detach()
+		detach()
+		assert(app.config.errorHandler === undefined, 'empty handler not restored')
+	} finally {
+		console.error = original
+		env.cleanup()
+	}
+})
+
+await test('[back-stack G01/G02] retire throwing handlers and commit Web guards only on successful history writes', async () => {
+	const env = await loadModulesForPlatform(['WEB'], BACK_FILES)
+	try {
+		const bs = await env.importMod('back-stack.ts')
+		const d = await env.importMod('diagnostics.ts')
+		d.configureMsDiagnostics({ enabled: true })
+		let handled = 0
+		const fail = () => { throw Error('v1') }
+		bs.pushMsBackHandler('a', () => { handled++ })
+		bs.pushMsBackHandler('b', fail, true)
+		assert(bs.handleMsBackPress() && handled === 1 && bs.getMsBackStackCount() === 0, 'failed handler swallowed back')
+		bs.pushMsBackHandler('c', fail, true)
+		assert(!bs.handleMsBackPress() && !bs.handleMsBackPress(), 'no handler should pass back to system')
+		const events = d.getMsDiagnostics()
+		assert(events.length === 2 && events.every(e => e.code === 'lifecycle-error' && e.level === 'error'
+			&& e.metadata.phase === 'interaction' && e.metadata.recovered === 'true'), 'missing recovered interaction')
+		const listeners = new Set()
+		globalThis.window = {
+			addEventListener: (name, fn) => listeners.add(fn),
+			removeEventListener: (name, fn) => listeners.delete(fn),
+			history: { pushState: fail }, location: { href: '/' },
+		}
+		bs.pushMsWebBackGuard('a', fail)
+		assert(listeners.size === 0, 'listener leaked after first failed write')
+		window.history.pushState = () => {}
+		bs.pushMsWebBackGuard('a', () => { handled++ })
+		window.history.pushState = fail
+		bs.pushMsWebBackGuard('a', fail)
+		bs.pushMsWebBackGuard('b', fail)
+		assert(listeners.size === 1, 'existing guard was removed')
+		for (const listener of listeners) listener({})
+		assert(handled === 2 && listeners.size === 0, 'failed update replaced or masked a live guard')
+	} finally { env.cleanup() }
+})
+
+await test('[back-stack P2-01] non-Web Escape hooks do not even query the page stack', async () => {
+	let reads = 0
+	globalThis.getCurrentPages = () => { reads++; return [] }
+	for (const platform of ['APP', 'MP']) {
+		const env = await loadModulesForPlatform([platform], BACK_FILES)
+		try {
+			const bs = await env.importMod('back-stack.ts')
+			bs.pushMsWebEsc('a', () => {})
+			bs.removeMsWebEsc('a')
+			assert(reads === 0, 'non-Web Escape touched page state')
+		} finally { env.cleanup() }
+	}
+})
+
+await test('[i18n G03/G04] trim valid locales, ignore malformed inputs and defend against direct ref corruption', async () => {
+	const env = await loadModulesForPlatform([], I18N_FILES)
+	try {
+		const i = await env.importMod('i18n.ts')
+		i.setMsLocale(' en-US ')
+		for (const invalid of [null, undefined, 0, true, {}, [], '   ']) {
+			i.setMsLocale(invalid)
+			i.registerMsMessages(invalid, { retry: 'v1' })
+			i.registerMsMessages('en-US', invalid)
+		}
+		i.registerMsMessages('en-US', { retry: 2 })
+		assert(i.msLocale.value === 'en-US' && i.msT('retry') === 'Retry', 'invalid locale or message accepted')
+		i.registerMsMessages(' v1 ', { retry: 'v2' })
+		assert(i.msT('retry', '', ' v1 ') === 'v2', 'trimmed locale bucket not found')
+		i.msLocale.value = null
+		assert(i.msT('retry') === '重试' && i.msTF('retry', {}) === '重试' && i.msTDefault('重试', '重试', 'retry') === '重试', 'unsafe active locale')
+	} finally { env.cleanup() }
+})
+
+await test('[feedback G05] normalize action sheets once, map indexes and settle synchronous host errors', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const fb = await env.importMod('feedback.ts')
+		fb.configureMsFeedback({ useDialogPage: false })
+		const actions = [null, false, 'v1', [], { label: 'a', disabled: true }, { label: 'b', danger: true }]
+		let seen
+		const host = { showActionSheet(opts) { seen = opts.actions; return 1 } }
+		fb.registerMsFeedbackHost(host)
+		assert(await fb.msActionSheet({ actions }) === 5 && seen.length === 2 && seen[1].danger && seen[0].disabled, 'lost source index or option')
+		host.showActionSheet = () => { throw Error('v1') }
+		assert(await fb.msActionSheet({ actions }) === -1, 'synchronous throw escaped')
+		fb.unregisterMsFeedbackHost(host)
+		globalThis.uni = { showActionSheet(opts) { opts.success({ tapIndex: 1 }) } }
+		assert(await fb.msActionSheet({ actions }) === 5, 'native fallback lost original index')
+	} finally { env.cleanup() }
+})
+
+await test('[feedback] classify orphan by identity and recover without closing another page', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const fb = await env.importMod('feedback.ts')
+		const dialog = {}, nested = { getParentPage: () => host }
+		const host = { getDialogPages: () => [dialog] }
+		const routed = { getParentPage: () => null }
+		let pages = [host], recoveries = 0, backs = 0
+		const closed = []
+		globalThis.getCurrentPages = () => pages
+		globalThis.uni = {
+			closeDialogPage(opts) { closed.push(opts.dialogPage); opts.fail() },
+			navigateBack(opts) { backs += opts.delta },
+		}
+		const dismiss = page => fb.dismissOrphanMsFeedbackDialogPage(page, () => recoveries++)
+		assert(fb.getMsOrphanPageKind(host) === 'root' && fb.getMsOrphanPageKind(dialog) === 'dialog'
+			&& fb.getMsOrphanPageKind(nested) === 'dialog' && fb.getMsOrphanPageKind(null) === 'unknown', 'page kind mismatch')
+		dismiss(host)
+		dismiss(null)
+		dismiss(dialog)
+		pages = [host, routed]
+		assert(fb.getMsOrphanPageKind(routed) === 'back' && fb.getMsOrphanPageKind(host) === 'unknown', 'non-top route classified as active')
+		dismiss(routed)
+		dismiss(host)
+		assert(backs === 1 && closed.length === 1 && closed[0] === dialog && recoveries === 4, 'unsafe orphan dismissal or missing recovery')
+	} finally { env.cleanup() }
+})
+
+await test('[config] setup consent gates font diagnostics while failures remain retryable', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		let requests = 0
+		globalThis.uni = { loadFontFace(opts) { if (++requests === 2) throw Error('v1'); opts.fail() } }
+		const cfg = await env.importMod('config.ts')
+		const d = await env.importMod('diagnostics.ts')
+		cfg.setupMsUI({ consentGranted: false, diagnostics: { enabled: true } })
+		assert(requests === 1 && !d.getMsDiagnostics().length, 'font failure logged before consent')
+		cfg.grantMsConsent()
+		cfg.ensureMsIconFontLoaded()
+		cfg.ensureMsIconFontLoaded()
+		assert(requests === 3 && d.getMsDiagnostics().length === 2 && d.getMsDiagnostics().every(e => e.code === 'font-load-fail'), 'font retry or diagnostic lost')
+	} finally { env.cleanup() }
+})
+
+await test('[diagnostics] a synchronous withdrawal during input or delivery cancels remaining work', async () => {
+	const env = await loadModulesForPlatform([], BACK_FILES)
+	try {
+		const d = await env.importMod('diagnostics.ts')
+		const c = await env.importMod('consent.ts')
+		const input = { code: 'invalid-option', level: 'warn', component: 'ms-ui' }
+		const seen = []
+		d.onMsDiagnostic(event => seen.push(event))
+		d.emitMsDiagnostic({ ...input, get detail() { c.revokeMsConsent(); return {} } })
+		c.grantMsConsent()
+		assert(!seen.length && !d.getMsDiagnostics().length, 'event survived withdrawal during normalization')
+		d.setMsDiagnosticHandler(() => c.revokeMsConsent())
+		d.emitMsDiagnostic(input)
+		c.grantMsConsent()
+		assert(!seen.length && !d.getMsDiagnostics().length, 'event survived withdrawal during delivery')
+		d.setMsDiagnosticHandler(null)
+		d.emitMsDiagnostic(input)
+		assert(seen.length === 1, 'delivery guard remained locked')
+	} finally { env.cleanup() }
+})
+
+await test('[theme P2-03] retry after unavailable host and avoid duplicate media subscription', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		let hosts = 0, media = 0, notify
+		globalThis.uni = { getAppBaseInfo: () => ({ hostTheme: 'light' }) }
+		globalThis.matchMedia = undefined
+		const theme = await env.importMod('theme.ts')
+		theme.setupMsTheme()
+		globalThis.uni.onHostThemeChange = fn => { notify = fn; hosts++ }
+		globalThis.matchMedia = () => ({ addEventListener() { media++ } })
+		theme.setMsTheme('auto')
+		theme.setMsTheme('auto')
+		assert(hosts === 1 && media === 0, 'missing retry or duplicate media listener')
+		notify({ hostTheme: 'dark' })
+		assert(theme.msThemeDark.value, 'host listener failed')
+	} finally { env.cleanup() }
+})
+
+await test('[theme P1-03] silent Web host follows media changes with a single media listener', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		let hosts = 0
+		const changes = []
+		globalThis.uni = { getAppBaseInfo: () => ({ hostTheme: null }), onHostThemeChange() { hosts++ } }
+		globalThis.matchMedia = () => ({
+			matches: true, addEventListener(type, fn) { if (type === 'change') changes.push(fn) },
+		})
+		const theme = await env.importMod('theme.ts')
+		theme.setupMsTheme()
+		theme.setMsTheme('auto')
+		assert(hosts === 1 && changes.length === 1 && theme.msThemeDark.value, 'media fallback missing or duplicated')
+		changes[0]({ matches: false })
+		assert(!theme.msThemeDark.value, 'ignored OS light mode')
+		changes[0]({ matches: true })
+		assert(theme.msThemeDark.value, 'ignored OS dark mode')
+	} finally { env.cleanup() }
+})
 
 // 1. feedback.ts: async openDialogPage.fail after msHideLoading MUST NOT resurrect blocking loading overlay
 await test('[feedback] async openDialogPage.fail after msHideLoading does not resurrect blocking overlay', async () => {
@@ -450,13 +1011,14 @@ await test('[ms-config-provider] mounted inherit provider and consumers resync a
 
 await test('[ms-chat] public messages, legacy fallbacks, explicit empty fields and stream key', async () => {
 	const src = fs.readFileSync('uni_modules/ms-ui/components/ms-chat/ms-chat.uvue', 'utf8')
-	const env = await loadModulesForPlatform([], [])
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE])
 	try {
 		// 只运行行归一化与滚动监听，不加载任何扩展包。
 		const stream = src.match(/const streamWatchKey = computed\([\s\S]*?^\s*\}\)/m)
 		assert(stream, 'streamWatchKey missing')
 		const { read } = await env.importSnippet(`
 			import { computed } from './vue-stub.mjs'
+			import { msSafeArray, msSafeRecord } from './runtime-safe.ts'
 			export function read(props: any) {
 				${src.slice(src.indexOf('const fallbackKeyMap'), src.indexOf('const openThinking'))}
 				${src.slice(src.indexOf('function str('), src.indexOf('const actionList'))}
@@ -473,6 +1035,9 @@ await test('[ms-chat] public messages, legacy fallbacks, explicit empty fields a
 		assert(old.text === '历史' && old.datetime === '08:59' && old.format === 'markdown' && old.status === 'streaming', 'legacy row')
 		assert(readLegacy(old.raw) === '3历史', 'legacy consumer failed')
 		assert(key === '5:2:0:streaming', 'scroll watcher missed legacy fields')
+		assert(read({ messages: [null] })[1] === '0:0:0:' && read({ messages: null })[0].length === 0, 'invalid messages produced rows')
+		const [filtered, filteredKey] = read({ messages: [null, messages[4], null], reverse: true })
+		assert(filtered[0].index === 1 && filteredKey === '1:2:0:streaming', 'invalid rows shifted message indices or stream tail')
 	} finally {
 		env.cleanup()
 	}
@@ -480,12 +1045,13 @@ await test('[ms-chat] public messages, legacy fallbacks, explicit empty fields a
 
 await test('[ms-chat] mixed IDs and anonymous messages keep isolated state across prepends', async () => {
 	const src = fs.readFileSync('uni_modules/ms-ui/components/ms-chat/ms-chat.uvue', 'utf8')
-	const env = await loadModulesForPlatform([], [])
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE])
 	const events = []
 	globalThis.uni = { setClipboardData: ({ success }) => success() }
 	try {
 		const { mount } = await env.importSnippet(`
 			import { computed, ref } from './vue-stub.mjs'
+			import { msSafeArray, msSafeRecord } from './runtime-safe.ts'
 			export function mount(props: any, emit: any) {
 				let isDestroy = false
 				${src.slice(src.indexOf('const fallbackKeyMap'), src.indexOf('const rootClass'))}
@@ -565,7 +1131,7 @@ await test('[types] generated declarations preserve exported chat and form types
 })
 
 await test('[ms-form-item] public Promise validator handles true, false, messages and trigger filtering', async () => {
-	const env = await loadModulesForPlatform([], ['uni_modules/ms-ui/common/i18n.ts', 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
+	const env = await loadModulesForPlatform([], [...I18N_FILES, 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
 	try {
 		const { evaluateFormItemAsync } = await env.importMod('form-rule.ts')
 		const field = value => ({ value, label: '', errorMessage: '', min: -1, max: -1, message: '', required: false, rule: 'none' })
@@ -768,13 +1334,167 @@ const popupSrc = readUi('components/ms-popup/ms-popup.uvue')
 const sheetSrc = readUi('components/ms-action-sheet/ms-action-sheet.uvue')
 const dialogSrc = readUi('pages/ms-feedback-dialog/ms-feedback-dialog.uvue')
 
-function webFragment(src, start, end) {
-	const code = preprocessIfdef(src, new Set(['WEB']))
+function sourceFragment(code, start, end) {
 	const from = code.indexOf(start)
 	const to = code.indexOf(end, from + 1)
-	assert(from >= 0 && to > from, 'missing Web implementation: ' + start)
+	assert(from >= 0 && to > from, 'missing implementation: ' + start)
 	return code.slice(from, to)
 }
+
+function webFragment(src, start, end) {
+	return sourceFragment(preprocessIfdef(src, new Set(['WEB'])), start, end)
+}
+
+await test('[feedback P1-01] targeted close failure restores page recovery and releases back once', async () => {
+	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
+	try {
+		const fb = await env.importMod('feedback.ts')
+		const { mount } = await env.importSnippet(`
+			import { ref } from './vue-stub.mjs'
+			import { getMsFeedbackDialogSession, closeMsFeedbackDialogSession, getMsOrphanPageKind } from './feedback.ts'
+			export function mount(id, page) {
+				const instance = { proxy: { $page: page } }, safeArea = { refresh() {} }
+				const msConfig = { t: key => key }, nextTick = () => {}, setTimeout = () => 1
+				const modalTitle = ref(''), modalContent = ref(''), modalConfirmText = ref(''), modalCancelText = ref('')
+				const modalShowCancel = ref(false), modalDanger = ref(false), modalLayout = ref(''), modalCloseOnMask = ref(false)
+				const onWebEscTrigger = () => {}, sheetKeys = { close() {} }, syncWebDialogHost = () => {}
+				let back, unload, esc = false, guard = false, enterTimer = -1, exitTimer = 2, autoCloseTimer = 3
+				const pushMsWebEsc = () => esc = true, pushMsWebBackGuard = () => guard = true
+				const removeMsWebEsc = () => esc = false, releaseMsWebBackGuard = () => guard = false
+				const cleared = []
+				const clearTimeout = timer => cleared.push(timer)
+				${webFragment(dialogSrc, 'function clearTimers()', 'function finish(')}
+				const onLoad = fn => fn({ id }), onReady = fn => fn()
+				const onBackPress = fn => back = fn, onUnload = fn => unload = fn
+				${webFragment(dialogSrc, 'const sessionId =', 'const modalTitle =')}
+				${webFragment(dialogSrc, 'let webDialogReleased =', 'onBeforeUnmount(releaseWebDialog)')}
+				${webFragment(dialogSrc, 'function enterOrphanRecovery()', 'function recoverOrphan()')}
+				${webFragment(dialogSrc, 'onLoad((options:', '</script>')}
+				shown.value = true
+				return { back, unload, shown, hasSession, orphanRecovery, guarded: () => esc || guard, cleared: () => cleared }
+			}
+		`)
+		for (const mode of ['fail', 'throw', 'late']) {
+			const page = {}
+			let id, fail, target, calls = 0
+			globalThis.uni = {
+				openDialogPage(opts) { id = opts.url.split('id=')[1]; return page },
+				closeDialogPage(opts) {
+					target = opts.dialogPage
+					fail = opts.fail
+					if (mode === 'fail') fail()
+					if (mode !== 'late') throw Error('v1')
+				},
+			}
+			const result = fb.msModal({ content: 'v1', showCancel: false })
+			const ui = mount(id, page)
+			assert(ui.guarded() && ui.back(), 'modal did not guard back before close')
+			const session = fb.getMsFeedbackDialogSession(id)
+			const recover = session.onCloseFailed
+			session.onCloseFailed = () => { calls++; recover() }
+			fb.closeMsFeedbackDialogSession(id, true)
+			if (mode === 'late') ui.unload()
+			fail()
+			assert(calls === 1 && target === page && session.settled && await result, 'wrong target, recovery count or settlement')
+			assert(!ui.hasSession.value && !ui.back() && !ui.guarded() && ui.cleared().join(',') == '1,2,3', 'stale back guard or timers')
+			assert(ui.orphanRecovery.value === (mode !== 'late'), 'recovery missing or resurrected after unload')
+			if (mode !== 'late') assert(!ui.shown.value, 'closed overlay still shown')
+		}
+	} finally { env.cleanup() }
+})
+
+await test('[devtool] diagnostics subscribe only while viewed and copy only the selected safe fields', async () => {
+	const env = await loadModulesForPlatform(['WEB'], BACK_FILES)
+	try {
+		const src = readUi('components/ms-devtool/ms-devtool.uvue')
+		const d = await env.importMod('diagnostics.ts')
+		const panel = await env.importSnippet(`
+			import { ref, computed, watch } from './vue-stub.mjs'
+			import { isMsConsentGranted } from './consent.ts'
+			import { isMsDiagnosticsEnabled, getMsDiagnostics, onMsDiagnosticsChanged, clearMsDiagnostics } from './diagnostics.ts'
+			const isDestroyed = false, isOpen = ref(false), innerOpen = isOpen, activeTab = ref('entries')
+			const props = { haptic: false }, refreshStorage = () => {}
+			export const requests = [], copies = [], fallback = []
+			const uni = { setClipboardData: opts => requests.push(opts) }
+			const emit = (name, payload) => { if (name === 'copy') copies.push(payload) }
+			const copied = ref(false), copyFailed = ref(false), isEmpty = ref(false)
+			let copySeq = 0, copyTimer = -1
+			const clearCopyTimer = () => {}, setTimeout = () => 1
+			const tryWebCopyFallback = data => { fallback.push(data); return true }
+			const msConfig = { t: key => key }
+			const safeEntries = ref(['v1']), expandedKey = ref('v1'), buildReport = () => 'v1'
+			let unsubscribeDiagnostic = null
+			${webFragment(src, 'const diagnosticEvents =', 'const errorOnly =')}
+			${webFragment(src, 'const viewingDiagnostics =', 'const drawerOpen =')}
+			${webFragment(src, 'function buildDiagnosticReport()', 'function tryWebCopyFallback(')}
+			${webFragment(src, 'function copyReport()', 'function toggle():')}
+			${webFragment(src, 'function onClear()', 'function onRow(')}
+			export { copyReport, onClear }
+			${webFragment(src, 'function toggle():', 'function selectAllEntries(')}
+			export const subscribed = () => unsubscribeDiagnostic != null
+			export { toggle, setTab, selectDiagnosticLevel, buildDiagnosticReport, diagnosticEmptyText }
+		`)
+		panel.toggle()
+		assert(!panel.subscribed(), 'entries view subscribed to diagnostics')
+		panel.setTab('diagnostics')
+		assert(panel.subscribed(), 'disabled panel did not observe configuration')
+		assert(!d.isMsDiagnosticsEnabled() && panel.diagnosticEmptyText.value === 'devDiagDisabled', 'panel enabled collection')
+		d.configureMsDiagnostics({ enabled: true })
+		assert(panel.diagnosticEmptyText.value === 'devDiagEmpty', 'panel missed live activation')
+		const input = { code: 'slow-interaction', component: 'ms-button', message: 'raw-v1', detail: { phase: 'interaction', extra: 'raw-v1' } }
+		d.emitMsDiagnostic({ ...input, level: 'info' })
+		d.emitMsDiagnostic({ ...input, level: 'warn' })
+		assert(panel.buildDiagnosticReport().split('\n').length === 2, 'not live')
+		panel.selectDiagnosticLevel('warn')
+		const report = JSON.parse(panel.buildDiagnosticReport())
+		assert(report.level === 'warn' && report.phase === 'interaction' && !JSON.stringify(report).includes('raw-v1'), 'copy mixed in unsafe data')
+		panel.copyReport()
+		panel.requests[0].success()
+		assert(panel.copies.length === 1, 'valid diagnostic copy dropped')
+		panel.copyReport()
+		d.emitMsDiagnostic({ ...input, level: 'warn' })
+		panel.requests[1].fail({})
+		panel.requests[1].success()
+		panel.copyReport()
+		panel.onClear()
+		panel.requests[2].fail({})
+		panel.requests[2].success()
+		assert(panel.copies.length === 1 && !panel.fallback.length, 'stale callback copied diagnostics')
+		assert(panel.buildDiagnosticReport() === '', 'clear left stale events')
+		d.configureMsDiagnostics(null)
+		assert(panel.diagnosticEmptyText.value === 'devDiagDisabled' && !d.isMsDiagnosticsEnabled(), 'reset left panel active')
+		d.configureMsDiagnostics({ enabled: true })
+		d.emitMsDiagnostic({ ...input, level: 'warn' })
+		assert(JSON.parse(panel.buildDiagnosticReport()).code === input.code, 'panel lost updates across reset')
+		panel.setTab('storage')
+		assert(!panel.subscribed() && !panel.buildDiagnosticReport(), 'tab switch retained snapshot')
+		panel.setTab('diagnostics')
+		assert(panel.subscribed() && panel.buildDiagnosticReport(), 'reopening tab lost snapshot')
+		panel.copyReport()
+		const pending = panel.requests.at(-1)
+		panel.toggle()
+		assert(!panel.subscribed() && !panel.buildDiagnosticReport(), 'drawer close retained observer')
+		panel.toggle()
+		assert(panel.subscribed() && panel.buildDiagnosticReport(), 'drawer reopen did not resubscribe')
+		pending.fail({})
+		pending.success()
+		assert(panel.copies.length === 1 && !panel.fallback.length, 'drawer reopen revived a stale clipboard callback')
+		panel.copyReport()
+		panel.requests.at(-1).success()
+		assert(panel.copies.length === 2, 'fresh copy after reopen was dropped')
+		panel.setTab('entries')
+		panel.copyReport()
+		const ordinary = panel.requests.at(-1)
+		panel.onClear()
+		ordinary.fail({})
+		ordinary.success()
+		assert(panel.copies.length === 2 && !panel.fallback.length, 'C2A-04 cleared entries accepted a pending copy')
+		panel.setTab('diagnostics')
+		d.configureMsDiagnostics({ enabled: false })
+		assert(!d.isMsDiagnosticsEnabled(), 'open panel kept collection active')
+		panel.toggle()
+	} finally { env.cleanup() }
+})
 
 await test('[exposed-types] generated instance signatures preserve results, arguments and aliases', async () => {
 	const types = readUi('types/components.d.ts').split('\n')
@@ -790,8 +1510,124 @@ await test('[exposed-types] generated instance signatures preserve results, argu
 		'component method returned to the catch-all signature')
 })
 
-await test('[form-item] direct and watched edits invalidate pending blur without change rules', async () => {
-	const env = await loadModulesForPlatform([], ['uni_modules/ms-ui/common/i18n.ts', 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
+await test('[ms-slider C2A-05/06] ordered bounds, finite snap and bounds-only repaint', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [RUNTIME_FILE])
+	try {
+		const src = readUi('components/ms-slider/ms-slider.uvue')
+		const paint = src.lastIndexOf('watch(', src.indexOf('trackWidth.value.toString()'))
+		const watcher = src.slice(paint, src.indexOf('watch(', paint + 1))
+		assert(watcher.includes('syncDirectDomToState()'), 'wrong paint watcher')
+		const s = await env.importSnippet(`
+			import { computed, ref, nextTick } from './vue-stub.mjs'
+			import { msSafeNumber } from './runtime-safe.ts'
+			export const props = { min: 0, max: 100, step: 1, range: false, theme: 'primary' }
+			${webFragment(src, 'const rawMin =', 'function defaultRangePair(')}
+			const current = ref(50), low = ref(20), high = ref(70), trackWidth = ref(260)
+			const dragging = ref(false), destroyed = false
+			export let repaints = 0, read, repaint
+			function syncDirectDomToState() { repaints++ }
+			function watch(source, callback) { read = source; repaint = callback }
+			${watcher}
+			export { safeMin, safeMax, snap }
+		`)
+		const before = s.read()
+		s.props.max = 200
+		if (s.read() !== before) s.repaint()
+		assert(s.repaints === 1, 'bounds-only change did not paint')
+		const after = s.read()
+		s.props.min = 250
+		assert(after !== s.read() && s.safeMin.value === 200 && s.safeMax.value === 250, 'inverted ARIA bounds')
+		assert(s.snap(NaN) === 200 && s.snap(280) === 250 && s.snap(220) === 220, 'invalid snap result')
+		s.props.min = Infinity
+		s.props.max = NaN
+		assert(s.snap(-Infinity) === 0 && s.snap(200) === 100, 'non-finite bounds')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-upload C2A-09] zero preserves automatic column count', async () => {
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE])
+	try {
+		const src = readUi('components/ms-upload/ms-upload.uvue')
+		const { cols } = await env.importSnippet(`
+			import { computed, ref } from './vue-stub.mjs'
+			import { msSafeNumber } from './runtime-safe.ts'
+			export function cols(column, width = 390, wide = false) {
+				const winSize = { width: ref(width), isWide: ref(wide) }, props = {column}
+				${webFragment(src, 'const effectiveCols =', 'const resolvedTileHeight =')}
+				return effectiveCols.value
+			}
+		`)
+		for (const [input, want] of [[0,4], [-1,4], [NaN,4], [Infinity,4], [0.2,1], [2.9,2], [13,12]]) {
+			assert(cols(input) === want, 'column ' + input)
+		}
+		assert(cols(0, 340) === 3 && cols(0, 900, true) === 6, 'responsive zero sentinel')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-list-page P1-02] superseded, settled or destroyed requests cannot publish', async () => {
+	const env = await loadModulesForPlatform([], [])
+	try {
+		const src = readUi('components/ms-list-page/ms-list-page.uvue')
+		const mod = await env.importSnippet(`
+			import { ref } from './vue-stub.mjs'
+			export const status = ref('idle'), currentPage = ref(0), calls = []
+			const initialLoaded = ref(false), props = { pageSize: 20 }
+			let pendingLoadPage = 0, lastFailedPage = 0, activeRefreshSeq = 0, isDestroy = false
+			function endRefreshing() {}
+			function emit(event, page, size, helpers) { calls.push(helpers) }
+			${webFragment(src, 'let requestSeq =', 'let scrollResetTimer')}
+			${webFragment(src, 'function completeWithSeq(', '/** 强制从第 1 页')}
+			export { triggerLoad }
+			export function destroy() { isDestroy = true }
+		`)
+		mod.triggerLoad(2)
+		mod.triggerLoad(1, true)
+		const [old, fresh] = mod.calls
+		assert(old.seq < fresh.seq, 'request sequence reused')
+		old.done(false); old.fail()
+		assert(mod.status.value === 'loading' && !mod.currentPage.value, 'accepted stale request')
+		fresh.done(true); fresh.fail()
+		assert(mod.status.value === 'idle' && mod.currentPage.value === 1, 'settled twice')
+		mod.triggerLoad(2)
+		mod.destroy()
+		mod.calls[2].done(false)
+		assert(mod.currentPage.value === 1, 'published after destroy')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-webview] fixed height restores flex and source observer ignores whitespace', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [RUNTIME_FILE])
+	try {
+		const src = readUi('../ms-webview/components/ms-webview/ms-webview.uvue')
+		const pos = src.lastIndexOf('watch(', src.indexOf('applySrcState(next)'))
+		const m = await env.importSnippet(`
+			import { msSafeTrim } from './runtime-safe.ts'
+			import { computed } from './vue-stub.mjs'
+			export const props = { src: ' v1 ', height: 0 }, applied = []
+			const applySrcState = v => applied.push(v)
+			export let read, notify
+			function watch(source, callback) { read = source; notify = callback }
+			${webFragment(src, 'const trimmedSrc =', 'function isSrcAllowed(')}
+			${webFragment(src, 'const frameStyle =', 'const frameClass =')}
+			${src.slice(pos, src.indexOf('watch(', pos + 1))}
+			export { frameStyle }
+		`)
+		const style = { ...m.frameStyle.value }
+		assert(style.flex === 1, 'missing flex fill')
+		m.props.height = 120
+		Object.assign(style, m.frameStyle.value)
+		assert(style.flex === 'none' && style.height === '120px', 'stale flex')
+		const prior = m.read()
+		m.props.src = 'v1'
+		assert(prior === m.read(), 'whitespace forces reload')
+		m.props.src = ' v2 '
+		m.notify(m.read())
+		assert(m.applied.join() === 'v2', 'untrimmed navigation')
+	} finally { env.cleanup() }
+})
+
+async function withFormItemField(run) {
+	const env = await loadModulesForPlatform([], [...I18N_FILES, 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
 	try {
 		const source = readUi('components/ms-form-item/ms-form-item.uvue')
 		const getter = source.indexOf('(): string => formValueToRawString(effectiveValue.value)')
@@ -800,9 +1636,9 @@ await test('[form-item] direct and watched edits invalidate pending blur without
 		const { field } = await env.importSnippet(`
 			import { formValueToRawString, hasTriggerRules, evaluateFormItemAsync } from './form-rule.ts'
 			import { computed } from './vue-stub.mjs'
-			export function field(validator) {
+			export function field(validator, trigger = 'blur') {
 				const props = { errorMessage: '', rule: 'none', min: -1, max: -1, required: false, value: 'a' }
-				const effectiveRules = { value: [{ trigger: 'blur', validator }] }
+				const effectiveRules = { value: [{ trigger, validator }] }
 				const error = { value: '' }, events = []
 				let validateSeq = 0, destroyed = false
 				const buildRuleConfig = () => ({ ...props, label: '', message: '' })
@@ -812,22 +1648,43 @@ await test('[form-item] direct and watched edits invalidate pending blur without
 				const hideErrorText = () => { error.value = '' }
 				${webFragment(source, 'function applyValidateUi(', "provide('msFormItemBlur'")}
 				const effectiveValue = computed(() => props.value)
-				let edit
-				const watch = (read, changed) => {
+				${webFragment(source, 'let syncedRawValue =', 'const formLabelAlign =')}
+				${webFragment(source, 'async function runAsyncForForm(', 'function reset(')}
+				let edit, flush
+				const watch = (read, changed, options) => {
+					if (options?.flush === 'sync') throw new Error('effective-value watcher must remain queued')
+					flush = () => changed(read())
 					edit = value => {
 						const before = read()
 						props.value = value
-						if (read() !== before) changed()
+						if (read() !== before) changed(read())
 					}
 				}
-				const setTimeout = () => { throw new Error('unnecessary blur-only debounce') }
-				const clearDebounceTimer = () => {}
+				let debounceTimer = -1
+				const setTimeout = () => {
+					if (trigger === 'blur') throw new Error('unnecessary blur-only debounce')
+					return 1
+				}
+				const clearDebounceTimer = () => { debounceTimer = -1 }
 				${valueWatcher}
-				return { triggerBlur, triggerChange, props, error, events, edit }
+				return { triggerBlur, triggerChange, props, error, events, edit, runAsyncForForm, flush,
+					get debouncing() { return debounceTimer !== -1 } }
 			}
 		`)
+		await run(field)
+	} finally { env.cleanup() }
+}
+
+await test('[ms-form-item P1-01] direct and watched edits invalidate pending blur without change rules', () =>
+	withFormItemField(async field => {
 		let finish
 		const f = field(() => new Promise(resolve => { finish = resolve }))
+		const pending = f.triggerBlur()
+		f.props.value = 'unflushed'
+		finish('outdated')
+		await pending
+		assert(!f.events.length, 'rawAtStart ignored an edit before watcher delivery')
+		f.props.value = 'a'
 		const stale = f.triggerBlur()
 		f.props.value = 'b'
 		assert(await f.triggerChange() === '', 'change should skip blur-only rules')
@@ -846,7 +1703,519 @@ await test('[form-item] direct and watched edits invalidate pending blur without
 		finish('late')
 		await late
 		assert(f.error.value === 'external' && f.events.join() === 'fresh,external', 'late validation overwrote external error')
+		f.props.errorMessage = ''
+		f.props.value = 'next'
+		const submit = f.runAsyncForForm()
+		f.flush()
+		finish(true)
+		const result = await submit
+		assert(!result.stale && f.events.at(-1) === '', 'same-value watcher invalidated submit')
+		const changed = f.runAsyncForForm()
+		f.props.value = 'unseen'
+		finish('stale submit')
+		assert((await changed).stale, 'submit accepted a changed raw value')
+	}))
+
+await test('[ms-form-item P1-02] same-tick blur/change survive the queued watcher but not a subsequent edit', () =>
+	withFormItemField(async field => {
+		for (const [trigger, method] of [['blur', 'triggerBlur'], ['change', 'triggerChange']]) {
+			for (const scenario of ['same tick', 'edit to c', 'edit to c then restore b']) {
+				let finish
+				const f = field(() => new Promise(resolve => { finish = resolve }), trigger)
+				f.props.value = 'b'
+				const pending = f[method]()
+				f.flush()
+				assert(!f.debouncing, trigger + ' scheduled a duplicate validation for b')
+				const edited = scenario !== 'same tick'
+				if (edited) f.edit('c')
+				// Restore b before its watcher runs. Only the sequence can now reject the stale result.
+				if (scenario === 'edit to c then restore b') f.props.value = 'b'
+				finish('result b')
+				assert(await pending === 'result b', trigger + ' lost the validator result')
+				const expected = edited ? '' : 'result b'
+				assert(f.events.length === (edited ? 0 : 1) && f.events.join() === expected &&
+					f.error.value === expected, trigger + ' published the wrong result for ' + scenario)
+			}
+		}
+	}))
+
+const componentPlatforms = [['APP', 'APP-ANDROID'], ['APP', 'APP-IOS'], ['APP', 'APP-HARMONY'], ['WEB'], ['MP-WEIXIN']]
+
+async function withWebview(platforms, run) {
+	const env = await loadModulesForPlatform(platforms, [RUNTIME_FILE, 'uni_modules/ms-webview/components/ms-webview/url-allow.ts'])
+	try {
+		const src = preprocessIfdef(readUi('../ms-webview/components/ms-webview/ms-webview.uvue'), new Set(platforms))
+		const m = await env.importSnippet(`
+			import { computed, ref } from './vue-stub.mjs'
+			import { msSafeTrim, msSafeArray } from './runtime-safe.ts'
+			import { isUrlAllowed } from './url-allow.ts'
+			export const props = { src: 'https://api.example.test/v1', allowHosts: ['api.example.test'], allowAnyHost: false,
+				height: 0, loadTimeout: 100 }
+			export const events = [], watchers = [], calls = [], timers = new Set()
+			export const frame = { context: { stop() { calls.push('stop') }, reload() { calls.push('reload') }, back() {}, forward() {} } }
+			const setTimeout = fn => { timers.add(fn); return fn }, clearTimeout = fn => timers.delete(fn)
+			const instance = null, frameId = 'v1', uni = { createWebViewContext: () => frame.context, getElementById: () => null }
+			const emit = name => events.push(name), emitMsDiagnostic = () => {}
+			const msConfig = { t: key => key }, _i18nLoadingText = ref('loading')
+			const watch = (read, notify) => watchers.push({ read, notify })
+			${sourceFragment(src, 'const isMpInline =', 'const instance =')}
+			${sourceFragment(src, 'const reloadKey =', 'const rootClass =')}
+			${sourceFragment(src, 'function emitBlocked(', 'onMounted(')}
+			${sourceFragment(src, 'function onLoad(', 'function evalJS(')}
+			${sourceFragment(src, 'function nav(', 'defineExpose(')}
+			export { nav, reload, onLoad, onError, onMessage, currentUrl, statusKind, statusText, reloadKey }
+		`)
+		await run(m)
 	} finally { env.cleanup() }
+}
+
+await test('[ms-webview] allowHosts retries an errored frame with a fresh revision', async () => {
+	for (const platforms of componentPlatforms) {
+		await withWebview(platforms, m => {
+			const rev = m.reloadKey.value
+			const event = { detail: { url: m.props.src, errMsg: 'oops', data: ['v1'] } }
+			m.onError(event, rev)
+			assert(m.statusKind.value === 'error', platforms + ' failed to enter error')
+			m.events.length = 0
+			m.props.allowHosts = ['api.example.test', 'other.example.test']
+			m.watchers[1].notify()
+			assert(m.reloadKey.value === rev + 1 && m.statusKind.value === 'loading',
+				platforms + ' reused an errored frame on policy change')
+			for (const callback of [m.onLoad, m.onError, m.onMessage]) callback(event, rev)
+			assert(!m.events.length && m.statusKind.value === 'loading', platforms + ' accepted stale frame events')
+			m.onLoad(event, rev + 1)
+			assert(m.statusKind.value === 'loaded' && m.events.join() === 'load',
+				platforms + ' ignored the new frame')
+		})
+	}
+})
+
+await test('[ms-barcode] safeValue has a runtime import on every platform', async () => {
+	const src = readUi('components/ms-barcode/ms-barcode.uvue')
+	for (const platforms of componentPlatforms) {
+		const code = preprocessIfdef(src, new Set(platforms))
+		const binding = code.match(/import\s*\{\s*msSafeString\s*\}\s*from ['"]\.\.\/\.\.\/common\/runtime-safe['"]/)
+		assert(binding, platforms + ' missing msSafeString')
+		const env = await loadModulesForPlatform(platforms, [RUNTIME_FILE])
+		try {
+			const m = await env.importSnippet(`
+				${binding[0].replace('../../common/runtime-safe', './runtime-safe.ts')}
+				import { computed } from './vue-stub.mjs'
+				const props = { value: 'v1' }
+				export ${sourceFragment(code, 'const safeValue =', 'const encoded =')}
+			`)
+			assert(m.safeValue.value === 'v1', platforms + ' barcode value lost')
+		} finally { env.cleanup() }
+	}
+})
+
+await test('[ms-action-bar] slot presence is checked again at render time', async () => {
+	const src = readUi('components/ms-action-bar/ms-action-bar.uvue')
+	const env = await loadModulesForPlatform(['WEB'], [])
+	try {
+		const m = await env.importSnippet(`
+			export const slots = {}
+			export ${sourceFragment(src, 'function hasSlot(', 'const winSize =')}
+		`)
+		for (const name of ['left', 'right']) {
+			assert(src.includes(`v-if="hasSlot('${name}')"`) && !m.hasSlot(name), name + ' missing render guard')
+			m.slots[name] = () => 'v1'
+			assert(m.hasSlot(name), name + ' insertion ignored')
+			delete m.slots[name]
+			assert(!m.hasSlot(name), name + ' removal ignored')
+		}
+		assert(src.includes("hasSlot('left') || icons.length"), 'left wrapper retained a stale guard')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-chart] iOS queue is a shared module used only by iOS setup', async () => {
+	const src = readUi('../ms-chart/components/ms-chart/ms-chart.uvue')
+	const blocks = src.match(/<script\b[^>]*>/g)
+	assert(blocks?.length === 1 && /\bsetup\b/.test(blocks[0]), 'chart has a non-setup script')
+	for (const platforms of componentPlatforms) {
+		const code = preprocessIfdef(src, new Set(platforms))
+		const ios = platforms.includes('APP-IOS')
+		assert(code.includes("from './ios-draw-queue'") === ios, platforms + ' wrong queue import guard')
+		for (const name of ['queueIosDraw', 'cancelIosDraw', 'withIosTextCache']) {
+			assert(code.includes(name + '(') === ios, platforms + ' wrong guard for ' + name)
+		}
+	}
+	const env = await loadModulesForPlatform(['APP', 'APP-IOS'], ['uni_modules/ms-chart/components/ms-chart/ios-draw-queue.ts'])
+	try {
+		const { queueIosDraw, cancelIosDraw, withIosTextCache } = await env.importMod('ios-draw-queue.ts')
+		const draws = []
+		const draw = () => draws.push('draw'), skipped = () => draws.push('skipped')
+		queueIosDraw(draw)
+		queueIosDraw(draw)
+		queueIosDraw(skipped)
+		cancelIosDraw(skipped)
+		await new Promise(resolve => queueIosDraw(() => resolve()))
+		assert(draws.join() === 'draw', 'draw deduplication or cancellation failed')
+		let reads = 0
+		const ctx = { font: 'a', measureText() { return { width: ++reads } }, restore() { this.font = 'a' } }
+		const cached = withIosTextCache(ctx)
+		assert(cached.measureText('v1').width === 1 && cached.measureText('v1').width === 1, 'cache missed')
+		cached.font = 'b'
+		assert(cached.measureText('v1').width === 2, 'font change reused a stale width')
+		cached.restore()
+		assert(cached.measureText('v1').width === 1 && reads === 2, 'restore did not recover the original font')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-webview P1-03] stop ignores late callbacks until handled navigation or policy remount', () =>
+	withWebview(['APP'], m => {
+		const policy = m.watchers[1]
+		function updatePolicy(change) {
+			const before = policy.read()
+			Object.assign(m.props, change)
+			assert(before !== policy.read(), 'host policy change went unobserved')
+			policy.notify()
+		}
+		const redirected = 'https://other.example.test/v2'
+		const event = { detail: { url: redirected, errMsg: 'late', data: ['v1'] } }
+		for (const action of ['back', 'forward']) {
+			m.nav('stop')
+			const rev = m.reloadKey.value, url = m.currentUrl.value
+			m.events.length = 0
+			for (const callback of [m.onMessage, m.onLoad, m.onError]) {
+				callback(event, rev)
+				assert(!m.events.length && m.statusKind.value === 'idle' && m.currentUrl.value === url,
+					'stopped frame accepted ' + callback.name)
+			}
+			updatePolicy({ allowHosts: ['api.example.test', 'other.example.test', action + '.example.test'] })
+			assert(m.statusKind.value === 'idle' && m.statusText.value === 'webviewStopped' &&
+				m.reloadKey.value === rev && !m.events.length, 'compatible policy restarted a stopped frame')
+			const context = m.frame.context
+			m.frame.context = null
+			m.nav(action)
+			assert(m.statusKind.value === 'idle' && !m.events.length, 'unhandled navigation reclaimed callbacks')
+			m.frame.context = context
+			m.nav(action)
+			assert(m.statusKind.value === 'loading' && m.statusText.value === 'loading', action + ' left the frame idle')
+			m.onLoad(event, rev)
+			m.onMessage(event, rev)
+			assert(m.statusKind.value === 'loaded' && m.currentUrl.value === redirected &&
+				m.events.join() === 'navigate,load,message', action + ' failed to reclaim callbacks')
+		}
+		m.nav('stop')
+		const old = m.reloadKey.value
+		updatePolicy({ allowAnyHost: true, allowHosts: ['api.example.test'] })
+		assert(m.statusKind.value === 'idle' && m.reloadKey.value === old, 'allowAnyHost restarted the stopped frame')
+		updatePolicy({ allowAnyHost: false })
+		assert(m.reloadKey.value === old + 1 && m.statusKind.value === 'loading' && m.currentUrl.value === m.props.src,
+			'disallowed redirect retained its frame')
+		m.onLoad(event, old)
+		assert(m.statusKind.value === 'loading', 'remounted frame accepted stale load')
+		m.onError(event, old + 1)
+		assert(m.statusKind.value === 'error' && m.events.at(-1) === 'error', 'active frame ignored a real error')
+	}))
+
+await test('[ms-webview P1-03] reload reclaims idle frames and stop cannot resurrect an error frame', async () => {
+	for (const platforms of componentPlatforms) {
+		await withWebview(platforms, m => {
+			const app = platforms.includes('APP'), web = platforms.includes('WEB')
+			const rev = m.reloadKey.value
+			m.nav('stop')
+			if (app) {
+				assert(m.statusKind.value === 'idle' && m.calls.join() === 'stop', 'native stop did not settle')
+			} else {
+				// Web and MP only handle reload. Give those branches the same settled state explicitly.
+				assert(m.statusKind.value === 'loading' && !m.events.length, platforms + ' dispatched unsupported stop')
+				m.statusKind.value = 'idle'
+				m.statusText.value = 'webviewStopped'
+			}
+			m.events.length = 0
+			m.reload()
+			const fresh = m.reloadKey.value
+			assert(m.statusKind.value === 'loading' && m.statusText.value === 'loading' &&
+				m.events.join() === 'navigate', platforms + ' did not reclaim idle')
+			assert(app ? fresh === rev && m.calls.join() === 'stop,reload' : fresh === rev + 1,
+				platforms + ' used the wrong reload path')
+			assert(m.timers.size === (web ? 1 : 0), platforms + ' wrong reload timer count')
+			const event = { detail: { url: m.props.src, errMsg: 'oops' } }
+			if (!app) m.onLoad(event, rev)
+			assert(m.statusKind.value === 'loading', platforms + ' accepted a stale load')
+			m.onLoad(event, fresh)
+			assert(m.statusKind.value === 'loaded' && !m.timers.size, platforms + ' did not finish reload')
+			m.onError(event, fresh)
+			assert(m.statusKind.value === 'error', platforms + ' failed to enter error')
+			m.events.length = m.calls.length = 0
+			m.nav('stop')
+			assert(m.statusKind.value === 'error' && m.statusText.value === 'webviewLoadFailed' &&
+				m.reloadKey.value === fresh && !m.events.length && !m.calls.length, platforms + ' stop resurrected error frame')
+			m.reload()
+			assert(m.statusKind.value === 'loading' && m.reloadKey.value === fresh + 1, platforms + ' retry failed')
+			m.onLoad(event, fresh + 1)
+			assert(m.statusKind.value === 'loaded' && !m.timers.size, platforms + ' retry did not settle')
+		})
+	}
+})
+
+await test('[ms-image-viewer P1-04] mount, goTo, swipe, action and save keep valid slide indices', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [RUNTIME_FILE])
+	try {
+		const src = readUi('components/ms-image-viewer/ms-image-viewer.uvue')
+		const { mount } = await env.importSnippet(`
+			import { computed, ref, nextTick, onMounted } from './vue-stub.mjs'
+			import { msSafeString } from './runtime-safe.ts'
+			export function mount(initialIndex, current = null) {
+				const props = { visible: true, initialIndex, current }
+				const idPrefix = ref(''), slides = ref([{ src: 'a.png' }, { src: 'b.png' }])
+				const events = [], downloads = [], resets = []
+				const isDestroy = false, emit = (...args) => events.push(args)
+				const resetTransform = v => resets.push(v), triggerWebAnchor = url => downloads.push(url)
+				const noop = () => {}, clearHideTimer = noop, clearSingleTapTimer = noop, syncNavInset = noop
+				const syncA11y = noop, bindWebKeys = noop, animateRootOpacity = noop
+				let animSeq = 0
+				${webFragment(src, 'const isOpen =', 'const effectiveZIndex =')}
+				${webFragment(src, 'const rendered =', 'const isZoomed =')}
+				${webFragment(src, 'const canNext =', 'function cancelRootAnim(')}
+				${webFragment(src, 'function openFade(', 'function closeFade(')}
+				${webFragment(src, 'function goTo(', 'function toggleZoomAt(')}
+				${webFragment(src, 'function onChange(', 'function onDelete(')}
+				${webFragment(src, 'function emitSaveResult(', 'function triggerWebAnchor(')}
+				${webFragment(src, 'function saveCurrent(', 'function onSaveTap(')}
+				${webFragment(src, 'onMounted(() =>', 'onBeforeUnmount(')}
+				return { slides, active, saving, events, downloads, resets, clampIndex, activeSrc, goTo, onChange, saveCurrent }
+			}
+		`)
+		const m = mount(0)
+		for (const [raw, expected] of [[0.5, 0], [1.7, 1], [NaN, 0], [Infinity, 0], [-Infinity, 0], [-2, 0], [9, 1]]) {
+			assert(m.clampIndex(raw) === expected, 'invalid clamp for ' + raw)
+			for (const viewer of [mount(raw), mount(1 - expected, raw)]) {
+				assert(viewer.active.value === expected && viewer.activeSrc.value === (expected ? 'b.png' : 'a.png'),
+					'visible mount lost initialIndex/current: ' + raw)
+			}
+		}
+		const nav = mount(1)
+		for (const raw of [NaN, Infinity, -Infinity]) {
+			nav.goTo(raw)
+			assert(nav.active.value === 1 && !nav.events.length, 'non-finite goTo changed current')
+		}
+		nav.goTo(0.5)
+		assert(nav.active.value === 0 && nav.activeSrc.value === 'a.png' && nav.events.length === 2 &&
+			nav.events.every(e => e[1] === 0), 'fractional goTo leaked into state or events')
+		m.resets.length = 0
+		for (const current of [0.5, NaN, Infinity, -1, 2, '1']) {
+			m.onChange({ detail: { current } })
+			assert(m.active.value === 0 && !m.events.length && !m.resets.length, 'invalid swipe changed state: ' + current)
+			m.active.value = current
+			assert(m.activeSrc.value === '' && await m.saveCurrent() === false && !m.saving.value &&
+				!m.downloads.length, 'invalid index exposed a slide: ' + current)
+			m.active.value = 0
+		}
+		m.onChange({ detail: { current: 1 } })
+		assert(m.active.value === 1 && m.activeSrc.value === 'b.png' && m.resets.length === 1 &&
+			m.events.map(e => e[0]).join() === 'update:current,change', 'valid swipe lost')
+		assert(await m.saveCurrent() && m.downloads.join() === 'b.png' && !m.saving.value, 'valid save failed')
+		const eventCount = m.events.length
+		for (const slide of [null, undefined, {}, { src: null }, { src: 1 }, { src: '' }]) {
+			m.slides.value = [{ src: 'a.png' }, slide]
+			assert(m.activeSrc.value === '', 'malformed slide leaked through action slot')
+			assert(await m.saveCurrent() === false && !m.saving.value && m.downloads.length === 1 &&
+				m.events.length === eventCount, 'malformed slide triggered save')
+		}
+		m.slides.value = []
+		assert(m.clampIndex(1) === 0 && m.activeSrc.value === '' && await m.saveCurrent() === false, 'empty slides unsafe')
+		assert(/<slot\b[^>]*name="action"[^>]*:src="activeSrc"/.test(src), 'action slot bypassed activeSrc')
+	} finally { env.cleanup() }
+})
+
+await test('[ms-pull-refresh P1-06] invalid dimensions use defaults and Android zero height restores fill', async () => {
+	for (const platforms of componentPlatforms) {
+		const env = await loadModulesForPlatform(platforms, [RUNTIME_FILE])
+		try {
+			const src = preprocessIfdef(readUi('components/ms-pull-refresh/ms-pull-refresh.uvue'), new Set(platforms))
+			const m = await env.importSnippet(`
+				import { computed, ref } from './vue-stub.mjs'
+				import { msSafeNumber } from './runtime-safe.ts'
+				export const props = { height: null, threshold: null, fill: false }, status = ref('idle')
+				const isRefreshing = ref(false), hasRefresherSlot = ref(false), tipHiding = ref(false)
+				const pulseTip = () => {}, emit = () => {}
+				let lastDy = 0
+				${sourceFragment(src, 'const statusIcon =', 'const tipClass =')}
+				${sourceFragment(src, 'function setStatus(', 'let lastProgrammaticExpandAt')}
+				export { fillMode, rootStyle, tipStyle, safeThreshold, onPulling }
+			`)
+			assert(src.includes(':refresher-threshold="safeThreshold"'), 'native threshold bypassed normalization')
+			const pull = dy => m.onPulling({ detail: { dy } })
+			for (const height of [null, NaN, Infinity, -Infinity, -50]) {
+				m.props.height = height
+				assert(!m.fillMode.value && m.rootStyle.value.height === '360px', platforms + ' unsafe height ' + height)
+			}
+			for (const threshold of [null, NaN, Infinity, -Infinity, 0, -10]) {
+				m.props.threshold = threshold
+				assert(m.tipStyle.value.height === '60px' && m.safeThreshold.value === 60,
+					platforms + ' unsafe threshold ' + threshold)
+				pull(0)
+				pull(1)
+				assert(m.status.value === 'pulling', 'first pixel armed threshold ' + threshold)
+				pull(59)
+				assert(m.status.value === 'pulling', 'threshold armed too soon: ' + threshold)
+				pull(60)
+				assert(m.status.value === 'loosing', 'default threshold ignored: ' + threshold)
+			}
+			m.props.threshold = 80
+			pull(70)
+			assert(m.status.value === 'pulling' && m.tipStyle.value.height === '80px', 'custom threshold ignored')
+			m.props.height = 0
+			const android = platforms.includes('APP-ANDROID')
+			assert(m.fillMode.value === android && m.rootStyle.value.height === (android ? 'auto' : '0px'), 'wrong zero height')
+			m.props.height = 240
+			assert(!m.fillMode.value && m.rootStyle.value.height === '240px', 'fixed height failed to replace fill')
+		} finally { env.cleanup() }
+	}
+})
+
+async function withLazyTree(run) {
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE, 'uni_modules/ms-ui/components/ms-tree/tree-util.ts'])
+	try {
+		const src = readUi('components/ms-tree/ms-tree.uvue')
+		const tree = await env.importSnippet(`
+			import { ref } from './vue-stub.mjs'
+			import { hasNativeChildren, safeTreeNodes } from './tree-util.ts'
+			export const props = { childrenKey: 'children' }, events = []
+			const msConfig = { t: key => key }
+			const emit = (...args) => events.push(args)
+			${webFragment(src, 'const innerValue =', 'const isFolderControlled =')}
+			const openIds = innerFolderIds
+			${webFragment(src, 'function removeId(', 'const filterInfo =')}
+			${webFragment(src, 'function emitFolder(', 'function onCheck(')}
+			export { onToggleExpand, loadedMap, pendingLoads, loadingIds, openIds }
+		`)
+		const row = { id: 'a', node: { id: 'a' }, hasChildren: true, expanded: false }
+		await run(tree, row)
+	} finally { env.cleanup() }
+}
+
+await test('[ms-tree P2-01] synchronous loader errors clear pending state and allow retry', () =>
+	withLazyTree(async (tree, row) => {
+		const cases = [
+			[new Error('oops'), 'oops'], ['v1', 'v1'], [null, 'loadFailed'], [undefined, 'loadFailed'],
+			[Object.create(null), 'loadFailed'], [Symbol('v1'), 'loadFailed'],
+			[{ get message() { throw new Error('oops') } }, 'loadFailed'],
+		]
+		for (const [err, expected] of cases) {
+			tree.props.loadChildren = () => { throw err }
+			tree.onToggleExpand(row)
+			await new Promise(resolve => setImmediate(resolve))
+			assert(tree.events.length === 1, 'loader error emitted an unexpected number of events')
+			const [name, detail] = tree.events.shift()
+			assert(name === 'load-error' && detail.id === row.id && detail.message === expected, 'wrong loader error')
+			assert(!tree.pendingLoads.size && !tree.loadingIds.value.length && !tree.loadedMap.has(row.id), 'failed load stuck')
+		}
+		tree.props.loadChildren = async node => [node, { id: 'b' }]
+		tree.onToggleExpand(row)
+		await new Promise(resolve => setImmediate(resolve))
+		const children = tree.loadedMap.get(row.id)
+		assert(tree.openIds.value.join() === row.id && children.length === 1 && children[0].id === 'b', 'retry lost valid child')
+	}))
+
+await test('[ms-tree P2-02] self-cycles and nullish loader results emit load-empty without expanding', () =>
+	withLazyTree(async (tree, row) => {
+		for (const load of [async node => [node], () => null, () => undefined, async () => null, async () => undefined]) {
+			tree.props.loadChildren = load
+			tree.onToggleExpand(row)
+			await new Promise(resolve => setImmediate(resolve))
+			assert(tree.events.length === 1 && tree.events[0][0] === 'load-empty' && tree.events[0][1].node === row.node,
+				'invalid children did not resolve as empty')
+			assert(!tree.openIds.value.length && !tree.loadedMap.get(row.id).length &&
+				!tree.pendingLoads.size && !tree.loadingIds.value.length, 'invalid children cached or left pending')
+			tree.events.length = 0
+			tree.loadedMap.clear()
+		}
+	}))
+
+await test('[ms-avatar-group P2-03] integer overflow counts and first hidden source index', async () => {
+	const env = await loadModulesForPlatform([], [RUNTIME_FILE])
+	try {
+		const src = readUi('components/ms-avatar-group/ms-avatar-group.uvue')
+		const m = await env.importSnippet(`
+			import { computed } from './vue-stub.mjs'
+			import { msSafeArray, msSafeRecord } from './runtime-safe.ts'
+			export const props = { list: [null, 'a', null, { text: 'b' }, 'c'], maxCount: 2.9 }, clicks = []
+			const emit = (_, payload) => clicks.push(payload)
+			${webFragment(src, 'function readString(', 'const rootClass =')}
+			${webFragment(src, 'const overflowLabel =', 'function onOverflowKeydown(')}
+			export { visibleItems, hasOverflow, overflowCount, overflowLabel, onOverflowClick }
+		`)
+		assert(m.hasOverflow.value && m.visibleItems.value.length === 1 && m.overflowCount.value === 2 &&
+			m.overflowLabel.value === '+2', 'fractional maxCount leaked into overflow')
+		m.onOverflowClick()
+		assert(m.clicks[0].index === 3 && m.clicks[0].item === m.props.list[3], 'wrong first hidden avatar')
+		for (const max of [0, 1, 1.9, 3, -1, -0.5, NaN, Infinity, -Infinity]) {
+			m.props.maxCount = max
+			const overflow = [0, 1, 1.9].includes(max) ? 3 : 0
+			assert(m.overflowCount.value === overflow && m.visibleItems.value.length === 3 - overflow &&
+				m.hasOverflow.value === (overflow > 0), 'unexpected maxCount behavior: ' + max)
+		}
+	} finally { env.cleanup() }
+})
+
+for (const [name, src, end, tap, afterTap] of [
+	['ms-action-sheet', sheetSrc, 'const headerLines =', 'onSelect', 'function syncA11y('],
+	['ms-drawer', readUi('components/ms-drawer/ms-drawer.uvue'), 'const resolvedShowHandle =', 'onItemTap', 'function onPopupVisible('],
+]) {
+	await test('[' + name + ' P2-04] only boolean true disables selection', async () => {
+		const env = await loadModulesForPlatform([], [RUNTIME_FILE])
+		try {
+			const m = await env.importSnippet(`
+				import { computed, ref } from './vue-stub.mjs'
+				import { msSafeArray, msSafeRecord, msSafeBool } from './runtime-safe.ts'
+				const props = { items: [true, false, 'false', 'true', 1, null, undefined].map(disabled => ({ disabled })) }
+				const isOpen = ref(true), interactionLocked = ref(false)
+				export const selected = []
+				const emit = (_, index) => selected.push(index)
+				${webFragment(src, 'function readString(', end)}
+				${webFragment(src, 'function ' + tap + '(', afterTap)}
+				export { normalized, ${tap} as tap }
+			`)
+			for (const item of m.normalized.value) {
+				assert(item.disabled === (item.index === 0), 'non-boolean disabled at ' + item.index)
+				m.tap(item)
+			}
+			assert(m.selected.join() === '1,2,3,4,5,6', 'wrong selection events')
+		} finally { env.cleanup() }
+	})
+}
+
+await test('[safe-area P1-04] native page resize refreshes insets, Web shares and releases its listener', async () => {
+	let bottom = 4
+	const bound = [], released = []
+	globalThis.uni = {
+		getWindowInfo: () => ({ windowWidth: 360, windowHeight: 720, safeAreaInsets: { bottom } }),
+		onWindowResize: fn => bound.push(fn),
+		offWindowResize: fn => released.push(fn),
+	}
+	const app = await loadModulesForPlatform(['APP'], WINDOW_FILES)
+	const web = await loadModulesForPlatform(['WEB'], WINDOW_FILES)
+	try {
+		const nativeVue = await app.importMod('vue-stub.mjs')
+		nativeVue.setCurrentInstance({})
+		const native = await app.importMod('safe-area.ts')
+		const win = await app.importMod('window.ts')
+		const insets = native.useSafeArea()
+		const sync = win.useMsWindowResizeSync()
+		assert(insets.metrics.value.bottom === 4 && bound.length === 0, 'App registered global resize listener')
+		bottom = 18
+		sync({ size: { windowWidth: 720, windowHeight: 360 } })
+		assert(insets.metrics.value.bottom === 18 && win.msWindowWidth.value === 720, 'page callback missed inset refresh')
+		for (const unmount of nativeVue.unmounts) unmount()
+		assert(!bound.length && !released.length, 'App touched a global listener')
+
+		const browserVue = await web.importMod('vue-stub.mjs')
+		browserVue.setCurrentInstance({})
+		const browser = await web.importMod('safe-area.ts')
+		const first = browser.useSafeArea(), second = browser.useSafeArea()
+		assert(first.metrics === second.metrics && bound.length === 1 && browserVue.unmounts.length === 2, 'Web listener was not shared')
+		browserVue.unmounts[0]()
+		assert(!released.length, 'first unmount removed a shared listener')
+		bottom = 0
+		bound[0]()
+		assert(second.metrics.value.bottom === 0, 'remaining listener retained stale insets')
+		browserVue.unmounts[1]()
+		assert(released.length === 1 && released[0] === bound[0], 'Web listener was not paired')
+	} finally { app.cleanup(); web.cleanup() }
 })
 
 await test('[window] page callback syncs shared native refs, invalid pairs refresh and Web listeners detach per user', async () => {
@@ -863,17 +2232,19 @@ await test('[window] page callback syncs shared native refs, invalid pairs refre
 		onWindowResize: fn => active.add(fn),
 		offWindowResize: fn => active.delete(fn),
 	}
-	const files = ['uni_modules/ms-ui/common/window.ts']
+	const files = WINDOW_FILES
 	const app = await loadModulesForPlatform(['APP'], files)
 	const web = await loadModulesForPlatform(['WEB'], files)
 	try {
 		const mod = await app.importMod('window.ts')
+		const safe = await app.importMod('safe-area.ts')
 		const a = mod.useWindowSize(), b = mod.useWindowSize()
 		assert(a.width === b.width && a.isCompact.value && active.size === 0, 'expected shared native state')
 		metrics = { windowWidth: 820, windowHeight: 600 }
 		const sync = mod.useMsWindowResizeSync()
 		assert(a.isTablet.value && b.isLandscape.value && b.gridColumns.value === 3, 'initial page refresh failed')
 		sync({ size: { windowWidth: 400, windowHeight: 900 } })
+		assert(safe.msSafeAreaMetrics.value.windowWidth === 820, 'native resize must refresh safe area from window info')
 		assert(!b.isWide.value && !a.isLandscape.value && a.height.value === 900, 'onResize pair not applied')
 		sync({ size: { windowWidth: Infinity, windowHeight: 300 } })
 		assert(a.width.value === 820 && b.height.value === 600, 'invalid pair must fall back together')
@@ -1007,6 +2378,46 @@ await test('[overlay-keyboard] focused close control lets Escape reach the page 
 	} finally { env.cleanup() }
 })
 
+await test('[feedback-dialog] queued entry callbacks respect unload and recovery trims the home URL', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [RUNTIME_FILE])
+	try {
+		const { enter, home } = await env.importSnippet(`
+			import { msSafeTrim } from './runtime-safe.ts'
+			export function home(homeUrl) {
+				const getMsConfig = () => ({ homeUrl })
+				let url
+				const uni = { reLaunch: options => { url = options.url } }
+				${webFragment(dialogSrc, 'function returnHome()', 'onLoad((options:')}
+				returnHome()
+				return url
+			}
+			export function enter(unloadFirst) {
+				const queued = []
+				const nextTick = fn => queued.push(fn), setTimeout = fn => queued.push(fn)
+				const hasSession = { value: true }, shown = { value: false }
+				const kind = { value: 'modal' }, toastMask = { value: false }
+				const sessionId = { value: '' }, orphanRecovery = { value: false }
+				let enterTimer = -1, orphanPending = false, unloaded = false, updates = 0, unload
+				const syncWebDialogHost = () => updates++, releaseWebDialog = () => {}
+				const onLoad = fn => fn(), onUnload = fn => { unload = fn }
+				onLoad(() => {
+					${webFragment(dialogSrc, 'nextTick(() => {', 'onReady(() => {')}
+				${webFragment(dialogSrc, 'onUnload(() => {', '</script>')}
+				if (unloadFirst) unload()
+				for (const run of queued) run()
+				return { shown: shown.value, updates }
+			}
+		`)
+		const live = enter(false), stale = enter(true)
+		assert(live.shown && live.updates === 2, 'live page entry did not run both callbacks')
+		assert(!stale.shown && stale.updates === 0, 'queued callback touched an unloaded page')
+		for (const value of [undefined, null, 1, '  ']) {
+			assert(home(value) === '/pages/index/index', 'invalid home URL did not use fallback')
+		}
+		assert(home('  /pages/home/index  ') === '/pages/home/index', 'custom home URL not trimmed')
+	} finally { env.cleanup() }
+})
+
 await test('[dialog-portal] host and body inline styles survive reuse, replacement and release', async () => {
 	const env = await loadModulesForPlatform(['WEB'], [])
 	try {
@@ -1048,7 +2459,7 @@ await test('[web-escape] protected popup, live closeOnEsc, loading modal and fee
 	}
 	const page = { route: 'pages/a' }
 	globalThis.getCurrentPages = () => [page]
-	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	const env = await loadModulesForPlatform(['WEB'], BACK_FILES)
 	try {
 		const { mount, feedback } = await env.importSnippet(`
 			import { pushMsWebEsc, removeMsWebEsc } from './back-stack.ts'
@@ -1351,8 +2762,8 @@ await test('[back-stack] empty getCurrentPages isolation & webEscStack page/IME/
 	}
 })
 
-// 9. config-context.ts & i18n.ts: local zIndexBase must not pollute global zIndexCursor; NaN/Infinity/null guards
-await test('[config-context & i18n] scoped zIndex isolation, finite integer zIndex & null i18n params', async () => {
+// 9. F02: a newly opened global overlay must also cover earlier scoped overlays.
+await test('[config-context & i18n] shared monotonic zIndex, finite integer zIndex & null i18n params', async () => {
 	const env = await loadModulesForPlatform(['WEB'], COMMON_FILES)
 	try {
 		const cfg = await env.importMod('config.ts')
@@ -1360,11 +2771,10 @@ await test('[config-context & i18n] scoped zIndex isolation, finite integer zInd
 		const i18n = await env.importMod('i18n.ts')
 
 		const beforeGlobal = cfg.getMsNextZIndex()
-		// Requesting a high scoped base (50000) must NOT ratchet subsequent default global allocations to 50000+
 		const scoped = cfg.getMsNextZIndex(50000)
-		assert(scoped >= 50000, `scoped zIndex expected >= 50000, got ${scoped}`)
+		assert(scoped === 50001 && scoped > beforeGlobal, 'scoped floor was ignored')
 		const afterGlobal = cfg.getMsNextZIndex()
-		assert(afterGlobal < 10000, `scoped zIndexBase=50000 polluted global cursor to ${afterGlobal}`)
+		assert(afterGlobal === scoped + 1 && cfg.getMsNextZIndex(3000) === afterGlobal + 1, 'shared cursor regressed')
 
 		// useMsZIndex finite integer clamping
 		const zInf = ctx.useMsZIndex(
@@ -1541,6 +2951,10 @@ await test('[ms-chart-canvas2d] paintMpCanvasChart renders compare bars, stacked
 	])
 	try {
 		const mod = await env.importMod('mp-canvas-chart.ts')
+		const chart = await env.importMod('chart-options.ts')
+		for (const invalid of [null, undefined, [], [1], 'v1', 1, false]) {
+			assert(JSON.stringify(chart.normalizeCustomOption(invalid, null)) === '{}', 'invalid chart option must return an empty object')
+		}
 	const createMockCtx = () => {
 		const ops = []
 		const ctx = {
@@ -1724,7 +3138,7 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 	}
 	const doctor = (expected, id = 'pages-theme-binding') => {
 		const res = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
-			root, '--strict', '--json'], { encoding: 'utf8' })
+			root, '--hx-version', '5.39', '--strict', '--json'], { encoding: 'utf8' })
 		const report = JSON.parse(res.stdout)
 		const { results } = report
 		assert(res.stderr === '' && report.root === root && Array.isArray(results), 'invalid doctor JSON envelope')
@@ -1754,10 +3168,12 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 		for (const name of ['index.ts', 'styles/index.scss', 'styles/tokens-core.scss', 'styles/tokens.scss']) {
 			write('uni_modules/ms-ui/' + name, '')
 		}
-		write('manifest.json', JSON.stringify({
+		const manifest = (darkmode = true, subPackages = false) => write('manifest.json', JSON.stringify({
 			'uni-app-x': { vapor: true, 'vapor-default-script-lang': 'ts', styleIsolationVersion: 2 },
-			'mp-weixin': { lazyCodeLoading: 'requiredComponents', darkmode: true },
+			web: { darkmode },
+			'mp-weixin': { lazyCodeLoading: 'requiredComponents', darkmode: true, optimization: { subPackages } },
 		}))
+		manifest()
 		write('theme.json', '{}')
 		const declaration = 'uni_modules/ms-ui/types/components.d.ts'
 		write(declaration, 'export {}')
@@ -1767,12 +3183,12 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 		const using = { 'illustration-art': 'v1' }
 		const pages = (local = {}) => write('pages.json', `{
 			"pages": [
-				{"path":"uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog","style":{"disableScroll":true}},
 				// #ifdef WEB
-				{"path":"landing/home","style":{"navigationBarTitleText":"https://example.test/a//b"}}
+				{"path":"landing/home","style":{"navigationBarTitleText":"https://example.test/a//b"}},
 				// #else
 				{"path":"landing/native"},
 				// #endif
+				{"path":"uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog","style":{"disableScroll":true}},
 			],
 			/* both branches belong to the host */
 			#ifndef APP
@@ -1782,10 +3198,42 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 			#endif
 			"globalStyle":{"mp-weixin":{"usingComponents":${JSON.stringify(using)}}},
 		}`)
+		// Check each deployment risk in isolation, including the JSON CLI exit code.
+		const checkDoctor = (id, level, versionArgs = ['--hx-version', '5.39']) => {
+			const run = spawnSync(process.execPath, [
+				path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), root, '--json', ...versionArgs,
+			], { encoding: 'utf8' })
+			const report = JSON.parse(run.stdout)
+			const check = report.results.find(r => r.id === id)
+			assert(check?.level === level, id + ' expected ' + level + ' for ' + versionArgs.join(' '))
+			assert(run.status === Number(level === 'ERROR') && report.errors === Number(level === 'ERROR'),
+				id + ' unexpected exit status or error count')
+			return check.detail
+		}
+		const dialog = { path: 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog', style: { disableScroll: true } }
+		write('pages.json', JSON.stringify({ pages: [dialog, { path: 'landing/home' }] }))
+		checkDoctor('pages-feedback-dialog-first', 'ERROR')
+		write('pages.json', JSON.stringify({ pages: [{ ...dialog, path: '/' + dialog.path + '.uvue' }] }))
+		checkDoctor('pages-feedback-dialog-first', 'ERROR')
+		write('pages.json', JSON.stringify({ pages: [{ path: 'pages/foo/ms-feedback-dialog' }, dialog] }))
+		checkDoctor('pages-feedback-dialog-first', 'PASS')
+		write('pages.json', JSON.stringify({ pages: [] }))
+		checkDoctor('pages-feedback-dialog-first', 'WARN')
 		write('pages.json', JSON.stringify({ pages: [
-			{ path: 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog', style: { disableScroll: true } },
-			{ path: 'landing/home' }, { path: 'subpackages/news/list' },
+			{ path: 'landing/home' }, { path: 'subpackages/news/list' }, dialog,
 		] }))
+		checkDoctor('hx-version', 'ERROR', ['--hx-version', '5.37'])
+		checkDoctor('hx-version', 'PASS', ['--hx-version', '5.39'])
+		checkDoctor('hx-version', 'PASS', ['--hx-version', '5.38.1-alpha'])
+		checkDoctor('hx-version', 'PASS', ['--hx-version=5.39.2026120809-alpha'])
+		checkDoctor('hx-version', 'ERROR', ['--hx-version=5.37-alpha'])
+		checkDoctor('hx-version', 'ERROR', ['--hx-version=5.39-invalid'])
+		manifest(false, false)
+		checkDoctor('manifest-web-darkmode', 'WARN')
+		manifest(true, true)
+		const risk = checkDoctor('manifest-mp-subpackage-risk', 'WARN')
+		assert(risk.includes('mp-using-check.mjs') && risk.includes('upstream-issues.md #4'), 'missing MP mitigation')
+		manifest()
 		write('landing/home.uvue', '<template><view /></template>')
 		write('subpackages/news/list.uvue', '<template><view :class="msThemeClass()" /></template>')
 		const mixed = doctor('WARN')
@@ -1834,7 +3282,7 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 		write('main.ts', "import { setupMsUI } from './uni_modules/ms-ui/common/config'")
 		doctor('INFO', types)
 		const cli = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
-			root, '--strict'], { encoding: 'utf8' })
+			root, '--hx-version', '5.39', '--strict'], { encoding: 'utf8' })
 		assert(cli.status === 0 && cli.stdout.includes('[INFO] ts-components-types') &&
 			cli.stdout.includes('1 INFO, 0 WARN, 0 ERROR') && cli.stdout.includes(declaration), 'CLI lost subpath diagnostic')
 		write('main.ts', '')
@@ -1891,13 +3339,21 @@ await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cy
 
 // 18. ms-ui-doctor self-check passes with 0 ERROR / 0 WARN and TS types are wired
 await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS global component types are wired', async () => {
-	const { execFileSync } = await import('node:child_process')
+	const { execFileSync, spawnSync } = await import('node:child_process')
 	const out = execFileSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'), REPO, '--json'], {
 		encoding: 'utf8',
 	})
 	const report = JSON.parse(out)
 	const bad = (report.results || []).filter((r) => r.level === 'ERROR' || r.level === 'WARN')
 	assert(bad.length === 0, `ms-ui-doctor reported issues on repo: ${JSON.stringify(bad)}`)
+	assert(report.results.some(r => r.id === 'hx-version' && r.level === 'INFO'), 'unspecified HX level')
+	for (const [ver, expected] of [['5.9', 'ERROR'], ['5.37.9', 'ERROR'], ['5.38.1', 'PASS'], ['5.100', 'PASS']]) {
+		const cli = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
+			REPO, '--json', '--hx-version', ver], { encoding: 'utf8' })
+		const check = JSON.parse(cli.stdout).results.find(r => r.id === 'hx-version')
+		assert(check.level === expected && cli.status === Number(expected === 'ERROR'), 'HX check ' + ver)
+		if (ver.startsWith('5.38')) assert(check.detail.includes('5.39'), 'upgrade tip missing')
+	}
 	assert(report.results.find((r) => r.id === 'pages-mp-using-components')?.detail.includes('6/6'),
 		'full demo app must exercise all six MP mappings')
 	const idx = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/index.ts'), 'utf8')
@@ -2009,7 +3465,7 @@ await test('[gesture-ime-and-web-esc-lifo] edge-back guard, IME Esc guard, and s
 	}
 
 	// Runtime LIFO verification for pushMsWebEsc
-	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	const env = await loadModulesForPlatform(['WEB'], BACK_FILES)
 	const prevWin = globalThis.window
 	const listeners = new Set()
 	globalThis.window = {
@@ -2167,7 +3623,7 @@ await test('[feedback-toast-stale-recovery] msToast recovers from wedged/disconn
 
 // 25. AN-01: Web hardware Back (popstate) guard LIFO for ms-feedback-dialog
 await test('[web-back-guard-lifo] pushMsWebBackGuard intercepts popstate to dismiss modal without popping underlying page & cleans up cleanly', async () => {
-	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	const env = await loadModulesForPlatform(['WEB'], BACK_FILES)
 	const popListeners = new Map()
 	const historyStack = [{ state: { current: '/pages/settings/index', position: 3 }, url: '#/pages/settings/index' }]
 	let historyIdx = 0

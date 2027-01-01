@@ -101,6 +101,7 @@
 	const MARQUEE_START_DELAY_MS = 900
 
 	let isDestroy = false
+	let visibilitySeq = 0
 	let closing = false
 	let closeTimer = -1
 	let marqueeTimer = -1
@@ -373,11 +374,12 @@
 		})
 	}
 
-	function animateCloseThenHide(emitCloseEvt: boolean): void {
+	function animateCloseThenHide(emitCloseEvt: boolean, seq: number): void {
+		if (isDestroy || seq != visibilitySeq) return
 		stopMarquee()
 		const closeDur = msConfig.motionDuration(CLOSE_FADE_MS, 0)
 		nextTick(() => {
-			if (isDestroy) return
+			if (isDestroy || seq != visibilitySeq) return
 			const el = rootRef.value
 			if (el == null || closeDur <= 0) {
 				closing = false
@@ -387,11 +389,10 @@
 			}
 			// #ifdef MP-WEIXIN
 			mpFadePlay(closeFadeJob, el, ['1', '0'], closeDur, 'ease-out', true, () => {
+				if (isDestroy || seq != visibilitySeq) return
 				closing = false
-				if (!isDestroy) {
-					mounted.value = false
-					if (emitCloseEvt) emit('close')
-				}
+				mounted.value = false
+				if (emitCloseEvt) emit('close')
 			})
 			// #endif
 			// #ifndef MP-WEIXIN
@@ -419,15 +420,12 @@
 			}
 			// #endif
 			closeTimer = setTimeout(() => {
+				if (isDestroy || seq != visibilitySeq) return
 				closeTimer = -1
 				closing = false
-				if (!isDestroy) {
-					if (style != null) {
-						style.setProperty('opacity', '0')
-					}
-					mounted.value = false
-					if (emitCloseEvt) emit('close')
-				}
+				if (style != null) style.setProperty('opacity', '0')
+				mounted.value = false
+				if (emitCloseEvt) emit('close')
 			}, closeDur)
 			// #endif
 		})
@@ -445,30 +443,38 @@
 	}
 
 	function close(): void {
-		if (closing || (!isVisible.value && !mounted.value)) return
+		if (isDestroy || closing || (!isVisible.value && !mounted.value)) return
+		const seq = ++visibilitySeq
 		closing = true
 		if (props.haptic) msConfig.triggerHaptic('light')
 		innerVisible.value = false
 		emit('update:visible', false)
 		emit('update:modelValue', false)
-		animateCloseThenHide(true)
+		animateCloseThenHide(true, seq)
 	}
 
-	function open(): void {
+	function showNotice(announce: boolean): void {
+		if (isDestroy) return
+		const seq = ++visibilitySeq
 		clearCloseTimer()
 		closing = false
 		innerVisible.value = true
 		mounted.value = true
-		emit('update:visible', true)
-		emit('update:modelValue', true)
+		if (announce) {
+			emit('update:visible', true)
+			emit('update:modelValue', true)
+		}
 		nextTick(() => {
+			if (isDestroy || seq != visibilitySeq || !mounted.value) return
 			const el = rootRef.value
-			if (el != null && el.style != null) {
-				el.style.setProperty('opacity', '1')
-			}
+			if (el != null && el.style != null) el.style.setProperty('opacity', '1')
 			syncA11y()
 			startMarquee()
 		})
+	}
+
+	function open(): void {
+		showNotice(true)
 	}
 
 	function onClose(): void {
@@ -520,22 +526,13 @@
 	watch(
 		(): boolean | null => propVisible.value,
 		(next: boolean | null) => {
-			if (next == null) return
+			if (isDestroy || next == null) return
 			if (next) {
-				clearCloseTimer()
-				closing = false
-				innerVisible.value = true
-				mounted.value = true
-				nextTick(() => {
-					const el = rootRef.value
-					if (el != null && el.style != null) el.style.setProperty('opacity', '1')
-					syncA11y()
-					startMarquee()
-				})
+				showNotice(false)
 			} else if (mounted.value && !closing) {
 				closing = true
 				innerVisible.value = false
-				animateCloseThenHide(false)
+				animateCloseThenHide(false, ++visibilitySeq)
 			}
 		},
 	)
@@ -574,6 +571,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		visibilitySeq++
 		clearCloseTimer()
 		stopMarquee()
 	})

@@ -5,6 +5,7 @@
 	 * - 支持 v-model 双向受控、稀疏 menu 下标安全映射、自定义面板插槽 #panel、空态、Web Esc 关闭、折叠屏自适应与静态节点 flatten。
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -109,9 +110,10 @@
 
 	const normalizedMenus = computed((): DropdownMenu[] => {
 		const list: DropdownMenu[] = []
-		if (props.menus.length > 0) {
-			for (let i = 0; i < props.menus.length; i++) {
-				const rawMenu = props.menus[i]
+		const menus = msSafeArray(props.menus)
+		if (menus.length > 0) {
+			for (let i = 0; i < menus.length; i++) {
+				const rawMenu = menus[i]
 				if (typeof rawMenu == 'string') {
 					list.push({
 						label: rawMenu as string,
@@ -122,7 +124,8 @@
 					} as DropdownMenu)
 					continue
 				}
-				const row = rawMenu as Record<string, any>
+				const row = msSafeRecord(rawMenu)
+				if (row == null) continue
 				let columns = readNumber(row, 'columns', 1)
 				if (columns < 1) {
 					columns = 1
@@ -141,8 +144,10 @@
 			return list
 		}
 		const seenIndices: number[] = []
-		for (let i = 0; i < props.options.length; i++) {
-			const rawOpt = props.options[i]
+		const options = msSafeArray(props.options)
+		for (let i = 0; i < options.length; i++) {
+			const rawOpt = options[i]
+			if (typeof rawOpt != 'string' && msSafeRecord(rawOpt) == null) continue
 			const idx = typeof rawOpt == 'string' ? 0 : readNumber(rawOpt as Record<string, any>, 'menu', 0)
 			if (idx >= 0 && seenIndices.indexOf(idx) < 0) {
 				seenIndices.push(idx)
@@ -152,15 +157,16 @@
 		for (let k = 0; k < seenIndices.length; k++) {
 			const m = seenIndices[k]
 			let label = ''
-			for (let i = 0; i < props.options.length; i++) {
-				const rawOpt = props.options[i]
+			for (let i = 0; i < options.length; i++) {
+				const rawOpt = options[i]
 				if (typeof rawOpt == 'string') {
 					if (m == 0 && label.length == 0) {
 						label = rawOpt as string
 					}
 					continue
 				}
-				const row = rawOpt as Record<string, any>
+				const row = msSafeRecord(rawOpt)
+				if (row == null) continue
 				if (readNumber(row, 'menu', 0) != m) {
 					continue
 				}
@@ -184,8 +190,9 @@
 
 	const normalizedOptions = computed((): DropdownOption[] => {
 		const list: DropdownOption[] = []
-		for (let i = 0; i < props.options.length; i++) {
-			const rawOpt = props.options[i]
+		const options = msSafeArray(props.options)
+		for (let i = 0; i < options.length; i++) {
+			const rawOpt = options[i]
 			if (typeof rawOpt == 'string') {
 				const s = rawOpt as string
 				list.push({
@@ -198,7 +205,8 @@
 				} as DropdownOption)
 				continue
 			}
-			const row = rawOpt as Record<string, any>
+			const row = msSafeRecord(rawOpt)
+			if (row == null) continue
 			list.push({
 				menu: readNumber(row, 'menu', 0),
 				label: readString(row, 'label'),
@@ -494,12 +502,21 @@
 		return next
 	}
 
+	function sourceSlotCount(): number {
+		const rawMenusLen = msSafeArray(props.menus).length
+		const modelLen = msSafeArray(props.modelValue).length
+		return rawMenusLen > normalizedMenus.value.length && modelLen == rawMenusLen ? rawMenusLen : 0
+	}
+
 	function toModelMatrix(map: Map<number, string[]>): string[][] {
 		const menus = normalizedMenus.value
+		const slots = sourceSlotCount()
 		const out: string[][] = []
+		for (let i = 0; i < slots; i++) out.push([])
 		for (let i = 0; i < menus.length; i++) {
-			const vals = map.get(menus[i].index)
-			out.push(vals != null ? vals.slice() : ([] as string[]))
+			const idx = menus[i].index
+			const vals = map.get(idx)
+			out[slots > 0 ? idx : i] = vals != null ? vals.slice() : []
 		}
 		return out
 	}
@@ -508,10 +525,11 @@
 		const next = preserveExisting ? cloneMap(selectedMap.value) : new Map<number, string[]>()
 		const menus = normalizedMenus.value
 		if (props.modelValue != null) {
+			const model = msSafeArray(props.modelValue)
+			const sourceAligned = sourceSlotCount() > 0
 			for (let i = 0; i < menus.length; i++) {
 				const mIdx = menus[i].index
-				const ext = i < props.modelValue!.length ? props.modelValue![i] : ([] as string[])
-				next.set(mIdx, ext != null ? ext.slice() : ([] as string[]))
+				next.set(mIdx, msSafeArray(model[sourceAligned ? mIdx : i]).slice())
 			}
 			selectedMap.value = next
 			return
@@ -783,15 +801,14 @@
 		return below.value < footerH.value + 120 + 24 && barTopPx.value > below.value
 	})
 	const overlayStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = { 'z-index': effectiveZIndex.value.toString() }
-		if (openUp.value) {
-			style['bottom'] = Math.max(0, winSize.height.value - barTopPx.value).toString() + 'px'
-			if (showClickMask.value) style['top'] = '0px'
-			style['justify-content'] = 'flex-end'
-		} else {
-			style['top'] = overlayTopPx.value.toString() + 'px'
+		const up = openUp.value
+		const masked = showClickMask.value
+		return {
+			'z-index': effectiveZIndex.value.toString(),
+			top: up ? (masked ? '0px' : 'auto') : overlayTopPx.value.toString() + 'px',
+			bottom: up ? Math.max(0, winSize.height.value - barTopPx.value).toString() + 'px' : (masked ? '0px' : 'auto'),
+			'justify-content': up ? 'flex-end' : 'flex-start',
 		}
-		return style
 	})
 
 	const scrollMaxStyle = computed((): Record<string, string | number> => {
@@ -1024,6 +1041,7 @@
 		emit('reset', -1)
 	}
 
+	// #ifdef WEB
 	const escId = 'ms-dd-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
 
 	watch(overlayMounted, (open: boolean) => {
@@ -1037,9 +1055,10 @@
 			removeMsWebEsc(escId)
 		}
 	})
+	// #endif
 
 	watch(
-		(): string => JSON.stringify([props.modelValue, normalizedMenus.value, normalizedOptions.value]),
+		(): string => JSON.stringify([props.modelValue, sourceSlotCount(), normalizedMenus.value, normalizedOptions.value]),
 		() => {
 			initSelection(props.modelValue == null)
 			if (overlayMounted.value) {
@@ -1061,7 +1080,9 @@
 	onBeforeUnmount(() => {
 		isDestroyed = true
 		animSeq = animSeq + 1
+		// #ifdef WEB
 		removeMsWebEsc(escId)
+		// #endif
 		clearHideTimer()
 		clearSettleTimers()
 		// #ifdef MP-WEIXIN

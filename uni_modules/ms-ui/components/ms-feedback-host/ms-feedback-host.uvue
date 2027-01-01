@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeIndex, msSafeNumber, msSafeRecord, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import {
 		activateMsFeedbackHost,
@@ -75,11 +76,11 @@
 	let sheetResolver: ((idx: number) => void) | null = null
 
 	let registered = false
+	let destroyed = false
 	// #ifdef MP-WEIXIN
 	let mpToastTimer = -1
 	let mpModalTimer = -1
 	let mpSheetTimer = -1
-	let destroyed = false
 	function clearMpToastTimer(): void {
 		if (mpToastTimer != -1) {
 			clearTimeout(mpToastTimer)
@@ -106,6 +107,7 @@
 	let unregisterParentBridge: (() => void) | null = null
 
 	function showToast(opts: MsToastOptions): void {
+		if (destroyed || msSafeRecord(opts) == null || typeof opts.message != 'string') return
 		const needMount = !toastMounted.value
 		toastMounted.value = true
 		toastMessage.value = opts.message
@@ -113,7 +115,7 @@
 			opts.type == 'success' || opts.type == 'warning' || opts.type == 'error' || opts.type == 'loading'
 				? opts.type
 				: 'default'
-		toastDuration.value = opts.duration != null ? opts.duration! : 2000
+		toastDuration.value = msSafeNumber(opts.duration, 2000)
 		toastOverlay.value = opts.mask == true
 		toastSeq.value = toastSeq.value + 1
 		// #ifdef MP-WEIXIN
@@ -140,6 +142,7 @@
 	}
 
 	function showLoading(message: string = ''): void {
+		if (destroyed || typeof message != 'string') return
 		showToast({
 			message: message.length > 0 ? message : msConfig.t('loading', '加载中…'),
 			type: 'loading',
@@ -153,16 +156,17 @@
 	}
 
 	function showModal(opts: MsModalOptions): Promise<boolean> {
+		if (destroyed || msSafeRecord(opts) == null || typeof opts.content != 'string') return Promise.resolve(false)
 		const needMount = !modalMounted.value
 		modalMounted.value = true
 		if (modalResolver != null) {
 			modalResolver!(false)
 			modalResolver = null
 		}
-		modalTitle.value = opts.title != null ? opts.title! : msConfig.t('tip', '提示')
+		modalTitle.value = msSafeString(opts.title, msConfig.t('tip', '提示'))
 		modalContent.value = opts.content
-		modalConfirmText.value = opts.confirmText != null ? opts.confirmText! : msConfig.t('confirm', '确定')
-		modalCancelText.value = opts.cancelText != null ? opts.cancelText! : msConfig.t('cancel', '取消')
+		modalConfirmText.value = msSafeString(opts.confirmText, msConfig.t('confirm', '确定'))
+		modalCancelText.value = msSafeString(opts.cancelText, msConfig.t('cancel', '取消'))
 		modalShowCancel.value = opts.showCancel != false
 		modalButtonLayout.value = opts.buttonLayout == 'vertical' ? 'vertical' : 'horizontal'
 		modalTheme.value = opts.confirmDanger == true ? 'danger' : 'default'
@@ -187,26 +191,32 @@
 	}
 
 	function showActionSheet(opts: MsActionSheetOptions): Promise<number> {
+		if (destroyed || msSafeRecord(opts) == null) return Promise.resolve(-1)
+		const actions = msSafeArray(opts.actions)
+		const mapped: Record<string, any>[] = []
+		const sourceIndexes: number[] = []
+		for (let i = 0; i < actions.length; i++) {
+			const it = msSafeRecord(actions[i])
+			if (it == null || typeof it.label != 'string') continue
+			sourceIndexes.push(it.disabled == true ? -1 : i)
+			mapped.push({
+				label: it.label,
+				description: msSafeString(it.description),
+				tone: it.danger == true ? 'danger' : 'default',
+				disabled: it.disabled == true,
+			})
+		}
+		if (mapped.length == 0) return Promise.resolve(-1)
 		const needMount = !sheetMounted.value
 		sheetMounted.value = true
 		if (sheetResolver != null) {
 			sheetResolver!(-1)
 			sheetResolver = null
 		}
-		sheetTitle.value = opts.title != null ? opts.title! : ''
-		sheetDescription.value = opts.description != null ? opts.description! : ''
-		const mapped: Record<string, any>[] = []
-		for (let i = 0; i < opts.actions.length; i++) {
-			const it = opts.actions[i]
-			mapped.push({
-				label: it.label,
-				description: it.description != null ? it.description! : '',
-				tone: it.danger == true ? 'danger' : 'default',
-				disabled: it.disabled == true,
-			} as Record<string, any>)
-		}
+		sheetTitle.value = msSafeString(opts.title)
+		sheetDescription.value = msSafeString(opts.description)
 		sheetItems.value = mapped
-		sheetCancelText.value = opts.cancelText != null ? opts.cancelText! : msConfig.t('cancel', '取消')
+		sheetCancelText.value = msSafeString(opts.cancelText, msConfig.t('cancel', '取消'))
 		sheetShowCancel.value = opts.showCancel != false
 		// #ifdef MP-WEIXIN
 		clearMpSheetTimer()
@@ -223,7 +233,7 @@
 		sheetVisible.value = true
 		// #endif
 		return new Promise<number>((resolve) => {
-			sheetResolver = resolve
+			sheetResolver = (index: number) => resolve(sourceIndexes[msSafeIndex(index, sourceIndexes.length)] ?? -1)
 		})
 	}
 
@@ -305,8 +315,8 @@
 	})
 
 	onBeforeUnmount(() => {
-		// #ifdef MP-WEIXIN
 		destroyed = true
+		// #ifdef MP-WEIXIN
 		clearMpToastTimer()
 		clearMpModalTimer()
 		clearMpSheetTimer()

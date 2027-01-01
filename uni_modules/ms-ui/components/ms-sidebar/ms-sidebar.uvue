@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeTrim, msSafeIndex, msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 侧边分类导航：
 	 * - 支持 height 数值 / 'auto' / 'flex' 自适应填满容器，接入 useWindowSize() 宽屏加宽侧栏；
@@ -105,8 +106,9 @@
 
 	const normalized = computed((): SidebarItem[] => {
 		const list: SidebarItem[] = []
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
+		const items = msSafeArray(props.items)
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
 			if (row == null) continue
 			const rawVal = row['value']
 			const itemVal: SidebarValue =
@@ -179,7 +181,7 @@
 	}
 
 	function scrollContentToAnchor(anchorId: string): void {
-		const clean = anchorId.trim()
+		const clean = msSafeTrim(anchorId)
 		if (clean.length == 0) return
 		contentIntoView.value = ''
 		nextTick(() => {
@@ -196,9 +198,7 @@
 				break
 			}
 		}
-		if (targetIdx < 0 && typeof indexOrValue == 'number' && indexOrValue >= 0 && indexOrValue < list.length) {
-			targetIdx = indexOrValue
-		}
+		if (targetIdx < 0) targetIdx = msSafeIndex(indexOrValue, list.length)
 		if (targetIdx >= 0 && !list[targetIdx].disabled) {
 			const reselect = targetIdx == activeIndex.value
 			innerVal.value = list[targetIdx].value
@@ -206,9 +206,10 @@
 		}
 	}
 
+	const resolvedPlacement = computed((): string => msSafeString(props.placement) || props.position)
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-sidebar', 'custom-class']
-		const pos = props.placement.length > 0 ? props.placement : props.position
+		const pos = resolvedPlacement.value
 		if (pos == 'right') parts.push('ms-sidebar--right')
 		if (props.height == 'auto' || props.height == 'flex' || props.height == '100%' || props.height == 0) {
 			parts.push('ms-sidebar--flex')
@@ -224,7 +225,7 @@
 	})
 
 	const railEdgeClass = computed((): string => {
-		const pos = props.placement.length > 0 ? props.placement : props.position
+		const pos = resolvedPlacement.value
 		return pos == 'right'
 			? 'ms-sidebar__rail-edge ms-sidebar__rail-edge--right'
 			: 'ms-sidebar__rail-edge ms-sidebar__rail-edge--left'
@@ -238,7 +239,7 @@
 	}
 
 	const lineWrapClass = computed((): string => {
-		const pos = props.placement.length > 0 ? props.placement : props.position
+		const pos = resolvedPlacement.value
 		return pos == 'right'
 			? 'ms-sidebar__line-wrap ms-sidebar__line-wrap--right'
 			: 'ms-sidebar__line-wrap ms-sidebar__line-wrap--left'
@@ -249,7 +250,7 @@
 			if (props.height > 0) return { height: props.height.toString() + 'px' } as Record<string, any>
 			return {}
 		}
-		const h = props.height.trim()
+		const h = msSafeTrim(props.height)
 		if (h == '' || h == 'auto' || h == 'flex') return {}
 		return { height: h } as Record<string, any>
 	})

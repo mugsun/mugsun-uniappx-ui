@@ -69,6 +69,10 @@
 	})
 
 	const emit = defineEmits(['item-click'])
+	const slots = useSlots()
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
 
 	const rootRef = ref<UniElement | null>(null)
 	const winSize = useWindowSize()
@@ -144,13 +148,12 @@
 
 	const rootStyle = computed((): Record<string, string | number> => {
 		const g = safeGutter.value
-		if (g <= 0) return {}
 		const half = -(g / 2)
 		return {
 			'margin-left': half.toString() + 'px',
 			'margin-right': half.toString() + 'px',
 			'margin-bottom': (-g).toString() + 'px',
-			width: 'auto',
+			width: g > 0 ? 'auto' : '100%',
 		} as Record<string, any>
 	})
 
@@ -165,7 +168,8 @@
 
 <template>
 	<view :ref="(el: any) => { rootRef = el; bindMsA11y(el, { role: 'grid' }) }" :class="rootClass" :style="rootStyle">
-		<slot>
+		<slot v-if="hasSlot('default')" />
+		<template v-else>
 			<ms-grid-item
 				v-for="(item, idx) in items"
 				:key="idx.toString() + '-' + (item.text ?? '')"
@@ -182,7 +186,7 @@
 				:icon-tone="item.iconTone ?? 'primary'"
 				@click="onDataItemClick(item, idx)"
 			/>
-		</slot>
+		</template>
 	</view>
 </template>
 

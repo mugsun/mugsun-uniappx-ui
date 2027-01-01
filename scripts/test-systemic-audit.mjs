@@ -625,6 +625,167 @@ defineExpose({ validate, async validateAsync() {} })
 	},
 ]
 
+// One SFC per case keeps --only isolation testable, including fixtures with unrelated violations.
+function platformCase(rule, name, expect, script = '', template = '<view />', css = '', mustMatch) {
+	cases.push({ rule, name: rule + ' ' + name, expect, mustMatch, files: {
+		'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue':
+			`<template>\n${template}\n</template>\n<script setup lang="ts">\n${script}\n</script>\n<style>\n${css}\n</style>`,
+	} })
+}
+
+const missing = 'MissingImport'
+platformCase(missing, 'native text does not use the imported Text symbol', 'pass',
+	"// #ifdef WEB\nimport { Text } from 'vue'\nconst node = Text\n// #endif", '<text>v1</text>')
+platformCase(missing, 'named imports in ifdef and ifndef', 'pass', `
+// #ifdef APP
+import { emitMsDiagnostic } from './app'
+// #endif
+// #ifndef APP
+import { emitMsDiagnostic } from './other'
+// #endif
+emitMsDiagnostic()`)
+cases.push({ rule: 'VaporRedline', name: 'VaporRedline also covers other uni_modules', mustMatch: '非 setup',
+	files: { 'uni_modules/other/components/demo.uvue': '<script lang="ts">const v = 1</script>' } })
+const webImport = "// #ifdef WEB\nimport { msSafeString } from '../../common/runtime-safe'\n// #endif\n"
+platformCase(missing, 'enum initializer', 'fail', webImport + "enum Key { label = msSafeString('v1') }",
+	undefined, '', 'msSafeString')
+platformCase(missing, 'bind shorthand', 'fail', webImport, '<view :ms-safe-string />', '', 'msSafeString')
+platformCase(missing, 'slot default initializer', 'fail', webImport,
+	'<template #default="{ label = msSafeString }">{{ label }}</template>', '', 'msSafeString')
+platformCase(missing, 'barcode value on native platforms', 'fail', webImport + 'const safe = msSafeString(props.value)',
+	undefined, '', 'msSafeString')
+platformCase(missing, 'unconditional helper and iOS-only draw', 'pass', `
+import { msSafeString } from '../../common/runtime-safe'
+const safe = msSafeString(props.value)
+// #ifdef APP-IOS
+import { queueIosDraw } from './ios-draw-queue'
+queueIosDraw(draw)
+// #endif`)
+platformCase(missing, 'default package import used as a value', 'fail',
+	"// #ifndef APP\nimport engine from 'pkg'\n// #endif\nconst options = { engine }", undefined, '', 'engine')
+platformCase(missing, 'namespace in interpolation', 'fail',
+	"// #ifdef WEB\nimport * as fmt from './fmt'\n// #endif", '<text>{{ fmt.label }}</text>', '', 'fmt')
+platformCase(missing, 'renamed import in a template handler', 'fail',
+	"// #ifdef WEB\nimport { emitMsDiagnostic as report } from '../log'\n// #endif",
+	'<!-- #ifdef APP-IOS --><view @click="report"/><!-- #endif -->', '', 'report')
+platformCase(missing, 'conditional component tag', 'fail',
+	"// #ifdef WEB\nimport WebPanel from './panel.uvue'\n// #endif", '<web-panel />', '', 'WebPanel')
+platformCase(missing, 'complementary branches and guarded template', 'pass', `
+ // #ifdef WEB
+ import { view } from './web'
+ import { label } from 'pkg'
+ // #else
+ import { view } from './native'
+ // #endif
+ const selected = view`, '<!-- #ifdef H5 --><text>{{ label }}</text><!-- #endif -->')
+platformCase(missing, 'type imports, property names and shadowing', 'pass', `
+ // #ifdef WEB
+ import type { Config } from './types'
+ import { type Options, msWarnOnce as warn } from './warn'
+ // #endif
+ type C = Config & Options & typeof warn
+ const rec = { warn: 1 }
+ const result = rec.warn
+ function local(warn: string) { return warn }
+ `, '<view v-for="warn in rows">{{ warn }}</view><view #default="{warn}">{{ warn }}</view>')
+cases.push({ rule: missing, name: 'MissingImport covers common TS and guarded specifiers', mustMatch: 'logOnce', files: {
+	'uni_modules/ms-ui/common/sample.ts': `import {
+ // #ifdef WEB
+ msWarnOnce as logOnce,
+ // #endif
+ other
+} from './log'
+other(logOnce)`,
+} })
+for (const [name, expect, code] of [
+	['iOS queue', 'fail', '// #ifdef APP-IOS\nconst queue = []\n// #endif'],
+	['unguarded module', 'fail', 'const state = 1'],
+	['App Harmony else', 'fail', '// #ifndef APP-HARMONY\n// empty\n// #else\nrun()\n// #endif'],
+	['Web overlay', 'pass', '// #ifdef WEB\nlet overlays = 0\n// #endif'],
+	['no App statements', 'pass', '// comment\n// #ifndef APP\nlet value = 1\n// #endif'],
+]) {
+	cases.push({ rule: 'VaporRedline', name: 'VaporRedline non-setup ' + name, expect,
+		mustMatch: '非 setup', files: {
+			'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue':
+				`<script lang="ts">\n${code}\n</script><script setup lang="ts">const ok = 1</script><template><view/></template>`,
+		} })
+}
+
+const nullable = 'NullablePropDereference'
+const props = `interface Props { rows?: string[] | null; text?: string; title: string }
+const props = withDefaults(defineProps<Props>(), { text: '' })
+const alias = props.rows\n`
+platformCase(nullable, 'nullable alias after unrelated guard', 'fail', props + 'if (alias != null) alias.join(); alias.map(f)')
+platformCase(nullable, 'index access', 'fail', props + 'const first = props.rows[i]')
+platformCase(nullable, 'optional string', 'fail', 'const p = defineProps<{s?: string}>(); p.s.trim()')
+platformCase(nullable, 'destructured alias', 'fail', props + 'const { rows: list } = props; list.filter(f)')
+platformCase(nullable, 'positive paths and shadowing', 'pass', props + `
+import { msSafeArray } from './runtime-safe'
+function safe(v) { return Array.isArray(v) ? v : [] }
+function check() { if (alias == null) return; alias.slice() }
+function shadow(alias: string) { return alias.length }
+if (Array.isArray(props.rows)) alias[0]
+alias?.length; (alias ?? []).join(); props.title.trim(); props.text.trim()
+alias != null && alias.filter(f); msSafeArray(alias).map(f); safe(alias).slice()`)
+
+const reset = 'NativeStyleKeyReset'
+const box = '<view :style="box" />'
+platformCase(reset, 'inline symmetric difference', 'fail', '', '<view :style="on ? {color: a} : {height: b}" />', '', 'color, height')
+platformCase(reset, 'computed', 'fail', 'const box = computed(() => on ? {height: h} : {})', box)
+platformCase(reset, 'early helper return', 'fail', 'function st(){ if (ok) return {}; return {width: 1} }', '<view :style="st()" />')
+platformCase(reset, 'incremental indexed write', 'fail', "const box = computed(() => {const st = {}; const k = 'flex'; if(on) st[k] = 1; return st})", box)
+platformCase(reset, 'explicit reset', 'pass', "const box = computed(() => {const st = {flex:'none'}; if(on) st.flex=1; return st})", box)
+platformCase(reset, 'branch writes on both paths', 'pass', "const box = computed(() => {const st = {}; if(on) st.flex=1; else st.flex='none'; return st})", box)
+platformCase(reset, 'other runtimes only', 'pass', `function stage() {
+// #ifdef MP || APP-HARMONY
+if (ok) return { transform: x }
+// #endif
+return {}
+}`, '<view :style="stage()" /><!-- #ifndef APP-ANDROID --><view :style="on ? {x:1} : {}"/><!-- #endif -->')
+platformCase(reset, 'subtree recreated', 'pass', '', '<view v-if="on"><view :style="on ? {width: w} : {}"/></view>')
+
+const slot = 'ComplexNativeSlotFallback'
+for (const el of ['<image />', '<view v-for="x in rows"/>', '<slot name="icon"/>']) {
+	platformCase(slot, el, 'fail', '', '<slot><view>' + el + '</view></slot>')
+}
+platformCase(slot, 'wrong slot guard', 'fail', 'const slots = useSlots()', '<slot v-if="slots.other"><image /></slot>')
+platformCase(slot, 'matching branch', 'pass', 'const slots = useSlots(); const has = computed(() => !!slots.icon)',
+	'<view v-if="has"><slot name="icon"><image /></slot></view><slot><text /></slot>')
+platformCase(slot, 'inactive image', 'pass', '', '<slot><!-- #ifdef APP-IOS --><image /><!-- #endif --></slot>')
+
+const flat = 'FlattenContextRedline'
+platformCase(flat, 'inside fallback', 'fail', '', '<slot><view><text flatten /></view></slot>')
+platformCase(flat, 'nested', 'fail', '', '<view flatten><text flatten /></view>')
+const faded = '<view class="wrap fade"><view><text flatten /></view></view>'
+platformCase(flat, 'ancestor opacity', 'fail', '', faded, '.fade { transition-property: transform, opacity; }')
+platformCase(flat, 'ancestor all', 'fail', '', faded, '.fade { transition-property: all; }')
+platformCase(flat, 'unrelated or inactive CSS', 'pass', '', faded, '.other { transition-property: opacity; } .fade { /* #ifdef MP */ transition-property: all; /* #endif */ }')
+platformCase(flat, 'only dynamic flatten', 'pass', '', '<slot><view :flatten="true" /></slot>')
+
+const web = 'WebOnlyA11yWatcher'
+platformCase(web, 'direct', 'fail', 'watch(x, () => syncMsA11y(el, {}))')
+platformCase(web, 'indirect', 'fail', 'function update(){ bindMsA11y(el, {}) } watchEffect(update)')
+platformCase(web, 'Android escape', 'fail', '// #ifndef WEB\npushMsWebEsc(id, close)\n// #endif')
+platformCase(web, 'web only and mixed callback', 'pass', `// #ifdef WEB
+watchEffect(() => syncMsA11y(el, {}))
+pushMsWebEsc(id, close)
+// #endif
+watch(x, v => { other.value = v; syncMsA11y(el, {}) })`)
+
+const syntax = 'IfdefSyntaxAndPlatformGuard'
+platformCase(syntax, 'typo', 'fail', '// #ifdef APP-ANDRIOD\n// #endif', undefined, '', 'APP-ANDRIOD')
+platformCase(syntax, 'unmatched', 'fail', '// #endif')
+platformCase(syntax, 'duplicate else', 'fail', '// #ifdef WEB\n// #else\n// #else\n// #endif')
+platformCase(syntax, 'cross-block', 'fail', '// #endif', '<!-- #ifdef MP --><view/>')
+platformCase(syntax, 'unclosed style', 'fail', '', undefined, '/* #ifndef APP */')
+platformCase(syntax, 'nested + numeric', 'pass', '// #ifdef uniVersion < 5.38\n// #ifndef VUE3-VAPOR\n// #endif\n// #else\n// #endif',
+	'<!-- #ifdef MP-ALIPAY || MP-BAIDU || MP-TOUTIAO --><view/><!-- #endif -->', '/* #ifdef APP || H5 */ .a{} /* #endif */')
+
+platformCase(nullable, 'pass-through named like a normalizer', 'fail', props + 'function msSafeList(x) {return x}; msSafeList(alias).join()')
+platformCase(nullable, 'assigned alias', 'fail', props + 'let rows; rows = alias; rows.length')
+platformCase(reset, 'symbolic incremental key', 'fail', 'const box = computed(() => {const st = {}; if(on) st[k] = 1; return st})', box)
+platformCase(web, 'direct callback', 'fail', 'watch(source, syncMsA11y)')
+
 let passed = 0
 let failed = 0
 const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-ui-audit-test-'))
@@ -641,13 +802,15 @@ try {
 		const hitRule = combined.includes(`[${tc.rule}]`)
 		const hitDetail = !tc.mustMatch || combined.includes(tc.mustMatch)
 		const hitFix = combined.includes('修复：')
-		if (res.status !== 0 && hitRule && hitDetail && hitFix) {
+		const pass = (tc.expect ?? 'fail') === 'pass'
+		const label = pass ? 'Head-Pass' : 'Base-Fail'
+		if (pass ? res.status === 0 && combined.includes('SYSTEMIC_AUDIT_PASS') : res.status === 1 && hitRule && hitDetail && hitFix) {
 			passed++
-			console.log(`PASS [Base-Fail] ${tc.name}`)
+			console.log(`PASS [${label}] ${tc.name}`)
 		} else {
 			failed++
 			console.error(
-				`FAIL [Base-Fail] ${tc.name} (exit=${res.status}, hitRule=${hitRule}, hitDetail=${hitDetail}, hitFix=${hitFix})`,
+				`FAIL [${label}] ${tc.name} (exit=${res.status}, hitRule=${hitRule}, hitDetail=${hitDetail}, hitFix=${hitFix})`,
 			)
 			console.error(combined.trim())
 		}
@@ -715,6 +878,24 @@ defineExpose({ open: show, lookup, reset(): void {}, join: (...parts: string[]):
 	assert.deepEqual(outputs.map(readAsset), baseline.map(value => value + '\n'))
 	passed++
 	console.log('PASS [Base-Fail] AiAssetsSync detects signature-only drift and all six edited assets without writing')
+
+	// Ratchet on the same path: neither duplication nor a replacement may borrow a signature.
+	const legacy = fs.mkdtempSync(path.join(tmpBase, 'residual-'))
+	const legacyRule = 'ComplexNativeSlotFallback'
+	const legacySlot = '<slot><image /></slot>'
+	const writeLegacy = html => writeFixture(legacy, component, '<template><view>' + html + '</view></template>')
+	const scan = () => runAudit(legacy, ['--only', legacyRule])
+	writeLegacy(legacySlot)
+	const signature = scan().stderr.match(/\[([a-f0-9]{20})\]/)?.[1]
+	assert.ok(signature, 'missing site fingerprint')
+	writeFixture(legacy, 'scripts/baselines/systemic-android.json', JSON.stringify({ [legacyRule]: { [component]: [signature] } }))
+	assert.equal(scan().status, 0)
+	writeLegacy(legacySlot.repeat(2))
+	assert.equal(scan().status, 1)
+	writeLegacy('<slot><slot name="inner"/></slot>')
+	assert.equal(scan().status, 1)
+	passed++
+	console.log('PASS [Ratchet] one fingerprint covers one unchanged site only')
 
 	// Head-Pass: real repo must exit 0
 	const realRes = runAudit(process.cwd())

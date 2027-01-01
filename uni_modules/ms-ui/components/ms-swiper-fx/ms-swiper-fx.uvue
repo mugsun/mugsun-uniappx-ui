@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeNumber } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 
@@ -96,7 +97,10 @@
 		return Math.max(0, Math.min(count - 1, Math.floor(index)))
 	}
 
-	const active = ref(clampIndex(externalCurrent.value ?? 0, props.list.length))
+	const safeList = computed((): Record<string, any>[] =>
+		msSafeArray(props.list).filter((row: Record<string, any>): boolean => msSafeRecord(row) != null),
+	)
+	const active = ref(clampIndex(externalCurrent.value ?? 0, safeList.value.length))
 	const logicalActive = ref(active.value)
 	const leavingIndex = ref(-1)
 	const lastDir = ref<1 | -1>(1)
@@ -130,8 +134,8 @@
 
 	const slides = computed((): SlideRow[] => {
 		const out: SlideRow[] = [] as SlideRow[]
-		for (let i = 0; i < props.list.length; i++) {
-			const row = props.list[i]
+		for (let i = 0; i < safeList.value.length; i++) {
+			const row = safeList.value[i]
 			out.push({
 				image: readStr(row, 'image'),
 				color: readStr(row, 'color'),
@@ -143,10 +147,10 @@
 		return out
 	})
 
-	const safeInterval = computed((): number => (props.interval >= 400 ? props.interval : 400))
+	const safeInterval = computed((): number => Math.max(400, msSafeNumber(props.interval, 3500)))
 	const safeDuration = computed((): number => {
 		if (msConfig.reducedMotion.value) return 0
-		return props.duration >= 0 ? props.duration : 0
+		return Math.max(0, msSafeNumber(props.duration, 600))
 	})
 
 	const failedImages = ref<string[]>([])
@@ -288,6 +292,7 @@
 	}
 
 	function jumpTo(index: number): void {
+		if (!Number.isInteger(index)) return
 		goTo(index, true)
 	}
 
@@ -490,7 +495,7 @@
 	)
 
 	watch(
-		(): string => (props.autoplay ? '1' : '0') + ':' + props.interval.toString(),
+		(): string => (props.autoplay ? '1' : '0') + ':' + safeInterval.value.toString(),
 		() => {
 			setupAuto()
 		},
@@ -865,7 +870,9 @@
 		justify-content: center;
 		align-items: center;
 		z-index: 3;
+		/* #ifndef APP */
 		pointer-events: none;
+		/* #endif */
 	}
 
 	.ms-swiper-fx__dots-pill {

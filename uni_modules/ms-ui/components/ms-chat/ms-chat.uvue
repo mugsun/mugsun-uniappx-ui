@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeString, msSafeTrim } from '../../common/runtime-safe'
 	import { msT, msTDefault } from '../../common/i18n'
 
 	import { useMsConfig } from '../../common/config-context'
@@ -106,7 +107,7 @@
 	const hasBubbleFooterSlot = computed((): boolean => slots['bubble-footer'] != null)
 	const hasActionsSlot = computed((): boolean => slots['actions'] != null)
 	const resolvedRefresherColor = computed((): string => {
-		return props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex(msActiveDark.value)
+		return msSafeString(props.refresherColor) || msPrimaryHex(msActiveDark.value)
 	})
 
 	const rootRef = ref<UniElement | null>(null)
@@ -147,13 +148,11 @@
 		return parts.join(' ') + ' '
 	})
 
-	const isEmpty = computed((): boolean => props.messages.length == 0)
-
 	const useScroll = computed((): boolean => {
 		if (typeof props.height == 'number') {
 			return props.height > 0
 		}
-		const s = props.height.trim()
+		const s = msSafeTrim(props.height)
 		return s.length > 0 && s != '0' && s != '0px' && s != 'auto'
 	})
 
@@ -164,7 +163,7 @@
 				style['height'] = props.height.toString() + 'px'
 			}
 		} else {
-			const s = props.height.trim()
+			const s = msSafeTrim(props.height)
 			if (s.length > 0 && s != '0' && s != '0px' && s != 'auto') {
 				style['height'] = /^\d+$/.test(s) ? s + 'px' : s
 			}
@@ -224,10 +223,12 @@
 
 	const rows = computed((): ChatRowData[] => {
 		const out: ChatRowData[] = []
-		const total = props.messages.length
+		const messages = msSafeArray<Record<string, any>>(props.messages)
+		const total = messages.length
 		for (let i = 0; i < total; i++) {
 			const at = props.reverse ? total - 1 - i : i
-			const src = props.messages[at]
+			const src = msSafeRecord(messages[at])
+			if (src == null) continue
 			let role = str(src, 'role')
 			if (role != 'assistant' && role != 'system' && role != 'tool') {
 				role = 'user'
@@ -253,15 +254,15 @@
 		return out
 	})
 
+	const isEmpty = computed((): boolean => rows.value.length == 0)
+
 	const actionList = computed((): string[] => {
 		const raw = props.actions
-		const parts = Array.isArray(raw) ? raw : raw.split(',')
+		const parts = Array.isArray(raw) ? raw : msSafeString(raw).split(',')
 		const out: string[] = []
 		for (let i = 0; i < parts.length; i++) {
-			const p = String(parts[i]).trim()
-			if (p.length > 0) {
-				out.push(p)
-			}
+			const action = msSafeTrim(parts[i])
+			if (action.length > 0) out.push(action)
 		}
 		return out
 	})
@@ -542,17 +543,18 @@
 	}
 
 	const streamWatchKey = computed((): string => {
-		const n = props.messages.length
+		const list = rows.value
+		const n = list.length
 		if (n == 0) return '0:0:0:'
-		const latest = props.reverse ? props.messages[0] : props.messages[n - 1]
+		const latest = list[n - 1]
 		return (
 			n.toString() +
 			':' +
-			messageText(latest).length.toString() +
+			latest.text.length.toString() +
 			':' +
-			str(latest, 'thinking').length.toString() +
+			latest.thinking.length.toString() +
 			':' +
-			messageStatus(latest)
+			latest.status
 		)
 	})
 
@@ -608,7 +610,7 @@
 		syncMsA11y(rootRef.value, { role: 'log', 'aria-live': 'polite', 'aria-label': msT('a11yChatList', '对话消息列表') })
 		// 非 App 端补齐首屏初始滚底（与 App list-view initial-scroll-bottom 对齐）
 		// #ifndef APP
-		if (useScroll.value && props.autoScroll && !props.reverse && props.messages.length > 0) {
+		if (useScroll.value && props.autoScroll && !props.reverse && !isEmpty.value) {
 			nextTick(() => {
 				if (!isDestroy) applyEdgeScroll()
 			})

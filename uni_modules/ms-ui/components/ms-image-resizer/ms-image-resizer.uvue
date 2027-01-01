@@ -5,6 +5,7 @@
 	 *       https://doc.dcloud.net.cn/uni-app-x/api/create-canvas-context-async.html
 	 */
 	import { msT } from '../../common/i18n'
+	import { msNextTick } from '../../common/next-tick'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -483,9 +484,10 @@
 		if (isDestroy) return
 		// #ifndef MP-WEIXIN
 		const el = stageRef.value
-		if (el != null) {
+		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
 			el.getBoundingClientRectAsync()
-				.then((rect) => {
+				?.then((rect) => {
+					if (isDestroy || rect == null) return
 					applyStageRect(rect.width, rect.left, rect.top)
 				})
 				.catch(() => {})
@@ -498,7 +500,7 @@
 			.select('.ms-image-resizer__stage')
 			.boundingClientRect()
 			.exec((ret) => {
-				if (isDestroy || ret.length == 0 || ret[0] == null) return
+				if (isDestroy || ret == null || ret.length == 0 || ret[0] == null) return
 				const box = ret[0] as NodeInfo
 				if (box.width != null) {
 					applyStageRect(box.width, box.left != null ? box.left : 0, box.top != null ? box.top : 0)
@@ -507,6 +509,7 @@
 	}
 
 	function loadImage(): void {
+		if (isDestroy) return
 		loadSeq = loadSeq + 1
 		const seq = loadSeq
 		cachedLocalSrc = ''
@@ -835,6 +838,7 @@
 	}
 
 	function emitConfirm(src: string, w: number, h: number): void {
+		if (isDestroy) return
 		busy.value = false
 		if (src.length == 0) {
 			if (props.haptic) msConfig.triggerHaptic('medium')
@@ -847,6 +851,7 @@
 
 	/** 按当前裁剪框尺寸与旋转/翻转矩阵映射到官方 Canvas 2D 导出（复用本地缓存路径 + 支持高清/临时文件/圆形裁切） */
 	function drawAndExport(): void {
+		if (isDestroy) return
 		if (!ready.value) {
 			emit('error', msT('imageNotReady', '图片未就绪'))
 			return
@@ -862,8 +867,9 @@
 		exportCanvasW.value = exportW
 		exportCanvasH.value = exportH
 
-		nextTick(() => {
-			if (isDestroy || instance == null || instance.proxy == null) {
+		msNextTick(() => {
+			if (isDestroy) return
+			if (instance == null || instance.proxy == null) {
 				busy.value = false
 				return
 			}
@@ -871,10 +877,7 @@
 				id: canvasId,
 				component: instance.proxy,
 				success: (context) => {
-					if (isDestroy) {
-						busy.value = false
-						return
-					}
+					if (isDestroy) return
 					const ctx = context.getContext('2d')!
 					const board = ctx.canvas!
 					const dpr = uni.getWindowInfo().pixelRatio
@@ -909,10 +912,7 @@
 					}
 					// #endif
 					image.onload = () => {
-						if (isDestroy) {
-							busy.value = false
-							return
-						}
+						if (isDestroy) return
 						ctx.save()
 						if (props.circleGuide && props.clipCircle) {
 							ctx.beginPath()
@@ -929,17 +929,19 @@
 						finishExport(board, context, exportW, exportH)
 					}
 					image.onerror = () => {
+						if (isDestroy) return
 						busy.value = false
-						if (!isDestroy) emit('error', msT('imageDecodeFailed', '图片解码失败'))
+						emit('error', msT('imageDecodeFailed', '图片解码失败'))
 					}
 					image.src = decodeSrc
 				},
 				fail: (_err) => {
+					if (isDestroy) return
 					busy.value = false
-					if (!isDestroy) emit('error', msT('canvasInitFailed', '画布初始化失败'))
+					emit('error', msT('canvasInitFailed', '画布初始化失败'))
 				},
 			})
-		})
+		}, instance)
 	}
 
 	function finishExport(
@@ -948,6 +950,7 @@
 		exportW: number,
 		exportH: number,
 	): void {
+		if (isDestroy) return
 		const q = props.quality > 0 && props.quality <= 1 ? props.quality : 1
 		const useJpg = q < 1 && !(props.circleGuide && props.clipCircle)
 		// #ifdef MP-WEIXIN
@@ -1127,10 +1130,12 @@
 		bindWebCorners()
 		// #endif
 		stageMeasureTimer = setTimeout(() => {
+			if (isDestroy) return
 			stageMeasureTimer = -1
 			measureStage()
 		}, 32)
 		stageRetryTimer = setTimeout(() => {
+			if (isDestroy) return
 			stageRetryTimer = -1
 			measureStage()
 		}, 280)

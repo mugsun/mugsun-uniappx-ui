@@ -111,7 +111,12 @@
 	let delayTimer = -1
 	let endTimer = -1
 	let activeAnim: UniAnimation | null = null
+	// #ifdef WEB
+	let webObserver: IntersectionObserver | null = null
+	// #endif
+	// #ifndef WEB
 	let ioObserver: UniNamespace.IntersectionObserver | null = null
+	// #endif
 	let revealedOnce = false
 	// #ifdef MP
 	let settleTimer = -1
@@ -455,18 +460,47 @@
 	}
 
 	function disconnectRevealObserver(): void {
+		// #ifdef WEB
+		if (webObserver != null) {
+			webObserver.disconnect()
+			webObserver = null
+		}
+		// #endif
+		// #ifndef WEB
 		if (ioObserver != null) {
 			try {
 				ioObserver.disconnect()
 			} catch (_) {}
 			ioObserver = null
 		}
+		// #endif
 	}
 
 	function setupRevealObserver(): void {
 		disconnectRevealObserver()
-		if (!props.revealOnScroll || revealedOnce || isDestroy || instance == null || instance.proxy == null) return
+		if (!props.revealOnScroll || revealedOnce || isDestroy) return
+		const reveal = (): void => {
+			if (isDestroy || revealedOnce) return
+			revealedOnce = true
+			disconnectRevealObserver()
+			executePlay(props.name, true, true)
+		}
 		try {
+			// #ifdef WEB
+			const raw = rootRef.value as any
+			const target = raw?.$el ?? raw
+			if (target == null || typeof Element == 'undefined' || !(target instanceof Element) || typeof IntersectionObserver == 'undefined') {
+				reveal()
+				return
+			}
+			const nativeObserver = new IntersectionObserver((entries) => {
+				if (webObserver == nativeObserver && entries.some(entry => entry.isIntersecting)) reveal()
+			})
+			webObserver = nativeObserver
+			nativeObserver.observe(target)
+			// #endif
+			// #ifndef WEB
+			if (instance == null || instance.proxy == null) return
 			// #ifdef MP
 			const mpScope = (instance.proxy as any).$scope
 			const ob =
@@ -478,17 +512,12 @@
 			const ob = uni.createIntersectionObserver(instance.proxy)
 			// #endif
 			ob.relativeToViewport({ bottom: 0 }).observe('.ms-animation', (res: any) => {
-				if (isDestroy || revealedOnce) return
-				if (res != null && res.intersectionRatio > 0) {
-					revealedOnce = true
-					disconnectRevealObserver()
-					executePlay(props.name, true, true)
-				}
+				if (res != null && res.intersectionRatio > 0) reveal()
 			})
 			ioObserver = ob
+			// #endif
 		} catch (_) {
-			revealedOnce = true
-			executePlay(props.name, true, true)
+			reveal()
 		}
 	}
 

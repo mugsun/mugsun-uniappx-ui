@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeIndex, msSafeNumber, msSafeString } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	/**
 	 * 上传宫格：支持受控与非受控选图、并发队列限流（规避小程序 10 并发上限）、原子状态合并（零丢更新竞态）、
@@ -166,7 +167,8 @@
 	const pendingQueue: string[] = []
 	const lastProgressAt = new Map<string, number>()
 	const lastProgressPct = new Map<string, number>()
-	let lastCommittedList: Record<string, any>[] | null = null
+	let lastCommittedSnapshot: Record<string, any>[] | null = null
+	let lastCommittedMirror: Record<string, any>[] | null = null
 	/** 响应式版本号：驱动 activeTasks/preparingGeneration 变更时上传中取消/删除按钮即时渲染 */
 	const activeTaskVersion = ref(0)
 
@@ -176,13 +178,11 @@
 	}
 
 	function readString(row: Record<string, any>, key: string, fallback: string): string {
-		const value = row[key]
-		return value == null ? fallback : (value as string)
+		return msSafeString(row[key], fallback)
 	}
 
 	function readNumber(row: Record<string, any>, key: string): number {
-		const value = row[key]
-		return value == null ? -1 : (value as number)
+		return msSafeNumber(row[key], -1)
 	}
 
 	/** App/MP 的 chooseImage 不返回 name，用路径尾段兜底，保证列表形态永远有文本 */
@@ -210,17 +210,37 @@
 	function cloneArray(src: Record<string, any>[]): Record<string, any>[] {
 		const out: Record<string, any>[] = []
 		for (let i = 0; i < src.length; i++) {
-			out.push(cloneRow(src[i]))
+			const row = msSafeRecord(src[i])
+			if (row != null) out.push(cloneRow(row))
 		}
 		return out
 	}
 
+	// 父层可能将快照包装成响应式代理。只跳过同一快照的原样回传，避免覆盖更新的上传进度。
+	function isUnchangedEcho(next: Record<string, any>[]): boolean {
+		const mirror = lastCommittedMirror
+		if (mirror == null || lastCommittedSnapshot == null) return false
+		const raw = toRaw(next)
+		if (raw != lastCommittedSnapshot || raw.length != mirror.length) return false
+		for (let i = 0; i < raw.length; i++) {
+			const row = msSafeRecord(raw[i])
+			const expected = mirror[i]
+			if (row == null) return false
+			const keys = Object.keys(row)
+			if (keys.length != Object.keys(expected).length) return false
+			for (const key of keys) {
+				if (!Object.prototype.hasOwnProperty.call(expected, key) || !Object.is(row[key], expected[key])) return false
+			}
+		}
+		return true
+	}
+
 	function externalSource(): Record<string, any>[] | null {
 		if (props.modelValue != null) {
-			return props.modelValue
+			return msSafeArray(props.modelValue)
 		}
 		if (props.fileList != null) {
-			return props.fileList
+			return msSafeArray(props.fileList)
 		}
 		return null
 	}
@@ -231,23 +251,27 @@
 	watch(
 		(): Record<string, any>[] | null => externalSource(),
 		(next: Record<string, any>[] | null) => {
-			if (next == null || next == innerList.value || next == lastCommittedList) {
-				return
-			}
+			if (next != null && isUnchangedEcho(next)) return
+			lastCommittedSnapshot = null
+			lastCommittedMirror = null
+			if (next == null) return
 			// 按同索引或按 url 匹配复用已有 _msUid 保持稳定 v-for key，避免外部删项/重排孤立在途上传任务
 			const prev = innerList.value
 			const usedPrevUids = new Set<string>()
 			const merged: Record<string, any>[] = []
 			for (let i = 0; i < next.length; i++) {
-				const row = cloneRow(next[i])
-				const explicitUid = readString(next[i], '_msUid', '')
+				const source = msSafeRecord(next[i])
+				if (source == null) continue
+				const row = cloneRow(source)
+				const explicitUid = readString(source, '_msUid', '')
 				if (explicitUid.length > 0) {
 					usedPrevUids.add(explicitUid)
 				} else {
 					const rowUrl = readString(row, 'url', '')
 					let matchedUid = ''
-					if (i < prev.length && readString(prev[i], 'url', '') == rowUrl) {
-						const cand = readString(prev[i], '_msUid', '')
+					const at = merged.length
+					if (at < prev.length && readString(prev[at], 'url', '') == rowUrl) {
+						const cand = readString(prev[at], '_msUid', '')
 						if (cand.length > 0 && !usedPrevUids.has(cand)) {
 							matchedUid = cand
 						}
@@ -310,10 +334,13 @@
 	)
 
 	function commitList(next: Record<string, any>[]): void {
-		lastCommittedList = next
 		innerList.value = next
-		emit('update:fileList', next)
-		emit('update:modelValue', next)
+		// 外部可原地修改 v-model。隔离数组和行，回写时仍按 _msUid 对账并取消孤立任务。
+		const snapshot = cloneArray(next)
+		lastCommittedSnapshot = snapshot
+		lastCommittedMirror = cloneArray(snapshot)
+		emit('update:fileList', snapshot)
+		emit('update:modelValue', snapshot)
 		_formField.notifyChange()
 	}
 
@@ -345,7 +372,8 @@
 	}
 
 	const effectiveCols = computed((): number => {
-		const base = props.column > 0 ? props.column : 4
+		const rawCol = msSafeNumber(props.column, 4)
+		const base = rawCol > 0 ? Math.min(12, Math.max(1, Math.floor(rawCol))) : 4
 		if (winSize.width.value > 0 && winSize.width.value < 360 && base > 3) {
 			return 3
 		}
@@ -356,9 +384,8 @@
 	})
 
 	const resolvedTileHeight = computed((): string => {
-		if (props.tileHeight.length > 0) {
-			return props.tileHeight
-		}
+		const height = msSafeString(props.tileHeight)
+		if (height.length > 0) return height
 		const cols = effectiveCols.value
 		const avail = Math.min(winSize.width.value > 64 ? winSize.width.value - 64 : 310, 680)
 		const gapTotal = (cols - 1) * 8
@@ -577,7 +604,7 @@
 	}
 
 	function hasUploader(): boolean {
-		return props.action.length > 0 || props.customRequest != null
+		return msSafeString(props.action).length > 0 || props.customRequest != null
 	}
 
 	function pumpQueue(): void {
@@ -646,9 +673,9 @@
 				let ret: any = null
 				try {
 					ret = props.customRequest({
-						url: props.action,
+						url: msSafeString(props.action),
 						filePath: filePath,
-						name: props.name.length > 0 ? props.name : 'file',
+						name: msSafeString(props.name) || 'file',
 						headers: props.headers,
 						formData: props.formData,
 						onProgress: (rawPct: number) => {
@@ -728,9 +755,9 @@
 			let nativeTask: any = null
 			try {
 				nativeTask = uni.uploadFile({
-					url: props.action,
+					url: msSafeString(props.action),
 					filePath: filePath,
-					name: props.name.length > 0 ? props.name : 'file',
+					name: msSafeString(props.name) || 'file',
 					header: props.headers,
 					formData: props.formData,
 					success: (res) => {
@@ -872,7 +899,7 @@
 	}
 
 	function retry(index: number): void {
-		if (_effDisabled.value || index < 0 || index >= innerList.value.length) {
+		if (_effDisabled.value || msSafeIndex(index, innerList.value.length) < 0) {
 			return
 		}
 		const curStatus = readString(innerList.value[index], 'status', 'done')
@@ -899,9 +926,9 @@
 	}
 
 	function abort(index?: number): void {
-		if (index != null) {
+		if (typeof index != 'undefined') {
 			const src = innerList.value
-			if (index < 0 || index >= src.length) {
+			if (msSafeIndex(index, src.length) < 0) {
 				return
 			}
 			const uid = readString(src[index], '_msUid', '')
@@ -1153,7 +1180,7 @@
 			next.push(accepted[i])
 		}
 		commitList(next)
-		emit('add', accepted)
+		emit('add', cloneArray(accepted))
 		if (useAction && props.autoUpload) {
 			for (let i = 0; i < accepted.length; i++) {
 				enqueueUpload(readString(accepted[i], '_msUid', ''))

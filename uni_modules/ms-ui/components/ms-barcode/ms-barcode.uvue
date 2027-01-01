@@ -1,4 +1,8 @@
 <script setup lang="ts">
+	import { msSafeString } from '../../common/runtime-safe'
+	// #ifdef WEB
+	import { syncMsA11y } from '../../common/a11y'
+	// #endif
 	// #ifdef MP-WEIXIN
 	import { exportMpCanvasPng } from '../../common/mp-canvas-export'
 	// #endif
@@ -9,7 +13,7 @@
 	 */
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
-	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
+	import { bindMsA11y } from '../../common/a11y'
 	import { encodeBarcode, type BarcodeEncodeKind } from './barcode-encode'
 
 	defineOptions({
@@ -125,8 +129,9 @@
 		return 'ms-barcode__error ms-barcode__error--' + sizeKey.value
 	})
 
+	const safeValue = computed((): string => msSafeString(props.value))
 	const encoded = computed(() => {
-		return encodeBarcode(props.encode, props.value)
+		return encodeBarcode(props.encode, safeValue.value)
 	})
 
 	const segs = computed((): BarSeg[] => {
@@ -169,16 +174,15 @@
 		if (hasValidCode.value) {
 			return ''
 		}
-		if (props.value.length == 0) {
+		if (safeValue.value.length == 0) {
 			return 'empty'
 		}
 		return 'invalid'
 	})
 
 	const errorDisplayText = computed((): string => {
-		if (props.errorText.length > 0) {
-			return props.errorText
-		}
+		const text = msSafeString(props.errorText)
+		if (text.length > 0) return text
 		return errorReason.value == 'empty' ? msConfig.t('barcodeEmpty', '条码内容为空') : msConfig.t('barcodeInvalidFormat', '条码内容不符合当前制式')
 	})
 
@@ -190,15 +194,17 @@
 		return encoded.value.label
 	})
 
+	// #ifdef WEB
 	function syncA11y(): void {
 		const fallbackLabel = hasValidCode.value
 			? msConfig.t('a11yBarcode', '条形码') + ' ' + labelText.value
 			: errorDisplayText.value
 		syncMsA11y(rootRef.value, {
 			role: isInteractive.value ? 'button' : 'img',
-			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : fallbackLabel,
+			'aria-label': msSafeString(props.ariaLabel) || fallbackLabel,
 		})
 	}
+	// #endif
 
 	function drawBarsOnCtx(
 		ctx: CanvasRenderingContext2D,
@@ -426,7 +432,7 @@
 				resolve(false)
 				return
 			}
-			const data = labelText.value.length > 0 ? labelText.value : props.value
+			const data = labelText.value.length > 0 ? labelText.value : safeValue.value
 			if (data.length == 0) {
 				resolve(false)
 				return
@@ -666,14 +672,16 @@
 	}
 
 	watch(
-		(): string => props.encode + '\n' + props.value + '\n' + sizeKey.value,
+		(): string => props.encode + '\n' + safeValue.value + '\n' + sizeKey.value,
 		() => {
+			// #ifdef WEB
 			syncA11y()
+			// #endif
 			if (!hasValidCode.value) {
 				hasPainted.value = false
 				dropBoard()
 				emit('error', {
-					value: props.value,
+					value: safeValue.value,
 					encode: props.encode,
 					reason: errorReason.value,
 				})
@@ -695,14 +703,18 @@
 		}
 	})
 
+	// #ifdef WEB
 	watch(
-		(): string => props.ariaLabel + '|' + (isInteractive.value ? '1' : '0') + '|' + msConfig.locale.value,
+		(): string => msSafeString(props.ariaLabel) + '|' + (isInteractive.value ? '1' : '0') + '|' + msConfig.locale.value,
 		() => syncA11y(),
 	)
+	// #endif
 
 	onMounted(() => {
 		isMounted = true
+		// #ifdef WEB
 		syncA11y()
+		// #endif
 		if (hasValidCode.value) {
 			// #ifdef MP-WEIXIN
 			clearRetryTimer()

@@ -2,6 +2,7 @@
 	// #ifdef MP-WEIXIN
 	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
 	// #endif
+	import { msSafeArray, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig, useMsZIndex } from '../../common/config-context'
 	import { msNextTick } from '../../common/next-tick'
 	import IllustrationArt from '../ms-empty/illustration-art.uvue'
@@ -150,9 +151,9 @@
 	const slots = useSlots()
 	let activeRootAnim: UniAnimation | null = null
 
-	const hasHeaderSlot = computed((): boolean => slots['header'] != null)
-	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
-	const hasActionSlot = computed((): boolean => slots['action'] != null)
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
 
 	// 120Hz 手势实时状态（非 MP 端直写 UniElement.style，零 Vue Diff；MP 端通过 mpStageStyle 驱动）
 	let gScale = 1
@@ -306,9 +307,9 @@
 
 	const slides = computed((): ViewerSlide[] => {
 		const out: ViewerSlide[] = []
-		const list = Array.isArray(props.images) ? props.images : ([] as string[])
+		const list = msSafeArray(props.images)
 		for (let i = 0; i < list.length; i++) {
-			out.push({ src: list[i] ?? '', index: i } as ViewerSlide)
+			out.push({ src: msSafeString(list[i]), index: i } as ViewerSlide)
 		}
 		return out
 	})
@@ -367,10 +368,7 @@
 	}
 
 	const currentCaption = computed((): string => {
-		if (active.value >= 0 && active.value < props.captions.length) {
-			return props.captions[active.value]
-		}
-		return ''
+		return msSafeString(msSafeArray(props.captions)[active.value])
 	})
 
 	const indexText = computed((): string => {
@@ -381,13 +379,13 @@
 		return (active.value + 1).toString() + ' / ' + total.toString()
 	})
 
-	const showNav = computed((): boolean => {
-		return !chromeHidden.value && (hasHeaderSlot.value || props.showIndex || props.closeBtn || props.deleteBtn)
-	})
+	function showNav(): boolean {
+		return !chromeHidden.value && (hasSlot('header') || props.showIndex || props.closeBtn || props.deleteBtn)
+	}
 
-	const showFooter = computed((): boolean => {
-		return !chromeHidden.value && (hasFooterSlot.value || hasActionSlot.value || props.saveBtn || currentCaption.value.length > 0)
-	})
+	function showFooter(): boolean {
+		return !chromeHidden.value && (hasSlot('footer') || hasSlot('action') || props.saveBtn || currentCaption.value.length > 0)
+	}
 
 	const canPrev = computed((): boolean => {
 		return slides.value.length > 1 && (active.value > 0 || props.circular)
@@ -397,15 +395,16 @@
 		return slides.value.length > 1 && (active.value < slides.value.length - 1 || props.circular)
 	})
 
+	const activeSrc = computed((): string => {
+		const idx = active.value
+		const slide = Number.isInteger(idx) ? slides.value[idx] : null
+		return slide != null ? msSafeString(slide.src) : ''
+	})
+
 	function clampIndex(raw: number): number {
-		let next = raw
-		if (next < 0) {
-			next = 0
-		}
-		if (slides.value.length > 0 && next > slides.value.length - 1) {
-			next = slides.value.length - 1
-		}
-		return next
+		const length = slides.value.length
+		if (!Number.isFinite(raw) || length == 0) return 0
+		return Math.max(0, Math.min(Math.trunc(raw), length - 1))
 	}
 
 	function cancelRootAnim(): void {
@@ -657,6 +656,7 @@
 	}
 
 	function goTo(index: number): void {
+		if (isDestroy || !Number.isFinite(index)) return
 		const next = clampIndex(index)
 		if (next == active.value) {
 			return
@@ -886,6 +886,7 @@
 
 	function onChange(event: UniSwiperChangeEvent): void {
 		const next = event.detail.current
+		if (!Number.isInteger(next) || next < 0 || next >= slides.value.length) return
 		if (next == active.value) {
 			return
 		}
@@ -962,7 +963,12 @@
 				return
 			}
 			const idx = active.value
-			const src = slides.value[idx].src
+			const slide = slides.value[idx]
+			if (!Number.isInteger(idx) || slide == null) {
+				resolve(false)
+				return
+			}
+			const src = msSafeString(slide.src)
 			if (src.length == 0) {
 				resolve(false)
 				return
@@ -1316,8 +1322,9 @@
 			<!-- #endif -->
 		</view>
 
-		<view v-if="showNav" class="ms-image-viewer__nav" :style="navStyle">
-			<slot name="header" :index="active" :total="slides.length" :close="close">
+		<view v-if="showNav()" class="ms-image-viewer__nav" :style="navStyle">
+			<slot v-if="hasSlot('header')" name="header" :index="active" :total="slides.length" :close="close" />
+			<template v-else>
 				<view
 					v-if="closeBtn"
 					class="ms-image-viewer__btn"
@@ -1352,12 +1359,13 @@
 					<ms-icon name="delete-bin-line" size="md" tone="inverse" :pressable="false" />
 				</view>
 				<view v-else class="ms-image-viewer__btn ms-image-viewer__btn--ghost" />
-			</slot>
+			</template>
 		</view>
 
-		<view v-if="showFooter" class="ms-image-viewer__footer" :style="footerStyle">
+		<view v-if="showFooter()" class="ms-image-viewer__footer" :style="footerStyle">
 			<view class="ms-image-viewer__footer-hairline" />
-			<slot name="footer" :index="active" :caption="currentCaption" :save="saveCurrent">
+			<slot v-if="hasSlot('footer')" name="footer" :index="active" :caption="currentCaption" :save="saveCurrent" />
+			<template v-else>
 				<text v-if="currentCaption.length > 0" class="ms-image-viewer__caption">{{ currentCaption }}</text>
 				<view class="ms-image-viewer__footer-actions">
 					<view
@@ -1374,9 +1382,9 @@
 						<ms-icon name="download-line" size="sm" tone="inverse" :pressable="false" />
 						<text class="ms-image-viewer__save-text" flatten>{{ saving ? msConfig.t('saving', '保存中…') : msConfig.t('saveImage', '保存图片') }}</text>
 					</view>
-					<slot name="action" :index="active" :src="slides.length > active ? slides[active].src : ''" />
+					<slot v-if="hasSlot('action')" name="action" :index="active" :src="activeSrc" />
 				</view>
-			</slot>
+			</template>
 		</view>
 	</view>
 </template>

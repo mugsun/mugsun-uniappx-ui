@@ -2,6 +2,8 @@
  * ms-table 纯 TS 布局与数据辅助函数：列拆分、数值/本地化排序、可勾选过滤与汇总行计算。
  */
 
+import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
+
 export type TableFixedSide = 'left' | 'right' | ''
 export type TableAlign = 'left' | 'center' | 'right'
 
@@ -30,7 +32,7 @@ export type TableSelectionState = {
 }
 
 export function readTableString(row: Record<string, any>, key: string): string {
-	const value = row[key]
+	const value = msSafeRecord(row)?.[key]
 	return value == null ? '' : ('' + value)
 }
 
@@ -38,6 +40,7 @@ const fallbackRowKeys = new WeakMap<Record<string, any>, string>()
 let nextRowId = 0
 
 export function resolveRowKey(row: Record<string, any>, rowKey: string): string {
+	if (msSafeRecord(row) == null) return ''
 	const key = rowKey.length > 0 ? readTableString(row, rowKey) : ''
 	if (key.length > 0) return key
 	const cached = fallbackRowKeys.get(row)
@@ -49,7 +52,7 @@ export function resolveRowKey(row: Record<string, any>, rowKey: string): string 
 }
 
 export function readTableBool(row: Record<string, any>, key: string, fallback: boolean): boolean {
-	const value = row[key]
+	const value = msSafeRecord(row)?.[key]
 	if (value == null) {
 		return fallback
 	}
@@ -93,8 +96,10 @@ export function isRowCheckable(row: Record<string, any>): boolean {
 
 export function buildColMetas(columns: Record<string, any>[], minWidth: number): TableColMeta[] {
 	const list: TableColMeta[] = [] as TableColMeta[]
-	for (let i = 0; i < columns.length; i++) {
-		const col = columns[i]
+	const source = msSafeArray(columns)
+	for (let i = 0; i < source.length; i++) {
+		const col = msSafeRecord(source[i])
+		if (col == null) continue
 		list.push({
 			key: readTableString(col, 'key'),
 			title: readTableString(col, 'title'),

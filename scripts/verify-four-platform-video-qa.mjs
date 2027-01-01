@@ -38,14 +38,15 @@ function sha256File(p) {
 	return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
 }
 
-import { extractPagesFromPagesJson } from './qa-ledger.mjs'
+import { extractPagesFromPagesJson, parsePlatforms, readMotionReport } from './qa-ledger.mjs'
 
 const ledgerPath = getArg('--ledger')
 const pagesJsonPath = getArg('--pages-json', '')
-const platforms = getArg('--platforms', 'harmony,android,ios,mp-weixin')
-	.split(',')
-	.map((s) => s.trim())
-	.filter(Boolean)
+const platforms = parsePlatforms(argv)
+if (platforms.length === 0) {
+	console.error('FAIL: [InvalidPlatforms] --platforms requires at least one name')
+	process.exit(2)
+}
 const minFrames = Math.max(2, Number(getArg('--min-frames', '10')) || 10)
 const minVideoBytes = Math.max(256, Number(getArg('--min-video-bytes', '4096')) || 4096)
 const minFilmstripBytes = Math.max(256, Number(getArg('--min-filmstrip-bytes', '4096')) || 4096)
@@ -142,6 +143,11 @@ for (const plat of platforms) {
 			continue
 		}
 
+		const actionsCount = entry.actionsExecuted
+		if (typeof actionsCount !== 'number' || !Number.isSafeInteger(actionsCount) || actionsCount < 1) {
+			fail('StaticVideoNoInteraction', loc, 'actionsExecuted 必须是正安全整数', '记录真实交互次数并重新打卡')
+		}
+
 		// 2. Files must exist and meet size floor
 		const { videoPath, filmstripPath, reportPath } = entry
 		let filesOk = true
@@ -176,7 +182,7 @@ for (const plat of platforms) {
 		if (filesOk) {
 			let rep = null
 			try {
-				rep = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+				rep = readMotionReport(reportPath)
 			} catch (_e) {
 				fail('MissingOrEmptyFile', loc, `运动分析报告 JSON 损坏：${reportPath}`, '重新运行 video-motion-gate.mjs')
 			}
@@ -242,7 +248,6 @@ for (const plat of platforms) {
 				const totalFrames = Number(rep.totalFrames || 0)
 				const m = rep.metrics || {}
 				const hadReal = m.hadRealInteraction === true || Number(m.motionFrameCount || 0) > 0 || Number(m.localMotionFrameCount || 0) > 0
-				const actionsCount = Number(entry.actionsExecuted ?? rep.actionsExecuted ?? 0)
 				if (totalFrames < minFrames) {
 					fail(
 						'StaticVideoNoInteraction',
@@ -251,7 +256,7 @@ for (const plat of platforms) {
 						`延长真实交互录制时长并按 8–12 fps 完整抽帧`,
 					)
 				}
-				if (!hadReal || actionsCount < 1) {
+				if (!hadReal) {
 					fail(
 						'StaticVideoNoInteraction',
 						loc,
@@ -279,6 +284,9 @@ for (const plat of platforms) {
 		}
 
 		// 7. Zero runtime errors
+		if (entry.logCaptureStatus !== 'captured') {
+			fail('MissingLogCapture', loc, '缺少成功的运行日志采集记录', '重新采集日志，成功后传入 --log-capture-status captured')
+		}
 		if (entry.runtimeErrors !== 0) {
 			fail(
 				'RuntimeErrorsDetected',

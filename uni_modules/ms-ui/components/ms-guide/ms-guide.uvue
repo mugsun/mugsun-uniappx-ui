@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeIndex } from '../../common/runtime-safe'
 	/**
 	 * 引导层：按需挂载（闲置零节点）、支持目标作用域透传（微信小程序自定义组件 Shadow DOM）、
 	 * 目标出屏自动 uni.pageScrollTo 滚入视口、实测卡片真实高度防遮挡溢出、测量失败自动降级居中遮罩、
@@ -111,13 +112,18 @@
 	const hasFooterSlot = computed((): boolean => slots['footer'] != null)
 
 	const externalCurrent = computed((): number => {
-		return props.modelValue != null ? props.modelValue : props.current
+		const raw = props.modelValue != null ? props.modelValue : props.current
+		return typeof raw == 'number' && Number.isInteger(raw) ? raw : -1
 	})
 
+	const safeSteps = computed((): Record<string, any>[] =>
+		msSafeArray(props.steps).filter((row: Record<string, any>): boolean => msSafeRecord(row) != null),
+	)
 	const step = ref<number>(externalCurrent.value)
+	const visible = computed((): boolean => msSafeIndex(step.value, safeSteps.value.length) >= 0)
 	const effectiveZIndex = useMsZIndex(
 		(): number => props.zIndex,
-		(): boolean => step.value >= 0 && step.value < props.steps.length,
+		(): boolean => visible.value,
 	)
 	const ringLeft = ref<number>(0)
 	const ringTop = ref<number>(0)
@@ -183,8 +189,7 @@
 		return typeof v == 'string' ? v : v.toString()
 	}
 
-	const total = computed((): number => props.steps.length)
-	const visible = computed((): boolean => step.value >= 0 && step.value < total.value)
+	const total = computed((): number => safeSteps.value.length)
 	const isDialog = computed((): boolean => props.mode == 'dialog')
 	const contentReady = computed((): boolean => isDialog.value || measureDone.value)
 	const innerReady = computed((): boolean => {
@@ -206,7 +211,7 @@
 
 	const activeRow = computed((): Record<string, any> => {
 		if (!visible.value) return {} as Record<string, string | number>
-		return props.steps[step.value]
+		return safeSteps.value[step.value]
 	})
 
 	const title = computed((): string => (visible.value ? readStr(activeRow.value, 'title') : ''))
@@ -405,7 +410,7 @@
 		}
 		const seq = measureSeq
 		syncWindowSize()
-		if (index < 0 || index >= total.value) {
+		if (msSafeIndex(index, safeSteps.value.length) < 0) {
 			measured.value = false
 			measureDone.value = false
 			return
@@ -416,7 +421,7 @@
 			measureCardHeight(seq)
 			return
 		}
-		const targetId = readStr(props.steps[index], 'targetId')
+		const targetId = readStr(safeSteps.value[index], 'targetId')
 		if (targetId.length == 0) {
 			measured.value = false
 			measureDone.value = true
@@ -643,8 +648,8 @@
 
 	const stepsSig = computed((): string => {
 		const parts: string[] = []
-		for (let i = 0; i < props.steps.length; i++) {
-			parts.push(readStr(props.steps[i], 'targetId') + '|' + readStr(props.steps[i], 'title') + '|' + readStr(props.steps[i], 'content'))
+		for (let i = 0; i < safeSteps.value.length; i++) {
+			parts.push(readStr(safeSteps.value[i], 'targetId') + '|' + readStr(safeSteps.value[i], 'title') + '|' + readStr(safeSteps.value[i], 'content'))
 		}
 		return parts.join(';')
 	})

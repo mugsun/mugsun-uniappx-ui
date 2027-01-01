@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeNumber, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	/**
 	 * 选择器：弹层开合经 ms-popup → UniElement.animate；取消/确定 hover opacity。
@@ -115,7 +116,7 @@
 	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无选项', 'emptyOptionShort'))
 
 	const currentVal = computed((): number[] => {
-		return props.modelValue != null ? props.modelValue! : props.value
+		return msSafeArray(props.modelValue ?? props.value)
 	})
 
 	/** 成品用法：内部开合；仍可用 v-model:visible 受控 */
@@ -139,8 +140,9 @@
 
 	const columns = computed((): PickerColumn[] => {
 		const list: PickerColumn[] = []
-		for (let i = 0; i < props.options.length; i++) {
-			const raw = props.options[i]
+		const options = msSafeArray(props.options)
+		for (let i = 0; i < options.length; i++) {
+			const raw = options[i]
 			if (raw == null) {
 				continue
 			}
@@ -157,7 +159,8 @@
 				} as PickerOption)
 				continue
 			}
-			const row = raw as Record<string, any>
+			const row = msSafeRecord(raw)
+			if (row == null) continue
 			const column = readNumber(row, 'column')
 			while (list.length <= column) {
 				list.push({ column: list.length, items: [] as PickerOption[] } as PickerColumn)
@@ -513,7 +516,7 @@
 			if (i > 0) {
 				key += ','
 			}
-			key += list[i].toString()
+			key += msSafeNumber(list[i]).toString()
 		}
 		return key
 	}

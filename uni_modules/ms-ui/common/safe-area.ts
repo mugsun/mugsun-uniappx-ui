@@ -3,7 +3,8 @@
  * 微信小程序右上角胶囊与 Web 差异。采用全局共享响应式 store + 引用计数窗口尺寸监听，
  * 多实例挂载不重复注册、全端支持旋转/分屏/折叠屏动态刷新。
  */
-import { getCurrentInstance, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { getCurrentInstance, onMounted, onUnmounted, ref } from 'vue'
+import { msNextTick } from './next-tick'
 
 export type MsSafeAreaMetrics = {
 	/** 顶部安全区高度（px，含状态栏） */
@@ -114,12 +115,14 @@ export function getMsSafeArea(): MsSafeAreaMetrics {
 /** 全局共享响应式安全区指标，多处挂载 ms-safe-area 共享同一份状态与窗口监听 */
 export const msSafeAreaMetrics = ref<MsSafeAreaMetrics>(getMsSafeArea())
 
+// #ifdef WEB || MP
 let resizeRefCount = 0
 let resizeBound = false
 
 function onGlobalWindowResize(): void {
-	msSafeAreaMetrics.value = getMsSafeArea()
+	refreshMsSafeArea()
 }
+// #endif
 
 export function refreshMsSafeArea(): void {
 	msSafeAreaMetrics.value = getMsSafeArea()
@@ -167,6 +170,7 @@ export function isMpNativeNavPage(): boolean {
 	return false
 }
 
+// #ifdef WEB || MP
 function retainResizeListener(): void {
 	resizeRefCount = resizeRefCount + 1
 	if (!resizeBound) {
@@ -187,19 +191,24 @@ function releaseResizeListener(): void {
 	}
 }
 
-/** 响应式安全区组合函数（共享全局 store + 全端自动监听旋转/分屏/折叠屏） */
+// #endif
+
+/** Web 与小程序共享监听，App 由页面 onResize 同步。 */
 export function useSafeArea() {
 	refreshMsSafeArea()
-	if (getCurrentInstance() != null) {
-		retainResizeListener()
+	const instance = getCurrentInstance()
+	if (instance != null) {
 		onMounted(() => {
-			nextTick(() => {
+			msNextTick(() => {
 				refreshMsSafeArea()
-			})
+			}, instance)
 		})
+		// #ifdef WEB || MP
+		retainResizeListener()
 		onUnmounted(() => {
 			releaseResizeListener()
 		})
+		// #endif
 	}
 	return {
 		metrics: msSafeAreaMetrics,

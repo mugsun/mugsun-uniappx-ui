@@ -74,6 +74,35 @@ function runNode(script, args) {
 	return { status: r.status, combined: `${r.stdout || ''}\n${r.stderr || ''}` }
 }
 
+function checkInvalidReports(markArgs, ledgerPath, validCase, plat) {
+	const original = fs.readFileSync(ledgerPath, 'utf8')
+	const mdPath = path.join(path.dirname(ledgerPath), 'LEDGER.md')
+	const originalMd = fs.readFileSync(mdPath, 'utf8')
+	const reportPath = path.join(tmpDir, 'invalid-report.json')
+	const file = path.join(tmpDir, 'invalid-report-ledger.json')
+	const fixture = structuredClone(validCase)
+	fixture.platforms[plat].reportPath = reportPath
+	const verifyArgs = ['--ledger', file, '--platforms', plat, '--min-video-bytes', '512', '--min-filmstrip-bytes', '512']
+	const badArgs = markArgs.slice()
+	badArgs[badArgs.indexOf('--report') + 1] = reportPath
+	fs.writeFileSync(file, JSON.stringify({ cases: [fixture] }))
+	for (const raw of ['null', 'false', '0', '""', '[]', '{']) {
+		fs.writeFileSync(reportPath, raw)
+		const verify = runNode(FOUR_PLAT_GATE, verifyArgs)
+		assertCase(`[Base-Fail] verifier rejects report ${raw}`,
+			verify.status === 1 && verify.combined.includes('[MissingOrEmptyFile]'), verify.combined)
+		const mark = runNode(QA_LEDGER, badArgs)
+		assertCase(`[Base-Fail] mark rejects report ${raw} without changing ledger`,
+			mark.status === 1 && mark.combined.includes('[InvalidMotionReport]') &&
+			fs.readFileSync(ledgerPath, 'utf8') === original && fs.readFileSync(mdPath, 'utf8') === originalMd, mark.combined)
+	}
+	delete fixture.platforms[plat].actionsExecuted
+	fs.writeFileSync(file, JSON.stringify({ cases: [fixture] }))
+	const both = runNode(FOUR_PLAT_GATE, verifyArgs)
+	assertCase('[Base-Fail] malformed report does not hide missing actions',
+		both.status === 1 && both.combined.includes('[MissingOrEmptyFile]') && both.combined.includes('[StaticVideoNoInteraction]'), both.combined)
+}
+
 try {
 	// Synthetic videos:
 	// A: Truly static patterned frame (looks like real UI with colored blocks, zero change over 1.6s)
@@ -275,10 +304,29 @@ try {
 				reportPath: path.join(caseOut, `${caseName}-motion-report.json`),
 				actionsExecuted: 2,
 				runtimeErrors: 0,
+				logCaptureStatus: 'captured',
 				frameNotes: [`F01 0.00s 初始态渲染正常；F06 0.50s 触发交互状态切换无裁切无回弹`],
 				criticVerdict: 'APPROVE',
 			}
 		}
+	}
+
+	for (const [key, value, expected] of [
+		['actionsExecuted', undefined, 'StaticVideoNoInteraction'],
+		['actionsExecuted', '2', 'StaticVideoNoInteraction'],
+		['actionsExecuted', 0, 'StaticVideoNoInteraction'],
+		['actionsExecuted', 1.5, 'StaticVideoNoInteraction'],
+		['actionsExecuted', Number.MAX_SAFE_INTEGER + 1, 'StaticVideoNoInteraction'],
+		['runtimeErrors', undefined, 'RuntimeErrorsDetected'],
+		['logCaptureStatus', undefined, 'MissingLogCapture'],
+		['logCaptureStatus', 'failed', 'MissingLogCapture'],
+	]) {
+		const bad = structuredClone(validCases)
+		bad[0].platforms.ios[key] = value
+		const file = path.join(tmpDir, 'invalid-record.json')
+		fs.writeFileSync(file, JSON.stringify({ cases: bad }))
+		const result = runNode(FOUR_PLAT_GATE, ['--ledger', file, '--min-video-bytes', '512', '--min-filmstrip-bytes', '512'])
+		assertCase(`[Base-Fail] verifier rejects ${key}=${value}`, result.status === 1 && result.combined.includes('[' + expected + ']'), result.combined)
 	}
 
 	// 6. Base-Fail: 4-platform ledger missing mp-weixin (compile-only shortcut)
@@ -326,6 +374,7 @@ try {
 		reportPath: path.join(dupOut, 'ios-fab-dup-motion-report.json'),
 		actionsExecuted: 2,
 		runtimeErrors: 0,
+		logCaptureStatus: 'captured',
 		frameNotes: ['F01 0.00s 假装看图'],
 		criticVerdict: 'APPROVE',
 	}
@@ -384,7 +433,7 @@ try {
 				pages: [
 					{ path: 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog', style: { navigationStyle: 'custom' } },
 				],
-				subPackages: [
+				subpackages: [
 					{
 						root: 'pages/demo/basic',
 						name: 'demo-basic',
@@ -449,6 +498,35 @@ try {
 	const ledgerOutDir = path.join(tmpDir, 'qa-ledger-e2e')
 	const initRes = runNode(QA_LEDGER, ['init', '--out', ledgerOutDir, '--pages-json', twoPagesJson])
 	const e2eLedgerPath = path.join(ledgerOutDir, 'LEDGER.json')
+	const uniqueOut = path.join(tmpDir, 'unique-platforms')
+	const uniqueInit = runNode(QA_LEDGER, ['init', '--out', uniqueOut, '--pages-json', twoPagesJson,
+		'--platforms', ' ios,custom-os, ios ,android,custom-os, '])
+	const unique = JSON.parse(fs.readFileSync(path.join(uniqueOut, 'LEDGER.json'), 'utf8'))
+	assertCase('[Head-Pass] init deduplicates platforms in first-seen order and keeps custom names',
+		uniqueInit.status === 0 && unique.requiredPlatforms.join() === 'ios,custom-os,android' &&
+		uniqueInit.combined.includes('cells=' + unique.navigablePages * 3), uniqueInit.combined)
+	for (const raw of ['', ',', '  ,  ', '   ']) {
+		const out = path.join(tmpDir, 'empty-platforms')
+		const init = runNode(QA_LEDGER, ['init', '--out', out, '--pages-json', twoPagesJson, '--platforms', raw])
+		assertCase(`[Base-Fail] init rejects --platforms "${raw}"`,
+			init.status === 2 && init.combined.includes('[InvalidPlatforms]') && !fs.existsSync(path.join(out, 'LEDGER.json')), init.combined)
+		const verify = runNode(FOUR_PLAT_GATE, ['--ledger', e2eLedgerPath, '--platforms', raw])
+		assertCase(`[Base-Fail] verifier rejects --platforms "${raw}"`,
+			verify.status === 2 && verify.combined.includes('[InvalidPlatforms]'), verify.combined)
+	}
+	for (const position of ['at end', 'before next flag']) {
+		const dangling = args => position === 'at end' ? [...args, '--platforms'] : ['--platforms', ...args]
+		const out = path.join(tmpDir, 'missing-platforms-' + position)
+		const init = runNode(QA_LEDGER, ['init', ...dangling(['--out', out, '--pages-json', twoPagesJson])])
+		assertCase(`[Base-Fail] init rejects --platforms ${position}`,
+			init.status === 2 && init.combined.includes('[InvalidPlatforms]') && !fs.existsSync(path.join(out, 'LEDGER.json')), init.combined)
+		const verify = runNode(FOUR_PLAT_GATE, dangling(['--ledger', e2eLedgerPath]))
+		assertCase(`[Base-Fail] verifier rejects --platforms ${position}`,
+			verify.status === 2 && verify.combined.includes('[InvalidPlatforms]'), verify.combined)
+	}
+	const singleOut = path.join(tmpDir, 'single-platform')
+	const singlePath = path.join(singleOut, 'LEDGER.json')
+	const singleInit = runNode(QA_LEDGER, ['init', '--out', singleOut, '--pages-json', twoPagesJson, '--platforms', ' ios, '])
 	const pendingCheck = runNode(FOUR_PLAT_GATE, [
 		'--ledger',
 		e2eLedgerPath,
@@ -462,7 +540,7 @@ try {
 	for (let ri = 0; ri < routes.length; ri++) {
 		for (const plat of platforms) {
 			const e = validCases[ri].platforms[plat]
-			const markRes = runNode(QA_LEDGER, [
+			const markArgs = [
 				'mark',
 				'--ledger',
 				e2eLedgerPath,
@@ -476,6 +554,8 @@ try {
 				e.filmstripPath,
 				'--report',
 				e.reportPath,
+				'--log-capture-status',
+				'captured',
 				'--actions',
 				'2',
 				'--runtime-errors',
@@ -484,10 +564,35 @@ try {
 				e.frameNotes[0],
 				'--verdict',
 				'APPROVE',
-			])
+			]
+			if (ri === 0 && plat === platforms[0]) {
+				checkInvalidReports(markArgs, e2eLedgerPath, validCases[ri], plat)
+				for (const [flag, replacement] of [
+					['--actions'], ['--runtime-errors'], ['--log-capture-status'], ['--log-capture-status', 'failed'], ['--actions', '0'],
+				]) {
+					const bad = markArgs.slice()
+					bad.splice(bad.indexOf(flag), 2, ...(replacement ? [flag, replacement] : []))
+					const result = runNode(QA_LEDGER, bad)
+					assertCase(`[Base-Fail] mark rejects ${flag}=${replacement}`, result.status === 1 && result.combined.includes('[MissingRuntimeEvidence]'), result.combined)
+				}
+				const fail = runNode(QA_LEDGER, [...markArgs.slice(0, 7), '--status', 'FAIL', '--log-capture-status', 'failed'])
+				const record = JSON.parse(fs.readFileSync(e2eLedgerPath, 'utf8')).cases.find(c => c.route === routes[ri].route).platforms[plat]
+				assertCase('[Head-Pass] failed capture can record explicit FAIL without invented counts',
+					fail.status === 0 && record.status === 'FAIL' && record.logCaptureStatus === 'failed' &&
+					record.actionsExecuted === null && record.runtimeErrors === null, fail.combined)
+			}
+			const markRes = runNode(QA_LEDGER, markArgs)
 			if (markRes.status !== 0) throw new Error(`qa-ledger mark failed: ${markRes.combined}`)
+			if (plat === 'ios') {
+				const single = runNode(QA_LEDGER, markArgs.map(arg => arg === e2eLedgerPath ? singlePath : arg))
+				if (single.status !== 0) throw new Error(`single-platform mark failed: ${single.combined}`)
+			}
 		}
 	}
+	const singleCheck = runNode(FOUR_PLAT_GATE, ['--ledger', singlePath, '--pages-json', twoPagesJson, '--platforms', 'ios',
+		'--min-video-bytes', '512', '--min-filmstrip-bytes', '512'])
+	assertCase('[Head-Pass] single-platform init, mark and verification',
+		singleInit.status === 0 && singleCheck.status === 0 && singleCheck.combined.includes('FOUR_PLATFORM_VIDEO_QA_PASS'), singleCheck.combined)
 	const finalCheck = runNode(FOUR_PLAT_GATE, [
 		'--ledger',
 		e2eLedgerPath,

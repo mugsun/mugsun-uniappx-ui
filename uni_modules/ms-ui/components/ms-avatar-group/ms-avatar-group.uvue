@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { msTF } from '../../common/i18n'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -79,32 +80,45 @@
 		return 'default'
 	}
 
+	const safeList = computed(() => msSafeArray(props.list))
+	const avatarIndices = computed((): number[] => {
+		const indices: number[] = []
+		const list = safeList.value
+		for (let i = 0; i < list.length; i++) {
+			if (typeof list[i] == 'string' || msSafeRecord(list[i]) != null) indices.push(i)
+		}
+		return indices
+	})
+
+	const normalizedMaxCount = computed((): number =>
+		!Number.isFinite(props.maxCount) || props.maxCount < 0 ? -1 : Math.trunc(props.maxCount)
+	)
+
 	const hasOverflow = computed((): boolean => {
-		return props.maxCount >= 0 && props.list.length > props.maxCount
+		const max = normalizedMaxCount.value
+		return max >= 0 && avatarIndices.value.length > max
 	})
 
 	const visibleCount = computed((): number => {
 		if (!hasOverflow.value) {
-			return props.list.length
+			return avatarIndices.value.length
 		}
-		if (props.maxCount <= 1) {
-			return 0
-		}
-		return props.maxCount - 1
+		return Math.max(0, normalizedMaxCount.value - 1)
 	})
 
 	const overflowCount = computed((): number => {
 		if (!hasOverflow.value) {
 			return 0
 		}
-		return props.list.length - visibleCount.value
+		return avatarIndices.value.length - visibleCount.value
 	})
 
 	const visibleItems = computed((): NormalizedAvatar[] => {
 		const out: NormalizedAvatar[] = []
 		const limit = visibleCount.value
-		for (let i = 0; i < limit && i < props.list.length; i++) {
-			const raw = props.list[i]
+		for (let pos = 0; pos < limit && pos < avatarIndices.value.length; pos++) {
+			const i = avatarIndices.value[pos]
+			const raw = safeList.value[i]
 			if (typeof raw == 'string') {
 				const s = (raw as string).trim()
 				out.push({
@@ -191,9 +205,9 @@
 		if (props.haptic && props.clickable) {
 			msConfig.triggerHaptic('light')
 		}
-		const firstHiddenIdx = visibleCount.value
-		const firstHidden =
-			firstHiddenIdx < props.list.length ? props.list[firstHiddenIdx] : ({} as Record<string, any>)
+		const firstHiddenIdx = avatarIndices.value[visibleCount.value]
+		if (firstHiddenIdx == null) return
+		const firstHidden = safeList.value[firstHiddenIdx]
 		const payload: Record<string, any> = {
 			index: firstHiddenIdx,
 			item: firstHidden,
@@ -219,12 +233,14 @@
 		})
 	}
 
+	// #ifdef WEB
 	watch(
 		(): string => (hasOverflow.value ? overflowCount.value.toString() : '0') + '|' + (props.clickable ? '1' : '0'),
 		() => {
 			nextTick(() => syncOverflowA11y())
 		},
 	)
+	// #endif
 
 	onMounted(() => {
 		syncOverflowA11y()
@@ -237,11 +253,11 @@
 </script>
 
 <template>
-	<view v-if="list.length > 0" :class="rootClass">
+	<view v-if="avatarIndices.length > 0" :class="rootClass">
 		<view
-			v-for="item in visibleItems"
+			v-for="(item, pos) in visibleItems"
 			:key="item.key"
-			:class="itemWrapClass(item.index)"
+			:class="itemWrapClass(pos)"
 		>
 			<ms-avatar
 				:src="item.src"

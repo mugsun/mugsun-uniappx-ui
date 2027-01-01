@@ -5,6 +5,7 @@
 	 * 未勾选时先轻震提醒并弹出二次「同意并继续」确认框，支持 loading/disabled 防连点与扩展登录插槽。
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeRecord, msSafeString } from '../../../ms-ui/common/runtime-safe'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../../ms-ui/common/a11y'
 	import { useWindowSize } from '../../../ms-ui/common/window'
@@ -130,12 +131,12 @@
 	})
 
 	const agreementList = computed((): AuthAgreementItem[] => {
-		if (props.agreements != null && props.agreements.length > 0) {
-			return props.agreements
-		}
-		if (props.agreementText.length > 0) {
-			return [{ key: 'default', label: props.agreementText }]
-		}
+		const agreements = msSafeArray(props.agreements).filter(item =>
+			msSafeRecord(item) != null && typeof item.key == 'string' && typeof item.label == 'string',
+		)
+		if (agreements.length > 0) return agreements
+		const label = msSafeString(props.agreementText)
+		if (label.length > 0) return [{ key: 'default', label }]
 		return defaultAgreements.value
 	})
 

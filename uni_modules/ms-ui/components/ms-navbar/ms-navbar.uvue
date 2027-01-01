@@ -190,15 +190,10 @@
 	const effectiveBlur = computed((): boolean => props.blur && msConfig.allowGlass.value)
 
 	const fillStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		if (props.scrollTop >= 0) {
-			const limit = props.fadeThreshold > 0 ? props.fadeThreshold : 80
-			const ratio = Math.min(1, Math.max(0, props.scrollTop / limit))
-			const baseOpacity = effectiveBlur.value && props.theme == 'brand' ? 0.86 : 1
-			style['opacity'] = (ratio * baseOpacity).toFixed(3)
-			style['transition-duration'] = '0ms'
-		}
-		return style
+		const baseOpacity = effectiveBlur.value && props.theme == 'brand' ? 0.86 : 1
+		const limit = props.fadeThreshold > 0 ? props.fadeThreshold : 80
+		const ratio = props.scrollTop >= 0 ? Math.min(1, props.scrollTop / limit) : (props.transparent ? 0 : 1)
+		return { opacity: (ratio * baseOpacity).toFixed(3) }
 	})
 
 	const fillClass = computed((): string => {
@@ -217,7 +212,7 @@
 		if (props.transparent && props.scrollTop < 0) {
 			parts.push('ms-navbar__fill--clear')
 		}
-		if (msConfig.reducedMotion.value) {
+		if (props.scrollTop >= 0 || msConfig.reducedMotion.value) {
 			parts.push('ms-navbar__fill--no-motion')
 		}
 		return parts.join(' ')

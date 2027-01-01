@@ -63,6 +63,9 @@
 	const instance = getCurrentInstance()
 	const winSize = useWindowSize()
 	const holderRef = ref<UniElement | null>(null)
+	// #ifdef WEB
+	const sentinelRef = ref<UniElement | null>(null)
+	// #endif
 	const contentRef = ref<UniElement | null>(null)
 	const anchorTop = ref(0)
 	const measuredHeight = ref(0)
@@ -143,6 +146,7 @@
 		style['z-index'] = effectiveFixed.value ? props.zIndex + 200 : props.zIndex + 100
 		if (effectiveFixed.value) {
 			style['position'] = 'fixed'
+			style['transform'] = 'none'
 			style['top'] = Math.round(props.offsetTop + getWebWindowTop()).toString() + 'px'
 			if (holderWidth.value > 0 && holderLeft.value >= 0) {
 				style['left'] = Math.round(holderLeft.value).toString() + 'px'
@@ -232,11 +236,27 @@
 		if (isDestroy || props.disabled || !props.auto || !effectiveFixed.value) {
 			return
 		}
-		if (instance == null || instance.proxy == null || typeof uni.createIntersectionObserver != 'function') {
-			return
-		}
 		const topMargin = -(Math.round(props.offsetTop + getWebWindowTop()) + 1)
+		const update = (top: number): void => {
+			if (isDestroy || props.disabled) return
+			const nextStuck = top <= props.offsetTop + getWebWindowTop()
+			if (nextStuck && holderWidth.value <= 0) measure()
+			setStuckState(nextStuck)
+		}
 		try {
+			// #ifdef WEB
+			const raw = sentinelRef.value as any
+			const target = raw?.$el ?? raw
+			if (target == null || typeof Element == 'undefined' || !(target instanceof Element) || typeof IntersectionObserver == 'undefined') return
+			const webObserver = new IntersectionObserver((entries) => {
+				if (observer != webObserver || entries.length == 0) return
+				update(entries[entries.length - 1].boundingClientRect.top)
+			}, { rootMargin: topMargin.toString() + 'px 0px 0px 0px', threshold: [0, 1] })
+			observer = webObserver
+			webObserver.observe(target)
+			// #endif
+			// #ifndef WEB
+			if (instance == null || instance.proxy == null || typeof uni.createIntersectionObserver != 'function') return
 			// #ifdef MP
 			const mpScope = (instance.proxy as any).$scope
 			const obs =
@@ -248,22 +268,13 @@
 			const obs = uni.createIntersectionObserver(instance.proxy, { thresholds: [0, 1] })
 			// #endif
 			obs.relativeToViewport({ top: topMargin }).observe('.ms-sticky__sentinel', (res: any) => {
-				if (isDestroy || props.disabled) {
-					return
-				}
-				const rect = res != null ? (res.boundingClientRect as any) : null
-				if (rect != null && typeof rect.top == 'number') {
-					const threshold = props.offsetTop + getWebWindowTop()
-					const nextStuck = (rect.top as number) <= threshold
-					if (nextStuck && holderWidth.value <= 0) {
-						measure()
-					}
-					setStuckState(nextStuck)
-				}
+				const rect = res?.boundingClientRect
+				if (rect != null && typeof rect.top == 'number') update(rect.top)
 			})
 			observer = obs
+			// #endif
 		} catch (_e) {
-			observer = null
+			teardownObserver()
 		}
 	}
 
@@ -453,7 +464,12 @@
 
 <template>
 	<view :ref="(el: any) => { holderRef = el; bindMsA11y(el, { role: 'region', 'aria-label': _i18nAriaLabel }) }" :class="rootClass" :style="holderStyle">
+		<!-- #ifdef WEB -->
+		<view ref="sentinelRef" class="ms-sticky__sentinel" />
+		<!-- #endif -->
+		<!-- #ifndef WEB -->
 		<view class="ms-sticky__sentinel" />
+		<!-- #endif -->
 		<view ref="contentRef" :class="contentClass" :style="contentStyle">
 			<slot :stuck="stuck" />
 		</view>

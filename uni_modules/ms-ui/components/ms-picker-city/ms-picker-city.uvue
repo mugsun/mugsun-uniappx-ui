@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeArrayEqual, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
@@ -102,7 +103,7 @@
 
 	const triggerRef = ref<UniElement | null>(null)
 	const currentVal = computed((): string[] => {
-		return props.modelValue != null ? props.modelValue! : props.value
+		return msSafeArray(props.modelValue ?? props.value)
 	})
 
 	const innerVisible = ref<boolean>(props.visible && !_effDisabled.value)
@@ -153,12 +154,12 @@
 			}
 			bucket.push({ value: value, label: label, parent: parent } as RegionNode)
 		}
+		// 只跟踪当前递归路径，允许不同父节点复用同一子树。
+		const ancestors = new Set<object>()
 		const walkTree = (rows: Record<string, any>[], inheritedParent: string): void => {
 			for (let i = 0; i < rows.length; i++) {
-				const row = rows[i]
-				if (row == null) {
-					continue
-				}
+				const row = msSafeRecord(rows[i])
+				if (row == null || ancestors.has(row)) continue
 				const val = readString(row, 'value').length > 0 ? readString(row, 'value') : readString(row, 'code')
 				const label = readString(row, 'label').length > 0 ? readString(row, 'label') : readString(row, 'name')
 				const explicitParent = row['parent'] != null ? String(row['parent']) : ''
@@ -170,7 +171,9 @@
 				appendNode(parent, val, label)
 				const kids = row['children']
 				if (Array.isArray(kids) && kids.length > 0) {
+					ancestors.add(row)
 					walkTree(kids as Record<string, any>[], val)
+					ancestors.delete(row)
 				}
 			}
 		}
@@ -180,7 +183,7 @@
 				appendNode(r.parent, r.value, r.label)
 			}
 		} else {
-			walkTree(props.options!, '')
+			walkTree(msSafeArray(props.options), '')
 			// 只裁掉下一级全部禁用的分支。无下级的普通叶子仍可作为末级。
 			if (disabledParents.size > 0) {
 				const prune = (parent: string, level: number): boolean => {
@@ -506,8 +509,9 @@
 	)
 
 	watch(
-		(): string => currentVal.value.join(','),
-		() => {
+		(): string[] => currentVal.value.slice(),
+		(next: string[], prev: string[]) => {
+			if (msSafeArrayEqual(next, prev)) return
 			if (!props.usePopup || !innerVisible.value) {
 				syncDraft()
 			}

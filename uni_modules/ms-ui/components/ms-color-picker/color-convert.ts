@@ -39,7 +39,7 @@ function two(value: number): string {
 
 /** `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` → `[r, g, b]`，非法值回落黑色 */
 export function hexToRgb(hex: string): number[] {
-	let body = hex.trim()
+	let body = typeof hex == 'string' ? hex.trim() : ''
 	if (body.startsWith('#')) {
 		body = body.substring(1, body.length)
 	}
@@ -127,7 +127,7 @@ export function hslToRgb(h: number, s: number, l: number): number[] {
 
 /** 判断输入是否为有效颜色串，供 Hex/RGB 手输框校验 */
 export function isValidColorString(input: string): boolean {
-	const raw = input.trim()
+	const raw = typeof input == 'string' ? input.trim() : ''
 	if (raw.length == 0) return false
 	if (raw.startsWith('#')) {
 		const body = raw.substring(1, raw.length)
@@ -156,7 +156,7 @@ export function isValidColorString(input: string): boolean {
  * 支持 `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` / `rgb(...)` / `rgba(...)` / `hsl(...)` / `hsla(...)`。
  */
 export function parseColor(input: string): number[] {
-	const raw = input.trim()
+	const raw = typeof input == 'string' ? input.trim() : ''
 	if (raw.length == 0) return [0, 0, 0, 100] as number[]
 	if (raw.startsWith('#')) {
 		const body = raw.substring(1, raw.length)

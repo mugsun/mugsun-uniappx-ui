@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeIndex, msSafeNumber, msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 高性能虚拟列表：
 	 * - 窗口偏移采用 GPU 合成层 transform: translateY(...)（零布局重排）；
@@ -8,6 +9,7 @@
 	 */
 	import { useMsConfig } from '../../common/config-context'
 	import { msPrimaryHex } from '../../common/brand'
+	import { msNextTick } from '../../common/next-tick'
 	import { useWindowSize } from '../../common/window'
 	// #ifdef WEB
 	import { syncMsA11y, syncMsWebA11ySel } from '../../common/a11y'
@@ -109,7 +111,7 @@
 	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
 	const _i18nFinishedText = computed((): string => msConfig.tDefault(props.finishedText, '没有更多了', 'noMore'))
 	const _i18nListLabel = computed((): string => msConfig.t('a11yVirtualList', '虚拟列表'))
-	const resolvedRefresherColor = computed((): string => (props.refresherColor.length > 0 ? props.refresherColor : msPrimaryHex()))
+	const resolvedRefresherColor = computed((): string => msSafeString(props.refresherColor) || msPrimaryHex())
 
 	const slots = useSlots()
 	const instance = getCurrentInstance()
@@ -121,18 +123,26 @@
 	const stickyRef = ref<UniElement | null>(null)
 	const bottomRef = ref<UniElement | null>(null)
 
+	// 仅校验当前窗口中的记录，保留原始索引，避免每次分页全表扫描。
+	const safeItems = computed((): Record<string, any>[] => msSafeArray(props.items))
+	function safeItem(row: Record<string, any>): Record<string, any> {
+		return msSafeRecord(row) ?? {}
+	}
+
 	const hasTopSlot = computed((): boolean => slots['top'] != null)
 	const hasStickySlot = computed((): boolean => slots['sticky'] != null)
 	const hasBottomSlot = computed((): boolean => slots['bottom'] != null)
 	// #ifdef APP-HARMONY
 	const hmWindowCount = ref<number>(64)
+	const hmRenderCount = computed((): number => props.virtual ? Math.min(safeItems.value.length, hmWindowCount.value) : safeItems.value.length)
+	const hmSlotData = computed((): Record<string, any>[] => safeItems.value.slice(0, hmRenderCount.value).map(safeItem))
 	function syncHmWindowCount(neededIndex: number): void {
-		const total = props.items.length
+		const total = safeItems.value.length
 		if (total <= 0) {
 			hmWindowCount.value = 0
 			return
 		}
-		const target = Math.min(total, Math.max(64, neededIndex + 48))
+		const target = Math.min(total, Math.max(64, neededIndex + Math.max(48, leadBuffer.value)))
 		if (target > hmWindowCount.value) {
 			hmWindowCount.value = target
 		}
@@ -140,7 +150,7 @@
 	// #endif
 
 	function baseBufferSize(): number {
-		const raw = props.buffer > 0 ? props.buffer : 8
+		const raw = Math.max(0, Math.floor(msSafeNumber(props.buffer, 8)))
 		// #ifdef APP
 		return raw < 24 ? 24 : raw
 		// #endif
@@ -183,6 +193,7 @@
 	let lastApplyAt = 0
 	let ignoreScrollUntil = 0
 	let scrollSeq = 0
+	let measureSeq = 0
 	let unmounted = false
 
 	const rowCache = new Map<string, VirtualRow>()
@@ -211,12 +222,13 @@
 	}
 
 	const rowHeight = computed((): number => {
-		return props.itemHeight > 0 ? props.itemHeight : 56
+		const height = msSafeNumber(props.itemHeight, 56)
+		return height > 0 ? height : 56
 	})
 
 	const fallbackViewportHeight = computed((): number => {
-		const count = props.visibleCount > 0 ? props.visibleCount : 5
-		return count * rowHeight.value
+		const count = Math.max(0, Math.floor(msSafeNumber(props.visibleCount, 5)))
+		return (count > 0 ? count : 5) * rowHeight.value
 	})
 
 	const viewportHeight = computed((): number => {
@@ -230,6 +242,8 @@
 		const rows = Math.ceil(viewportHeight.value / rowHeight.value)
 		return rows > 0 ? rows : 1
 	})
+
+	const maxAnchorRow = computed((): number => Math.max(0, safeItems.value.length - visibleRows.value))
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-virtual-list']
@@ -253,26 +267,17 @@
 		return style
 	})
 
-	const stickyHolderStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		if (stickyHeight.value > 0) {
-			style['height'] = stickyHeight.value.toString() + 'px'
-		}
-		return style
-	})
+	const stickyHolderStyle = computed((): Record<string, string | number> => ({
+		height: Math.max(0, stickyHeight.value).toString() + 'px',
+	}))
 
-	const stickyFloatStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {
-			transform: 'translateY(' + Math.round(stickyOffsetY.value).toString() + 'px)',
-		}
-		if (hasTopSlot.value && !stickyReady.value) {
-			style['opacity'] = 0
-		}
-		return style
-	})
+	const stickyFloatStyle = computed((): Record<string, string | number> => ({
+		transform: 'translateY(' + Math.round(stickyOffsetY.value).toString() + 'px)',
+		opacity: hasTopSlot.value && !stickyReady.value ? 0 : 1,
+	}))
 
 	const footerVisible = computed((): boolean => {
-		if (!props.showLoadMore || props.items.length == 0) {
+		if (!props.showLoadMore || safeItems.value.length == 0) {
 			return false
 		}
 		return props.loading || props.finished
@@ -283,16 +288,22 @@
 	})
 
 	const rawListHeight = computed((): number => {
-		return props.items.length * rowHeight.value
+		return safeItems.value.length * rowHeight.value
 	})
 
 	/** 超大列表虚拟高度压缩比（如 10 万行压缩在 150 万 px 以内，突破引擎单元素高度上限） */
 	const heightScale = computed((): number => {
+		// #ifdef APP-HARMONY
+		// 渐进追加的实际行高没有压缩，滚动与定位也使用原始坐标。
+		return 1
+		// #endif
+		// #ifndef APP-HARMONY
 		const raw = rawListHeight.value
 		if (!props.virtual || raw <= MAX_SCROLL_HEIGHT) {
 			return 1
 		}
 		return MAX_SCROLL_HEIGHT / raw
+		// #endif
 	})
 
 	const compressedListHeight = computed((): number => {
@@ -304,7 +315,7 @@
 	})
 
 	const startIndex = computed((): number => {
-		if (!props.virtual || props.items.length == 0) {
+		if (!props.virtual || safeItems.value.length == 0) {
 			return 0
 		}
 		const topBuf = scrollDir.value == 'up' ? leadBuffer.value : trailBuffer.value
@@ -313,8 +324,8 @@
 	})
 
 	const endIndex = computed((): number => {
-		const last = props.items.length - 1
-		if (!props.virtual || props.items.length == 0) {
+		const last = safeItems.value.length - 1
+		if (!props.virtual || safeItems.value.length == 0) {
 			return last
 		}
 		const bottomBuf = scrollDir.value == 'down' ? leadBuffer.value : trailBuffer.value
@@ -351,7 +362,7 @@
 		if (!props.virtual) {
 			return { height: '0px' }
 		}
-		const renderedCount = props.items.length > 0 ? endIndex.value - startIndex.value + 1 : 0
+		const renderedCount = safeItems.value.length > 0 ? endIndex.value - startIndex.value + 1 : 0
 		const renderedH = renderedCount * rowHeight.value
 		const remain = compressedListHeight.value - windowOffsetY.value - renderedH
 		return {
@@ -391,7 +402,7 @@
 
 	const renderRows = computed((): VirtualRow[] => {
 		const rows: VirtualRow[] = [] as VirtualRow[]
-		if (props.items.length == 0) {
+		if (safeItems.value.length == 0) {
 			rowCache.clear()
 			return rows
 		}
@@ -399,9 +410,9 @@
 		const to = endIndex.value
 		const style = sharedRowStyle()
 		trimRowCache()
-		const lastItemIdx = props.items.length - 1
+		const lastItemIdx = safeItems.value.length - 1
 		for (let i = from; i <= to; i++) {
-			const row = props.items[i]
+			const row = safeItem(safeItems.value[i])
 			const rawKey = readString(row, props.keyField)
 			const rowKey = rawKey.length > 0 ? rawKey : 'vl-' + i.toString()
 			const title = readString(row, props.titleKey)
@@ -437,15 +448,15 @@
 	/** 鸿蒙蒸汽渐进追加窗口：不动态改写 topSpacer 高度（避开 ArkUI scroll-view 布局冻结白屏）也不嵌套 list-view，快滑 4000px/s 零白屏且容器高度精准 */
 	const harmonyProgressiveRows = computed((): VirtualRow[] => {
 		const rows: VirtualRow[] = [] as VirtualRow[]
-		const total = props.items.length
+		const total = safeItems.value.length
 		if (total == 0) {
 			return rows
 		}
-		const limit = hmWindowCount.value < total ? hmWindowCount.value : total
+		const limit = hmRenderCount.value
 		const style = sharedRowStyle()
 		const lastItemIdx = total - 1
 		for (let i = 0; i < limit; i++) {
-			const row = props.items[i]
+			const row = safeItem(safeItems.value[i])
 			const rawKey = readString(row, props.keyField)
 			const rowKey = rawKey.length > 0 ? rawKey : 'vl-' + i.toString()
 			const title = readString(row, props.titleKey)
@@ -464,9 +475,11 @@
 	})
 
 	watch(
-		(): number => props.items.length,
-		(n: number) => {
-			hmWindowCount.value = n > 0 ? Math.min(n, 64) : 0
+		[(): number => safeItems.value.length, visibleRows, leadBuffer, (): boolean => props.virtual],
+		() => {
+			const total = safeItems.value.length
+			const needed = anchorRow.value + visibleRows.value + leadBuffer.value
+			hmWindowCount.value = Math.min(total, Math.max(64, needed, hmWindowCount.value))
 		},
 		{ immediate: true },
 	)
@@ -474,18 +487,18 @@
 
 	const windowData = computed((): Record<string, any>[] => {
 		const list: Record<string, any>[] = [] as Record<string, any>[]
-		if (props.items.length == 0) {
+		if (safeItems.value.length == 0) {
 			return list
 		}
 		const from = startIndex.value
 		const to = endIndex.value
 		for (let i = from; i <= to; i++) {
-			list.push(props.items[i])
+			list.push(safeItem(safeItems.value[i]))
 		}
 		return list
 	})
 
-	const isEmpty = computed((): boolean => props.items.length == 0)
+	const isEmpty = computed((): boolean => safeItems.value.length == 0)
 
 	const footerText = computed((): string => (props.loading ? _i18nLoadingText.value : _i18nFinishedText.value))
 
@@ -496,6 +509,7 @@
 	})
 
 	function updateStickyPosition(rawScrollTop: number): void {
+		if (unmounted) return
 		if (!hasStickySlot.value) {
 			return
 		}
@@ -536,9 +550,7 @@
 			const progress = maxCompressedScroll > 0 ? Math.min(1, Math.max(0, compressedY / maxCompressedScroll)) : 0
 			realY = progress * maxRawScroll
 		}
-		const maxAnchor = Math.max(0, props.items.length - visibleRows.value)
-		const rawAnchor = Math.floor(realY / rowHeight.value)
-		const nextAnchor = rawAnchor > maxAnchor ? maxAnchor : rawAnchor
+		const nextAnchor = Math.min(Math.floor(realY / rowHeight.value), maxAnchorRow.value)
 
 		// 速度自适应缓冲：App 端静止起手即预铺 >=24 行（>1400px 跑道），急滑大跨度动态前瞻 36 行，根治 120Hz 首帧与快滑白屏
 		const baseBuf = baseBufferSize()
@@ -577,6 +589,7 @@
 	}
 
 	function onScroll(e: UniScrollEvent): void {
+		if (unmounted) return
 		const next = e.detail.scrollTop
 		const max = totalHeight.value - viewportHeight.value
 		let clamped = next < 0 ? 0 : next
@@ -616,11 +629,13 @@
 	}
 
 	function onScrollToLower(): void {
-		if (props.finished || props.loading || lowerLock.value || props.items.length == 0) {
+		if (unmounted) return
+		if (props.finished || props.loading || lowerLock.value || safeItems.value.length == 0) {
 			return
 		}
 		lowerLock.value = true
 		emit('scrolltolower')
+		if (unmounted) return
 		clearLowerTimer()
 		lowerTimer = setTimeout(() => {
 			lowerTimer = -1
@@ -631,10 +646,12 @@
 	}
 
 	function onRefresherRefresh(): void {
+		if (unmounted) return
 		emit('refresherrefresh')
 	}
 
-	function measureSizes(): void {
+	function measureSizes(seq: number): void {
+		if (unmounted || seq != measureSeq) return
 		// #ifdef MP-WEIXIN
 		if (instance == null || instance!.proxy == null) {
 			return
@@ -645,7 +662,7 @@
 		query.select('.ms-virtual-list__sticky-float').boundingClientRect()
 		query.select('.ms-virtual-list__bottom').boundingClientRect()
 		query.exec((ret) => {
-			if (unmounted || ret == null) {
+			if (unmounted || seq != measureSeq || ret == null) {
 				return
 			}
 			const rootRect = ret[0] as Record<string, any> | null
@@ -671,7 +688,8 @@
 			rootEl
 				.getBoundingClientRectAsync()
 				?.then((rect) => {
-					if (!unmounted && rect != null) {
+					if (unmounted || seq != measureSeq) return
+					if (rect != null) {
 						const h = Math.round(rect.height)
 						if (h > 0) {
 							measuredViewportH.value = h
@@ -685,16 +703,16 @@
 			topEl
 				.getBoundingClientRectAsync()
 				?.then((rect) => {
-					if (!unmounted && rect != null) {
+					if (unmounted || seq != measureSeq) return
+					if (rect != null) {
 						topHeight.value = Math.round(rect.height)
 						stickyReady.value = true
 						updateStickyPosition(lastRawScrollTop)
 					}
 				})
 				.catch(() => {
-					if (!unmounted) {
-						stickyReady.value = true
-					}
+					if (unmounted || seq != measureSeq) return
+					stickyReady.value = true
 				})
 		} else {
 			topHeight.value = 0
@@ -705,7 +723,8 @@
 			stickyEl
 				.getBoundingClientRectAsync()
 				?.then((rect) => {
-					if (!unmounted && rect != null) {
+					if (unmounted || seq != measureSeq) return
+					if (rect != null) {
 						stickyHeight.value = Math.round(rect.height)
 						updateStickyPosition(lastRawScrollTop)
 					}
@@ -719,7 +738,8 @@
 			bottomEl
 				.getBoundingClientRectAsync()
 				?.then((rect) => {
-					if (!unmounted && rect != null) {
+					if (unmounted || seq != measureSeq) return
+					if (rect != null) {
 						bottomHeight.value = Math.round(rect.height)
 					}
 				})
@@ -731,11 +751,12 @@
 	}
 
 	function refreshSize(): void {
-		nextTick(() => {
-			if (!unmounted) {
-				measureSizes()
-			}
-		})
+		if (unmounted) return
+		const seq = ++measureSeq
+		msNextTick(() => {
+			if (unmounted || seq != measureSeq) return
+			measureSizes(seq)
+		}, instance)
 	}
 
 	function applyScrollTarget(target: number): void {
@@ -794,17 +815,17 @@
 	// 监听数组引用与首尾键变化（解决等长新列表替换时不重置缓存的 Bug）
 	watch(
 		(): string => {
-			const list = props.items
+			const list = safeItems.value
 			const len = list.length
 			if (len == 0) {
 				return '0'
 			}
-			const first = readString(list[0], props.keyField)
-			const last = readString(list[len - 1], props.keyField)
+			const first = readString(safeItem(list[0]), props.keyField)
+			const last = readString(safeItem(list[len - 1]), props.keyField)
 			return len.toString() + '|' + first + '|' + last
 		},
 		(nextSig: string, prevSig: string) => {
-			if (props.items.length == 0) {
+			if (safeItems.value.length == 0) {
 				clearScrollFrameTimer()
 				pendingScrollTop = -1
 				lastRawScrollTop = 0
@@ -820,14 +841,18 @@
 				refreshSize()
 			} else if (nextSig != prevSig) {
 				rowCache.clear()
-				if (anchorRow.value >= props.items.length) {
-					anchorRow.value = 0
-					lastRawScrollTop = 0
-					applyScrollTarget(0)
-				}
 			}
 		},
 	)
+
+	// 缩表或视口变大时保留最后一个完整窗口。压缩比例变化时，同一行的滚动坐标也会变化。
+	watch([maxAnchorRow, heightScale], ([max, scale], [, previousScale]) => {
+		if (unmounted || safeItems.value.length == 0) return
+		const anchor = anchorRow.value
+		if (anchor > max || (anchor > 0 && scale != previousScale)) {
+			scrollToIndex(Math.min(anchor, max))
+		}
+	})
 
 	watch(
 		(): number => props.buffer,
@@ -855,7 +880,7 @@
 	}
 
 	function scrollToIndex(index: number): void {
-		if (unmounted || index < 0 || index >= props.items.length) {
+		if (unmounted || msSafeIndex(index, safeItems.value.length) < 0) {
 			return
 		}
 		clearScrollFrameTimer()
@@ -875,7 +900,7 @@
 		const prevEnd = endIndex.value
 		scrollDir.value = target < lastRawScrollTop ? 'up' : 'down'
 		lastRawScrollTop = target
-		const clampedAnchor = Math.floor(rawPos / rowHeight.value)
+		const clampedAnchor = Math.min(maxAnchorRow.value, Math.floor(rawPos / rowHeight.value))
 		anchorRow.value = clampedAnchor
 		// #ifdef APP-HARMONY
 		syncHmWindowCount(clampedAnchor + visibleRows.value)
@@ -939,6 +964,9 @@
 
 	onBeforeUnmount(() => {
 		unmounted = true
+		measureSeq++
+		scrollSeq++
+		pendingScrollTop = -1
 		clearLowerTimer()
 		clearScrollFrameTimer()
 		clearScrollSettleTimer()
@@ -997,7 +1025,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
-							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
+							<view v-if="row.index < safeItems.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>
@@ -1043,9 +1071,9 @@
 			<view v-if="!isEmpty" class="ms-virtual-list__phantom">
 				<view class="ms-virtual-list__window">
 					<slot
-						:data="windowData"
-						:startIndex="startIndex"
-						:endIndex="endIndex"
+						:data="hmSlotData"
+						:startIndex="0"
+						:endIndex="Math.max(0, hmRenderCount - 1)"
 					>
 						<view
 							v-for="row in harmonyProgressiveRows"
@@ -1059,7 +1087,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
-							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
+							<view v-if="row.index < safeItems.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>
@@ -1121,7 +1149,7 @@
 						>
 							<text class="ms-virtual-list__title">{{ row.title }}</text>
 							<text v-if="row.desc.length > 0" class="ms-virtual-list__desc">{{ row.desc }}</text>
-							<view v-if="row.index < items.length - 1" class="ms-virtual-list__hairline" />
+							<view v-if="row.index < safeItems.length - 1" class="ms-virtual-list__hairline" />
 						</view>
 					</slot>
 				</view>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeNumber, msSafeArray, msSafeString } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	import { ensureMsIconFontLoaded } from '../../common/config'
 	import { useMsConfig } from '../../common/config-context'
@@ -122,7 +123,12 @@
 	])
 	const _i18nScoreUnit = computed((): string => msConfig.tDefault(props.scoreUnit, ' 分', 'rateUnit'))
 
-	const innerValue = ref(props.modelValue)
+	const safeCount = computed((): number => {
+		const n = Math.floor(msSafeNumber(props.count, 5))
+		return n > 0 ? n : 5
+	})
+	const safeGutter = computed((): number => Math.max(0, msSafeNumber(props.gutter)))
+	const innerValue = ref(msSafeNumber(props.modelValue))
 	const tipVisible = ref(false)
 	const tipRendered = ref(false)
 	const tipValue = ref(0)
@@ -187,11 +193,11 @@
 	})
 
 	const tipStyle = computed((): Record<string, string | number> => {
-		const n = props.count > 0 ? props.count : 5
+		const n = safeCount.value
 		const rawIdx = Math.ceil(tipValue.value)
 		const idx = rawIdx < 1 ? 1 : rawIdx > n ? n : rawIdx
 		const baseW = effectiveSize.value == 'sm' ? 28 : effectiveSize.value == 'lg' ? 36 : 30
-		const totalW = starsRectWidth.value > 0 ? starsRectWidth.value : n * baseW + Math.max(0, n - 1) * props.gutter
+		const totalW = starsRectWidth.value > 0 ? starsRectWidth.value : n * baseW + Math.max(0, n - 1) * safeGutter.value
 		const starCenterX = ((idx - 0.5) / n) * totalW
 		const estTipW = Math.max(40, tipText.value.length * 13 + 16)
 		let left = Math.round(starCenterX - estTipW / 2)
@@ -202,8 +208,10 @@
 	})
 
 	const starItems = computed((): StarView[] => {
-		const n = props.count > 0 ? props.count : 5
+		const n = safeCount.value
 		const v = innerValue.value
+		const color = msSafeString(props.color)
+		const voidColor = msSafeString(props.voidColor)
 		const out: StarView[] = []
 		for (let idx = 1; idx <= n; idx++) {
 			const isFull = v >= idx
@@ -212,14 +220,11 @@
 			const iconName = isFull ? props.activeIcon : isHalf ? props.halfIcon : props.voidIcon
 			const tone = isLit ? 'warning' : 'secondary'
 			const glyphStyle: Record<string, any> = {}
-			if (isLit && props.color.length > 0) {
-				glyphStyle['color'] = props.color
-			} else if (!isLit && props.voidColor.length > 0) {
-				glyphStyle['color'] = props.voidColor
-			}
+			const glyphColor = isLit ? color : voidColor
+			if (glyphColor.length > 0) glyphStyle['color'] = glyphColor
 			const itemStyle: Record<string, any> = {}
-			if (props.gutter > 0 && idx < n) {
-				itemStyle['marginRight'] = props.gutter.toString() + 'px'
+			if (safeGutter.value > 0 && idx < n) {
+				itemStyle['marginRight'] = safeGutter.value.toString() + 'px'
 			}
 			out.push({
 				index: idx,
@@ -240,10 +245,11 @@
 		}
 		const score = Math.ceil(value)
 		if (score <= 0) return ''
-		const list = props.texts.length > 0 ? props.texts : defaultTexts.value
+		const texts = msSafeArray(props.texts)
+		const list = texts.length > 0 ? texts : defaultTexts.value
 		const idx = score - 1
 		if (idx >= 0 && idx < list.length) {
-			return list[idx]
+			return msSafeString(list[idx])
 		}
 		return score.toString() + _i18nScoreUnit.value
 	}
@@ -258,7 +264,7 @@
 	})
 
 	function syncA11y(): void {
-		const n = props.count > 0 ? props.count : 5
+		const n = safeCount.value
 		syncMsA11y(starsRef.value, {
 			role: 'slider',
 			'aria-valuemin': '0',
@@ -429,7 +435,7 @@
 			if (clearable) return 0
 			return allowHalf ? 0.5 : 1
 		}
-		const gap = props.gutter > 0 ? props.gutter : 0
+		const gap = safeGutter.value
 		if (gap > 0 && n > 1 && rectWidth > (n - 1) * gap) {
 			const itemW = (rectWidth - (n - 1) * gap) / n
 			const stride = itemW + gap
@@ -560,7 +566,7 @@
 			touch.clientX,
 			starsRectLeft.value,
 			starsRectWidth.value,
-			props.count,
+			safeCount.value,
 			props.allowHalf,
 			props.clearable,
 		)
@@ -614,7 +620,7 @@
 			evt.clientX,
 			starsRectLeft.value,
 			starsRectWidth.value,
-			props.count,
+			safeCount.value,
 			props.allowHalf,
 			props.clearable,
 		)
@@ -654,7 +660,7 @@
 
 	function onStarsKeyDown(evt: KeyboardEvent): void {
 		if (_effDisabled.value || _effReadonly.value) return
-		const n = props.count > 0 ? props.count : 5
+		const n = safeCount.value
 		const step = props.allowHalf ? 0.5 : 1
 		let next = innerValue.value
 		if (evt.key == 'ArrowRight' || evt.key == 'ArrowUp') {
@@ -695,9 +701,9 @@
 		let next = index as number
 		if (props.allowHalf) {
 			const clientX = extractClientX(evt)
-			const n = props.count > 0 ? props.count : 5
+			const n = safeCount.value
 			if (clientX != null && starsRectWidth.value > 0) {
-				const gap = props.gutter > 0 ? props.gutter : 0
+				const gap = safeGutter.value
 				let starMid = 0
 				if (gap > 0 && n > 1 && starsRectWidth.value > (n - 1) * gap) {
 					const itemW = (starsRectWidth.value - (n - 1) * gap) / n
@@ -724,7 +730,7 @@
 	}
 
 	watch(
-		(): number => props.modelValue,
+		(): number => msSafeNumber(props.modelValue),
 		(next: number) => {
 			if (next != innerValue.value) {
 				innerValue.value = next
@@ -734,7 +740,7 @@
 	)
 
 	watch(
-		(): string => props.count.toString() + ':' + effectiveSize.value + ':' + props.gutter.toString(),
+		(): string => safeCount.value.toString() + ':' + effectiveSize.value + ':' + safeGutter.value.toString(),
 		() => {
 			nextTick(() => measureStars())
 		},
@@ -792,7 +798,7 @@
 				:style="tipStyle"
 			>{{ tipText }}</text>
 			<view
-				:ref="(el: any) => { starsRef = el; bindMsA11y(el, { role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': count > 0 ? count : 5, 'aria-valuenow': innerValue, 'aria-valuetext': currentText.length > 0 ? currentText : innerValue.toString(), 'aria-disabled': _effDisabled ? 'true' : 'false', 'aria-readonly': _effReadonly ? 'true' : 'false', tabindex: _effDisabled || _effReadonly ? -1 : 0 }) }"
+				:ref="(el: any) => { starsRef = el; bindMsA11y(el, { role: 'slider', 'aria-valuemin': '0', 'aria-valuemax': safeCount, 'aria-valuenow': innerValue, 'aria-valuetext': currentText.length > 0 ? currentText : innerValue.toString(), 'aria-disabled': _effDisabled ? 'true' : 'false', 'aria-readonly': _effReadonly ? 'true' : 'false', tabindex: _effDisabled || _effReadonly ? -1 : 0 }) }"
 				:class="'ms-rate__stars ms-rate__stars--' + effectiveSize"
 				@touchstart="onStarsTouchStart"
 				@touchmove="onStarsTouchMove"

@@ -2,8 +2,10 @@
 	// #ifdef MP-WEIXIN
 	import { mpFadeJob, mpFadePlay, mpFadeStop } from '../ms-animation/mp-fade'
 	// #endif
+	import { msSafeArray, msSafeNumber, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y } from '../../common/a11y'
+	import { msNextTick } from '../../common/next-tick'
 
 	/**
 	 * 下拉刷新：原生 refresher 力学；指示器态切用模板 ref + UniElement.animate opacity。
@@ -80,6 +82,7 @@
 	 * iOS 在收起途中把 refresher-triggered 置真不生效（刷新区会一直收着），所以这段时间里又开始的一轮要等它过完再撑开
 	 */
 	const COLLAPSE_MS = 400
+	const instance = getCurrentInstance()
 	const status = ref<string>('idle')
 	const triggered = ref<boolean>(false)
 	const tipHiding = ref<boolean>(false)
@@ -122,14 +125,14 @@
 		if (status.value == 'done' && props.successText.length > 0) {
 			return props.successText
 		}
-		for (let i = 0; i < props.texts.length; i++) {
-			const row = props.texts[i]
+		const texts = msSafeArray(props.texts)
+		for (let i = 0; i < texts.length; i++) {
+			const row = msSafeRecord(texts[i])
+			if (row == null) continue
 			const key = row['status']
 			if (key != null && (key as string) == status.value) {
 				const text = row['text']
-				if (text != null) {
-					return text as string
-				}
+				if (typeof text == 'string') return text
 			}
 		}
 		const fallback = defaultTexts.value[status.value]
@@ -146,9 +149,25 @@
 		return 'arrow-down-line'
 	})
 
+	const safeHeight = computed((): number => {
+		const height = msSafeNumber(props.height, 360)
+		return height < 0 ? 360 : height
+	})
+	const safeThreshold = computed((): number => {
+		const threshold = msSafeNumber(props.threshold, 60)
+		return threshold <= 0 ? 60 : threshold
+	})
+
+	const fillMode = computed((): boolean => {
+		// #ifdef APP-ANDROID
+		if (safeHeight.value == 0) return true
+		// #endif
+		return props.fill
+	})
+
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-pull-refresh']
-		if (props.fill) {
+		if (fillMode.value) {
 			parts.push('ms-pull-refresh--fill')
 		}
 		if (props.customClass.length > 0) {
@@ -160,8 +179,12 @@
 
 	const rootStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
-		if (!props.fill) {
-			style['height'] = props.height.toString() + 'px'
+		// #ifdef APP-ANDROID
+		// 从固定高度切回填充时，显式覆盖原生节点保留的内联高度。
+		style['height'] = 'auto'
+		// #endif
+		if (!fillMode.value) {
+			style['height'] = safeHeight.value.toString() + 'px'
 		}
 		return style
 	})
@@ -169,7 +192,7 @@
 	const tipStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		style['width'] = '100%'
-		style['height'] = props.threshold.toString() + 'px'
+		style['height'] = safeThreshold.value.toString() + 'px'
 		return style
 	})
 
@@ -242,7 +265,7 @@
 		}
 		tipAnimSeq = tipAnimSeq + 1
 		const seq = tipAnimSeq
-		nextTick(() => {
+		msNextTick(() => {
 			if (isDestroyed || seq != tipAnimSeq) {
 				return
 			}
@@ -283,7 +306,7 @@
 				}
 			}, TIP_FADE_MS + 24) as number
 			// #endif
-		})
+		}, instance)
 	}
 
 	function setStatus(next: string): void {
@@ -325,7 +348,7 @@
 			tipHiding.value = false
 			// 没到阈值就松手后，Android 在刷新区弹回去的途中还会接着发 refresherpulling（位移一路变小到 0）。
 			// idle 下位移变大才算又开始下拉，弹回途中的不算
-			setStatus(dy >= props.threshold ? 'loosing' : 'pulling')
+			setStatus(dy >= safeThreshold.value ? 'loosing' : 'pulling')
 		}
 		emit('pulling', dy)
 	}
@@ -454,12 +477,12 @@
 		scrollAnimated.value = animated
 		if (innerScrollTop.value == target) {
 			innerScrollTop.value = target == 0 ? 0.01 : target - 0.01
-			nextTick(() => {
+			msNextTick(() => {
 				if (isDestroyed || seq != scrollSeq) {
 					return
 				}
 				innerScrollTop.value = target
-			})
+			}, instance)
 			return
 		}
 		innerScrollTop.value = target
@@ -533,7 +556,7 @@
 			:scroll-top="innerScrollTop"
 			:scroll-with-animation="scrollAnimated"
 			:refresher-enabled="!disabled"
-			:refresher-threshold="threshold"
+			:refresher-threshold="safeThreshold"
 			refresher-default-style="none"
 			refresher-background="transparent"
 			:refresher-triggered="triggered"
@@ -585,6 +608,9 @@
 	/* 高度不写死，跟着父容器剩下的空间走；scroll-view 用 flex: 1 撑满是官方文档写明的做法 */
 	.ms-pull-refresh--fill {
 		flex: 1;
+		/* #ifdef APP-ANDROID */
+		height: auto;
+		/* #endif */
 	}
 
 	.ms-pull-refresh__scroller {

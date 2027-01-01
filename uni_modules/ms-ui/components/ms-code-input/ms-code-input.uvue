@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString, msSafeNumber } from '../../common/runtime-safe'
 	/**
 	 * 验证码 / 密码分格输入：跨端安全隐藏 <input>（App/MP 移出视口杜绝原生光标与选区穿透，
 	 * Web 端支持 autocomplete="one-time-code" 与剪贴板带空格粘贴不截断），
@@ -108,12 +109,7 @@
 	let focusTimer = -1
 	let retriggeringFocus = false
 
-	const safeLength = computed((): number => {
-		const raw = Math.floor(props.length)
-		if (raw < 1) return 1
-		if (raw > 12) return 12
-		return raw
-	})
+	const safeLength = computed((): number => Math.min(12, Math.max(1, Math.floor(msSafeNumber(props.length, 4)))))
 
 	/** 放开原生 maxlength 避免粘贴 "123 456" 先被截断再过滤丢失末位 */
 	const nativeMaxLength = computed((): number => Math.max(32, safeLength.value * 3))
@@ -144,7 +140,7 @@
 	}
 
 	function resolvePropVal(): string {
-		return props.modelValue != null ? props.modelValue : props.value
+		return msSafeString(props.modelValue ?? props.value)
 	}
 
 	const code = ref<string>(normalize(resolvePropVal()))
@@ -183,7 +179,8 @@
 		const isFoc = focused.value && !effDisabled.value
 		const activeIdx = len >= maxLen ? maxLen - 1 : len
 		const showCaretIdx = isFoc && len < maxLen ? len : -1
-		const useDotMask = props.password && props.maskChar.length == 0
+		const maskChar = msSafeString(props.maskChar)
+		const useDotMask = props.password && maskChar.length == 0
 		const list: CellView[] = []
 
 		for (let i = 0; i < maxLen; i++) {
@@ -217,7 +214,7 @@
 				if (useDotMask) {
 					showDot = true
 				} else {
-					ch = props.password ? props.maskChar.charAt(0) : val.charAt(i)
+					ch = props.password ? maskChar.charAt(0) : val.charAt(i)
 				}
 			}
 			list.push({
@@ -567,7 +564,7 @@
 			ref="inputRef"
 			class="ms-code-input__field"
 			:type="nativeInputType"
-			:value="inputBindVal"
+			:value="msSafeString(inputBindVal)"
 			:maxlength="nativeMaxLength"
 			:focus="nativeFocusProp"
 			:disabled="effDisabled"

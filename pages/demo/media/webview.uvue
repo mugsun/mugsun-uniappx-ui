@@ -29,10 +29,10 @@
 				/>
 				<view class="demo-wv-grid demo-action-row">
 					<view class="demo-wv-cell">
-						<ms-button id="probe-webview" size="sm" variant="outline" theme="primary" block @click="swap">切换地址</ms-button>
+						<ms-button id="probe-webview" size="sm" variant="outline" theme="primary" block @click="swap">{{ src.length > 0 ? '切换地址' : '加载官网' }}</ms-button>
 					</view>
 					<view class="demo-wv-cell">
-						<ms-button size="sm" variant="outline" block @click="doReload">刷新网页</ms-button>
+						<ms-button size="sm" variant="outline" block :disabled="src.length == 0" @click="doReload">刷新网页</ms-button>
 					</view>
 				</view>
 				<view class="demo-wv-grid demo-wv-grid--mt">
@@ -52,8 +52,13 @@
 				<text class="demo-part-title">无工具条与空态</text>
 			</view>
 			<ms-sheet id="demo-section-style" radius="lg" padding="md" class="demo-section">
-				<text class="demo-subtitle">无工具条</text>
-				<ms-webview :src="staticSrc" :allow-hosts="allowedHosts" :height="140" :show-toolbar="false" :show-status="false" />
+				<text class="demo-subtitle">无工具条 · 本地预览</text>
+				<!-- #ifdef WEB || APP -->
+				<web-view src="/static/webview-demo.html" class="demo-wv-local" />
+				<!-- #endif -->
+				<!-- #ifdef MP -->
+				<text class="demo-result">小程序请通过上方按钮加载已配置的业务域名。</text>
+				<!-- #endif -->
 				<view class="demo-subsection">
 					<text class="demo-subtitle">默认空地址占位</text>
 					<ms-webview />
@@ -76,16 +81,15 @@
 	})
 
 	const lastClick = ref('none')
-	const actionNote = ref('可点击上方按钮切换网页地址、刷新或测试白名单拦截')
-	const src = ref('https://doc.dcloud.net.cn/uni-app-x/')
-	const staticSrc = ref('https://doc.dcloud.net.cn/uni-app-x/')
+	const actionNote = ref('点击「加载官网」后才会访问网络，也可直接测试白名单拦截')
+	const src = ref('')
 	const allowedHosts = ref(['doc.dcloud.net.cn', 'uniapp.dcloud.net.cn'] as string[])
 	const reloadRef = ref<ComponentPublicInstance | null>(null)
 
 	function swap(): void {
-		const isDoc = src.value == 'https://doc.dcloud.net.cn/uni-app-x/'
-		src.value = isDoc ? 'https://uniapp.dcloud.net.cn/' : 'https://doc.dcloud.net.cn/uni-app-x/'
-		actionNote.value = isDoc ? '已切换至 uni-app 官网' : '已切换至 uni-app x 文档'
+		const isHome = src.value == 'https://uniapp.dcloud.net.cn/'
+		src.value = isHome ? 'https://doc.dcloud.net.cn/uni-app-x/' : 'https://uniapp.dcloud.net.cn/'
+		actionNote.value = isHome ? '已切换至 uni-app x 文档' : '已加载 uni-app 官网'
 		lastClick.value = 'ms-webview swap'
 	}
 
@@ -169,6 +173,11 @@
 
 <style lang="scss">
 	@import '../../../styles/demo-common.scss';
+
+	.demo-wv-local {
+		height: 140px;
+		flex: none;
+	}
 
 	.demo-wv-grid {
 		flex-direction: row;

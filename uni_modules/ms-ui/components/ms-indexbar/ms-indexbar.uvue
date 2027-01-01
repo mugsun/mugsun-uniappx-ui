@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeRecord, msSafeString, msSafeNumber } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -96,9 +97,9 @@
 	const winSize = useWindowSize()
 
 	const hasTopSlot = computed((): boolean => slots['top'] != null)
-	const isEmpty = computed((): boolean => props.items.length == 0)
 
 	const rootRef = ref<UniElement | null>(null)
+	const safeHeight = computed((): number => msSafeNumber(props.height, 360))
 	const barRef = ref<UniElement | null>(null)
 	const tipRef = ref<UniElement | null>(null)
 	const topSlotRef = ref<UniElement | null>(null)
@@ -286,8 +287,10 @@
 	const groups = computed((): IndexGroup[] => {
 		const out: IndexGroup[] = []
 		const groupMap = new Map<string, IndexGroup>()
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
+		const items = msSafeArray(props.items)
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
+			if (row == null) continue
 			const idx = readString(row, 'index')
 			let g = groupMap.get(idx)
 			const isFirst = g == null
@@ -314,6 +317,8 @@
 		return out
 	})
 
+	const isEmpty = computed((): boolean => groups.value.length == 0)
+
 	/** 预建各组起始偏移表，onListScroll 用 O(log G) 二分查找彻底取代 O(N) 扫描 */
 	const anchorSize = computed((): number => props.showAnchor ? (props.anchorHeight > 0 ? props.anchorHeight : 30) : 1)
 	const rowSize = computed((): number => props.itemHeight > 0 ? props.itemHeight : 44)
@@ -321,7 +326,7 @@
 		const list = groups.value
 		if (list.length < 2) return 0
 		const last = list[list.length - 1]
-		return Math.max(0, props.height - anchorSize.value - last.rows.length * rowSize.value)
+		return Math.max(0, safeHeight.value - anchorSize.value - last.rows.length * rowSize.value)
 	})
 	const tailStyle = computed((): Record<string, string | number> => ({
 		height: tailHeight.value.toString() + 'px',
@@ -388,15 +393,15 @@
 
 	const keys = computed((): IndexKey[] => {
 		const out: IndexKey[] = []
-		if (props.indexList.length > 0) {
-			for (let i = 0; i < props.indexList.length; i++) {
-				const row = props.indexList[i]
-				const key = readString(row, 'key')
-				const label = readString(row, 'label')
-				out.push({ key, label: label.length > 0 ? label : key })
-			}
-			return out
+		const indexList = msSafeArray(props.indexList)
+		for (let i = 0; i < indexList.length; i++) {
+			const row = msSafeRecord(indexList[i])
+			if (row == null) continue
+			const key = readString(row, 'key')
+			const label = readString(row, 'label')
+			out.push({ key, label: label.length > 0 ? label : key })
 		}
+		if (out.length > 0) return out
 		const list = groups.value
 		for (let i = 0; i < list.length; i++) {
 			const idx = list[i].index
@@ -430,7 +435,7 @@
 		if (count <= 0) {
 			return 18
 		}
-		const availH = Math.max(120, (barHeight.value > 0 ? barHeight.value : props.height) - 8)
+		const availH = Math.max(120, (barHeight.value > 0 ? barHeight.value : safeHeight.value) - 8)
 		const fit = Math.floor(availH / count)
 		const limit = longestKey.value > 1 ? 32 : 20
 		return Math.max(11, Math.min(limit, fit))
@@ -443,7 +448,7 @@
 	const railWidth = computed((): number => Math.max(24, keyWidth.value + 8))
 	const railStyle = computed((): Record<string, string | number> => ({
 		width: railWidth.value.toString() + 'px',
-		height: props.height.toString() + 'px',
+		height: safeHeight.value.toString() + 'px',
 	}))
 
 	const keyItemStyle = computed((): Record<string, string | number> => {
@@ -475,7 +480,7 @@
 	})
 
 	const rootStyle = computed((): Record<string, string | number> => ({
-		height: props.height.toString() + 'px',
+		height: safeHeight.value.toString() + 'px',
 	}))
 
 	const tipStyle = computed((): Record<string, string | number> => ({
@@ -656,7 +661,7 @@
 		if (list.length == 0) return
 		const keySize = effectiveKeySize.value
 		const TIP_SIZE = 48
-		const h = barHeight.value > 0 ? barHeight.value : props.height
+		const h = barHeight.value > 0 ? barHeight.value : safeHeight.value
 		const used = keySize * list.length
 		const inset = h > used ? (h - used) / 2 : 0
 		let top = Math.round(inset + pos * keySize + keySize / 2 - TIP_SIZE / 2)
@@ -770,6 +775,33 @@
 		window.removeEventListener('mouseup', onWebBarMouseUp)
 	}
 
+	function syncWebBarDom(): void {
+		if (isDestroy) return
+		const rawEl = barRef.value as any
+		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
+		const next = domEl instanceof HTMLElement ? domEl : null
+		if (attachedBarDom == next) return
+		if (attachedBarDom != null) {
+			attachedBarDom.removeEventListener('mousedown', onWebBarMouseDown)
+			detachWebBarWin()
+			webBarDragging = false
+			dragging.value = false
+			touchSeq++
+			touchPicked = false
+			touchPickAt = 0
+			barMeasured = false
+			tipAnimSeq++
+			clearTipHideTimer()
+			clearTipSettleTimer()
+			tipLeaving = false
+			tipMounted.value = false
+		}
+		attachedBarDom = next
+		if (attachedBarDom != null) attachedBarDom.addEventListener('mousedown', onWebBarMouseDown)
+	}
+
+	watch(barRef, syncWebBarDom, { flush: 'post' })
+
 	function onWebBarMouseDown(evt: MouseEvent): void {
 		if (evt.button != 0) return
 		evt.preventDefault()
@@ -882,6 +914,7 @@
 	}
 
 	function scrollToIndex(index: string): void {
+		index = msSafeString(index)
 		if (index.length == 0 || findGroupAnchorId(index).length == 0) {
 			return
 		}
@@ -898,8 +931,9 @@
 	defineExpose({ scrollToIndex, getCurrent })
 
 	function syncCurrent(): void {
-		if (props.current.length > 0 && findGroupAnchorId(props.current).length > 0) {
-			activeKey.value = props.current
+		const current = msSafeString(props.current)
+		if (current.length > 0 && findGroupAnchorId(current).length > 0) {
+			activeKey.value = current
 		} else if (findGroupAnchorId(activeKey.value).length == 0 || activeKey.value.length == 0) {
 			activeKey.value = groups.value.length > 0 ? groups.value[0].index : ''
 		}
@@ -936,10 +970,10 @@
 	}
 
 	watch(() => props.items, refreshGroups)
-	watch([anchorSize, rowSize, () => props.height], refreshGroups)
+	watch([anchorSize, rowSize, safeHeight], refreshGroups)
 
 	watch(
-		(): string => props.current,
+		(): string => msSafeString(props.current),
 		(next: string) => {
 			const external = next.length > 0 && next != activeKey.value
 			syncCurrent()
@@ -968,12 +1002,7 @@
 		syncCurrent()
 		syncMsA11y(rootRef.value, { role: 'region', 'aria-label': msConfig.t('a11yIndexbar', '索引列表') })
 		// #ifdef WEB
-		const rawEl = barRef.value as any
-		const domEl = rawEl != null && rawEl.$el != null ? rawEl.$el : rawEl
-		if (domEl instanceof HTMLElement) {
-			attachedBarDom = domEl
-			attachedBarDom.addEventListener('mousedown', onWebBarMouseDown)
-		}
+		syncWebBarDom()
 		// #endif
 		measure()
 		msNextTick(() => {

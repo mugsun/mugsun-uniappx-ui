@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 页内调试面板：请求记录（支持仅错过滤与单条详情展开）、环境/应用信息、本地存储查看、一键复制与悬浮抽屉模式。
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/get-window-info.html · api/get-device-info.md · api/get-app-base-info.md · api/storage.md
@@ -10,12 +11,17 @@
 	})
 
 	import { isMsConsentGranted, onMsConsentGranted } from '../../common/consent'
+	import {
+		clearMsDiagnostics, getMsDiagnostics, isMsDiagnosticsEnabled, onMsDiagnosticsChanged,
+		type MsDiagnosticCode, type MsDiagnosticEvent, type MsDiagnosticLevel,
+	} from '../../common/diagnostics'
 	import { useMsBackStack } from '../../common/back-stack'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useWindowSize } from '../../common/window'
 
-	type DevtoolTab = 'entries' | 'storage'
+	type DevtoolTab = 'entries' | 'storage' | 'diagnostics'
+	type DiagnosticFilter = 'all' | MsDiagnosticLevel
 
 	type StorageItem = {
 		key: string
@@ -98,6 +104,25 @@
 
 	const innerOpen = ref<boolean>(props.modelValue != null ? props.modelValue : props.open)
 	const activeTab = ref<DevtoolTab>('entries')
+	const diagnosticEvents = ref<MsDiagnosticEvent[]>([])
+	const diagnosticLevel = ref<DiagnosticFilter>('all')
+	const diagnosticEnabled = ref(false)
+	const diagnosticFilters: DiagnosticFilter[] = ['all', 'info', 'warn', 'error']
+	const levelKeys: Record<DiagnosticFilter, string> = {
+		all: 'all', info: 'devDiagInfo', warn: 'devDiagWarn', error: 'devDiagError',
+	}
+	const codeKeys: Record<MsDiagnosticCode, string> = {
+		'prop-null-recovered': 'devDiagPropNull',
+		'missing-parent': 'devDiagParent',
+		'invalid-option': 'devDiagOption',
+		'orphan-dialog': 'devDiagOrphan',
+		'media-load-error': 'devDiagMedia',
+		'webview-error': 'devDiagWebview',
+		'slow-interaction': 'devDiagSlow',
+		'lifecycle-error': 'devDiagLifecycle',
+		'vue-runtime-error': 'devDiagVue',
+		'font-load-fail': 'devDiagFont',
+	}
 	const errorOnly = ref<boolean>(false)
 	const expandedKey = ref<string>('')
 	const platformText = ref<string>('')
@@ -117,8 +142,65 @@
 	let copySeq = 0
 	let networkListenerBound = false
 	let unsubscribeConsent: (() => void) | null = null
+	let unsubscribeDiagnostic: (() => void) | null = null
 
 	const isOpen = computed((): boolean => innerOpen.value)
+	const viewingDiagnostics = computed((): boolean => isOpen.value && activeTab.value == 'diagnostics')
+
+	function refreshDiagnostics(): void {
+		if (isDestroyed || !viewingDiagnostics.value) return
+		diagnosticEnabled.value = isMsDiagnosticsEnabled()
+		diagnosticEvents.value = getMsDiagnostics()
+	}
+
+	function invalidateCopy(): void {
+		copySeq++
+		clearCopyTimer()
+		copied.value = false
+		copyFailed.value = false
+	}
+
+	function stopDiagnostics(): void {
+		invalidateCopy()
+		if (unsubscribeDiagnostic != null) unsubscribeDiagnostic()
+		unsubscribeDiagnostic = null
+		if (diagnosticEvents.value.length > 0) diagnosticEvents.value = []
+	}
+
+	function syncDiagnosticSubscription(): void {
+		if (!viewingDiagnostics.value || !isMsConsentGranted() || isDestroyed) {
+			stopDiagnostics()
+			return
+		}
+		if (unsubscribeDiagnostic != null) return
+		unsubscribeDiagnostic = onMsDiagnosticsChanged(refreshDiagnostics)
+		refreshDiagnostics()
+	}
+
+	watch((): boolean => viewingDiagnostics.value && isMsConsentGranted(), syncDiagnosticSubscription, { flush: 'sync' })
+
+	const visibleDiagnostics = computed((): MsDiagnosticEvent[] => {
+		const level = diagnosticLevel.value
+		return level == 'all' ? diagnosticEvents.value : diagnosticEvents.value.filter(item => item.level == level)
+	})
+	const diagnosticEmptyText = computed((): string => {
+		if (!isMsConsentGranted()) return msConfig.t('devDiagConsent')
+		if (!diagnosticEnabled.value && diagnosticEvents.value.length == 0) return msConfig.t('devDiagDisabled')
+		return diagnosticEvents.value.length == 0 ? msConfig.t('devDiagEmpty') : msConfig.t('devDiagNoMatch')
+	})
+
+	function diagnosticLevelLabel(level: DiagnosticFilter): string {
+		return msConfig.t(levelKeys[level])
+	}
+
+	function selectDiagnosticLevel(level: DiagnosticFilter): void {
+		diagnosticLevel.value = level
+	}
+
+	function diagnosticTime(timestamp: number): string {
+		return new Date(timestamp).toTimeString().slice(0, 8)
+	}
+
 	const drawerOpen = computed((): boolean => props.floating && isOpen.value)
 	useMsBackStack(drawerOpen, () => {
 		if (drawerOpen.value) toggle()
@@ -233,9 +315,11 @@
 		return 'ms-devtool__status-text ms-devtool__status-text--warn'
 	}
 
+	const safeEntries = computed(() => msSafeArray(props.entries))
+	const safeHost = computed((): string => msSafeString(props.host))
 	const normalizedEntries = computed((): NormalizedEntry[] => {
 		const out: NormalizedEntry[] = []
-		const list = props.entries
+		const list = safeEntries.value
 		for (let i = 0; i < list.length; i++) {
 			const row = list[i]
 			if (row == null) {
@@ -291,11 +375,12 @@
 		return out
 	})
 
-	const isEmpty = computed((): boolean => props.entries.length == 0)
+	const isEmpty = computed((): boolean => activeTab.value == 'diagnostics' ? diagnosticEvents.value.length == 0 : safeEntries.value.length == 0)
 	const isFilteredEmpty = computed((): boolean => displayEntries.value.length == 0)
 
 	const listHeightPx = computed((): number => {
 		const cap = props.maxHeight > 60 ? props.maxHeight : 220
+		if (activeTab.value == 'diagnostics') return Math.min(cap, visibleDiagnostics.value.length * 84 + 8)
 		if (activeTab.value == 'storage') {
 			const count = storageItems.value.length
 			if (count == 0) {
@@ -511,10 +596,12 @@
 		}
 	}
 
+	watch([isOpen, activeTab, diagnosticLevel, isMsConsentGranted], invalidateCopy, { flush: 'sync' })
+
 	function buildReport(): string {
 		const lines: string[] = ['[' + props.title + ']']
-		if (props.host.length > 0) {
-			lines.push('Host: ' + props.host)
+		if (safeHost.value.length > 0) {
+			lines.push('Host: ' + safeHost.value)
 		}
 		if (platformText.value.length > 0) {
 			lines.push('Platform: ' + platformText.value)
@@ -527,7 +614,7 @@
 		}
 		lines.push('Network: ' + networkText.value)
 		lines.push('Storage: ' + storageSummary.value)
-		lines.push('Entries (' + props.entries.length.toString() + '):')
+		lines.push('Entries (' + safeEntries.value.length.toString() + '):')
 		for (let i = 0; i < normalizedEntries.value.length; i++) {
 			const row = normalizedEntries.value[i]
 			lines.push('  - ' + row.api + ' [' + row.status + '] ' + row.time)
@@ -535,10 +622,22 @@
 		return lines.join('\n')
 	}
 
-	function finishCopySuccess(report: string, seq: number): void {
+	/** 只取诊断快照中的固定字段，不拼接宿主标题、环境、存储和请求。 */
+	function buildDiagnosticReport(): string {
+		return visibleDiagnostics.value.map((item): string => {
+			const meta = item.metadata
+			return JSON.stringify({
+				timestamp: item.timestamp, level: item.level, code: item.code, component: item.component,
+				phase: meta.phase, durationBucket: meta.durationBucket, recovered: meta.recovered,
+			})
+		}).join('\n')
+	}
+
+	function finishCopySuccess(report: string, seq: number, count: number, diagnostics: boolean): void {
 		if (isDestroyed || seq != copySeq) {
 			return
 		}
+		if (diagnostics && (!isMsConsentGranted() || !viewingDiagnostics.value || getMsDiagnostics().length == 0 || buildDiagnosticReport() != report)) return
 		copied.value = true
 		copyFailed.value = false
 		if (props.haptic) {
@@ -551,7 +650,7 @@
 				copied.value = false
 			}
 		}, 1800)
-		emit('copy', { text: report, count: props.entries.length, ok: true } as Record<string, any>)
+		emit('copy', { text: report, count, ok: true } as Record<string, any>)
 	}
 
 	function finishCopyFail(errMsg: string, seq: number): void {
@@ -594,18 +693,23 @@
 	// #endif
 
 	function copyReport(): void {
-		const report = buildReport()
+		const diagnostics = activeTab.value == 'diagnostics'
+		if (diagnostics && (!isMsConsentGranted() || visibleDiagnostics.value.length == 0)) return
+		const report = diagnostics ? buildDiagnosticReport() : buildReport()
+		const count = diagnostics ? visibleDiagnostics.value.length : safeEntries.value.length
 		const seq = ++copySeq
 		uni.setClipboardData({
 			data: report,
 			showToast: false,
 			success: () => {
-				finishCopySuccess(report, seq)
+				finishCopySuccess(report, seq, count, diagnostics)
 			},
 			fail: (err) => {
+				if (isDestroyed || seq != copySeq) return
+				if (diagnostics && (!isMsConsentGranted() || !viewingDiagnostics.value || getMsDiagnostics().length == 0 || buildDiagnosticReport() != report)) return
 				// #ifdef WEB
 				if (tryWebCopyFallback(report)) {
-					finishCopySuccess(report, seq)
+					finishCopySuccess(report, seq, count, diagnostics)
 					return
 				}
 				// #endif
@@ -621,7 +725,8 @@
 		}
 		const next = !innerOpen.value
 		innerOpen.value = next
-		if (next) {
+		syncDiagnosticSubscription()
+		if (next && activeTab.value != 'diagnostics') {
 			refreshStorage()
 		}
 		emit('update:open', next)
@@ -630,12 +735,14 @@
 
 	function setTab(tab: DevtoolTab): void {
 		if (activeTab.value == tab) {
+			if (tab == 'diagnostics') syncDiagnosticSubscription()
 			return
 		}
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
 		activeTab.value = tab
+		syncDiagnosticSubscription()
 		if (tab == 'storage') {
 			refreshStorage()
 		}
@@ -649,6 +756,7 @@
 			msConfig.triggerHaptic('light')
 		}
 		activeTab.value = 'entries'
+		syncDiagnosticSubscription()
 		errorOnly.value = false
 	}
 
@@ -661,6 +769,7 @@
 			msConfig.triggerHaptic('light')
 		}
 		activeTab.value = 'entries'
+		syncDiagnosticSubscription()
 		errorOnly.value = !errorOnly.value
 	}
 
@@ -671,9 +780,14 @@
 		if (props.haptic) {
 			msConfig.triggerHaptic('medium')
 		}
+		invalidateCopy()
+		if (activeTab.value == 'diagnostics') {
+			clearMsDiagnostics()
+			return
+		}
 		expandedKey.value = ''
 		const payload: Record<string, any> = {}
-		payload['count'] = props.entries.length
+		payload['count'] = safeEntries.value.length
 		emit('clear', payload)
 	}
 
@@ -742,6 +856,7 @@
 	// #endif
 
 	onMounted(() => {
+		syncDiagnosticSubscription()
 		if (isOpen.value) {
 			envInitialized = true
 			refreshEnv()
@@ -762,7 +877,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
-		clearCopyTimer()
+		stopDiagnostics()
 		// #ifdef WEB
 		if (typeof window != 'undefined') {
 			window.removeEventListener('keydown', onWebKeyDown)
@@ -813,7 +928,7 @@
 			@keydown="(e: any) => onKeyAction(e, toggle)"
 		>
 			<ms-icon name="bug-outline" size="sm" tone="on-primary" :pressable="false" />
-			<text class="ms-devtool-fab__text" flatten>{{ entries.length }}</text>
+			<text class="ms-devtool-fab__text" flatten>{{ safeEntries.length }}</text>
 		</view>
 		<view v-if="floating && isOpen" class="ms-devtool-drawer-mask" @click="toggle" @touchmove.stop.prevent="onMaskTouchMove" />
 		<view v-if="!floating || isOpen" :class="floating ? 'ms-devtool-drawer-shell' : 'ms-devtool-inline-shell'">
@@ -833,7 +948,7 @@
 							<text class="ms-devtool__bar-title" flatten>{{ _i18nTitle }}</text>
 						</view>
 						<view class="ms-devtool__bar-count" flatten>
-							<text class="ms-devtool__bar-badge" flatten>{{ entries.length }} {{ msConfig.t('devCountUnit', '条') }}</text>
+							<text class="ms-devtool__bar-badge" flatten>{{ activeTab == 'diagnostics' ? diagnosticEvents.length : safeEntries.length }} {{ msConfig.t('devCountUnit') }}</text>
 						</view>
 						<view :class="isOpen ? 'ms-devtool__bar-chevron ms-devtool__bar-chevron--open' : 'ms-devtool__bar-chevron'">
 							<ms-icon name="chevron-down" size="md" tone="tertiary" :pressable="false" />
@@ -842,25 +957,25 @@
 					</view>
 
 					<view v-if="isOpen" class="ms-devtool__body">
-						<view v-if="showEnv" class="ms-devtool__meta">
-							<view v-if="host.length > 0" class="ms-devtool__meta-row">
-								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devDomain', '请求域名') }}</text>
-								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ host }}</text>
+						<view v-if="showEnv && activeTab != 'diagnostics'" class="ms-devtool__meta">
+							<view v-if="safeHost.length > 0" class="ms-devtool__meta-row">
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devDomain') }}</text>
+								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ safeHost }}</text>
 							</view>
 							<view class="ms-devtool__meta-row" flatten>
-								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devPlatform', '平台') }}</text>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devPlatform') }}</text>
 								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ platformText }}</text>
 							</view>
 							<view v-if="appInfoText != '—'" class="ms-devtool__meta-row">
-								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devVersion', '运行版本') }}</text>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devVersion') }}</text>
 								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ appInfoText }}</text>
 							</view>
 							<view class="ms-devtool__meta-row" flatten>
-								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devWindow', '窗口') }}</text>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devWindow') }}</text>
 								<text class="ms-devtool__meta-val" :max-lines="1" flatten>{{ windowText }}</text>
 							</view>
 							<view class="ms-devtool__meta-row ms-devtool__meta-row--last" flatten>
-								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devNetwork', '网络') }}</text>
+								<text class="ms-devtool__meta-key" flatten>{{ msConfig.t('devNetwork') }}</text>
 								<text :class="isOffline ? 'ms-devtool__meta-val ms-devtool__meta-val--offline' : 'ms-devtool__meta-val'" :max-lines="1" flatten>{{ networkText }}</text>
 							</view>
 						</view>
@@ -874,7 +989,7 @@
 								@click="selectAllEntries"
 								@keydown="(e: any) => onKeyAction(e, selectAllEntries)"
 							>
-								<text :class="activeTab == 'entries' && !errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('all', '全部') }} {{ entries.length }}</text>
+								<text :class="activeTab == 'entries' && !errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('all') }} {{ safeEntries.length }}</text>
 							</view>
 							<view
 								:class="activeTab == 'entries' && errorOnly ? 'ms-devtool__pill ms-devtool__pill--err-active' : 'ms-devtool__pill'"
@@ -884,7 +999,7 @@
 								@click="toggleErrorOnly"
 								@keydown="(e: any) => onKeyAction(e, toggleErrorOnly)"
 							>
-								<text :class="activeTab == 'entries' && errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--err' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devErrors', '异常') }} {{ errorCount }}</text>
+								<text :class="activeTab == 'entries' && errorOnly ? 'ms-devtool__pill-text ms-devtool__pill-text--err' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devErrors') }} {{ errorCount }}</text>
 							</view>
 							<view
 								:class="activeTab == 'storage' ? 'ms-devtool__pill ms-devtool__pill--active' : 'ms-devtool__pill'"
@@ -894,7 +1009,32 @@
 								@click="setTab('storage')"
 								@keydown="(e: any) => onKeyAction(e, () => setTab('storage'))"
 							>
-								<text :class="activeTab == 'storage' ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devStorage', '存储') }} {{ storageItems.length }}</text>
+								<text :class="activeTab == 'storage' ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devStorage') }} {{ storageItems.length }}</text>
+							</view>
+							<view
+								:class="activeTab == 'diagnostics' ? 'ms-devtool__pill ms-devtool__pill--active' : 'ms-devtool__pill'"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-pressed': activeTab == 'diagnostics' ? 'true' : 'false' })"
+								hover-class="ms-devtool__row--pressed"
+								:hover-start-time="0"
+								@click="setTab('diagnostics')"
+								@keydown="(e: any) => onKeyAction(e, () => setTab('diagnostics'))"
+							>
+								<text :class="activeTab == 'diagnostics' ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ msConfig.t('devDiagnostics') }}</text>
+							</view>
+						</view>
+
+						<view v-if="activeTab == 'diagnostics'" class="ms-devtool__toolbar">
+							<view
+								v-for="level in diagnosticFilters"
+								:key="level"
+								:class="diagnosticLevel == level ? 'ms-devtool__pill ms-devtool__pill--active' : 'ms-devtool__pill'"
+								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button', 'aria-label': msConfig.t('devDiagLevel') + ' ' + diagnosticLevelLabel(level), 'aria-pressed': diagnosticLevel == level ? 'true' : 'false' })"
+								hover-class="ms-devtool__row--pressed"
+								:hover-start-time="0"
+								@click="selectDiagnosticLevel(level)"
+								@keydown="(e: any) => onKeyAction(e, () => selectDiagnosticLevel(level))"
+							>
+								<text :class="diagnosticLevel == level ? 'ms-devtool__pill-text ms-devtool__pill-text--active' : 'ms-devtool__pill-text'" flatten>{{ diagnosticLevelLabel(level) }}</text>
 							</view>
 						</view>
 
@@ -941,7 +1081,17 @@
 								<view v-if="si < storageItems.length - 1" class="ms-devtool__row-line" />
 							</list-item>
 						</list-view>
-						<text v-else class="ms-devtool__empty">{{ activeTab == 'storage' ? msConfig.t('devEmptyStorage', '暂无本地存储') : (errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录')) }}</text>
+						<list-view v-else-if="activeTab == 'diagnostics' && visibleDiagnostics.length > 0" class="ms-devtool__list" :style="listStyle" direction="vertical" :show-scrollbar="false">
+							<list-item v-for="(item, di) in visibleDiagnostics" :key="di" :type="3" class="ms-devtool__entry">
+								<view class="ms-devtool__detail">
+									<text class="ms-devtool__diag-title">{{ msConfig.t(levelKeys[item.level]) }} · {{ item.component }} · {{ diagnosticTime(item.timestamp) }}</text>
+									<text class="ms-devtool__detail-text">{{ msConfig.t(codeKeys[item.code]) }}</text>
+									<text class="ms-devtool__detail-text">{{ msConfig.t('devDiagCode') }} · {{ item.code }}</text>
+								</view>
+							</list-item>
+						</list-view>
+						<text v-else-if="activeTab == 'diagnostics'" class="ms-devtool__empty">{{ diagnosticEmptyText }}</text>
+						<text v-else class="ms-devtool__empty">{{ activeTab == 'storage' ? msConfig.t('devEmptyStorage') : (errorOnly ? msConfig.t('devEmptyError') : msConfig.t('devEmptyLog')) }}</text>
 						<!-- #endif -->
 
 						<!-- #ifndef APP -->
@@ -972,7 +1122,15 @@
 									</view>
 									<view v-if="idx < displayEntries.length - 1" class="ms-devtool__row-line" />
 								</view>
-								<text v-if="isFilteredEmpty" class="ms-devtool__empty">{{ errorOnly ? msConfig.t('devEmptyError', '暂无异常记录') : msConfig.t('devEmptyLog', '暂无记录') }}</text>
+								<text v-if="isFilteredEmpty" class="ms-devtool__empty">{{ errorOnly ? msConfig.t('devEmptyError') : msConfig.t('devEmptyLog') }}</text>
+							</template>
+							<template v-else-if="activeTab == 'diagnostics'">
+								<view v-for="(item, di) in visibleDiagnostics" :key="di" class="ms-devtool__detail">
+									<text class="ms-devtool__diag-title">{{ msConfig.t(levelKeys[item.level]) }} · {{ item.component }} · {{ diagnosticTime(item.timestamp) }}</text>
+									<text class="ms-devtool__detail-text">{{ msConfig.t(codeKeys[item.code]) }}</text>
+									<text class="ms-devtool__detail-text">{{ msConfig.t('devDiagCode') }} · {{ item.code }}</text>
+								</view>
+								<text v-if="visibleDiagnostics.length == 0" class="ms-devtool__empty">{{ diagnosticEmptyText }}</text>
 							</template>
 							<template v-else>
 								<view
@@ -986,7 +1144,7 @@
 									</view>
 									<view v-if="si < storageItems.length - 1" class="ms-devtool__row-line" />
 								</view>
-								<text v-if="storageItems.length == 0" class="ms-devtool__empty">{{ msConfig.t('devEmptyStorage', '暂无本地存储') }}</text>
+								<text v-if="storageItems.length == 0" class="ms-devtool__empty">{{ msConfig.t('devEmptyStorage') }}</text>
 							</template>
 						</scroll-view>
 						<!-- #endif -->
@@ -994,7 +1152,7 @@
 						<view class="ms-devtool__actions" :style="actionsStyle">
 							<view class="ms-devtool__actions-line" flatten />
 							<view
-								v-if="showCopy"
+								v-if="showCopy && (activeTab != 'diagnostics' || visibleDiagnostics.length > 0)"
 								class="ms-devtool__action-btn ms-devtool__action-btn--gap"
 								:ref="(el: any) => bindMsA11y(el, { tabindex: '0', role: 'button' })"
 								hover-class="ms-devtool__clear--pressed"
@@ -1003,7 +1161,7 @@
 								@click="copyReport"
 								@keydown="(e: any) => onKeyAction(e, copyReport)"
 							>
-								<text class="ms-devtool__btn-label" flatten>{{ copied ? msConfig.t('copied', '已复制') : (copyFailed ? msConfig.t('copyFailed', '复制失败') : msConfig.t('copyReport', '复制报告')) }}</text>
+								<text class="ms-devtool__btn-label" flatten>{{ copied ? msConfig.t('copied') : (copyFailed ? msConfig.t('copyFailed') : activeTab == 'diagnostics' ? msConfig.t('devDiagCopy') : msConfig.t('copyReport')) }}</text>
 							</view>
 							<view
 								:ref="(el: any) => { clearBtnRef = el; bindMsA11y(el, { tabindex: isEmpty ? -1 : 0, role: 'button', 'aria-disabled': isEmpty ? 'true' : 'false' }) }"
@@ -1014,7 +1172,7 @@
 								@click="onClear"
 								@keydown="(e: any) => onKeyAction(e, onClear)"
 							>
-								<text class="ms-devtool__btn-label" flatten>{{ msConfig.t('clearLogs', '清空记录') }}</text>
+								<text class="ms-devtool__btn-label" flatten>{{ activeTab == 'diagnostics' ? msConfig.t('devDiagClear') : msConfig.t('clearLogs') }}</text>
 							</view>
 						</view>
 					</view>
@@ -1307,6 +1465,7 @@
 
 	.ms-devtool__toolbar {
 		flex-direction: row;
+		flex-wrap: wrap;
 		align-items: center;
 		padding: 3px;
 		margin-bottom: $ms-space-2;
@@ -1315,10 +1474,10 @@
 	}
 
 	.ms-devtool__pill {
-		flex: 1;
-		height: 30px;
-		padding-left: 8px;
-		padding-right: 8px;
+		flex-grow: 1;
+		min-height: 30px;
+		padding-left: 5px;
+		padding-right: 5px;
 		border-radius: $ms-radius-sm;
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
 		flex-direction: row;
@@ -1406,6 +1565,12 @@
 		border-left-style: solid;
 		border-left-color: var(--ms-color-primary, #{$ms-color-primary});
 		background-color: var(--ms-color-bg-subtle, #{$ms-color-bg-subtle});
+	}
+
+	.ms-devtool__diag-title {
+		font-size: var(--ms-font-sm, #{$ms-devtool-fs});
+		font-weight: $ms-font-weight-semibold;
+		color: var(--ms-color-text, #{$ms-color-text});
 	}
 
 	.ms-devtool__detail-text {
@@ -1516,6 +1681,7 @@
 	.ms-devtool__actions {
 		position: relative;
 		flex-direction: row;
+		flex-wrap: wrap;
 		justify-content: flex-end;
 		padding-top: $ms-space-2;
 		margin-top: $ms-space-2;

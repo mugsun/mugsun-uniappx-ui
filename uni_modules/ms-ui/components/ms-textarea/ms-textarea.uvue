@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString } from '../../common/runtime-safe'
 	import { bindMsA11y } from '../../common/a11y'
 	import { useMsConfig } from '../../common/config-context'
 	import { msPlaceholderStyle } from '../../common/brand'
@@ -128,7 +129,7 @@
 	])
 	const msConfig = useMsConfig()
 
-	const innerValue = ref(props.modelValue)
+	const innerValue = ref(msSafeString(props.modelValue))
 	const isFocused = ref(false)
 	const focused = ref(false)
 
@@ -240,6 +241,11 @@
 	 * 到顶后改定高让原生 textarea 滚动。App 已原生支持（docs/release.md iOS 修复），不介入。
 	 */
 	const heightCapped = ref(false)
+	// #ifdef WEB
+	watch([() => props.autoHeight, () => props.maxHeight], () => {
+		heightCapped.value = false
+	})
+	// #endif
 
 	const controlStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
@@ -305,7 +311,7 @@
 	})
 
 	function onInput(evt: UniInputEvent): void {
-		const value = evt.detail.value
+		const value = msSafeString(evt.detail.value)
 		innerValue.value = value
 		if (value.length == 0) {
 			heightCapped.value = false
@@ -356,7 +362,7 @@
 	}
 
 	function onConfirm(evt: UniInputConfirmEvent): void {
-		emit('confirm', evt.detail.value)
+		emit('confirm', msSafeString(evt.detail.value))
 	}
 
 	function onKeyboardHeightChange(evt: any): void {
@@ -421,7 +427,8 @@
 
 	watch(
 		(): string => props.modelValue,
-		(next: string) => {
+		(raw: string) => {
+			const next = msSafeString(raw)
 			if (next != innerValue.value) {
 				innerValue.value = next
 				if (next.length == 0) {
@@ -452,7 +459,7 @@
 	)
 
 	onMounted(() => {
-		innerValue.value = props.modelValue
+		innerValue.value = msSafeString(props.modelValue)
 		if (props.focus) {
 			focus()
 		}
@@ -478,7 +485,7 @@
 					:ref="(el: any) => bindMsA11y(el, { 'aria-invalid': effectiveStatus == 'error' ? 'true' : undefined })"
 					:class="controlClass"
 					:style="controlStyle"
-					:value="innerValue"
+					:value="msSafeString(innerValue)"
 					:focus="focused"
 					:placeholder="placeholder"
 					:placeholder-style="placeholderStyle"

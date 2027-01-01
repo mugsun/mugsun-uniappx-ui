@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString } from '../../common/runtime-safe'
 	import { getMsSafeArea } from '../../common/safe-area'
 	import { useKeyboard } from '../../common/keyboard'
 	import { useWindowSize } from '../../common/window'
@@ -87,7 +88,29 @@
 	const safeBottom = ref(getMsSafeArea().bottom)
 	const winSize = useWindowSize()
 	const kb = useKeyboard()
-	const innerValue = ref(props.modelValue)
+	const pageFooterInset = inject('msPageFooterInset', computed((): number => 0))
+	const pageFooterKeyboard = inject('msPageFooterKeyboard', computed((): number => 0))
+	const pageBodyKeyboard = inject('msPageBodyKeyboard', computed((): number => 0))
+	const pageBodySafe = inject<{
+		hasFooter: Ref<boolean>
+		claimBodyBottomSafe: (active: boolean) => void
+	} | null>('msPageBodySafe', null)
+	let bodySafeClaimed = false
+
+	function syncBodySafeClaim(active: boolean): void {
+		if (pageBodySafe == null || active == bodySafeClaimed) return
+		bodySafeClaimed = active
+		pageBodySafe.claimBodyBottomSafe(active)
+	}
+
+	watch(
+		(): boolean => pageBodySafe != null && !pageBodySafe.hasFooter.value &&
+			(props.safeAreaInsetBottom || (props.keyboardAvoid && kb.height.value > 0)),
+		syncBodySafeClaim,
+		{ immediate: true, flush: 'sync' },
+	)
+
+	const innerValue = ref(msSafeString(props.modelValue))
 	const focused = ref(false)
 	const MIN_INPUT_H = 34
 	const MAX_INPUT_H = 120
@@ -153,15 +176,19 @@
 	const rootStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
 		let bottomPad = 8
-		// 仅依赖 kb.height > 0 避免 Android/iOS 上 focus/blur 与键盘事件时序错位引发闪跳
-		if (props.keyboardAvoid && kb.height.value > 0) {
-			bottomPad = kb.height.value + 8
+		// 只补足正文或页脚尚未避让的部分，键盘显示期间不叠加手势区。
+		const covered = pageFooterKeyboard.value + pageBodyKeyboard.value + pageFooterInset.value
+		const kbActive = props.keyboardAvoid && kb.height.value > 0
+		const keyboardExtra = kbActive ? Math.max(0, kb.height.value - covered) : 0
+		if (kbActive || pageFooterKeyboard.value > 0 || pageBodyKeyboard.value > 0) {
+			bottomPad = keyboardExtra + 8
 		} else if (props.safeAreaInsetBottom) {
+			const safeExtra = Math.max(0, safeBottom.value - pageFooterInset.value)
 			// #ifdef APP-ANDROID
-			bottomPad = Math.max(16, safeBottom.value) + 12
+			bottomPad = Math.max(16 - pageFooterInset.value, safeExtra) + 12
 			// #endif
 			// #ifndef APP-ANDROID
-			bottomPad = safeBottom.value + 8
+			bottomPad = safeExtra + 8
 			// #endif
 		}
 		style['padding-bottom'] = bottomPad.toString() + 'px'
@@ -452,7 +479,7 @@
 	)
 
 	watch(
-		(): string => props.modelValue,
+		(): string => msSafeString(props.modelValue),
 		(next: string) => {
 			if (innerValue.value != next) {
 				innerValue.value = next
@@ -509,6 +536,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
+		syncBodySafeClaim(false)
 		// #ifdef WEB
 		if (attachedTextarea != null) {
 			attachedTextarea.removeEventListener('keydown', onTextareaKeyDown)
@@ -536,7 +564,7 @@
 					ref="inputRef"
 					class="ms-chat-composer__input"
 					:style="inputStyle"
-					:value="innerValue"
+					:value="msSafeString(innerValue)"
 					:placeholder="_i18nPlaceholder"
 					:placeholder-style="placeholderStyle"
 					:disabled="disabled"

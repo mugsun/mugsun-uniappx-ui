@@ -179,7 +179,7 @@ export function useMsConfig(): MsConfigConsumer {
 /**
  * 弹层动态层级分配器：
  * - 若调用方显式传了正数 zIndex（> 0），原样尊重；
- * - 若未传或传 <= 0，则在每次打开时从全局/局部 zIndexBase 自动递增取号，保证后开弹层永远盖在先开弹层上方。
+ * - 自动分配时以局部 zIndexBase 为下限，从共享游标取号，再叠加调用方偏移。
  */
 function normalizeZIndex(raw: number | null | undefined): number {
 	if (raw == null || typeof raw != 'number' || !Number.isFinite(raw) || raw <= 0) {

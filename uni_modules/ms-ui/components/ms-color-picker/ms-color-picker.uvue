@@ -3,6 +3,7 @@
 	 * 颜色选择器：连续 0-360° 彩虹色相滑条（精确到 1°）+ 饱和度/明度/透明度滑块 + 可编辑 Hex/RGB 输入 +
 	 * 棋盘格透明度预览 + 归一化色板匹配 + 一键复制即时「已复制」反馈 + 灰度/纯黑白保色相不跳红。
 	 */
+	import { msSafeArray, msSafeNumber, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { msPlaceholderStyle } from '../../common/brand'
 	import { useMsFormField } from '../../common/form-field'
@@ -186,7 +187,8 @@
 	}
 
 	const swatchEntries = computed((): SwatchEntry[] => {
-		const src = props.swatchColors.length > 0 ? props.swatchColors : DEFAULT_SWATCHES
+		const colors = msSafeArray(props.swatchColors).filter(color => msSafeString(color).length > 0)
+		const src = colors.length > 0 ? colors : DEFAULT_SWATCHES
 		const out: SwatchEntry[] = []
 		for (let i = 0; i < src.length; i++) {
 			out.push({
@@ -198,7 +200,7 @@
 	})
 
 	const swatchWidth = computed((): number => {
-		let columns = props.columns
+		let columns = msSafeNumber(props.columns, 6)
 		if (columns < 4) columns = 4
 		if (columns > 10) columns = 10
 		return Math.floor(10000 / columns) / 100

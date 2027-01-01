@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString } from '../../common/runtime-safe'
 	import { bindMsA11y } from '../../common/a11y'
 	import { useMsConfig } from '../../common/config-context'
 	import { msPlaceholderStyle } from '../../common/brand'
@@ -134,7 +135,7 @@
 	])
 	const msConfig = useMsConfig()
 
-	const innerValue = ref(props.modelValue)
+	const innerValue = ref(msSafeString(props.modelValue))
 	const isFocused = ref(false)
 	const focused = ref(false)
 	const clearKeepAlive = ref(false)
@@ -173,7 +174,7 @@
 	// #endif
 
 	const displayBindValue = computed((): string => {
-		return innerValue.value
+		return msSafeString(innerValue.value)
 	})
 
 	/** 放在表单项里、表单项说了不要框（标签在左右，或者在分组卡片里）：边框收起来，文字和标签列对齐 */
@@ -354,7 +355,7 @@
 	}
 
 	function onInput(evt: UniInputEvent): void {
-		const value = evt.detail.value
+		const value = msSafeString(evt.detail.value)
 		innerValue.value = value
 		emit('input', value)
 		emit('update:modelValue', value)
@@ -433,7 +434,7 @@
 	}
 
 	function onConfirm(evt: UniInputConfirmEvent): void {
-		emit('confirm', evt.detail.value)
+		emit('confirm', msSafeString(evt.detail.value))
 	}
 
 	function onKeyboardHeightChange(evt: UniInputKeyboardHeightChangeEvent): void {
@@ -527,7 +528,8 @@
 
 	watch(
 		(): string => props.modelValue,
-		(next: string) => {
+		(raw: string) => {
+			const next = msSafeString(raw)
 			if (next != innerValue.value) {
 				innerValue.value = next
 			}
@@ -564,7 +566,7 @@
 
 	onMounted(() => {
 		isDestroy = false
-		innerValue.value = props.modelValue
+		innerValue.value = msSafeString(props.modelValue)
 		if (props.focus) {
 			focus()
 		}

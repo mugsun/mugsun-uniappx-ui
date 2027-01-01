@@ -14,7 +14,7 @@
 		type MsFormBuiltinConfig,
 		type MsFormRule,
 	} from './form-rule'
-	import type { MsFormRegisteredEntry } from '../ms-form/ms-form.uvue'
+	import type { MsFormRegisteredEntry, MsFormFieldResult } from '../ms-form/ms-form.uvue'
 	import type { MsFormValidateOptions } from '../../types/index'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useMsConfig } from '../../common/config-context'
@@ -171,15 +171,23 @@
 
 	const fieldKey = computed((): string => (props.name.length > 0 ? props.name : props.label))
 
-	/** 优先使用显式 :value，否则自动读取 ms-form 的 model[props.name] */
+	// 同名的字面键优先，路径中的数字段可直接索引数组。
 	const effectiveValue = computed((): any => {
-		if (props.value != UNSET_VALUE) return props.value
-		const model = formContext != null ? formContext.value.model : null
-		if (model != null && props.name.length > 0 && props.name in model) {
-			return model[props.name]
+		if (!Object.is(props.value, UNSET_VALUE)) return props.value
+		const model = formContext?.value.model
+		const name = props.name
+		if (model == null || typeof model != 'object' || name.length == 0) return ''
+		if (name in model && Object.prototype.hasOwnProperty.call(model, name)) return model[name]
+		const steps = name.split('.')
+		let value: any = model
+		for (let i = 0; i < steps.length; i++) {
+			const key = steps[i]
+			if (value == null || typeof value != 'object' || key.length == 0 || !(key in value) || !Object.prototype.hasOwnProperty.call(value, key)) return ''
+			value = value[key]
 		}
-		return ''
+		return value
 	})
+	let syncedRawValue = formValueToRawString(effectiveValue.value)
 
 	const formLabelAlign = computed((): string => (formContext != null ? formContext.value.labelAlign : 'left'))
 	const formLabelWidth = computed((): number => (formContext != null ? formContext.value.labelWidth : 88))
@@ -214,13 +222,16 @@
 	const formFieldBox = computed((): string => (formContext != null ? formContext.value.fieldBox : 'auto'))
 	const formRules = computed((): Record<string, MsFormRule[]> => (formContext != null ? formContext.value.rules : {}))
 
+	function safeRules(input: unknown): MsFormRule[] {
+		if (!Array.isArray(input)) return []
+		return input.filter(rule => rule != null && typeof rule == 'object' && !Array.isArray(rule))
+	}
+
 	const effectiveRules = computed((): MsFormRule[] => {
 		const key = fieldKey.value
-		const fromForm = key.length > 0 ? formRules.value[key] : null
-		const hasForm = fromForm != null && fromForm.length > 0
-		if (!hasForm) return props.rules
-		if (props.rules.length == 0) return fromForm
-		return fromForm.concat(props.rules)
+		const own = safeRules(props.rules)
+		if (key.length == 0 || formRules.value == null) return own
+		return safeRules(formRules.value[key]).concat(own)
 	})
 
 	const hasRequiredRule = computed((): boolean => {
@@ -552,19 +563,19 @@
 
 	function validate(options?: MsFormValidateOptions): string {
 		const silent = options != null && options.silent == true
-		if (!silent) validateSeq = validateSeq + 1
+		if (!silent) {
+			syncedRawValue = formValueToRawString(effectiveValue.value)
+			clearDebounceTimer()
+			validateSeq++
+		}
 		const msg = evaluateFormItemSync(buildRuleConfig(), effectiveRules.value, 'submit', true)
 		if (!silent) applyValidateUi(msg)
 		return msg
 	}
 
 	async function validateAsync(options?: MsFormValidateOptions): Promise<string> {
-		const silent = options != null && options.silent == true
-		const seq = silent ? -1 : ++validateSeq
-		const msg = await evaluateAsync('submit', true)
-		if (destroyed) return msg
-		if (!silent && Object.is(seq, validateSeq)) applyValidateUi(msg)
-		return msg
+		const result = await runAsyncForForm(options?.silent == true)
+		return result.message
 	}
 
 	const hasBuiltinRules = computed((): boolean => {
@@ -573,21 +584,27 @@
 
 	async function triggerBlur(): Promise<string> {
 		if (props.errorMessage.length > 0) {
+			clearDebounceTimer()
+			validateSeq++
 			showErrorText(props.errorMessage)
 			emit('validate', props.errorMessage)
 			return props.errorMessage
 		}
 		const runBlurRules = hasTriggerRules(effectiveRules.value, 'blur')
 		if (!runBlurRules && !hasBuiltinRules.value) return ''
+		clearDebounceTimer()
+		const rawAtStart = formValueToRawString(effectiveValue.value)
+		syncedRawValue = rawAtStart
 		const seq = ++validateSeq
 		const msg = await evaluateAsync('blur', hasBuiltinRules.value)
 		if (destroyed) return msg
-		if (Object.is(seq, validateSeq)) applyValidateUi(msg)
+		if (Object.is(seq, validateSeq) && rawAtStart == formValueToRawString(effectiveValue.value)) applyValidateUi(msg)
 		return msg
 	}
 
 	async function triggerChange(): Promise<string> {
 		// 子控件可在父级值回写前通知编辑。即使无需重验，旧值的异步结果也已失效。
+		clearDebounceTimer()
 		const seq = ++validateSeq
 		if (props.errorMessage.length > 0) {
 			showErrorText(props.errorMessage)
@@ -601,35 +618,61 @@
 			}
 			return ''
 		}
+		const rawAtStart = formValueToRawString(effectiveValue.value)
+		syncedRawValue = rawAtStart
 		const msg = await evaluateAsync('change', false)
 		if (destroyed) return msg
-		if (Object.is(seq, validateSeq)) applyValidateUi(msg)
+		if (Object.is(seq, validateSeq) && rawAtStart == formValueToRawString(effectiveValue.value)) applyValidateUi(msg)
 		return msg
 	}
 
 	provide('msFormItemBlur', triggerBlur)
 	provide('msFormItemChange', triggerChange)
 
+	let queryTimer = -1
+	let pendingQuery: ((value: number | null) => void) | null = null
+
+	function finishQuery(value: number | null): void {
+		if (queryTimer != -1) clearTimeout(queryTimer)
+		queryTimer = -1
+		const resolve = pendingQuery
+		pendingQuery = null
+		if (resolve != null) resolve(destroyed ? null : value)
+	}
+
 	function queryRootTop(): Promise<number | null> {
-		const el = rootRef.value
-		if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
-			return el
-				.getBoundingClientRectAsync()
-				.then((rect: DOMRect): number | null => (rect != null ? rect.top : null))
-				.catch((): number | null => null)
-		}
 		return new Promise<number | null>((resolve) => {
-			try {
-				const query = instance != null ? uni.createSelectorQuery().in(instance) : uni.createSelectorQuery()
-				query
-					.select('#' + rootElId())
-					.boundingClientRect((rect: any) => {
-						if (rect != null && typeof rect.top == 'number') resolve(rect.top)
-						else resolve(null)
-					})
-					.exec()
-			} catch (_e) {
+			if (destroyed) {
 				resolve(null)
+				return
+			}
+			finishQuery(null)
+			const proxy = instance?.proxy
+			// #ifdef MP-WEIXIN
+			if (proxy == null) {
+				resolve(null)
+				return
+			}
+			// #endif
+			pendingQuery = resolve
+			const finish = (value: number | null): void => {
+				if (pendingQuery == resolve) finishQuery(value)
+			}
+			queryTimer = setTimeout(() => finish(null), 500)
+			try {
+				const el = rootRef.value
+				if (el != null && typeof el.getBoundingClientRectAsync == 'function') {
+					el.getBoundingClientRectAsync().then((rect: DOMRect) => {
+						finish(rect != null && Number.isFinite(rect.top) ? rect.top : null)
+					}).catch(() => finish(null))
+					return
+				}
+				const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+				query.select('#' + rootElId()).boundingClientRect((res: any) => {
+					finish(res != null && Number.isFinite(res.top) ? res.top : null)
+				}).exec()
+			} catch (_e) {
+				finish(null)
 			}
 		})
 	}
@@ -638,18 +681,30 @@
 		return validate({ silent: silent == true })
 	}
 
-	function runAsyncForForm(silent?: boolean): Promise<string> {
-		return validateAsync({ silent: silent == true })
+	async function runAsyncForForm(silent: boolean = false): Promise<MsFormFieldResult> {
+		const rawAtStart = formValueToRawString(effectiveValue.value)
+		if (!silent) {
+			syncedRawValue = rawAtStart
+			clearDebounceTimer()
+		}
+		const seq = silent ? validateSeq : ++validateSeq
+		const message = await evaluateAsync('submit', true)
+		const stale = destroyed || seq != validateSeq || rawAtStart != formValueToRawString(effectiveValue.value)
+		if (!silent && !stale) applyValidateUi(message)
+		return { message, stale }
 	}
 
 	function reset(): void {
+		syncedRawValue = formValueToRawString(effectiveValue.value)
 		clearDebounceTimer()
-		validateSeq = validateSeq + 1
+		validateSeq++
 		hideErrorText()
 	}
 
 	function setError(message: string): void {
-		validateSeq = validateSeq + 1
+		syncedRawValue = formValueToRawString(effectiveValue.value)
+		clearDebounceTimer()
+		validateSeq++
 		if (message.length > 0) {
 			showErrorText(message)
 			emit('validate', message)
@@ -667,6 +722,7 @@
 			label: props.label.length > 0 ? props.label : props.name,
 			run: runForForm,
 			runAsync: runAsyncForForm,
+			revision: () => validateSeq,
 			reset,
 			setError,
 			getTop: queryRootTop,
@@ -676,6 +732,7 @@
 	watch(
 		(): string => props.errorMessage,
 		(message: string) => {
+			clearDebounceTimer()
 			validateSeq++
 			if (message.length > 0) showErrorText(message)
 			else hideErrorText()
@@ -685,22 +742,30 @@
 	/** 报错中或存在 change 规则时防抖 180ms 重验，避免按键触发高频异步请求 */
 	watch(
 		(): string => formValueToRawString(effectiveValue.value),
-		() => {
+		(next: string) => {
+			// 只有拿到新值时才可去重。无值的编辑通知仍须使在途校验失效。
+			if (next != null) {
+				if (next == syncedRawValue) return
+				syncedRawValue = next
+			}
 			validateSeq++
 			if (props.errorMessage.length > 0) return
 			const needRevalidate = error.value.length > 0
 			const hasChange = hasTriggerRules(effectiveRules.value, 'change')
 			if (!needRevalidate && !hasChange) return
 			clearDebounceTimer()
+			const scheduledSeq = validateSeq
 			debounceTimer = setTimeout(() => {
 				debounceTimer = -1
-				if (destroyed || props.errorMessage.length > 0) return
+				if (destroyed || scheduledSeq != validateSeq || props.errorMessage.length > 0) return
 				if (error.value.length > 0) {
 					validateAsync()
 				} else if (hasTriggerRules(effectiveRules.value, 'change')) {
+					const rawAtStart = formValueToRawString(effectiveValue.value)
 					const seq = ++validateSeq
 					evaluateAsync('change', hasBuiltinRules.value).then((msg: string) => {
-						if (!destroyed && Object.is(seq, validateSeq)) applyValidateUi(msg)
+						if (destroyed || seq != validateSeq || rawAtStart != formValueToRawString(effectiveValue.value)) return
+						applyValidateUi(msg)
 					})
 				}
 			}, 180)
@@ -709,7 +774,11 @@
 
 	watch(
 		(): string => fieldKey.value + '|' + props.label,
-		() => syncRegistration(),
+		() => {
+			validateSeq++
+			clearDebounceTimer()
+			syncRegistration()
+		},
 	)
 
 	function onTap(): void {
@@ -763,6 +832,7 @@
 
 	onBeforeUnmount(() => {
 		destroyed = true
+		finishQuery(null)
 		validateSeq = validateSeq + 1
 		clearDebounceTimer()
 		cancelErrorAnim()

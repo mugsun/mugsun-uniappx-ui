@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString, msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { msPlaceholderStyle } from '../../common/brand'
 	import { useMsFormField } from '../../common/form-field'
@@ -133,12 +134,14 @@
 
 	const fieldRef = ref<UniElement | null>(null)
 	const panelRef = ref<UniElement | null>(null)
-	const text = ref(props.modelValue)
+	const slots = useSlots()
+	const hasOptionSlot = computed((): boolean => slots.option != null)
+	const text = ref(msSafeString(props.modelValue))
 	const panelOpen = ref(false)
 	const filterWord = ref('')
 	const mentioned = ref<string[]>([] as string[])
 	const focused = ref(false)
-	const cursorPos = ref(props.modelValue.length)
+	const cursorPos = ref(text.value.length)
 	const targetCursor = ref(-1)
 	const activeTriggerStart = ref(-1)
 	const activeOptionIndex = ref(0)
@@ -174,7 +177,7 @@
 	let blurTimer = -1
 
 	const triggerChar = computed((): string => {
-		return props.trigger.length > 0 ? props.trigger.substring(0, 1) : '@'
+		return msSafeString(props.trigger).substring(0, 1) || '@'
 	})
 
 	function readStr(obj: Record<string, any>, key: string): string {
@@ -184,11 +187,9 @@
 
 	const normalizedOptions = computed((): OptionRow[] => {
 		const out: OptionRow[] = []
-		for (let i = 0; i < props.options.length; i++) {
-			const raw = props.options[i]
-			if (raw == null) {
-				continue
-			}
+		const options = msSafeArray(props.options)
+		for (let i = 0; i < options.length; i++) {
+			const raw = options[i]
 			if (typeof raw == 'string') {
 				const name = raw as string
 				out.push({
@@ -201,7 +202,8 @@
 					rawItem: name,
 				} as OptionRow)
 			} else {
-				const row = raw as Record<string, any>
+				const row = msSafeRecord(raw)
+				if (row == null) continue
 				const name = readStr(row, 'name').length > 0 ? readStr(row, 'name') : readStr(row, 'label')
 				if (name.length == 0) {
 					continue
@@ -288,8 +290,10 @@
 		return parts.join(' ')
 	})
 
+	const panelFixed = computed((): boolean => panelMeasured.value && panelPlaceTop.value)
 	const panelClass = computed((): string => {
-		return msConfig.reducedMotion.value ? 'ms-mention__panel ms-mention__panel--static' : 'ms-mention__panel'
+		const place = panelFixed.value ? 'ms-mention__panel--fixed' : 'ms-mention__panel--flow'
+		return 'ms-mention__panel ' + place + (msConfig.reducedMotion.value ? ' ms-mention__panel--static' : '')
 	})
 
 	const textareaStyle = computed((): Record<string, string | number> => {
@@ -347,22 +351,19 @@
 	})
 
 	const panelStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		// 默认下方展示时保持流内紧贴输入框，页面滚动时随输入框同步移动、绝不脱锚悬空覆盖其他区块；
-		// 仅在键盘顶起需向上翻折（panelPlaceTop）时使用 fixed 定位避让键盘
-		if (panelMeasured.value && panelPlaceTop.value) {
-			style['position'] = 'fixed'
-			style['margin-top'] = '0px'
-			style['left'] = panelLeft.value.toString() + 'px'
-			style['width'] = panelWidth.value.toString() + 'px'
-			style['z-index'] = '920'
-			let nudge = 0
-			// #ifdef APP-HARMONY
-			nudge = hmPanelReady.value ? 0 : 1
-			// #endif
-			style['bottom'] = (panelBottom.value + nudge).toString() + 'px'
+		// 切回流内布局时显式清除上翻定位，避免原生节点保留上次样式。
+		const fixed = panelFixed.value
+		let nudge = 0
+		// #ifdef APP-HARMONY
+		nudge = hmPanelReady.value ? 0 : 1
+		// #endif
+		return {
+			position: fixed ? 'fixed' : 'relative',
+			left: fixed ? panelLeft.value.toString() + 'px' : '0px',
+			bottom: fixed ? (panelBottom.value + nudge).toString() + 'px' : '0px',
+			width: fixed ? panelWidth.value.toString() + 'px' : '100%',
+			'z-index': fixed ? '920' : '0',
 		}
-		return style
 	})
 
 	const showClear = computed((): boolean => {
@@ -887,7 +888,7 @@
 	}
 
 	watch(
-		(): string => props.modelValue,
+		(): string => msSafeString(props.modelValue),
 		(next: string) => {
 			if (next != text.value) {
 				text.value = next
@@ -908,6 +909,10 @@
 			}
 		},
 	)
+
+	watch(() => props.placement, () => {
+		if (panelOpen.value) measurePanelAnchor()
+	})
 
 	watch(
 		(): boolean => showPanel.value,
@@ -993,7 +998,7 @@
 				v-if="multiline"
 				class="ms-mention__textarea"
 				:style="textareaStyle"
-				:value="text"
+				:value="msSafeString(text)"
 				:cursor="targetCursor"
 				:placeholder="_i18nPlaceholder"
 				:placeholder-style="placeholderStyle"
@@ -1014,7 +1019,7 @@
 			<input
 				v-else
 				class="ms-mention__control"
-				:value="text"
+				:value="msSafeString(text)"
 				:cursor="targetCursor"
 				type="text"
 				:placeholder="_i18nPlaceholder"
@@ -1076,12 +1081,13 @@
 					:hover-stay-time="70"
 					@click="onOptionTap(row)"
 				>
-					<slot name="option" :item="row.rawItem" :option="row" :index="idx" :keyword="filterWord">
+					<slot v-if="hasOptionSlot" name="option" :item="row.rawItem" :option="row" :index="idx" :keyword="filterWord" />
+					<template v-else>
 						<image v-if="row.avatar.length > 0" class="ms-mention__option-avatar" :src="row.avatar" mode="aspectFill" />
 						<text class="ms-mention__option-trigger">{{ triggerChar }}</text>
 						<text class="ms-mention__option-text">{{ row.name }}</text>
 						<text v-if="row.desc.length > 0" class="ms-mention__option-desc">{{ row.desc }}</text>
-					</slot>
+					</template>
 					<view v-if="idx < filtered.length - 1" class="ms-mention__option-border" />
 				</view>
 				<view v-if="filtered.length == 0" class="ms-mention__empty">
@@ -1221,8 +1227,15 @@
 		}
 	}
 
-	.ms-mention__panel {
+	.ms-mention__panel--flow {
 		margin-top: $ms-space-2;
+	}
+
+	.ms-mention__panel--fixed {
+		margin-top: 0;
+	}
+
+	.ms-mention__panel {
 		border-radius: $ms-radius-md;
 		border-width: 1px;
 		border-style: solid;
@@ -1271,8 +1284,10 @@
 		bottom: 0;
 		height: $ms-divider-width;
 		background-color: var(--ms-color-border-elevated, #{$ms-color-border-elevated});
+		/* #ifndef APP-ANDROID */
 		transform: scaleY(0.5);
 		transform-origin: 0 100%;
+		/* #endif */
 		pointer-events: none;
 	}
 

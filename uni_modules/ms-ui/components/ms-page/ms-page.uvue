@@ -223,6 +223,11 @@
 
 	const responsiveBodyStyle = computed((): Record<string, string | number> => {
 		const style: Record<string, string | number> = {}
+		// #ifdef APP
+		style['width'] = '100%'
+		style['align-self'] = 'stretch'
+		style['max-width'] = '9999px'
+		// #endif
 		if (props.responsive && winSize.isWide.value) {
 			style['max-width'] = winSize.contentMaxWidth.value
 			style['width'] = '100%'
@@ -379,6 +384,8 @@
 	const showBodyKeyboardSpacer = computed((): boolean => {
 		return !hasFooter.value && props.keyboardAvoid && kb.height.value > 0
 	})
+	const bodyKeyboard = computed((): number => (showBodyKeyboardSpacer.value ? kb.height.value : 0))
+	provide('msPageBodyKeyboard', bodyKeyboard)
 
 	function onGoBack(): void {
 		armBypassNextBack()
@@ -561,7 +568,7 @@
 				:safe-area-inset-top="navbarSafeAreaTop"
 				:transparent="navbarTransparent"
 				:fixed="effectiveNavbarFixed"
-				:placeholder="false"
+				:placeholder="effectiveNavbarFixed && !navbarTransparent"
 				@go-back="onGoBack"
 				@go-home="onGoHome"
 			>
@@ -707,12 +714,14 @@
 	.ms-page__scroll {
 		position: relative;
 		flex: 1;
+		min-height: 0;
 		width: 100%;
 	}
 
 	.ms-page__body {
 		position: relative;
 		flex: 1;
+		min-height: 0;
 		flex-direction: column;
 		width: 100%;
 	}

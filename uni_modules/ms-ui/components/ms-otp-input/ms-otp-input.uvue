@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString, msSafeNumber } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	/**
 	 * 验证码 / PIN 分格输入：跨端安全隐藏 <input>（App/MP 移出视口杜绝原生光标穿透，
@@ -114,13 +115,9 @@
 	let maskTimer = -1
 	let retriggeringFocus = false
 
-	const safeLength = computed((): number => {
-		const n = Math.floor(props.length)
-		if (n < 1) return 1
-		if (n > 12) return 12
-		return n
-	})
+	const safeLength = computed((): number => Math.min(12, Math.max(1, Math.floor(msSafeNumber(props.length, 6)))))
 
+	const safeErrorText = computed((): string => msSafeString(props.errorText))
 	const nativeMaxLength = computed((): number => Math.max(32, safeLength.value * 3))
 
 	/** Web 下 input[type=number] 拒收带空格粘贴与 setSelectionRange，改用 tel + inputmode="numeric" */
@@ -147,7 +144,7 @@
 	}
 
 	function readPropVal(): string {
-		return props.modelValue != null ? props.modelValue : props.value
+		return msSafeString(props.modelValue ?? props.value)
 	}
 
 	const focused = ref<boolean>(props.autoFocus && !_effDisabled.value && !_effReadonly.value)
@@ -238,6 +235,7 @@
 	}
 
 	function clearMaskTimer(): void {
+		revealIdx.value = -1
 		if (maskTimer != -1) {
 			clearTimeout(maskTimer)
 			maskTimer = -1
@@ -367,8 +365,6 @@
 				maskTimer = -1
 				if (!isDestroy) revealIdx.value = -1
 			}, props.maskDelay)
-		} else {
-			revealIdx.value = -1
 		}
 		emit('update:modelValue', next)
 		emit('update:value', next)
@@ -460,11 +456,14 @@
 		commit('')
 	}
 
+	watch((): boolean => props.mask, clearMaskTimer, { flush: 'sync' })
+
 	watch(
 		(): string => readPropVal(),
 		(next: string) => {
 			const clean = normalize(next)
 			if (clean != innerVal.value) {
+				clearMaskTimer()
 				innerVal.value = clean
 				inputBindVal.value = clean
 				syncNativeWebInput(clean)
@@ -475,6 +474,7 @@
 	watch(
 		(): number => safeLength.value,
 		() => {
+			clearMaskTimer()
 			const trimmed = normalize(innerVal.value)
 			if (trimmed != innerVal.value) {
 				innerVal.value = trimmed
@@ -573,7 +573,7 @@
 				ref="inputRef"
 				class="ms-otp__native"
 				:type="nativeInputType"
-				:value="inputBindVal"
+				:value="msSafeString(inputBindVal)"
 				:maxlength="nativeMaxLength"
 				:focus="nativeFocusProp"
 				:disabled="_effDisabled"
@@ -585,7 +585,7 @@
 				@blur="onBlur"
 			/>
 		</view>
-		<text v-if="(error || _formField.formStatus.value == 'error') && errorText.length > 0" class="ms-otp__error-text">{{ errorText }}</text>
+		<text v-if="(error || _formField.formStatus.value == 'error') && safeErrorText.length > 0" class="ms-otp__error-text">{{ safeErrorText }}</text>
 	</view>
 </template>
 

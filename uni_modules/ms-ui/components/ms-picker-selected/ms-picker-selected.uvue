@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeArrayEqual, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsFormField } from '../../common/form-field'
 	/**
 	 * 搜索选择器：
@@ -208,14 +209,15 @@
 		return source.slice()
 	}
 
-	const currentVal = computed((): string[] => (props.modelValue != null ? props.modelValue! : props.value))
+	const currentVal = computed((): string[] => msSafeArray(props.modelValue ?? props.value))
+	const validOptions = computed(() => msSafeArray(props.options).filter(row => msSafeRecord(row) != null))
 	const draftSet = computed((): Set<string> => new Set<string>(draft.value))
 
 	/** O(1) 选项标签索引，自动跟踪 options 中任意位置 label 变更并维护有界跨页缓存 */
 	const optionLabelMap = computed((): Map<string, string> => {
 		const map = new Map<string, string>()
-		for (let i = 0; i < props.options.length; i++) {
-			const row = props.options[i]
+		for (let i = 0; i < validOptions.value.length; i++) {
+			const row = validOptions.value[i]
 			const id = readString(row, props.valueKey)
 			const label = readString(row, props.labelKey)
 			if (id.length > 0) {
@@ -258,8 +260,8 @@
 		const word = keyword.value.trim().toLowerCase()
 		const fKey = filterField()
 		const seenIds = new Map<string, number>()
-		for (let i = 0; i < props.options.length; i++) {
-			const row = props.options[i]
+		for (let i = 0; i < validOptions.value.length; i++) {
+			const row = validOptions.value[i]
 			const id = readString(row, props.valueKey)
 			const label = readString(row, props.labelKey)
 			const filterText = readString(row, fKey)
@@ -348,7 +350,7 @@
 
 	const footerVisible = computed((): boolean => {
 		if (!props.showFooter) return false
-		if (props.multiple) return props.options.length > 0 || draft.value.length > 0
+		if (props.multiple) return validOptions.value.length > 0 || draft.value.length > 0
 		return !props.required && draft.value.length > 0
 	})
 
@@ -610,8 +612,9 @@
 	)
 
 	watch(
-		(): string => currentVal.value.join('\u0001'),
-		() => {
+		(): string[] => currentVal.value.slice(),
+		(next: string[], prev: string[]) => {
+			if (msSafeArrayEqual(next, prev)) return
 			if (!innerVisible.value) syncDraft()
 		},
 	)

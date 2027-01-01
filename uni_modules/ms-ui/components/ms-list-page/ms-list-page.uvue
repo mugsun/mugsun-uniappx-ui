@@ -146,6 +146,11 @@
 	const scrollIntoViewId = ref('')
 	let refreshingJustStarted = false
 	let requestSeq = 0
+
+	function acceptResult(seq: number): boolean {
+		return !isDestroy && status.value == 'loading' && seq == requestSeq
+	}
+
 	let scrollResetTimer = -1
 	let isDestroy = false
 	let attachedScrollEl: any = null
@@ -229,7 +234,7 @@
 	}
 
 	function completeWithSeq(hasMore: boolean, seq: number): void {
-		if (isDestroy || (seq > 0 && seq != requestSeq)) {
+		if (!acceptResult(seq)) {
 			return
 		}
 		currentPage.value = pendingLoadPage
@@ -239,7 +244,7 @@
 	}
 
 	function failWithSeq(seq: number): void {
-		if (isDestroy || (seq > 0 && seq != requestSeq)) {
+		if (!acceptResult(seq)) {
 			return
 		}
 		lastFailedPage = pendingLoadPage
@@ -357,6 +362,7 @@
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
+		clearScrollResetTimer()
 		// #ifndef MP-WEIXIN
 		const el = scrollRef.value as any
 		if (el != null) {
@@ -366,24 +372,32 @@
 						top: 0,
 						behavior: effectiveScrollWithAnimation.value ? 'smooth' : 'auto',
 					})
-				} else {
+					return
+				}
+				if (typeof el.scrollTop == 'number') {
 					el.scrollTop = 0
+					return
 				}
 			} catch (_) {
-				scrollTopTarget.value = 0
+				// 使用对应平台的声明式滚动回退。
 			}
-			return
 		}
 		// #endif
 		// MP-Weixin 使用顶部锚点 ID，零 1px 抖动回顶
-		scrollIntoViewId.value = ''
-		clearScrollResetTimer()
+		// #ifdef APP
+		scrollTopTarget.value = scrollTopTarget.value == 1 ? 2 : 1
 		scrollResetTimer = setTimeout(() => {
 			scrollResetTimer = -1
-			if (!isDestroy) {
-				scrollIntoViewId.value = topAnchorId
-			}
+			if (!isDestroy) scrollTopTarget.value = 0
+		}, 32)
+		// #endif
+		// #ifndef APP
+		scrollIntoViewId.value = ''
+		scrollResetTimer = setTimeout(() => {
+			scrollResetTimer = -1
+			if (!isDestroy) scrollIntoViewId.value = topAnchorId
 		}, 16)
+		// #endif
 	}
 
 	function getStatus(): string {
@@ -392,7 +406,7 @@
 
 	/** 业务侧请求完成后调用：hasMore=false 时进入没有更多态（支持可选 seq 防止并发竞态） */
 	function complete(hasMore: boolean, seq?: number): void {
-		if (status.value != 'loading' && seq == null) {
+		if (isDestroy) {
 			return
 		}
 		completeWithSeq(hasMore, seq != null ? seq : requestSeq)
@@ -400,7 +414,7 @@
 
 	/** 业务侧请求失败后调用 */
 	function fail(seq?: number): void {
-		if (status.value != 'loading' && seq == null) {
+		if (isDestroy) {
 			return
 		}
 		failWithSeq(seq != null ? seq : requestSeq)

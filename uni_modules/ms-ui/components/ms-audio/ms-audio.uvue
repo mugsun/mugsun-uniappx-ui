@@ -96,6 +96,14 @@
 		return msConfig.t('a11yAudioSeek', '播放进度') + ' ' + timeLabel.value
 	})
 
+	const showRateControl = computed((): boolean => {
+		// #ifdef WEB
+		return props.showRate && props.src.length == 0
+		// #endif
+		// #ifndef WEB
+		return props.showRate
+		// #endif
+	})
 	const currentRate = computed((): number => RATES[rateIndex.value])
 	const rateLabel = computed((): string => {
 		return currentRate.value.toFixed(1) + 'x'
@@ -569,7 +577,7 @@
 					<text class="ms-audio__title" :max-lines="1" flatten>{{ _i18nTitle }}</text>
 					<!-- #ifndef APP-HARMONY -->
 					<view
-						v-if="showRate"
+						v-if="showRateControl"
 						:class="disabled ? 'ms-audio__rate ms-audio__ctrl--disabled' : 'ms-audio__rate'"
 						:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-label': rateAriaLabel, 'aria-disabled': disabled ? 'true' : 'false' })"
 						:hover-class="disabled ? 'none' : 'ms-audio--pressed'"

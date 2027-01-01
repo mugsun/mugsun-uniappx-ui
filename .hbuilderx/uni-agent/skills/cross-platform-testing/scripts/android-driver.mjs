@@ -14,7 +14,8 @@ import { createDriver } from './ios-driver.mjs'
 export * from './ios-driver.mjs'
 
 /** HBuilderX 自带 adb，不要求另装 Android SDK；想用别的 adb 就设环境变量 ADB */
-export const ADB = process.env.ADB ?? '/Applications/HBuilderX.app/Contents/HBuilderX/plugins/launcher-tools/tools/adbs/adb'
+const bundledAdb = '/Applications/HBuilderX.app/Contents/HBuilderX/plugins/launcher-tools/tools/adbs/adb'
+export const ADB = process.env.ADB ?? (fs.existsSync(bundledAdb) ? bundledAdb : 'adb')
 const CLI = process.env.HX_CLI ?? '/Applications/HBuilderX.app/Contents/MacOS/cli'
 
 const DOWN = 0
@@ -39,7 +40,7 @@ export function androidDevices() {
 }
 
 /** 这个工程在 Android 上已经连通的调试会话端口；没有返回 0 */
-export function androidSessionPort(project) {
+export function androidSessionPort(project, serial = '') {
 	let out = ''
 	try {
 		out = execFileSync(CLI, ['uniappx-vapor-devtools', '--command', 'list'], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -50,7 +51,7 @@ export function androidSessionPort(project) {
 	if (!line) return 0
 	const sessions = JSON.parse(line).data?.sessions ?? []
 	const want = path.resolve(project)
-	const hit = sessions.find((s) => s.platform === 'app-android' && s.runtimeState === 'connected' && path.resolve(s.projectPath) === want)
+	const hit = sessions.find((s) => s.platform === 'app-android' && s.runtimeState === 'connected' && path.resolve(s.projectPath) === want && (!serial || s.deviceId === serial))
 	return hit?.port ?? 0
 }
 

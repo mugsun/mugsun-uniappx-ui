@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeBool, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -174,9 +175,10 @@
 
 	const normalized = computed((): DrawerItem[] => {
 		const list: DrawerItem[] = []
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
-			const disabled = row['disabled']
+		const items = msSafeArray(props.items)
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
+			if (row == null) continue
 			const rawTitle = readString(row, 'title')
 			const title = rawTitle.length > 0 ? rawTitle : readString(row, 'label')
 			const rawTone = readString(row, 'tone')
@@ -186,7 +188,7 @@
 				icon: readString(row, 'icon'),
 				tone,
 				badge: readBadge(row),
-				disabled: disabled == null ? false : (disabled as boolean),
+				disabled: msSafeBool(row['disabled']),
 				index: i,
 			} as DrawerItem)
 		}

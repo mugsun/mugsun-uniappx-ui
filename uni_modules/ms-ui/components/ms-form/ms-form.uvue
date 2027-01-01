@@ -22,12 +22,15 @@
 	type FieldBox = 'auto' | 'show' | 'hide'
 	type ErrorAlign = 'auto' | 'left' | 'right'
 
+	export type MsFormFieldResult = { message: string; stale: boolean }
+
 	export type MsFormRegisteredEntry = {
 		uid: number
 		name: string
 		label: string
 		run: (silent?: boolean) => string
-		runAsync: (silent?: boolean) => Promise<string>
+		runAsync: (silent?: boolean) => Promise<MsFormFieldResult>
+		revision: () => number
 		reset: () => void
 		setError: (message: string) => void
 		getTop: () => Promise<number | null>
@@ -98,6 +101,7 @@
 
 	const winSize = useWindowSize()
 	const formRef = ref<UniElement | null>(null)
+	const instance = getCurrentInstance()
 
 	/** 用唯一实例 uid 作键保序存储，允许无 name / 同 label 的动态表单项共存不互相覆盖 */
 	const registry = new Map<number, MsFormRegisteredEntry>()
@@ -134,7 +138,11 @@
 			name,
 			label: name,
 			run,
-			runAsync: runAsync != null ? runAsync : (silent?: boolean) => Promise.resolve(run(silent)),
+			runAsync: async (silent?: boolean): Promise<MsFormFieldResult> => {
+				const message = runAsync != null ? await runAsync(silent) : run(silent)
+				return { message, stale: false }
+			},
+			revision: () => 0,
 			reset,
 			setError: setError != null ? setError : (_m: string) => {},
 			getTop: getTop != null ? getTop : () => Promise.resolve(null),
@@ -173,6 +181,15 @@
 	provide('msFormDisabled', computed((): boolean => props.disabled))
 	provide('msFormReadonly', computed((): boolean => props.readonly))
 
+	function validTargets(names: unknown): boolean {
+		if (names == null || typeof names == 'string') return true
+		if (!Array.isArray(names)) return false
+		for (let i = 0; i < names.length; i++) {
+			if (typeof names[i] != 'string') return false
+		}
+		return true
+	}
+
 	function resolveTargetEntries(names?: string | string[]): MsFormRegisteredEntry[] {
 		const ordered: MsFormRegisteredEntry[] = []
 		registry.forEach((entry: MsFormRegisteredEntry) => {
@@ -198,31 +215,56 @@
 		return cloneErrors(lastErrors)
 	}
 
-	function queryViewportScrollTop(): Promise<number> {
-		return new Promise<number>((resolve) => {
+	let queryTimer = -1
+	let pendingQuery: ((value: number | null) => void) | null = null
+
+	function finishQuery(value: number | null): void {
+		if (queryTimer != -1) clearTimeout(queryTimer)
+		queryTimer = -1
+		const resolve = pendingQuery
+		pendingQuery = null
+		if (resolve != null) resolve(destroyed ? null : value)
+	}
+
+	function queryViewportScrollTop(): Promise<number | null> {
+		return new Promise<number | null>((resolve) => {
+			if (destroyed) {
+				resolve(null)
+				return
+			}
+			finishQuery(null)
+			const proxy = instance?.proxy
+			// #ifdef MP-WEIXIN
+			if (proxy == null) {
+				resolve(null)
+				return
+			}
+			// #endif
+			pendingQuery = resolve
+			const finish = (value: number | null): void => {
+				if (pendingQuery == resolve) finishQuery(value)
+			}
+			queryTimer = setTimeout(() => finish(null), 500)
 			try {
-				uni
-					.createSelectorQuery()
-					.selectViewport()
-					.scrollOffset((res: any) => {
-						if (res != null && typeof res.scrollTop == 'number') {
-							resolve(res.scrollTop)
-						} else {
-							resolve(0)
-						}
-					})
-					.exec()
+				const query = proxy != null ? uni.createSelectorQuery().in(proxy) : uni.createSelectorQuery()
+				query.selectViewport().scrollOffset((res: any) => {
+					finish(res != null && Number.isFinite(res.scrollTop) ? res.scrollTop : null)
+				}).exec()
 			} catch (_e) {
-				resolve(0)
+				finish(null)
 			}
 		})
 	}
 
 	async function scrollToEntry(entry: MsFormRegisteredEntry): Promise<void> {
+		const seq = validateSeq
+		const revision = entry.revision()
+		const stale = (): boolean => destroyed || seq != validateSeq || registry.get(entry.uid) != entry || entry.revision() != revision
 		try {
 			const itemTop = await entry.getTop()
-			if (itemTop == null) return
+			if (itemTop == null || stale()) return
 			const currentScrollTop = await queryViewportScrollTop()
+			if (currentScrollTop == null || stale()) return
 			const targetTop = Math.max(0, currentScrollTop + itemTop - props.scrollOffset)
 			emit('scroll-error', { name: entry.name, top: targetTop, itemTop })
 			uni.pageScrollTo({
@@ -275,6 +317,7 @@
 	}
 
 	function runValidate(names?: string | string[], options?: MsFormValidateOptions): boolean {
+		if (destroyed || !validTargets(names)) return false
 		const silent = options != null && options.silent == true
 		if (!silent) validateSeq = validateSeq + 1
 		const isPartial = names != null
@@ -297,17 +340,21 @@
 		names?: string | string[],
 		options?: MsFormValidateOptions,
 	): Promise<MsFormValidateResult> {
+		if (destroyed || !validTargets(names)) return { valid: false, errors: getErrors() }
 		const silent = options != null && options.silent == true
 		const isPartial = names != null
 		const seq = silent ? -1 : ++validateSeq
 		const targets = resolveTargetEntries(names)
-		const messages = await Promise.all(targets.map(async (entry: MsFormRegisteredEntry): Promise<string> => {
+		const pending = targets.map(async (entry: MsFormRegisteredEntry): Promise<MsFormFieldResult> => {
 			try {
 				return await entry.runAsync(silent)
 			} catch (_e) {
-				return msConfig.t('formValidateFail', '校验不通过')
+				return { message: msConfig.t('formValidateFail', '校验不通过'), stale: false }
 			}
-		}))
+		})
+		// 非静默校验启动时同步字段值并递增版本。启动后取快照，防止先完成的字段在等待期间失效。
+		const stamps = targets.map(entry => ({ uid: entry.uid, revision: entry.revision() }))
+		const results = await Promise.all(pending)
 		// 静默校验独立返回结果，不参与提交排序。
 		if (destroyed || (!silent && !Object.is(seq, validateSeq))) {
 			return { valid: false, errors: getErrors() }
@@ -315,7 +362,12 @@
 		const errors: MsFormFieldError[] = []
 		let firstEntry: MsFormRegisteredEntry | null = null
 		for (let i = 0; i < targets.length; i++) {
-			const message = messages[i]
+			const stamp = stamps[i]
+			const entry = registry.get(stamp.uid)
+			if (results[i].stale || entry == null || entry != targets[i] || entry.revision() != stamp.revision) {
+				return { valid: false, errors: getErrors() }
+			}
+			const message = results[i].message
 			if (message.length > 0) {
 				if (firstEntry == null) firstEntry = targets[i]
 				errors.push({ name: targets[i].name, label: targets[i].label, message })
@@ -329,6 +381,7 @@
 	}
 
 	function clearValidate(names?: string | string[]): void {
+		if (destroyed || !validTargets(names)) return
 		validateSeq = validateSeq + 1
 		if (names == null) {
 			lastErrors = []
@@ -444,6 +497,7 @@
 
 	onBeforeUnmount(() => {
 		destroyed = true
+		finishQuery(null)
 		validateSeq = validateSeq + 1
 	})
 </script>

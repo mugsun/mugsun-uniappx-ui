@@ -7,6 +7,7 @@
 	 *
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	// #ifdef WEB
@@ -165,11 +166,13 @@
 		return props.gutter >= 0 ? Math.round(props.gutter) : GUTTER_PX
 	})
 
+	const safeItems = computed(() => msSafeArray(props.items))
+
 	/** 浅监听 items 引用与长度，消除每次更新拼装 40KB+ 字符串与空缓存无效刷新的 O(N) 抖动 */
 	watch(
-		() => [props.items, props.items.length],
+		() => [safeItems.value, safeItems.value.length],
 		() => {
-			const next = props.items
+			const next = safeItems.value
 			if (next.length == 0) {
 				const hadFail = failedMap.size > 0
 				const hadNat = naturalCoverMap.size > 0
@@ -188,14 +191,16 @@
 			let prunedFail = false
 			let prunedNatural = false
 			for (let i = 0; i < next.length; i++) {
-				const rawKey = readString(next[i], props.keyField)
+				const row = msSafeRecord(next[i])
+				if (row == null) continue
+				const rawKey = readString(row, props.keyField)
 				const k = rawKey.length > 0 ? rawKey : 'wf-' + i.toString()
 				validKeys.add(k)
-				if (failedMap.has(k) && failedMap.get(k) != readString(next[i], props.imageKey)) {
+				if (failedMap.has(k) && failedMap.get(k) != readString(row, props.imageKey)) {
 					failedMap.delete(k)
 					prunedFail = true
 				}
-				if (naturalCoverMap.has(k) && naturalCoverUrlMap.get(k) != readString(next[i], props.imageKey)) {
+				if (naturalCoverMap.has(k) && naturalCoverUrlMap.get(k) != readString(row, props.imageKey)) {
 					naturalCoverMap.delete(k)
 					naturalCoverUrlMap.delete(k)
 					prunedNatural = true
@@ -365,8 +370,11 @@
 			} as WaterColumn)
 			heights.push(0)
 		}
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
+		let visibleIndex = 0
+		const items = safeItems.value
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
+			if (row == null) continue
 			const rawKey = readString(row, props.keyField)
 			const tileKey = rawKey.length > 0 ? rawKey : 'wf-' + i.toString()
 			const image = readString(row, props.imageKey)
@@ -374,7 +382,8 @@
 			const desc = readString(row, props.descKey)
 			const coverH = readCoverHeight(row, tileKey, image.length > 0)
 			const est = estimateCardHeight(row, coverH, title, desc)
-			let target = i % count
+			let target = visibleIndex % count
+			visibleIndex++
 			const locked = assignedColMap.get(tileKey)
 			if (locked != null && locked >= 0 && locked < count) {
 				target = locked
@@ -456,8 +465,10 @@
 	const flatTiles = computed((): WaterTile[] => {
 		const list: WaterTile[] = [] as WaterTile[]
 		const gapPx = safeGutter.value
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
+		const items = safeItems.value
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
+			if (row == null) continue
 			const rawKey = readString(row, props.keyField)
 			const tileKey = rawKey.length > 0 ? rawKey : 'wf-' + i.toString()
 			const image = readString(row, props.imageKey)
@@ -476,7 +487,7 @@
 				fixedHeight: est.explicit,
 				itemType: readItemType(row, image.length > 0),
 				index: i,
-				isLast: i == props.items.length - 1,
+				isLast: false,
 				raw: row,
 				style: tileStyle(est.h, est.explicit, true, gapPx, true),
 				coverStyle: coverStyle(coverH),
@@ -486,6 +497,7 @@
 				bodyClass: bodyClass,
 			} as WaterTile)
 		}
+		if (list.length > 0) list[list.length - 1].isLast = true
 		return list
 	})
 
@@ -505,7 +517,7 @@
 		emit('scrollend', e)
 	}
 
-	const isEmpty = computed((): boolean => props.items.length == 0)
+	const isEmpty = computed((): boolean => !safeItems.value.some(row => msSafeRecord(row) != null))
 
 	function isCoverFailed(tileKey: string, image: string): boolean {
 		const _ver = failedVersion.value
@@ -564,9 +576,10 @@
 	// #ifdef APP-HARMONY
 	const hmProbedUrlMap = new Map<string, string>()
 	function probeHarmonyCovers(): void {
-		const list = props.items
+		const list = safeItems.value
 		for (let i = 0; i < list.length; i++) {
-			const row = list[i]
+			const row = msSafeRecord(list[i])
+			if (row == null) continue
 			const rawKey = readString(row, props.keyField)
 			const tileKey = rawKey.length > 0 ? rawKey : 'wf-' + i.toString()
 			const img = readString(row, props.imageKey)
@@ -588,7 +601,7 @@
 		}
 	}
 	watch(
-		() => props.items,
+		() => safeItems.value,
 		() => {
 			probeHarmonyCovers()
 		},

@@ -4,6 +4,7 @@
 	 * 彻底解决微信小程序 Shadow DOM getElementById 失效、forwards 动画锁死、200px 标题截断、
 	 * 异步 items defaultExpandAll 失效与受控态撕裂问题。
 	 */
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import MsCollapsePanel, { type CollapseKey, type CollapsePanelItem } from './collapse-panel.uvue'
 
@@ -71,9 +72,9 @@
 
 	const isControlled = computed((): boolean => props.modelValue != null || props.value != null)
 	const externalVal = computed((): CollapseKey[] => {
-		if (props.modelValue != null) return props.modelValue
-		if (props.value != null) return props.value
-		return [] as CollapseKey[]
+		return msSafeArray(props.modelValue ?? props.value).filter(
+			key => typeof key == 'string' || (typeof key == 'number' && Number.isFinite(key)),
+		)
 	})
 
 	let userInteracted = false
@@ -124,8 +125,10 @@
 	const normalized = computed((): CollapsePanelItem[] => {
 		const list: CollapsePanelItem[] = []
 		const seen = new Map<string, number>()
-		for (let i = 0; i < props.items.length; i++) {
-			const row = props.items[i]
+		const items = msSafeArray(props.items)
+		for (let i = 0; i < items.length; i++) {
+			const row = msSafeRecord(items[i])
+			if (row == null) continue
 			const key = readKey(row, i)
 			const baseDom = encodeDomKey(key)
 			const dup = seen.get(baseDom) ?? 0
@@ -139,7 +142,7 @@
 				note: readString(row, 'note'),
 				icon: readString(row, 'icon'),
 				disabled: readBoolean(row, 'disabled'),
-				index: i,
+				index: list.length,
 				raw: row,
 			} as CollapsePanelItem)
 		}

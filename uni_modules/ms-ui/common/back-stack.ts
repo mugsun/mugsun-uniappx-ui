@@ -7,6 +7,7 @@
  */
 import { onBeforeUnmount, onMounted, watch } from 'vue'
 import type { ComputedRef, Ref } from 'vue'
+import { emitMsDiagnostic } from './diagnostics'
 
 type BackEntry = {
 	id: string
@@ -97,28 +98,28 @@ export function handleMsBackPress(): boolean {
 		return false
 	}
 	const activeKey = currentPageKey()
-	let targetIdx = -1
-	for (let i = backStack.length - 1; i >= 0; i--) {
-		if (pageKeyMatches(backStack[i].pageKey, activeKey)) {
-			targetIdx = i
-			break
+	// 回调可以注销自己或注册同名的新项。本次只处理按键发生时仍有效的项。
+	const pending = backStack.slice()
+	for (let i = pending.length - 1; i >= 0; i--) {
+		const top = pending[i]
+		if (!pageKeyMatches(top.pageKey, activeKey) || backStack.indexOf(top) < 0) continue
+		let vetoed = false
+		try {
+			const result: any = top.close()
+			vetoed = result == false
+		} catch (_e) {
+			const index = backStack.indexOf(top)
+			if (index >= 0) backStack.splice(index, 1)
+			emitMsDiagnostic({ code: 'lifecycle-error', level: 'error', component: 'ms-ui', detail: { phase: 'interaction', recovered: true } })
+			continue
 		}
-	}
-	if (targetIdx < 0) {
-		return false
-	}
-	const top = backStack[targetIdx]
-	let vetoed = false
-	try {
-		const res: any = top.close()
-		if (res == false) {
-			vetoed = true
+		if (!top.managed && !vetoed) {
+			const index = backStack.indexOf(top)
+			if (index >= 0) backStack.splice(index, 1)
 		}
-	} catch (_e) {}
-	if (!top.managed && !vetoed) {
-		removeMsBackHandler(top.id)
+		return true
 	}
-	return true
+	return false
 }
 
 /**
@@ -204,13 +205,13 @@ function onSharedWebEsc(e: KeyboardEvent): void {
  * 可见即入栈，受保护层的回调可以拒绝关闭，绝不继续查找下一层。
  */
 export function pushMsWebEsc(id: string, close: () => void, pageKey?: string): void {
+	// #ifdef WEB
 	if (typeof id != 'string' || id.length == 0) {
 		return
 	}
 	removeMsWebEsc(id)
 	const resolvedKey = pageKey != null ? pageKey : currentPageKey()
 	webEscStack.push({ id, pageKey: resolvedKey, close })
-	// #ifdef WEB
 	if (!webEscBound && typeof window != 'undefined') {
 		window.addEventListener('keydown', onSharedWebEsc)
 		webEscBound = true
@@ -219,12 +220,12 @@ export function pushMsWebEsc(id: string, close: () => void, pageKey?: string): v
 }
 
 export function removeMsWebEsc(id: string): void {
+	// #ifdef WEB
 	for (let i = webEscStack.length - 1; i >= 0; i--) {
 		if (webEscStack[i].id == id) {
 			webEscStack.splice(i, 1)
 		}
 	}
-	// #ifdef WEB
 	if (webEscBound && webEscStack.length == 0 && typeof window != 'undefined') {
 		window.removeEventListener('keydown', onSharedWebEsc)
 		webEscBound = false
@@ -306,12 +307,14 @@ function onSharedWebPopState(e: PopStateEvent): void {
 		try {
 			if (typeof window != 'undefined' && window.history != null && typeof window.history.pushState == 'function') {
 				window.history.pushState(cloneHistoryStateWithToken(top.stateToken), '', window.location.href)
+				return
 			}
-		} catch (_e) {}
-		return
+		} catch (_e) {
+			// 恢复哨兵失败时也要移除失效守卫，避免下次返回误拦截。
+		}
 	}
 	for (let i = webBackStack.length - 1; i >= 0; i--) {
-		if (webBackStack[i].id == top.id) {
+		if (webBackStack[i] == top) {
 			webBackStack.splice(i, 1)
 		}
 	}
@@ -332,21 +335,23 @@ export function pushMsWebBackGuard(id: string, onBack: () => boolean | void): vo
 	if (typeof window == 'undefined' || window.history == null || typeof window.history.pushState != 'function') {
 		return
 	}
-	for (let i = webBackStack.length - 1; i >= 0; i--) {
-		if (webBackStack[i].id == id) {
-			webBackStack.splice(i, 1)
-		}
-	}
 	webBackSeq = webBackSeq + 1
 	const token = 'msbg_' + webBackSeq.toString()
-	webBackStack.push({ id, onBack, stateToken: token })
-	if (!webBackBound) {
-		window.addEventListener('popstate', onSharedWebPopState, true)
-		webBackBound = true
-	}
 	try {
+		if (!webBackBound) {
+			window.addEventListener('popstate', onSharedWebPopState, true)
+			webBackBound = true
+		}
 		window.history.pushState(cloneHistoryStateWithToken(token), '', window.location.href)
-	} catch (_e) {}
+	} catch (_e) {
+		maybeUnbindWebPopState()
+		return
+	}
+	// pushState 成功后才提交新项，失败不会丢失同名的旧守卫。
+	for (let i = webBackStack.length - 1; i >= 0; i--) {
+		if (webBackStack[i].id == id) webBackStack.splice(i, 1)
+	}
+	webBackStack.push({ id, onBack, stateToken: token })
 	// #endif
 }
 

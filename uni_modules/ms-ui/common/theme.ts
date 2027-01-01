@@ -108,6 +108,10 @@ function safeSetStorageSync(key: string, val: string): void {
 	} catch (_e) {}
 }
 
+// #ifdef WEB
+let hasHostTheme = false
+// #endif
+
 function readSystemDark(): boolean {
 	let dark = false
 	// #ifdef APP
@@ -134,7 +138,8 @@ function readSystemDark(): boolean {
 	// #endif
 	// #ifdef WEB
 	// manifest.json 的 web 节点没开 darkmode 时框架不返回宿主主题，这时直接问浏览器
-	if (host == null && typeof (globalThis as any).matchMedia == 'function') {
+	hasHostTheme = host == 'light' || host == 'dark'
+	if (!hasHostTheme && typeof (globalThis as any).matchMedia == 'function') {
 		try {
 			const query = (globalThis as any).matchMedia('(prefers-color-scheme: dark)')
 			dark = query != null && query.matches == true
@@ -201,33 +206,39 @@ function ensureSystemThemeWatch(): void {
 		systemThemeNeedsRead = false
 	}
 	if (systemThemeWatched) return
-	systemThemeWatched = true
 	// #ifdef APP
 	try {
 		if (typeof uni != 'undefined' && typeof uni.onOsThemeChange == 'function') {
 			uni.onOsThemeChange((res) => {
 				onSystemChange(res != null && res.osTheme == 'dark')
 			})
+			systemThemeWatched = true
 		}
 	} catch (_e) {}
 	// #endif
 	// #ifdef WEB || MP
+	let hostThemeBound = false
 	try {
 		if (typeof uni != 'undefined' && typeof uni.onHostThemeChange == 'function') {
 			uni.onHostThemeChange((res) => {
 				onSystemChange(res != null && res.hostTheme == 'dark')
 			})
+			hostThemeBound = true
+			systemThemeWatched = true
 		}
 	} catch (_e) {}
 	// #endif
 	// #ifdef WEB
-	if (typeof (globalThis as any).matchMedia == 'function') {
-		const mq = (globalThis as any).matchMedia('(prefers-color-scheme: dark)')
-		if (mq != null && typeof mq.addEventListener == 'function') {
-			mq.addEventListener('change', (ev: any) => {
-				onSystemChange(ev != null && ev.matches == true)
-			})
-		}
+	if ((!hostThemeBound || !hasHostTheme) && typeof (globalThis as any).matchMedia == 'function') {
+		try {
+			const mq = (globalThis as any).matchMedia('(prefers-color-scheme: dark)')
+			if (mq != null && typeof mq.addEventListener == 'function') {
+				mq.addEventListener('change', (ev: any) => {
+					onSystemChange(ev != null && ev.matches == true)
+				})
+				systemThemeWatched = true
+			}
+		} catch (_e) {}
 	}
 	// #endif
 }
@@ -279,6 +290,7 @@ function applyMode(mode: MsThemeMode): void {
 
 function onSystemChange(dark: boolean): void {
 	if (!isMsConsentGranted()) return
+	if (msSystemDark.value == dark) return
 	msSystemDark.value = dark
 	if (msThemeMode.value == 'auto') {
 		msThemeDark.value = dark

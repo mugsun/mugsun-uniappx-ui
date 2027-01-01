@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString } from '../../common/runtime-safe'
 	/**
 	 * 一键复制：内置 uni.setClipboardData + Web execCommand 降级 + 瞬间对勾反馈 + 轻触觉 + 自动复原。
 	 * 默认 text 为空串（空文本自动静默禁点，绝不写入演示假数据）；inline 态防宽跳变与单行省略；
@@ -66,8 +67,10 @@
 	let resetTimer = -1
 	let destroyed = false
 
+	const safeLabel = computed((): string => msSafeString(props.label))
+	const safeText = computed((): string => msSafeString(props.text))
 	const isEffectivelyDisabled = computed((): boolean => {
-		return props.disabled || props.text.length == 0
+		return props.disabled || safeText.value.length == 0
 	})
 
 	const iconSize = computed((): string => {
@@ -80,11 +83,11 @@
 		if (props.variant == 'icon') return ''
 		// inline 态保持原文本不替换为短词「已复制」，避免同行宽度剧烈跳变（Layout Shift）
 		if (props.variant == 'inline') {
-			if (props.label.length > 0) return props.label
-			return props.text.length > 0 ? props.text : msConfig.t('copy', '复制')
+			if (safeLabel.value.length > 0) return safeLabel.value
+			return safeText.value.length > 0 ? safeText.value : msConfig.t('copy', '复制')
 		}
 		if (copied.value) return _i18nCopiedLabel.value
-		if (props.label.length > 0) return props.label
+		if (safeLabel.value.length > 0) return safeLabel.value
 		return msConfig.t('copy', '复制')
 	})
 
@@ -144,10 +147,10 @@
 		const labelText =
 			copied.value
 				? _i18nCopiedLabel.value
-				: props.label.length > 0
-					? props.label
-					: props.text.length > 0
-						? msConfig.tf('copyPrefix', { text: props.text }, '复制 ' + props.text)
+				: safeLabel.value.length > 0
+					? safeLabel.value
+					: safeText.value.length > 0
+						? msConfig.tf('copyPrefix', { text: safeText.value }, '复制 ' + safeText.value)
 						: msConfig.t('copy', '复制')
 		syncMsA11y(rootRef.value, {
 			role: 'button',
@@ -239,7 +242,7 @@
 	function copy(): void {
 		if (isEffectivelyDisabled.value || copying) return
 		snapshotWidthForLock()
-		const targetText = props.text
+		const targetText = safeText.value
 		const seq = ++copySeq
 		copying = true
 		let useNativeToast = false
@@ -291,7 +294,7 @@
 	}
 
 	watch(
-		(): string => props.text,
+		(): string => safeText.value,
 		() => {
 			copySeq = copySeq + 1
 			clearResetTimer()
@@ -302,6 +305,7 @@
 		},
 	)
 
+	// #ifdef WEB
 	watch(isEffectivelyDisabled, () => {
 		syncA11y()
 	})
@@ -309,6 +313,7 @@
 	onMounted(() => {
 		syncA11y()
 	})
+	// #endif
 
 	onBeforeUnmount(() => {
 		destroyed = true

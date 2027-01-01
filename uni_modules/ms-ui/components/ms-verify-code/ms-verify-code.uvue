@@ -122,15 +122,18 @@
 		}
 	}
 
+	function validSeconds(value: unknown): value is number {
+		return typeof value == 'number' && Number.isFinite(value) && value > 0 && value <= Number.MAX_SAFE_INTEGER / 1000
+	}
+
 	function start(customSeconds?: number): void {
+		if (destroyed) return
 		clearTimer()
-		const total = customSeconds != null && customSeconds > 0 ? customSeconds : props.seconds
-		const secs = total > 0 ? total : 60
+		const secs = validSeconds(customSeconds) ? customSeconds : validSeconds(props.seconds) ? props.seconds : 60
 		// 使用绝对截止时间戳，切后台收短信返回后剩余秒数依然准确
 		endTime = Date.now() + secs * 1000
 		remaining.value = secs
 		hasSent.value = true
-		emit('change', remaining.value)
 		timer = setInterval(() => {
 			if (destroyed) {
 				clearTimer()
@@ -149,15 +152,18 @@
 				emit('change', left)
 			}
 		}, 250)
+		emit('change', remaining.value)
 	}
 
 	function reset(): void {
+		if (destroyed) return
 		clearTimer()
 		remaining.value = 0
 		hasSent.value = false
 	}
 
 	function onTap(): void {
+		if (destroyed) return
 		if (isDisabled.value) {
 			return
 		}
@@ -179,6 +185,7 @@
 	}
 
 	function syncA11y(): void {
+		if (destroyed) return
 		syncMsA11y(btnRef.value, {
 			role: 'button',
 			'aria-disabled': isDisabled.value ? 'true' : 'false',

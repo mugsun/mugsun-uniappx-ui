@@ -7,7 +7,7 @@
  * 子命令：
  *   1. init   --out <dir> [--pages-json pages.json] [--platforms harmony,android,ios,mp-weixin] [--name <label>]
  *   2. mark   --ledger <LEDGER.json> --route <route> --platform <plat> --video <mp4> --filmstrip <png> \
- *             --report <json> --notes "<F01...>" [--actions 2] [--runtime-errors 0] [--verdict APPROVE|PENDING|REJECT] [--defects "..."]
+ *             --report <json> --notes "<F01...>" --log-capture-status captured --actions 2 --runtime-errors 0 [--verdict APPROVE|PENDING|REJECT] [--defects "..."]
  *   3. next   --ledger <LEDGER.json> [--platform harmony] [--limit 10]
  *   4. render --ledger <LEDGER.json>
  */
@@ -21,6 +21,15 @@ const cmd = argv[0] || ''
 function getArg(flag, fallback = '') {
 	const i = argv.indexOf(flag)
 	return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback
+}
+function readCount(flag) {
+	const raw = getArg(flag, null)
+	if (raw === null || raw.startsWith('--')) return null
+	if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+		console.error(`FAIL: [InvalidCount] ${flag} must be a nonnegative integer`)
+		process.exit(2)
+	}
+	return Number(raw)
 }
 function getMultiArg(flag) {
 	const out = []
@@ -41,6 +50,21 @@ function normalizeRoute(r) {
 }
 function sha256File(p) {
 	return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')
+}
+
+export function parsePlatforms(args) {
+	const index = args.indexOf('--platforms')
+	const raw = index === -1 ? 'harmony,android,ios,mp-weixin' : (args[index + 1] ?? '').trim()
+	if (raw.startsWith('--')) return []
+	return [...new Set(raw.split(',').map(name => name.trim()).filter(Boolean))]
+}
+
+export function readMotionReport(file) {
+	const r = JSON.parse(fs.readFileSync(file, 'utf8'))
+	if (r === null || typeof r !== 'object' || Array.isArray(r)) {
+		throw new TypeError('Expected motion report object')
+	}
+	return r
 }
 
 export function extractPagesFromPagesJson(pagesJsonPath) {
@@ -73,8 +97,9 @@ export function extractPagesFromPagesJson(pagesJsonPath) {
 			pushEntry(p.path, p.style?.navigationBarTitleText || '', 'main')
 		}
 	}
-	if (Array.isArray(raw.subPackages)) {
-		for (const sp of raw.subPackages) {
+	for (const packages of [raw.subPackages, raw.subpackages]) {
+		if (!Array.isArray(packages)) continue
+		for (const sp of packages) {
 			const root = normalizeRoute(sp.root || '')
 			const group = sp.name || root.replace(/\//g, '-') || 'sub'
 			if (!Array.isArray(sp.pages)) continue
@@ -193,11 +218,12 @@ function cmdInit() {
 	const outDir = getArg('--out')
 	const pagesJsonPath = getArg('--pages-json', 'pages.json')
 	const name = getArg('--name', 'ms-ui V16 全页面四端逐帧实录验收台账')
-	const platforms = getArg('--platforms', 'harmony,android,ios,mp-weixin')
-		.split(',')
-		.map((s) => s.trim())
-		.filter(Boolean)
+	const platforms = parsePlatforms(argv)
 
+	if (platforms.length === 0) {
+		console.error('FAIL: [InvalidPlatforms] --platforms requires at least one name')
+		process.exit(2)
+	}
 	if (!outDir) {
 		console.error('Usage: node scripts/qa-ledger.mjs init --out <dir> [--pages-json pages.json] [--platforms harmony,android,ios,mp-weixin]')
 		process.exit(2)
@@ -260,13 +286,14 @@ function cmdMark() {
 	const reportPath = getArg('--report')
 	const notes = getMultiArg('--notes')
 	const defects = getMultiArg('--defects')
-	const actionsExecuted = Number(getArg('--actions', '1'))
-	const runtimeErrors = Number(getArg('--runtime-errors', '0'))
+	const actionsExecuted = readCount('--actions')
+	const runtimeErrors = readCount('--runtime-errors')
+	const logCaptureStatus = getArg('--log-capture-status', null)
 	const criticVerdict = getArg('--verdict', 'PENDING').trim().toUpperCase()
 	const forceStatus = getArg('--status', '').trim().toUpperCase()
 
 	if (!ledgerPath || !route || !platform) {
-		console.error('Usage: node scripts/qa-ledger.mjs mark --ledger <LEDGER.json> --route <route> --platform <plat> --video <mp4> --filmstrip <png> --report <json> --notes "<F01...>" [--verdict APPROVE|PENDING|REJECT]')
+		console.error('Usage: node scripts/qa-ledger.mjs mark --ledger <LEDGER.json> --route <route> --platform <plat> --log-capture-status captured --actions <n> --runtime-errors <n> --video <mp4> --filmstrip <png> --report <json> --notes "<F01...>" [--verdict APPROVE|PENDING|REJECT]')
 		process.exit(2)
 	}
 
@@ -290,6 +317,10 @@ function cmdMark() {
 
 	// Hard pre-check before allowing PASS or IN_REVIEW
 	if (!isFailRecord) {
+		if (logCaptureStatus !== 'captured' || actionsExecuted === null || actionsExecuted < 1 || runtimeErrors === null) {
+			console.error('FAIL: [MissingRuntimeEvidence] require --log-capture-status captured, --actions >= 1 and explicit --runtime-errors')
+			process.exit(1)
+		}
 		if (!videoPath || !fs.existsSync(videoPath)) {
 			console.error(`FAIL: [MissingOrEmptyFile] video not found: ${videoPath}`)
 			process.exit(1)
@@ -302,7 +333,13 @@ function cmdMark() {
 			console.error(`FAIL: [MissingOrEmptyFile] report not found: ${reportPath}`)
 			process.exit(1)
 		}
-		const rep = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
+		let rep
+		try {
+			rep = readMotionReport(reportPath)
+		} catch {
+			console.error('FAIL: [InvalidMotionReport] expected a JSON object')
+			process.exit(1)
+		}
 		const realVidSha = sha256File(videoPath)
 		const realFilmSha = sha256File(filmstripPath)
 		if (rep.videoSha256 !== realVidSha || rep.filmstripSha256 !== realFilmSha) {
@@ -315,7 +352,7 @@ function cmdMark() {
 		}
 		const m = rep.metrics || {}
 		const hadReal = m.hadRealInteraction === true || Number(m.motionFrameCount || 0) > 0 || Number(m.localMotionFrameCount || 0) > 0
-		if (!hadReal || actionsExecuted < 1) {
+		if (!hadReal) {
 			console.error(`FAIL: [StaticVideoNoInteraction] video has no verified real interaction`)
 			process.exit(1)
 		}
@@ -341,6 +378,7 @@ function cmdMark() {
 		reportPath: reportPath ? path.resolve(reportPath) : '',
 		actionsExecuted,
 		runtimeErrors,
+		logCaptureStatus,
 		frameNotes: notes,
 		defects,
 		criticVerdict,

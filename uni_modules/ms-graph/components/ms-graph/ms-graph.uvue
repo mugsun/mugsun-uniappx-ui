@@ -2,6 +2,7 @@
 	// #ifdef MP-WEIXIN
 	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
 	// #endif
+	import { msSafeArray, msSafeNumber, msSafeRecord } from '../../../ms-ui/common/runtime-safe'
 	import { msActiveFontScaleLg, msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../../ms-ui/common/brand'
 	import { msColorWithAlpha } from '../../../ms-ui/common/color'
 	import { attachMsThemeObserver } from '../../../ms-ui/common/theme-observer'
@@ -53,6 +54,8 @@
 		haptic: true,
 		customClass: '',
 	})
+
+	const safeHeight = computed((): number => msSafeNumber(props.height, 320))
 
 	const msConfig = useMsConfig()
 	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无节点', 'emptyNodes'))
@@ -185,7 +188,11 @@
 	let boardEl: UniCanvasElement | null = null
 	let boardGen = 0
 	let asking = false
+	const validEdges = computed(() => msSafeArray(props.edges).filter(row => msSafeRecord(row) != null))
+	const validNodes = computed(() => msSafeArray(props.nodes).filter(row => msSafeRecord(row) != null))
 	let gone = false
+	let mounted = false
+	let pendingRedraw = false
 	let drawTimer = -1
 	/** 已提出的重画请求里最晚的到点时刻 */
 	let drawDue = 0
@@ -200,27 +207,27 @@
 	const zoomOutRef = ref<UniElement | null>(null)
 	const fitBtnRef = ref<UniElement | null>(null)
 
-	const isEmpty = computed((): boolean => props.nodes.length == 0)
+	const isEmpty = computed((): boolean => validNodes.value.length == 0)
 
 	const rootStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
-		style['height'] = props.height.toString() + 'px'
+		style['height'] = safeHeight.value.toString() + 'px'
 		return style
 	})
 
 	const canvasStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
-		style['height'] = props.height.toString() + 'px'
+		style['height'] = safeHeight.value.toString() + 'px'
 		return style
 	})
 
 	function nodeId(i: number): string {
-		const v = props.nodes[i]['id']
+		const v = validNodes.value[i]['id']
 		return v == null ? i.toString() : (v as string)
 	}
 
 	function nodeLabel(i: number): string {
-		const v = props.nodes[i]['label']
+		const v = validNodes.value[i]['label']
 		if (v != null) {
 			return v as string
 		}
@@ -239,21 +246,21 @@
 		idIndexMap = new Map<string, number>()
 		px = []
 		py = []
-		for (let i = 0; i < props.nodes.length; i++) {
+		for (let i = 0; i < validNodes.value.length; i++) {
 			const id = nodeId(i)
 			ids.push(id)
 			idIndexMap.set(id, i)
 			labels.push(nodeLabel(i))
-			const rawColor = props.nodes[i]['color']
+			const rawColor = validNodes.value[i]['color']
 			nodeColors.push(typeof rawColor == 'string' && (rawColor as string).length > 0 ? (rawColor as string) : '')
 			px.push(0)
 			py.push(0)
 		}
 		es = []
 		et = []
-		for (let i = 0; i < props.edges.length; i++) {
-			const s = props.edges[i]['source']
-			const t = props.edges[i]['target']
+		for (let i = 0; i < validEdges.value.length; i++) {
+			const s = validEdges.value[i]['source']
+			const t = validEdges.value[i]['target']
 			if (s == null || t == null) {
 				continue
 			}
@@ -711,7 +718,7 @@
 			cw = winSize.width.value > 32 ? winSize.width.value - 32 : 320
 		}
 		if (ch <= 0) {
-			ch = props.height
+			ch = safeHeight.value
 		}
 		cachedCanvasW = cw
 		cachedCanvasH = ch
@@ -1020,7 +1027,12 @@
 	}
 
 	function draw(): void {
-		if (gone || isEmpty.value) {
+		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
+			return
+		}
+		if (isEmpty.value) {
 			return
 		}
 		const ctx = boardCtx
@@ -1075,7 +1087,7 @@
 			draw()
 			// 等待时长本来就是估的，差不到一帧的不再补画
 			const left = drawDue - Date.now()
-			if (left > FRAME_MS) {
+			if (!gone && left > FRAME_MS) {
 				armDraw(left)
 			}
 		}, delay)
@@ -1083,7 +1095,9 @@
 
 	/** 过 delay 毫秒重画一次。已经排了一次就并进去：同一时刻的多次请求只画一次，接连不断的请求也不会让画面一直等 */
 	function scheduleDraw(delay: number): void {
-		if (gone) {
+		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
 			return
 		}
 		const due = Date.now() + delay
@@ -1506,14 +1520,14 @@
 
 	/** 决定布局的输入拼成一个串：布局方式、高度、节点 id、连线。串变了才重新布局，节点数没变、只换了节点或连线也能发现 */
 	function layoutKey(): string {
-		const n = props.nodes.length
-		const m = props.edges.length
-		const parts: string[] = [props.layout, props.fitView ? '1' : '0', props.showControls ? '1' : '0', props.height.toString(), n.toString(), m.toString()]
+		const n = validNodes.value.length
+		const m = validEdges.value.length
+		const parts: string[] = [props.layout, props.fitView ? '1' : '0', props.showControls ? '1' : '0', safeHeight.value.toString(), n.toString(), m.toString()]
 		for (let i = 0; i < n; i++) {
 			parts.push(keyPart(nodeId(i)))
 		}
 		for (let i = 0; i < m; i++) {
-			parts.push(keyPart(props.edges[i]['source']) + '>' + keyPart(props.edges[i]['target']))
+			parts.push(keyPart(validEdges.value[i]['source']) + '>' + keyPart(validEdges.value[i]['target']))
 		}
 		return parts.join('|')
 	}
@@ -1521,8 +1535,8 @@
 	/** 节点文字与颜色拼成一个串：只换文字或颜色不动布局 */
 	function labelKey(): string {
 		const parts: string[] = []
-		for (let i = 0; i < props.nodes.length; i++) {
-			const c = props.nodes[i]['color']
+		for (let i = 0; i < validNodes.value.length; i++) {
+			const c = validNodes.value[i]['color']
 			parts.push(keyPart(nodeLabel(i)) + ':' + keyPart(c))
 		}
 		return parts.join('|')
@@ -1554,10 +1568,10 @@
 		(): string => labelKey(),
 		() => {
 			// 同时要重新布局时，文字和颜色会跟节点表一起重建
-			if (!needRelayout && labels.length == props.nodes.length) {
+			if (!needRelayout && labels.length == validNodes.value.length) {
 				for (let i = 0; i < labels.length; i++) {
 					labels[i] = nodeLabel(i)
-					const rawColor = props.nodes[i]['color']
+					const rawColor = validNodes.value[i]['color']
 					nodeColors[i] = typeof rawColor == 'string' && (rawColor as string).length > 0 ? (rawColor as string) : ''
 				}
 			}
@@ -1586,6 +1600,7 @@
 	})
 
 	onMounted(() => {
+		mounted = true
 		try {
 			const info = uni.getWindowInfo()
 			if (info != null && info.pixelRatio > 0) {
@@ -1599,7 +1614,8 @@
 		syncMsA11y(zoomInRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphZoomIn', '放大关系图') })
 		syncMsA11y(zoomOutRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphZoomOut', '缩小关系图') })
 		syncMsA11y(fitBtnRef.value, { role: 'button', 'aria-label': msConfig.t('a11yGraphReset', '复位关系图视口') })
-		scheduleDraw(160)
+		scheduleDraw(pendingRedraw ? 0 : 160)
+		pendingRedraw = false
 		stopThemeObserver = attachMsThemeObserver(
 			rootRef,
 			(res: any) => {
@@ -1621,6 +1637,8 @@
 
 	onBeforeUnmount(() => {
 		gone = true
+		mounted = false
+		pendingRedraw = false
 		clearDrawTimers()
 		if (stopThemeObserver != null) {
 			stopThemeObserver()

@@ -50,6 +50,30 @@ export {
 	type MsRuntimeConfig,
 } from './common/config'
 
+export { onMsConsentRevoked } from './common/consent'
+export {
+	configureMsDiagnostics,
+	setMsDiagnosticHandler,
+	onMsDiagnostic,
+	getMsDiagnostics,
+	clearMsDiagnostics,
+	emitMsDiagnostic,
+	msWarnOnce,
+	attachMsErrorHandler,
+	isMsDiagnosticsEnabled,
+	type MsDiagnosticLevel,
+	type MsDiagnosticCode,
+	type MsDiagnosticPhase,
+	type MsDiagnosticDuration,
+	type MsDiagnosticDetail,
+	type MsDiagnosticInput,
+	type MsDiagnosticEvent,
+	type MsDiagnosticHandler,
+	type MsDiagnosticConfig,
+	type MsVueErrorHandler,
+	type MsDiagnosticApp,
+} from './common/diagnostics'
+
 export {
 	setupMsTheme,
 	setMsTheme,

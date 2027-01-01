@@ -55,20 +55,29 @@
  * 49. [DynamicStyleNullable] Vue Template + TS AST 禁止动态 :style 表达式或绑定函数/计算属性返回 undefined/null（根治 Android 16 蒸汽 5.39 TypeError 闪退）；
  * 50. [TouchCancelPair] Vue Template AST 强制绑定了 @touchstart 与 @touchend 回调的手势元素成对补齐 @touchcancel 复位（防打断卡死或误提交）；
  * 51. [StatefulRegExpReuse] TS AST 禁止带 g/y 标志的复用 RegExp 调用 .test() 前未重置 .lastIndex = 0（根治表单/解析交替误判）。
+ * 52. [NullablePropDereference] 可空字符串、数组属性解引用前须归一化或判空。
+ * 53. [NativeStyleKeyReset] 持久节点切换状态时须恢复原生样式键。
+ * 54. [ComplexNativeSlotFallback] 复杂插槽回退独立渲染。
+ * 55. [FlattenContextRedline] 插槽、折叠与透明度过渡祖先检查。
+ * 56. [WebOnlyA11yWatcher] 无障碍专用监听仅在 Web 注册。
+ * 57. [IfdefSyntaxAndPlatformGuard] 各区块独立校验条件编译。
  */
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runGate } from './lib/verify-gate.mjs'
+import { auditPlatforms, guards } from './lib/platform-audit.mjs'
 import {
 	buildIfdefLineStacks,
 	exposedMethodNames,
-	ifdefStackCovers,
+	extractIdentifiers,
 	normalizePosix,
 	parseTsAst,
 	parseUvueSfc,
 	templateDependencies,
 	walkBabelAst,
+	walkIdentifiers,
 	walkTemplateAst,
 } from './lib/ast-loader.mjs'
 
@@ -98,9 +107,11 @@ for (let i = 0; i < argv.length; i++) {
 	}
 }
 
+const activeRules = new Set()
 function ruleActive(id, defaultEnabled = true) {
-	if (onlyRules) return onlyRules.has(id)
-	return defaultEnabled
+	const enabled = onlyRules ? onlyRules.has(id) : defaultEnabled
+	if (enabled) activeRules.add(id)
+	return enabled
 }
 
 const failures = []
@@ -672,68 +683,126 @@ if (ruleActive('Types')) {
 	}
 }
 
-// 8. [MissingImport] TS AST + 条件编译栈感知导入检查（支持多行 import、双 <script> 与跨平台 #ifdef 错配）
+// 8. [MissingImport] Merge all value imports by local name, including complementary branches.
 const guardedSymbols = new Set(['msHaptic', 'msT', 'msTDefault', 'useMsFormField', 'useMsConfig', 'useMsZIndex'])
-if (ruleActive('MissingImport')) {
-	for (const f of msCodeFiles) {
-		const item = parsedCache.get(f)
-		if (item.rel.includes('/common/')) continue
-		for (const sc of item.scripts) {
-			const stacks = buildIfdefLineStacks(sc.code)
-			const importStacks = new Map() // sym -> Array<string[]>
-			const calls = [] // { sym, line, stack }
+const scriptGuards = sc => guards(sc.code, sc.offset, () => {}, 'script', sc.ast.comments)
 
-			walkBabelAst(sc.ast, (node) => {
-				if (node.type === 'ImportDeclaration') {
-					for (const spec of node.specifiers) {
-						const name = spec.local?.name
-						if (name && guardedSymbols.has(name)) {
-							const specLine = spec.loc?.start.line ?? node.loc?.start.line ?? 1
-							const st = stacks[specLine] ?? []
-							if (!importStacks.has(name)) importStacks.set(name, [])
-							importStacks.get(name).push(st)
+// Template expressions have their own local bindings (v-for, v-slot and inline functions).
+function checkTemplateImports(tpl, check) {
+	const at = guards(tpl.content, tpl.loc.start.line - 1, () => {}, 'template')
+	const flag = node => at(node.loc.start.offset - tpl.loc.start.offset)
+	const camelize = name => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+	function expression(exp, locals) {
+		if (!exp?.content) return
+		let tree
+		try { tree = parseTsAst('(' + exp.content + ')') } catch {
+			try { tree = parseTsAst(exp.content) } catch { return }
+		}
+		walkIdentifiers(tree.program, id => {
+			if (!locals.has(id.name)) check(id.name, flag(exp), exp.loc.start.line + id.loc.start.line - 1)
+		})
+	}
+	function visit(node, outer) {
+		let locals = outer
+		if (node.type === 5) expression(node.content, locals)
+		if (node.type === 1) {
+			const dirs = node.props.filter(p => p.type === 7)
+			for (const dir of dirs) {
+				const loop = dir.forParseResult
+				if (loop) expression(loop.source, outer)
+				const aliases = loop ? [loop.value, loop.key, loop.index] : dir.name === 'slot' ? [dir.exp] : []
+				for (const alias of aliases) {
+					if (!alias?.content) continue
+					if (locals === outer) locals = new Set(outer)
+					try {
+						const fn = parseTsAst('(' + alias.content + ') => {}').program.body[0].expression
+						// Destructuring defaults can themselves depend on an import.
+						walkIdentifiers(fn, id => {
+							if (!locals.has(id.name)) check(id.name, flag(alias), alias.loc.start.line)
+						})
+						for (const param of fn.params) {
+							for (const id of extractIdentifiers(param)) locals.add(id.name)
 						}
-					}
-				} else if (node.type === 'FunctionDeclaration' && node.id?.name && guardedSymbols.has(node.id.name)) {
-					const fnLine = node.loc?.start.line ?? 1
-					const st = stacks[fnLine] ?? []
-					if (!importStacks.has(node.id.name)) importStacks.set(node.id.name, [])
-					importStacks.get(node.id.name).push(st)
-				} else if (node.type === 'CallExpression' && node.callee?.type === 'Identifier') {
-					const name = node.callee.name
-					if (guardedSymbols.has(name)) {
-						const callLine = node.loc?.start.line ?? 1
-						calls.push({ sym: name, line: callLine + sc.offset, stack: stacks[callLine] ?? [] })
-					}
+					} catch { /* malformed alias */ }
 				}
-			})
-
-			const reported = new Set()
-			for (const c of calls) {
-				if (reported.has(c.sym)) continue
-				const impList = importStacks.get(c.sym)
-				if (!impList || impList.length === 0) {
-					reported.add(c.sym)
-					fail(
-						'MissingImport',
-						`${item.rel}:${c.line}`,
-						`调用了 ${c.sym}() 但未导入（蒸汽编译不做全量 tsc 校验，运行时会抛出 ReferenceError）`,
-						`在 <script setup> 顶部非 #ifdef 区域补充 import { ${c.sym} } from '...'`,
-					)
-				} else if (!impList.some((impSt) => ifdefStackCovers(impSt, c.stack))) {
-					reported.add(c.sym)
-					const impDesc = impList.map((s) => (s.length ? s.join(' > ') : 'top-level')).join(' | ')
-					const callDesc = c.stack.length ? c.stack.join(' > ') : 'top-level'
-					fail(
-						'MissingImport',
-						`${item.rel}:${c.line}`,
-						`${c.sym}() 调用条件 [${callDesc}] 未被其 import 条件 [${impDesc}] 覆盖，跨平台运行将抛出 ReferenceError`,
-						`将 import { ${c.sym} } 移至 // #ifdef 块外部的顶层导入区`,
-					)
+			}
+			for (const dir of dirs) {
+				if (dir.arg && !dir.arg.isStatic) expression(dir.arg, locals)
+				if (dir.name === 'bind' && dir.arg?.isStatic && !dir.exp) {
+					const name = camelize(dir.arg.content)
+					if (!locals.has(name)) check(name, flag(dir), dir.loc.start.line)
+				}
+				if (dir.name !== 'for' && dir.name !== 'slot') expression(dir.exp, locals)
+			}
+			if (node.tagType === 1) {
+				const tag = camelize(node.tag.split('.')[0])
+				for (const name of [tag, tag[0]?.toUpperCase() + tag.slice(1)]) {
+					if (!locals.has(name)) check(name, flag(node), node.loc.start.line)
 				}
 			}
 		}
+		for (const child of node.children ?? []) visit(child, locals)
 	}
+	visit(tpl.ast, new Set())
+}
+
+function checkImports(item) {
+	const bindings = new Map()
+	let conditional = false
+	const scripts = item.scripts.map(sc => ({ ...sc, at: scriptGuards(sc) }))
+	const legacy = !item.rel.includes('/common/')
+	function register(name, guard) {
+		if (guard.label) conditional = true
+		if (!bindings.has(name)) bindings.set(name, new Set())
+		for (const target of guard.active) bindings.get(name).add(target)
+	}
+	for (const { ast, at } of scripts) {
+		for (const node of ast.program.body) {
+			if (node.type === 'ImportDeclaration' && node.importKind !== 'type') {
+				for (const spec of node.specifiers) {
+					if (spec.importKind !== 'type') register(spec.local.name, at(spec.start))
+				}
+			}
+			const fn = node.declaration ?? node
+			if (fn.type === 'FunctionDeclaration' && guardedSymbols.has(fn.id?.name)) register(fn.id.name, at(fn.start))
+		}
+	}
+	const reported = new Set()
+	function check(name, guard, line, call = false) {
+		if (reported.has(name) || !guard.active.length) return
+		const available = bindings.get(name)
+		if (!available) {
+			if (!legacy || !call || !guardedSymbols.has(name)) return
+			fail('MissingImport', item.rel + ':' + line, '调用了 ' + name + '() 但未导入（运行时会抛出 ReferenceError）',
+				'在脚本顶部导入 ' + name)
+		} else {
+			const missing = guard.active.filter(t => !available.has(t))
+			if (!missing.length) return
+			fail('MissingImport', item.rel + ':' + line,
+				name + ' 引用条件 [' + (guard.label || 'top-level') + '] 未被其 import 条件覆盖，缺失平台 ' + missing.join(', '),
+				'将 ' + name + ' 移至公共导入区，或为引用补齐平台条件')
+		}
+		reported.add(name)
+	}
+	for (const { ast, at, offset } of scripts) {
+		function reference(id, parent, ancestors) {
+			if (!bindings.has(id.name) && !guardedSymbols.has(id.name)) return
+			if (parent?.type === 'ExportSpecifier' && (parent.exportKind === 'type' || ancestors.at(-2)?.exportKind === 'type')) return
+			check(id.name, at(id.start), id.loc.start.line + offset, parent?.type === 'CallExpression' && parent.callee === id)
+		}
+		walkIdentifiers(ast.program, reference)
+		// Vue skips TS declarations, but these initializers are evaluated at runtime.
+		if (conditional) walkBabelAst(ast, node => {
+			if (node.type === 'TSEnumMember' && node.initializer) walkIdentifiers(node.initializer, reference)
+			if (node.type === 'TSParameterProperty' && node.parameter.type === 'AssignmentPattern') {
+				walkIdentifiers(node.parameter.right, reference)
+			}
+		})
+	}
+	if (conditional && item.template?.ast) checkTemplateImports(item.template, check)
+}
+if (ruleActive('MissingImport')) {
+	for (const item of parsedCache.values()) checkImports(item)
 }
 
 // 9. [FlattenRedline] Vue Template AST 5.38-5.39 拍平避坑红线
@@ -825,10 +894,28 @@ if (ruleActive('LongElseIf')) {
 }
 
 // 11. [VaporRedline] TS AST ===/!== + 去注释大写 @keyframes + 精确栈解析未隔离 word-break: break-word
+function checkAppScript(sc, rel) {
+	const at = scriptGuards(sc)
+	const { directives, body } = sc.ast.program
+	const statement = [...directives, ...body].find(node => node.type !== 'EmptyStatement' &&
+		at(node.start).active.some(platform => platform.startsWith('APP-')))
+	if (statement) {
+		fail('VaporRedline', rel + ':' + (sc.offset + statement.loc.start.line),
+			'非 setup <script> 含 App 蒸汽可达代码', '共享逻辑移至独立 .ts 模块，在 <script setup> 中按端导入')
+	}
+}
 if (ruleActive('VaporRedline')) {
+	// The component-specific audits only index ms-* packages. Vapor applies to every .uvue.
+	for (const file of walk(uniModulesDir, ['.uvue'])) {
+		if (parsedCache.has(file)) continue
+		const rel = normalizePosix(path.relative(ROOT, file))
+		const block = parseUvueSfc(fs.readFileSync(file, 'utf8'), rel).descriptor.script
+		if (block) checkAppScript({ code: block.content, offset: block.loc.start.line - 1, ast: parseTsAst(block.content) }, rel)
+	}
 	for (const f of msCodeFiles) {
 		const item = parsedCache.get(f)
 		for (const sc of item.scripts) {
+			if (sc.kind === 'script') checkAppScript(sc, item.rel)
 			walkBabelAst(sc.ast, (node) => {
 				if (node.type === 'BinaryExpression' && (node.operator === '===' || node.operator === '!==')) {
 					const ln = (node.loc?.start.line ?? 1) + sc.offset
@@ -3287,7 +3374,7 @@ if (ruleActive('DynamicStyleNullable')) {
 						'DynamicStyleNullable',
 						`${item.rel}:${line}`,
 						`<${node.tag}> 的动态 :style="${rawExpr}" 可能产出 undefined 或 null（Android 16 蒸汽 5.39 引擎会直接抛 TypeError）`,
-						'将空分支兜底改为可枚举空对象 {}（如 cond ? styleObj : {}）',
+						'保证 :style 始终返回可枚举对象；持久节点切换状态时显式恢复旧样式键，仅在无需恢复旧样式键时使用 {}',
 					)
 				} else if (
 					(exprAst.type === 'Identifier' && nullableBinders.has(exprAst.name)) ||
@@ -3301,7 +3388,7 @@ if (ruleActive('DynamicStyleNullable')) {
 						'DynamicStyleNullable',
 						`${item.rel}:${line}`,
 						`<${node.tag}> 的 :style 绑定 "${sym}" 返回类型或分支含 undefined/null（Android 16 蒸汽 5.39 引擎会直接抛 TypeError）`,
-						`将 ${sym} 改为恒返回 Record<string, string | number> 并在空分支返回 {}`,
+						'保证 :style 始终返回可枚举对象；持久节点切换状态时显式恢复旧样式键，仅在无需恢复旧样式键时使用 {}',
 					)
 				}
 			}
@@ -3405,6 +3492,46 @@ if (ruleActive('StatefulRegExpReuse')) {
 	}
 }
 
+const platformRules = [
+	'NullablePropDereference',
+	'NativeStyleKeyReset',
+	'ComplexNativeSlotFallback',
+	'FlattenContextRedline',
+	'WebOnlyA11yWatcher',
+	'IfdefSyntaxAndPlatformGuard',
+]
+const enabled = new Set(platformRules.filter(id => ruleActive(id)))
+const platformCounts = Object.fromEntries([...enabled].map(id => [id, 0]))
+// A deferral is one occurrence of one exact site, never an allowance per component.
+// Consuming the signature means even a second identical occurrence fails.
+const baselinePath = path.join(ROOT, 'scripts/baselines/systemic-android.json')
+const deferred = enabled.size && fs.existsSync(baselinePath) ? JSON.parse(fs.readFileSync(baselinePath, 'utf8')) : {}
+const deferrable = new Set(['ComplexNativeSlotFallback', 'WebOnlyA11yWatcher', 'NativeStyleKeyReset', 'FlattenContextRedline'])
+let residuals = 0
+if (enabled.size) {
+	for (const item of parsedCache.values()) {
+		auditPlatforms(item, enabled, (id, rel, line, reason, fix, evidence) => {
+			const digest = createHash('sha256').update(evidence).digest('hex').slice(0, 20)
+			const signatures = deferrable.has(id) ? deferred[id]?.[rel] : null
+			const index = signatures?.indexOf(digest) ?? -1
+			if (index >= 0) {
+				signatures.splice(index, 1)
+				residuals++
+				return
+			}
+			platformCounts[id]++
+			fail(id, rel + ':' + line, reason + ' [' + digest + ']', fix)
+		})
+	}
+	// Keep removals permanent. A fixed site must also leave the baseline.
+	for (const [id, files] of Object.entries(deferred)) {
+		if (!enabled.has(id)) continue
+		for (const [rel, unused] of Object.entries(files)) {
+			if (unused.length) fail(id, rel, '存在已失效的基线指纹 ' + unused.join(', '), '从 systemic-android.json 移除已修复条目')
+		}
+	}
+}
+console.log('platform checks', platformCounts, 'deferred', residuals)
 console.log(
 	`systemic-audit(AST): privacyBypass=${privacyBypassCount}, zIndexUsers=${zIndexUsers}, configUsers=${configUsers}, rawHaptic=${rawHapticCount}, sizeNoCfg=${sizeNoCfgCount}, formField=${formFieldOk}/${requiredFormComponents.length}, flattenBad=${flattenBadCount}, undefScss=${undefinedScssCount}, transparentBgTrans=${transparentBgTransCount}, uncapturedAnimate=${uncapturedAnimateCount}, undefTplBind=${undefinedTemplateBindingCount}, dynKey=${dynamicVForKeyCount}, unsafeAnim=${unsafeAnimatorCount}, borderShift=${borderShiftCount}, realComp=${realCompanyLeakCount}, sceneCF=${sceneViolationCount}, cellArrow=${cellArrowSmallCount}, crossMin=${crossAxisMinSizeCount}, appCss=${appCssBadCount}, vforVar=${singleLetterVForCount}, disScroll=${missingDisableScrollCount}, blkToast=${blockingToastDialogCount}, decSvg=${decorativeSvgCount}, noBounces=${missingBouncesCount}, dblFade=${doubleDisabledFadeCount}, offThemeArg=${offThemeWrongArgCount}, motionCascade=${motionCascadeBadCount}, mpEvt=${mpEventGuardCount}, mpGlobal=${mpGlobalThisCount}, mpUsing=${mpUsingMissingCount}, timerParity=${timerMapParityCount}, animFast=${animateFastPathCount}, mpNextTick=${mpNextTickCount}, flatStyle=${flattenDynStyleCount}, reflowTrans=${reflowTransCount}, styleNull=${styleNullableCount}, touchCancel=${touchCancelMissingCount}, statefulRe=${statefulRegExpCount}, i18nKeys=${zhCount}/${enCount}`,
 )
@@ -3416,4 +3543,6 @@ if (failures.length > 0) {
 	}
 	process.exit(1)
 }
-console.log('SYSTEMIC_AUDIT_PASS')
+// ZIndex and ConfigProvider share one section but are selectable independently.
+const sections = new Set([...activeRules].map(id => id === 'ZIndex' ? 'ConfigProvider' : id))
+console.log(`SYSTEMIC_AUDIT_PASS: ${sections.size} AST sections, ${activeRules.size} rules, ${residuals} deferred`)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeString, msSafeArray } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useMsFormField } from '../../common/form-field'
 	import { useWindowSize } from '../../common/window'
@@ -103,15 +104,15 @@
 	}
 
 	function anchorDate(): Date {
-		if (props.modelValue.length > 0) {
-			return parseDate(props.modelValue)
+		if (msSafeString(props.modelValue).length > 0) {
+			return parseDate(msSafeString(props.modelValue))
 		}
 		return new Date()
 	}
 
 	// App 首帧就要有数据，初始同步放 setup（LESSONS-LEARNED L18）
 	const weekStart = ref(startOfWeek(anchorDate(), normalizedFirstDay()))
-	const selectedKey = ref(props.modelValue.length > 0 || props.autoSelectToday ? dateKey(anchorDate()) : 0)
+	const selectedKey = ref(msSafeString(props.modelValue).length > 0 || props.autoSelectToday ? dateKey(anchorDate()) : 0)
 
 	const startKey = computed((): number => {
 		const dt = parseStrictDate(props.startDate)
@@ -125,8 +126,9 @@
 
 	const markedSet = computed((): Set<number> => {
 		const set = new Set<number>()
-		for (let i = 0; i < props.markedDates.length; i++) {
-			const dt = parseStrictDate(props.markedDates[i])
+		const dates = msSafeArray(props.markedDates)
+		for (let i = 0; i < dates.length; i++) {
+			const dt = parseStrictDate(dates[i])
 			if (dt != null) {
 				set.add(dateKey(dt))
 			}
@@ -136,8 +138,9 @@
 
 	const disabledSet = computed((): Set<number> => {
 		const set = new Set<number>()
-		for (let i = 0; i < props.disabledDates.length; i++) {
-			const dt = parseStrictDate(props.disabledDates[i])
+		const dates = msSafeArray(props.disabledDates)
+		for (let i = 0; i < dates.length; i++) {
+			const dt = parseStrictDate(dates[i])
 			if (dt != null) {
 				set.add(dateKey(dt))
 			}
@@ -146,10 +149,13 @@
 	})
 
 	function resolvedWeekNames(firstDay: number): string[] {
-		if (props.weekNames.length == 7) {
+		const names = msSafeArray(props.weekNames)
+		if (names.length == 7) {
 			const out: string[] = []
 			for (let i = 0; i < 7; i++) {
-				out.push(props.weekNames[(i + firstDay) % 7])
+				const name = msSafeString(names[(i + firstDay) % 7])
+				if (name.length == 0) return weekNames(firstDay, msConfig.t)
+				out.push(name)
 			}
 			return out
 		}
@@ -408,7 +414,7 @@
 		emitWeek()
 	}
 
-	watch((): string => props.modelValue, (next: string) => {
+	watch((): string => msSafeString(props.modelValue), (next: string) => {
 		if (next.length == 0) {
 			selectedKey.value = props.autoSelectToday ? dateKey(new Date()) : 0
 			return

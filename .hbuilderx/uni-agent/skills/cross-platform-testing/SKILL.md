@@ -249,7 +249,8 @@ node $S/app-drag-scroll.mjs "$PWD" form/sign-board \
 范围和限制（要写进报告）：
 
 - 只在一台 Android 10 真机上验证过。模拟器、别的系统版本没试过。
-- 没有 Android 版的逐页巡检和逐页点按（`ios-crawl`、`ios-touch` 只管 iOS 模拟器）。Android 上跑过哪些场景，报告里就写哪些。
+- 已启动蒸汽调试会话后可运行 `node $S/android-crawl.mjs --project "$PWD" --out "$OUT/after/android" --launch-log "$OUT/after/android-launch.log"`。多设备指定 `--serial`，非默认基座指定 `--package`。可用 `--only`、`--skip`、`--limit` 小批运行，`--resume` 续跑，`--merge` 保留未重跑页面。每轮用独立目录，切勿跨版本续跑。
+- 检查 `report.json` 的路由、焦点、PID、截图、DOM 和日志状态。静态巡检不计入交互录屏台账，仍须逐页实操与审帧。
 - 触摸用 monkey 的脚本模式逐个注入；量滚动距离时到终点停一下再松手。不用 `adb shell input swipe`：它松手时带惯性，量出来的滚动距离偏大，还随用时变（实测同样拖 60：用时 300 毫秒滚 55.6 和 56.8，600 毫秒 49.5，1000 毫秒 46.5；逐个注入两次都是 45.3）。也不用 `input tap`：它的按下和抬起之间没有间隔。
 - 屏幕熄着或停在锁屏界面时，驱动拒绝注入并报错。这时触摸到不了应用，系统却照样报「全部注入」（实测：息屏 3 秒后拖一段普通文字，页面滚了 0，屏幕亮着时滚 45.3）。
 - `typeText` 只能输入英文、数字和常见符号。

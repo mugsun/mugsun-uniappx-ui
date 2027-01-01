@@ -386,7 +386,10 @@
 		emit('call', phone)
 		// #ifdef WEB
 		try {
-			window.location.href = 'tel:' + phone
+			const anchor = document.createElement('a')
+			anchor.href = 'tel:' + phone
+			anchor.rel = 'noopener'
+			anchor.click()
 		} catch (_err) {
 			/* ignore */
 		}
@@ -454,8 +457,7 @@
 		:hover-start-time="0"
 		:hover-stay-time="70"
 		:class="rootClass"
-		:style="clampStyle"
-		:selectable="selectable"
+		:user-select="selectable"
 		:max-lines="maxLinesAttr"
 		@click="onClick"
 	>
@@ -472,7 +474,7 @@
 		:hover-start-time="0"
 		:hover-stay-time="70"
 		:class="rootClass"
-		:selectable="selectable"
+		:user-select="selectable"
 		@click="onClick"
 	>
 		<text
@@ -485,7 +487,6 @@
 	<text
 		v-else-if="isPureStatic && useMaxLines"
 		:class="rootClass"
-		:style="clampStyle"
 		:max-lines="maxLinesAttr"
 	>
 		<slot>{{ text }}</slot>
@@ -507,14 +508,13 @@
 		<text
 			v-if="useMaxLines"
 			:class="innerTextClass"
-			:style="clampStyle"
-			:selectable="selectable"
+			:user-select="selectable"
 			:max-lines="maxLinesAttr"
 		><slot>{{ text }}</slot></text>
 		<text
 			v-else
 			:class="innerTextClass"
-			:selectable="selectable"
+			:user-select="selectable"
 		><slot>{{ text }}</slot></text>
 		<view class="ms-text__action-icon">
 			<ms-icon :name="actionIconName" :size="actionIconSize" :tone="actionIconTone" :pressable="false" />
@@ -523,8 +523,7 @@
 	<text
 		v-else-if="useMaxLines"
 		:class="rootClass"
-		:style="clampStyle"
-		:selectable="selectable"
+		:user-select="selectable"
 		:max-lines="maxLinesAttr"
 		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
 		:hover-start-time="0"
@@ -536,7 +535,7 @@
 	<text
 		v-else
 		:class="rootClass"
-		:selectable="selectable"
+		:user-select="selectable"
 		:hover-class="isInteractive ? 'ms-text--pressed' : 'none'"
 		:hover-start-time="0"
 		:hover-stay-time="70"
@@ -833,7 +832,9 @@
 
 	.ms-text__seg--hl-primary {
 		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
+		/* #endif */
 		font-weight: $ms-font-weight-semibold;
 		text-decoration-line: underline;
 		/* #ifndef APP */
@@ -847,7 +848,9 @@
 
 	.ms-text__seg--hl-danger {
 		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-danger-bg, #{$ms-color-danger-bg});
+		/* #endif */
 		font-weight: $ms-font-weight-semibold;
 		text-decoration-line: underline;
 		/* #ifndef APP */
@@ -861,7 +864,9 @@
 
 	.ms-text__seg--hl-success {
 		color: var(--ms-color-success-text, #{$ms-color-success-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		/* #endif */
 		font-weight: $ms-font-weight-semibold;
 		text-decoration-line: underline;
 		/* #ifndef APP */
@@ -875,7 +880,9 @@
 
 	.ms-text__seg--hl-warning {
 		color: var(--ms-color-warning-text, #{$ms-color-warning-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-warning-bg, #{$ms-color-warning-bg});
+		/* #endif */
 		font-weight: $ms-font-weight-semibold;
 		text-decoration-line: underline;
 		/* #ifndef APP */

@@ -2,6 +2,7 @@
 	// #ifdef WEB
 	import { syncMsWebA11ySel } from '../../../ms-ui/common/a11y'
 	// #endif
+	import { msSafeString } from '../../../ms-ui/common/runtime-safe'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { cancelMsAnim } from '../../../ms-ui/common/dom-util'
 	import { blocksToNativeHtml, isSafeRichUrl } from './markdown-html'
@@ -91,9 +92,7 @@
 	const msConfig = useMsConfig()
 
 	const effectiveValue = computed((): string => {
-		if (props.value.length > 0) return props.value
-		if (props.content.length > 0) return props.content
-		return props.source
+		return msSafeString(props.value) || msSafeString(props.content) || msSafeString(props.source)
 	})
 
 	function emitLinkEvent(payload: Record<string, any>): void {
@@ -1267,7 +1266,7 @@
 				v-if="block.kind == 'heading' && block.level == 1"
 				class="ms-markdown__h1"
 				:class="nestClass(bi)"
-				:selectable="selectable"
+				:user-select="selectable"
 			>
 				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h1')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
 			</text>
@@ -1275,7 +1274,7 @@
 				v-if="block.kind == 'heading' && block.level == 2"
 				class="ms-markdown__h2"
 				:class="nestClass(bi)"
-				:selectable="selectable"
+				:user-select="selectable"
 			>
 				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h2')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
 			</text>
@@ -1283,7 +1282,7 @@
 				v-if="block.kind == 'heading' && block.level == 3"
 				class="ms-markdown__h3"
 				:class="nestClass(bi)"
-				:selectable="selectable"
+				:user-select="selectable"
 			>
 				<text v-for="(seg, si) in block.segs" :key="si" :class="segClass(seg, 'h3')" :style="segStyle(seg, false)" @click="onSegTap(seg)">{{ seg.text }}</text>
 			</text>
@@ -1293,7 +1292,7 @@
 				class="ms-markdown__p"
 				:class="nestClass(bi)"
 				:style="bodyStyle"
-				:selectable="selectable"
+				:user-select="selectable"
 			>
 				<text
 					v-for="(seg, si) in block.segs"
@@ -1312,7 +1311,7 @@
 					class="ms-markdown__li-text"
 					:class="nestClass(bi)"
 					:style="bodyStyle"
-					:selectable="selectable"
+					:user-select="selectable"
 				>
 					<text
 						v-for="(seg, si) in block.segs"
@@ -1339,7 +1338,7 @@
 					class="ms-markdown__li-text"
 					:class="[block.checked ? 'ms-markdown__task-done' : '', nestClass(bi)]"
 					:style="bodyStyle"
-					:selectable="selectable"
+					:user-select="selectable"
 				>
 					<text
 						v-for="(seg, si) in block.segs"
@@ -1372,7 +1371,7 @@
 						class="ms-markdown__quote-text"
 						:class="nestClass(bi)"
 						:style="bodyStyle"
-						:selectable="selectable"
+						:user-select="selectable"
 					>
 						<text
 							v-for="(seg, si) in block.segs"
@@ -1407,7 +1406,7 @@
 							v-for="(codeLine, cli) in block.text.split('\n')"
 							:key="cli"
 							class="ms-markdown__code-body"
-							:selectable="selectable"
+							:user-select="selectable"
 							>{{ codeLine.length > 0 ? codeLine : ' ' }}</text
 						>
 					</view>
@@ -1635,7 +1634,9 @@
 	.ms-markdown__seg--code {
 		font-family: monospace;
 		color: var(--ms-color-success-text, #{$ms-color-success-text});
+		/* #ifndef APP-ANDROID */
 		background-color: var(--ms-color-success-bg, #{$ms-color-success-bg});
+		/* #endif */
 		font-weight: $ms-font-weight-medium;
 		word-break: break-all;
 	}

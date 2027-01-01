@@ -1,8 +1,7 @@
 <template>
-	<view ref="rootRef" :class="rootClass">
+	<view v-if="hasSession" ref="rootRef" :class="rootClass">
 		<view v-if="kind != 'toast' || toastMask" :class="maskClass" :style="motionStyle" @click="onMaskTap" @touchmove.stop.prevent="onNoop" />
 
-		<!-- 1. 顶层模态对话框 -->
 		<view v-if="kind == 'modal'" :class="modalCardClass" :style="modalBoxStyle">
 			<view :class="modalLayout == 'vertical' ? 'ms-fd__modal-body ms-fd__modal-body--vertical' : 'ms-fd__modal-body'">
 				<text v-if="modalTitle.length > 0" class="ms-fd__title">{{ modalTitle }}</text>
@@ -58,7 +57,6 @@
 			</view>
 		</view>
 
-		<!-- 2. 顶层动作面板 -->
 		<view v-else-if="kind == 'action-sheet'" ref="sheetRef" :class="sheetCardClass" :style="sheetSafeStyle" @keydown="onSheetKeydown">
 			<view v-if="sheetTitle.length > 0 || sheetDesc.length > 0" class="ms-fd__sheet-head">
 				<text v-if="sheetTitle.length > 0" class="ms-fd__sheet-title">{{ sheetTitle }}</text>
@@ -117,12 +115,10 @@
 			</view>
 		</view>
 
-		<!-- 3. 顶层阻断加载 -->
-		<view v-else-if="kind == 'loading'" :class="loadingCardClass" :style="motionStyle">
+		<view v-else-if="kind == 'loading'" :class="loadingCardClass" :style="loadingStyle">
 			<ms-loading size="lg" tone="inverse" :text="loadingMessage" />
 		</view>
 
-		<!-- 4. 顶层精致轻提示 -->
 		<view v-else-if="kind == 'toast'" :class="toastCardClass" @click="onToastTap">
 			<ms-loading v-if="toastType == 'loading'" size="md" tone="inverse" text="" :indicator="true" />
 			<ms-icon
@@ -138,12 +134,24 @@
 			>{{ toastMessage }}</text>
 		</view>
 	</view>
+	<view v-else-if="orphanRecovery" :class="msThemeClass('ms-fd__recovery')">
+		<text class="ms-fd__recovery-title">{{ msConfig.t('feedbackExpired') }}</text>
+		<ms-button v-if="!orphanIsRoot" theme="default" variant="outline" @click="recoverOrphan">
+			{{ msConfig.t('retry') }}
+		</ms-button>
+		<view class="ms-fd__home">
+			<ms-button theme="primary" @click="returnHome">
+				{{ msConfig.t('returnHome') }}
+			</ms-button>
+		</view>
+	</view>
 </template>
 
 <script setup lang="ts">
 	import {
 		closeMsFeedbackDialogSession,
 		dismissOrphanMsFeedbackDialogPage,
+		getMsOrphanPageKind,
 		getMsFeedbackDialogSession,
 		useMsModalTextHeight,
 	} from '../../common/feedback'
@@ -163,6 +171,9 @@
 	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
+	import { getMsConfig } from '../../common/config'
+	import { msSafeTrim } from '../../common/runtime-safe'
+	import { emitMsDiagnostic } from '../../common/diagnostics'
 	import { msThemeClass } from '../../common/theme'
 	import { bindMsSheetAction } from '../../common/sheet-keyboard'
 	// #ifdef WEB
@@ -184,6 +195,11 @@
 	// #endif
 
 	const sessionId = ref<string>('')
+	const hasSession = ref(false)
+	const orphanRecovery = ref(false)
+	const orphanIsRoot = ref(false)
+	let orphanPending = false
+	let unloaded = false
 	const kind = ref<MsFeedbackDialogKind>('modal')
 	const shown = ref<boolean>(false)
 	const closing = ref<boolean>(false)
@@ -228,10 +244,12 @@
 		return msThemeClass(parts.join(' '))
 	})
 
-	const motionStyle = computed((): Record<string, string> => {
-		if (msConfig.reducedMotion.value) return { 'transition-duration': '0ms' }
-		return {}
-	})
+	const motionStyle = computed((): Record<string, string> => ({
+		'transition-duration': msConfig.reducedMotion.value ? '0ms' : '180ms',
+	}))
+	const loadingStyle = computed((): Record<string, string> => ({
+		'transition-duration': msConfig.reducedMotion.value ? '0ms' : '160ms',
+	}))
 
 	const maskClass = computed((): string => {
 		if (kind.value == 'toast' && !toastMask.value) {
@@ -271,13 +289,10 @@
 
 	const modalBoxStyle = computed((): Record<string, string | number> => {
 		const w = Math.min(304, Math.max(240, winSize.width.value - 48))
-		const st: Record<string, string | number> = {
+		return {
 			width: w.toString() + 'px',
+			'transition-duration': msConfig.reducedMotion.value || closing.value ? '0ms' : '180ms',
 		}
-		if (msConfig.reducedMotion.value) {
-			st['transition-duration'] = '0ms'
-		}
-		return st
 	})
 
 	const modalFooterClass = computed((): string => {
@@ -304,13 +319,11 @@
 	}
 
 	const sheetSafeStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		if (msConfig.reducedMotion.value) style['transition-duration'] = '0ms'
 		const bottomInset = computeDialogBottomInset()
-		if (bottomInset > 0) {
-			style['padding-bottom'] = bottomInset.toString() + 'px'
+		return {
+			'transition-duration': msConfig.reducedMotion.value ? '0ms' : '240ms',
+			'padding-bottom': bottomInset > 0 ? bottomInset.toString() + 'px' : '0px',
 		}
-		return style
 	})
 
 	const loadingCardClass = computed((): string => {
@@ -550,17 +563,44 @@
 		}
 	}
 
+	function enterOrphanRecovery(): void {
+		if (unloaded) return
+		orphanPending = true
+		orphanIsRoot.value = getMsOrphanPageKind((instance?.proxy as any)?.$page ?? null) == 'root'
+		orphanRecovery.value = true
+	}
+
+	function recoverOrphan(): void {
+		if (!orphanPending) return
+		const page = (instance?.proxy as any)?.$page ?? null
+		dismissOrphanMsFeedbackDialogPage(page, enterOrphanRecovery)
+	}
+
+	function returnHome(): void {
+		const url = msSafeTrim(getMsConfig().homeUrl) || '/pages/index/index'
+		uni.reLaunch({ url })
+	}
+
 	onLoad((options: OnLoadOptions) => {
 		safeArea.refresh()
-		const rawId = options['id']
+		const rawId = options?.['id']
 		const id = rawId == null ? '' : rawId!.toString()
-		sessionId.value = id
 		const session = getMsFeedbackDialogSession(id)
 		if (session == null) {
-			// 会话在 dialogPage 挂载前已被提前取消/关闭（如极快 hideMsLoading）：立即自关闭防止全屏透明阻断
-			const selfPage = (instance?.proxy as any)?.$page ?? null
-			dismissOrphanMsFeedbackDialogPage(selfPage)
+			orphanPending = true
+			emitMsDiagnostic({ code: 'orphan-dialog', level: 'error', component: 'ms-ui', detail: { phase: 'setup', recovered: true } })
 			return
+		}
+		sessionId.value = id
+		session.onCloseFailed = (): void => {
+			if (unloaded) return
+			clearTimers()
+			// #ifdef WEB
+			releaseWebDialog()
+			// #endif
+			hasSession.value = false
+			shown.value = false
+			enterOrphanRecovery()
 		}
 		if (session.dialogPage == null) {
 			const selfPage = (instance?.proxy as any)?.$page ?? null
@@ -617,6 +657,7 @@
 			}
 			applyToastOptions(session.toast!, false)
 		}
+		hasSession.value = true
 		// #ifdef WEB
 		pushMsWebEsc(id, onWebEscTrigger)
 		if (kind.value == 'modal' || kind.value == 'action-sheet' || kind.value == 'loading') {
@@ -635,11 +676,13 @@
 			})
 		}
 		nextTick(() => {
+			if (!hasSession.value) return
 			syncWebDialogHost(true, kind.value == 'toast' && !toastMask.value)
 		})
 		// #endif
 		enterTimer = setTimeout(() => {
 			enterTimer = -1
+			if (!hasSession.value) return
 			shown.value = true
 			// #ifdef WEB
 			syncWebDialogHost(true, kind.value == 'toast' && !toastMask.value)
@@ -647,7 +690,12 @@
 		}, 16)
 	})
 
+	onReady(() => {
+		if (orphanPending && !orphanRecovery.value) recoverOrphan()
+	})
+
 	onBackPress((): boolean => {
+		if (!hasSession.value) return false
 		if (closing.value) {
 			return exitTimer != -1
 		}
@@ -671,6 +719,10 @@
 	})
 
 	onUnload(() => {
+		unloaded = true
+		orphanPending = false
+		orphanRecovery.value = false
+		hasSession.value = false
 		// #ifdef WEB
 		releaseWebDialog()
 		// #endif
@@ -680,6 +732,7 @@
 		if (sessionId.value.length > 0) {
 			const session = getMsFeedbackDialogSession(sessionId.value)
 			if (session != null) {
+				session.onCloseFailed = undefined
 				session.updateToast = undefined
 				session.updateLoading = undefined
 				session.isMountedAlive = undefined
@@ -691,6 +744,28 @@
 
 <style lang="scss">
 	@import '../../styles/tokens.scss';
+
+	.ms-fd__recovery {
+		position: fixed;
+		top: 0;
+		right: 0;
+		bottom: 0;
+		left: 0;
+		align-items: center;
+		justify-content: center;
+		flex-direction: column;
+		background-color: var(--ms-color-bg, #{$ms-color-bg});
+	}
+
+	.ms-fd__recovery-title {
+		font-size: var(--ms-font-lg, #{$ms-font-lg});
+		color: var(--ms-color-text, #{$ms-color-text});
+		margin-bottom: $ms-space-4;
+	}
+
+	.ms-fd__home {
+		margin-top: $ms-space-2;
+	}
 
 	.ms-fd {
 		position: fixed;

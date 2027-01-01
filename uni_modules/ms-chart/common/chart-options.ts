@@ -146,6 +146,7 @@ export function normalizeCustomOption(
 	tokens: MsChartThemeTokens,
 ): Record<string, any> {
 	const out: Record<string, any> = {}
+	if (rawOption == null || typeof rawOption != 'object' || Array.isArray(rawOption)) return out
 	const keys = Object.keys(rawOption)
 	for (let i = 0; i < keys.length; i++) {
 		out[keys[i]] = rawOption[keys[i]]

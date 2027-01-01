@@ -11,6 +11,7 @@ import { chromium } from 'playwright'
 import fs from 'node:fs'
 import path from 'node:path'
 import { readRoutes } from './routes.mjs'
+import { drainExternalReactions, installProtocolGuard } from './web-protocols.mjs'
 
 const [baseUrlRaw, outDir, ...rest] = process.argv.slice(2)
 if (!baseUrlRaw || !outDir) {
@@ -124,6 +125,9 @@ async function visit(p) {
 		timezoneId: 'Asia/Shanghai',
 	})
 	const page = await ctx.newPage()
+	// Detached anchors (e.g. document.createElement('a').click()) never bubble to document.
+	// Record only the scheme, never the phone number or email address.
+	await page.addInitScript(installProtocolGuard)
 	// 点链接等可能弹出新窗口，直接关掉，避免越积越多
 	ctx.on('page', (pg) => {
 		if (pg !== page) pg.close().catch(() => {})
@@ -166,6 +170,7 @@ async function visit(p) {
 		}
 	}
 	const tapAt = async (x, y) => {
+		await page.evaluate(drainExternalReactions)
 		if (pointer === 'mouse') await page.mouse.click(x, y)
 		else await page.touchscreen.tap(x, y)
 	}
@@ -182,6 +187,8 @@ async function visit(p) {
 		await tapAt(x, y)
 		step.hit = true
 		await settle()
+		const protocols = await page.evaluate(drainExternalReactions)
+		if (protocols.length) step.reaction = 'external-protocol-blocked ' + protocols.join(',')
 		const after = await readState(page)
 		const snapAfter = await readSnap(page)
 		step.changed = Object.keys(after).filter((k) => after[k] !== before[k])
@@ -354,7 +361,7 @@ async function visit(p) {
 	return rec
 }
 
-const reactedOf = (s) => s.hit && ((s.changed?.length ?? 0) > 0 || s.nodeDelta || s.navigatedTo || s.value || (s.text && (s.text.addCount || s.text.delCount)))
+const reactedOf = (s) => s.hit && ((s.changed?.length ?? 0) > 0 || s.nodeDelta || s.reaction || s.navigatedTo || s.value || (s.text && (s.text.addCount || s.text.delCount)))
 let next = 0
 async function worker() {
 	while (next < pages.length) {

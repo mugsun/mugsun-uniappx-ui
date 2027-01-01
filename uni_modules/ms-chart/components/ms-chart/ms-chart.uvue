@@ -12,9 +12,13 @@
 		externalClasses: ['custom-class'],
 	})
 
+	// #ifdef APP-IOS
+	import { queueIosDraw, cancelIosDraw, withIosTextCache } from './ios-draw-queue'
+	// #endif
 	// #ifdef MP-WEIXIN
 	import { exportMpCanvasPng } from '../../../ms-ui/common/mp-canvas-export'
 	// #endif
+	import { msSafeArray, msSafeIndex, msSafeNumber, msSafeRecord } from '../../../ms-ui/common/runtime-safe'
 	import { paintMpCanvasChart, type MpHitState } from '../../common/mp-canvas-chart'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { msActiveFontScaleLg, msPrimaryDark, msPrimaryHex, msPrimaryLight } from '../../../ms-ui/common/brand'
@@ -123,6 +127,8 @@
 	let boardGen = 0
 	let asking = false
 	let pendingRedraw = false
+	let acquireRetries = 0
+	let mounted = false
 	let gone = false
 	let drawTimer = -1
 	let drawDue = 0
@@ -135,9 +141,15 @@
 	let docThemeObserver: MutationObserver | null = null
 	// #endif
 
+	// 保留两组数据的下标对应关系，缺项按空数据点绘制。
+	const safeList = computed((): Record<string, any>[] => msSafeArray(props.list).map(row => msSafeRecord(row) ?? {}))
+	const safeCompareList = computed((): Record<string, any>[] => msSafeArray(props.compareList).map(row => msSafeRecord(row) ?? {}))
+	const safePalette = computed(() => msSafeArray(props.palette).filter(color => typeof color == 'string'))
+	const safeHeight = computed((): number => msSafeNumber(props.height, 220))
+
 	const effectiveOption = computed((): Record<string, any> | null => imperativeOption.value ?? props.option)
 	const hasCustomOption = computed((): boolean => effectiveOption.value != null && Object.keys(effectiveOption.value).length > 0)
-	const isEmpty = computed((): boolean => !hasCustomOption.value && props.list.length == 0)
+	const isEmpty = computed((): boolean => !hasCustomOption.value && safeList.value.length == 0)
 	const isPie = computed((): boolean => props.type == 'pie' || props.type == 'ring')
 	const isRadar = computed((): boolean => props.type == 'radar')
 	const isScatter = computed((): boolean => props.type == 'scatter')
@@ -149,7 +161,7 @@
 			!isRadar.value &&
 			!isScatter.value &&
 			!isFunnel.value &&
-			props.compareList.length > 0,
+			safeCompareList.value.length > 0,
 	)
 	const seriesLegendOn = computed((): boolean => !hasCustomOption.value && props.showLegend && hasCompare.value)
 
@@ -164,7 +176,7 @@
 
 	const canvasStyle = computed((): Record<string, any> => {
 		const style: Record<string, any> = {}
-		style['height'] = props.height.toString() + 'px'
+		style['height'] = safeHeight.value.toString() + 'px'
 		return style
 	})
 
@@ -213,7 +225,7 @@
 		// #ifdef WEB
 		isWeb = true
 		// #endif
-		return buildThemeTokens(isDarkMode(), isLargeScale(), resolvedPrimaryHex(), props.palette, isWeb)
+		return buildThemeTokens(isDarkMode(), isLargeScale(), resolvedPrimaryHex(), safePalette.value, isWeb)
 	}
 
 	function colorAt(idx: number): string {
@@ -222,8 +234,8 @@
 	}
 
 	function labelOf(i: number): string {
-		if (i < 0 || i >= props.list.length) return ''
-		const v = props.list[i]?.['label'] ?? props.list[i]?.['name']
+		if (i < 0 || i >= safeList.value.length) return ''
+		const v = safeList.value[i]?.['label'] ?? safeList.value[i]?.['name']
 		return v == null ? '' : String(v)
 	}
 
@@ -234,20 +246,20 @@
 	}
 
 	function dataValue(i: number): number {
-		if (i < 0 || i >= props.list.length) return 0
-		const row = props.list[i]
+		if (i < 0 || i >= safeList.value.length) return 0
+		const row = safeList.value[i]
 		if (row == null) return 0
 		return row['value'] != null ? toFiniteNum(row['value']) : toFiniteNum(row['y'])
 	}
 
 	function compareValue(i: number): number {
-		if (i < 0 || i >= props.compareList.length) return 0
-		return toFiniteNum(props.compareList[i]?.['value'])
+		if (i < 0 || i >= safeCompareList.value.length) return 0
+		return toFiniteNum(safeCompareList.value[i]?.['value'])
 	}
 
 	function compareLabel(i: number): string {
-		if (i < 0 || i >= props.compareList.length) return ''
-		const v = props.compareList[i]?.['label']
+		if (i < 0 || i >= safeCompareList.value.length) return ''
+		const v = safeCompareList.value[i]?.['label']
 		return v == null ? '' : String(v)
 	}
 
@@ -264,7 +276,7 @@
 
 	function refreshTip(): void {
 		if (tipIndex < 0) return
-		if (props.showTip && !hasCustomOption.value && tipIndex < props.list.length) {
+		if (props.showTip && !hasCustomOption.value && tipIndex < safeList.value.length) {
 			tipText.value = tipFor(tipIndex)
 		} else {
 			tipIndex = -1
@@ -357,7 +369,7 @@
 	function paintWebCanvas(domEl: HTMLElement): void {
 		if (typeof document == 'undefined') return
 		const cw = domEl.clientWidth > 0 ? domEl.clientWidth : Math.max(240, winWidth.value - 48)
-		const ch = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+		const ch = domEl.clientHeight > 0 ? domEl.clientHeight : safeHeight.value
 		if (webCanvasEl == null || webCanvasEl.parentNode != domEl) {
 			detachWebCanvas()
 			const cv = document.createElement('canvas')
@@ -392,8 +404,8 @@
 			ch,
 			type: props.type,
 			option: effectiveOption.value,
-			list: props.list,
-			compareList: props.compareList,
+			list: safeList.value,
+			compareList: safeCompareList.value,
 			showGrid: props.showGrid,
 			showLabel: props.showLabel,
 			showLegend: props.showLegend,
@@ -409,7 +421,7 @@
 		if (!readyEmitted) {
 			readyEmitted = true
 			const payload: Record<string, any> = {}
-			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			payload['points'] = hasCustomOption.value ? 1 : safeList.value.length
 			emit('ready', payload)
 		}
 	}
@@ -421,8 +433,8 @@
 		}
 		return buildMsChartOption({
 			type: props.type,
-			list: props.list,
-			compareList: props.compareList,
+			list: safeList.value,
+			compareList: safeCompareList.value,
 			showGrid: props.showGrid,
 			showLabel: props.showLabel,
 			showLegend: props.showLegend,
@@ -455,7 +467,7 @@
 		if (!readyEmitted) {
 			readyEmitted = true
 			const payload: Record<string, any> = {}
-			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			payload['points'] = hasCustomOption.value ? 1 : safeList.value.length
 			emit('ready', payload)
 		}
 	}
@@ -466,7 +478,7 @@
 		let cw = board.offsetWidth
 		let ch = board.offsetHeight
 		if (cw <= 0) cw = Math.max(240, winWidth.value - 48)
-		if (ch <= 0) ch = props.height
+		if (ch <= 0) ch = safeHeight.value
 		const dprRaw = uni.getWindowInfo().pixelRatio
 		const dpr = dprRaw > 0 ? dprRaw : 2
 		const bufW = Math.floor(cw * dpr)
@@ -481,38 +493,44 @@
 		if (board.height != bufH) board.height = bufH
 		// #endif
 		ctx.save()
-		ctx.setTransform(1, 0, 0, 1, 0, 0)
-		ctx.scale(dpr, dpr)
-		mpHit = paintMpCanvasChart({
-			ctx,
-			cw,
-			ch,
-			type: props.type,
-			option: effectiveOption.value,
-			list: props.list,
-			compareList: props.compareList,
-			showGrid: props.showGrid,
-			showLabel: props.showLabel,
-			showLegend: props.showLegend,
-			smooth: props.smooth,
-			stack: props.stack,
-			showSeries0: showSeries0.value,
-			showSeries1: showSeries1.value,
-			selectedIndex: mpSelectedIndex,
-			totalLabel: _i18nTotalLabel.value,
-			tokens: currentTokens(),
-		})
-		ctx.restore()
+		try {
+			ctx.setTransform(1, 0, 0, 1, 0, 0)
+			ctx.scale(dpr, dpr)
+			mpHit = paintMpCanvasChart({
+				ctx,
+				cw,
+				ch,
+				type: props.type,
+				option: effectiveOption.value,
+				list: safeList.value,
+				compareList: safeCompareList.value,
+				showGrid: props.showGrid,
+				showLabel: props.showLabel,
+				showLegend: props.showLegend,
+				smooth: props.smooth,
+				stack: props.stack,
+				showSeries0: showSeries0.value,
+				showSeries1: showSeries1.value,
+				selectedIndex: mpSelectedIndex,
+				totalLabel: _i18nTotalLabel.value,
+				tokens: currentTokens(),
+			})
+		} finally {
+			ctx.restore()
+		}
 		if (!readyEmitted) {
 			readyEmitted = true
 			const payload: Record<string, any> = {}
-			payload['points'] = hasCustomOption.value ? 1 : props.list.length
+			payload['points'] = hasCustomOption.value ? 1 : safeList.value.length
 			emit('ready', payload)
 		}
 	}
 	// #endif
 
 	function disposeChart(): void {
+		// #ifdef APP-IOS
+		cancelIosDraw(drawFrame)
+		// #endif
 		// #ifdef WEB
 		if (chartInst != null) {
 			try {
@@ -531,10 +549,28 @@
 		boardEl = null
 		readyEmitted = false
 		boardGen++
+		asking = false
+		pendingRedraw = false
+		acquireRetries = 0
 	}
 
 	function draw(): void {
-		if (gone || isEmpty.value) {
+		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
+			return
+		}
+		if (isEmpty.value) return
+		// #ifdef APP-IOS
+		queueIosDraw(drawFrame)
+		// #endif
+		// #ifndef APP-IOS
+		drawFrame()
+		// #endif
+	}
+
+	function drawFrame(): void {
+		if (gone || !mounted || isEmpty.value) {
 			return
 		}
 		// #ifndef WEB
@@ -550,32 +586,57 @@
 		if (instance?.proxy == null) return
 		asking = true
 		pendingRedraw = false
-		const gen = boardGen
+		const gen = ++boardGen
+		function failAcquire(): void {
+			if (gen != boardGen || !asking) return
+			asking = false
+			if (!gone && mounted && !isEmpty.value && acquireRetries < 1) {
+				acquireRetries++
+				scheduleDraw(pendingRedraw ? 16 : 64)
+			}
+		}
 		const canvasComp = (instance.proxy as any)?.$scope ?? instance.proxy
-		uni.createCanvasContextAsync({
-			id: canvasId,
-			component: canvasComp,
-			success: (context) => {
-				asking = false
-				if (gone) return
-				if (gen != boardGen) {
+		try {
+			uni.createCanvasContextAsync({
+				id: canvasId,
+				component: canvasComp,
+				success: (context) => {
+					if (gen != boardGen || !asking) return
+					let ctx: CanvasRenderingContext2D | null = null
+					try {
+						ctx = context.getContext('2d')
+					} catch (_e) {
+						failAcquire()
+						return
+					}
+					if (ctx == null || ctx.canvas == null) {
+						failAcquire()
+						return
+					}
+					asking = false
+					acquireRetries = 0
+					boardEl = ctx.canvas
+					// #ifdef APP-IOS
+					mpCtx = withIosTextCache(ctx)
 					draw()
-					return
-				}
-				const ctx = context.getContext('2d')
-				if (ctx == null || ctx.canvas == null) return
-				mpCtx = ctx
-				boardEl = ctx.canvas
-				paintMp(ctx, ctx.canvas)
-				if (pendingRedraw) {
-					pendingRedraw = false
-					scheduleDraw(16)
-				}
-			},
-			fail: () => {
-				asking = false
-			},
-		})
+					// #endif
+					// #ifndef APP-IOS
+					mpCtx = ctx
+					paintMp(ctx, ctx.canvas)
+					if (pendingRedraw) {
+						pendingRedraw = false
+						scheduleDraw(16)
+					}
+					// #endif
+				},
+				fail: () => {
+					if (gen != boardGen || !asking) return
+					failAcquire()
+				},
+			})
+		} catch (_e) {
+			failAcquire()
+		}
 		return
 		// #endif
 
@@ -608,7 +669,7 @@
 		if (chartInst != null) {
 			try {
 				const cw = domEl.clientWidth
-				const ch = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+				const ch = domEl.clientHeight > 0 ? domEl.clientHeight : safeHeight.value
 				if (cw > 0 && ch > 0) {
 					chartInst.resize({ width: cw, height: ch })
 				}
@@ -619,7 +680,7 @@
 			}
 		}
 		const w = domEl.clientWidth > 0 ? domEl.clientWidth : Math.max(240, winWidth.value - 48)
-		const h = domEl.clientHeight > 0 ? domEl.clientHeight : props.height
+		const h = domEl.clientHeight > 0 ? domEl.clientHeight : safeHeight.value
 		chartInst = ec.init(domEl, null, {
 			renderer: 'canvas',
 			width: w,
@@ -635,7 +696,7 @@
 			drawTimer = -1
 			draw()
 			const left = drawDue - Date.now()
-			if (left > FRAME_MS) {
+			if (!gone && left > FRAME_MS) {
 				armDraw(left)
 			}
 		}, delay)
@@ -643,6 +704,10 @@
 
 	function scheduleDraw(delay: number): void {
 		if (gone) return
+		if (!mounted) {
+			pendingRedraw = true
+			return
+		}
 		const due = Date.now() + delay
 		if (due > drawDue) {
 			drawDue = due
@@ -673,9 +738,15 @@
 	}
 
 	function select(index: number): void {
-		if (!hasCustomOption.value && (index < 0 || index >= props.list.length)) {
-			return
+		if (gone) return
+		let length = safeList.value.length
+		if (hasCustomOption.value) {
+			const series = effectiveOption.value?.['series']
+			const first = Array.isArray(series) ? series[0] : series
+			// 数据集驱动的配置可能没有显式 series.data。
+			length = Array.isArray(first?.data) ? first.data.length : Number.MAX_SAFE_INTEGER
 		}
+		if (msSafeIndex(index, length) < 0) return
 		// #ifdef WEB
 		if (chartInst != null) {
 			try {
@@ -864,28 +935,28 @@
 	function drawKey(): string {
 		if (hasCustomOption.value) {
 			try {
-				return 'opt|' + props.height.toString() + '|' + JSON.stringify(effectiveOption.value)
+				return 'opt|' + safeHeight.value.toString() + '|' + JSON.stringify(effectiveOption.value)
 			} catch (_e) {
-				return 'opt|' + props.height.toString() + '|' + Date.now().toString()
+				return 'opt|' + safeHeight.value.toString() + '|' + Date.now().toString()
 			}
 		}
 		const parts: string[] = [
 			props.type,
-			props.height.toString(),
+			safeHeight.value.toString(),
 			props.showGrid ? '1' : '0',
 			props.showLabel ? '1' : '0',
 			props.showLegend ? '1' : '0',
 			props.smooth ? '1' : '0',
 			props.stack ? '1' : '0',
-			props.palette.join(','),
-			props.list.length.toString(),
-			props.compareList.length.toString(),
+			safePalette.value.join(','),
+			safeList.value.length.toString(),
+			safeCompareList.value.length.toString(),
 		]
-		for (let i = 0; i < props.list.length; i++) {
-			const row = props.list[i]
+		for (let i = 0; i < safeList.value.length; i++) {
+			const row = safeList.value[i]
 			parts.push(labelOf(i) + ':' + dataValue(i).toString() + ':' + String(row?.['x'] ?? ''))
 		}
-		for (let i = 0; i < props.compareList.length; i++) {
+		for (let i = 0; i < safeCompareList.value.length; i++) {
 			parts.push(compareLabel(i) + ':' + compareValue(i).toString())
 		}
 		return parts.join('|')
@@ -901,6 +972,7 @@
 	watch(
 		(): string => drawKey(),
 		() => {
+			acquireRetries = 0
 			refreshTip()
 			scheduleDraw(40)
 		},
@@ -934,8 +1006,10 @@
 	)
 
 	onMounted(() => {
+		mounted = true
 		syncMsA11y(rootRef.value, { role: 'img', 'aria-label': msConfig.t('a11yChart', '数据图表') })
-		scheduleDraw(80)
+		scheduleDraw(pendingRedraw ? 0 : 80)
+		pendingRedraw = false
 		// #ifdef WEB
 		if (typeof MutationObserver != 'undefined') {
 			const onMutate = (): void => {
@@ -963,6 +1037,8 @@
 
 	onBeforeUnmount(() => {
 		gone = true
+		mounted = false
+		pendingRedraw = false
 		clearDrawTimer()
 		disposeChart()
 		// #ifdef WEB

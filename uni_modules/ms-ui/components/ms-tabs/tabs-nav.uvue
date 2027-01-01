@@ -2,6 +2,7 @@
 	/**
 	 * ms-tabs 内部导航轨道子组件：统一可滚动与均分两种模式渲染、滑块测量、居中滚动坐标计算与外部滑动进度联动。
 	 */
+	import { msSafeIndex } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 
@@ -252,6 +253,8 @@
 	}
 
 	function measureBar(animate: boolean, retryCount: number = 0): void {
+		const seq = ++measureSeq
+		clearRetryTimer()
 		if (isDestroyed) return
 		const needsGlide = (props.theme == 'line' && props.showLine) || props.theme == 'card'
 		if (!needsGlide) {
@@ -262,18 +265,19 @@
 				return
 			}
 		}
-		const idx = props.activeIndex
-		if (idx < 0 || idx >= props.items.length || props.items[idx].disabled) {
+		const idx = msSafeIndex(props.activeIndex, props.items.length)
+		if (idx < 0 || props.items[idx] == null || props.items[idx].disabled) {
 			barReady.value = false
 			return
 		}
 		if (instance == null || instance.proxy == null) return
-		const seq = ++measureSeq
+		const isCurrent = (): boolean => !isDestroyed && seq == measureSeq &&
+			idx == props.activeIndex && props.items[idx] != null && !props.items[idx].disabled
 		const query = uni.createSelectorQuery().in(instance.proxy)
 		query.select('.ms-tabs__nav').boundingClientRect()
 		query.selectAll('.ms-tabs__item').boundingClientRect()
 		query.exec((res: any) => {
-			if (isDestroyed || seq != measureSeq) return
+			if (!isCurrent()) return
 			if (!Array.isArray(res) || res.length < 2) return
 			const navRect = res[0] as any
 			const itemRects = res[1] as any[]
@@ -285,7 +289,7 @@
 					clearRetryTimer()
 					retryTimer = setTimeout(() => {
 						retryTimer = -1
-						if (!isDestroyed) measureBar(animate, retryCount + 1)
+						if (isCurrent()) measureBar(animate, retryCount + 1)
 					}, 120 * (retryCount + 1))
 				}
 				return
@@ -307,8 +311,11 @@
 	}
 
 	function syncFastOrMeasure(animate: boolean): void {
-		const idx = props.activeIndex
-		if (idx < 0 || idx >= props.items.length || props.items[idx].disabled) {
+		measureSeq++
+		clearRetryTimer()
+		if (isDestroyed) return
+		const idx = msSafeIndex(props.activeIndex, props.items.length)
+		if (idx < 0 || props.items[idx] == null || props.items[idx].disabled) {
 			barReady.value = false
 			return
 		}

@@ -2,6 +2,7 @@
 	/**
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeArrayEqual, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import {
@@ -193,7 +194,8 @@
 	const rootRef = ref<UniElement | null>(null)
 	const innerSortKey = ref<string>(props.sortKey)
 	const innerSortOrder = ref<string>(props.sortOrder)
-	const innerSelected = ref<string[]>(props.selectedKeys.slice())
+	const validRows = computed(() => msSafeArray(props.data).filter(row => msSafeRecord(row) != null))
+	const innerSelected = ref<string[]>(msSafeArray(props.selectedKeys).slice())
 
 	const paneScrollTops = reactive<Record<string, number>>({
 		single: 0,
@@ -238,9 +240,10 @@
 	}
 
 	watch(
-		(): string => props.selectedKeys.join('\u0001'),
-		() => {
-			innerSelected.value = props.selectedKeys.slice()
+		(): string[] => msSafeArray(props.selectedKeys).slice(),
+		(next: string[]) => {
+			if (msSafeArrayEqual(next, innerSelected.value)) return
+			innerSelected.value = next
 		},
 	)
 
@@ -344,7 +347,7 @@
 	})
 
 	const hasFixedCols = computed((): boolean => colGroups.value.hasFixed)
-	const isEmpty = computed((): boolean => props.data.length == 0)
+	const isEmpty = computed((): boolean => validRows.value.length == 0)
 	const isVerticalScroll = computed((): boolean => props.maxHeight > 0 && !isEmpty.value)
 	const lockCellHeight = computed((): boolean => hasFixedCols.value || isVerticalScroll.value)
 
@@ -445,7 +448,7 @@
 			col != null && typeof col.raw['sortMethod'] == 'function'
 				? (col.raw['sortMethod'] as (a: Record<string, any>, b: Record<string, any>) => number)
 				: null
-		return sortTableRows(props.data, activeSortKey.value, activeSortOrder.value, customSort)
+		return sortTableRows(validRows.value, activeSortKey.value, activeSortOrder.value, customSort)
 	})
 
 	const bodyViewportHeight = computed((): number => {
@@ -628,7 +631,7 @@
 	}))
 
 	const selectionState = computed((): TableSelectionState => {
-		return computeSelectionState(props.data, props.rowKey, innerSelected.value)
+		return computeSelectionState(validRows.value, props.rowKey, innerSelected.value)
 	})
 
 	const allSelected = computed((): boolean => selectionState.value.allSelected)
@@ -647,7 +650,7 @@
 		if (!showSummaryRow.value) {
 			return {}
 		}
-		return buildSummaryMap(colMetas.value, props.data, props.summaryRow, msConfig.tDefault(props.summaryText, '合计', 'tableSummary'))
+		return buildSummaryMap(colMetas.value, validRows.value, props.summaryRow, msConfig.tDefault(props.summaryText, '合计', 'tableSummary'))
 	})
 
 	function mapSummaryCells(list: TableCol[]): TableSummaryCell[] {
@@ -893,7 +896,7 @@
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
-		const next = toggleAllCheckable(props.data, props.rowKey, innerSelected.value)
+		const next = toggleAllCheckable(validRows.value, props.rowKey, innerSelected.value)
 		emitSelection(next)
 	}
 

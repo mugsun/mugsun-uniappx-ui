@@ -2,6 +2,8 @@
 	/**
 	 * @uniPlatform { "app": { "android": { "osVer": "6.0", "uniVer": "5.23" }, "ios": { "osVer": "15.0", "uniVer": "5.14" }, "harmony": { "osVer": "6.0", "uniVer": "5.03" } }, "web": { "uniVer": "5.33" }, "mp": { "weixin": { "uniVer": "5.33" } } }
 	 */
+	import { msSafeArray, msSafeString } from '../../common/runtime-safe'
+	import { msWarnOnce } from '../../common/diagnostics'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -95,9 +97,20 @@
 	 * （实测 iOS 早 7～10ms，Android 早 2～4ms），mounted 里再重置会把刚收到的「加载完成」盖掉，
 	 * 图片就一直停在加载中
 	 */
-	const isLoading = ref(props.src.length > 0)
-	const maskMounted = ref(props.src.length > 0)
-	const isError = ref(props.src.length == 0)
+	const safeSrc = computed((): string => msSafeString(props.src))
+	let srcInitialized = false
+	watch(() => props.src, (src) => {
+		if (src == null) {
+			msWarnOnce('ms-image', 'prop-null-recovered', 'src is null', {
+				phase: srcInitialized ? 'render' : 'setup',
+				recovered: true,
+			})
+		}
+		srcInitialized = true
+	}, { immediate: true })
+	const isLoading = ref(safeSrc.value.length > 0)
+	const maskMounted = ref(safeSrc.value.length > 0)
+	const isError = ref(safeSrc.value.length == 0)
 	const imgVisible = ref(false)
 	const pulseOpacity = ref(1)
 	const retrySeed = ref(0)
@@ -106,8 +119,10 @@
 	let maskHideTimer = -1
 	let pulseKickTimer = -1
 	let measureTimer = -1
+	let measureSeq = 0
 	let loadTimeoutTimer = -1
 	let isDestroyed = false
+	const imageRev = ref<number>(0)
 
 	function clearRevealTimer(): void {
 		if (revealTimer != -1) {
@@ -143,9 +158,11 @@
 		if (isDestroyed || !isLoading.value || props.timeout <= 0) {
 			return
 		}
+		const rev = imageRev.value
 		loadTimeoutTimer = setTimeout(() => {
+			if (isDestroyed || rev != imageRev.value) return
 			loadTimeoutTimer = -1
-			if (!isDestroyed && isLoading.value) {
+			if (isLoading.value) {
 				onError({} as UniImageErrorEvent)
 			}
 		}, props.timeout) as number
@@ -196,6 +213,7 @@
 	}
 
 	function kickPulse(): void {
+		if (isDestroyed) return
 		if (!allowShimmer.value || !isLoading.value) {
 			pulseOpacity.value = 1
 			stopSheenAnim()
@@ -229,17 +247,18 @@
 	})
 
 	const resolvedSrc = computed((): string => {
-		if (props.src.length == 0 || retrySeed.value == 0) {
-			return props.src
+		if (safeSrc.value.length == 0 || retrySeed.value == 0) {
+			return safeSrc.value
 		}
-		if (!props.src.startsWith('http://') && !props.src.startsWith('https://')) {
-			return props.src
+		if (!safeSrc.value.startsWith('http://') && !safeSrc.value.startsWith('https://')) {
+			return safeSrc.value
 		}
-		const sep = props.src.indexOf('?') >= 0 ? '&' : '?'
-		return props.src + sep + '_r=' + retrySeed.value.toString()
+		const sep = safeSrc.value.indexOf('?') >= 0 ? '&' : '?'
+		return safeSrc.value + sep + '_r=' + retrySeed.value.toString()
 	})
 
 	function scheduleReveal(): void {
+		if (isDestroyed) return
 		clearRevealTimer()
 		if (msConfig.reducedMotion.value) {
 			imgVisible.value = true
@@ -264,7 +283,7 @@
 	}
 
 	const hasSrc = computed((): boolean => {
-		return props.src.length > 0
+		return safeSrc.value.length > 0
 	})
 
 	function parseRatio(raw: string): number {
@@ -355,6 +374,8 @@
 	})
 
 	function measureBoxWidth(allowRetry: boolean = true): void {
+		const seq = ++measureSeq
+		clearMeasureTimer()
 		if (isDestroyed || parseRatio(props.ratio) <= 0) {
 			return
 		}
@@ -362,7 +383,7 @@
 			return
 		}
 		nextTick(() => {
-			if (isDestroyed) {
+			if (isDestroyed || seq != measureSeq) {
 				return
 			}
 			// #ifndef MP-WEIXIN
@@ -370,7 +391,7 @@
 			if (el != null) {
 				el.getBoundingClientRectAsync()
 					.then((rect) => {
-						if (isDestroyed) {
+						if (isDestroyed || seq != measureSeq) {
 							return
 						}
 						if (rect.width > 0) {
@@ -378,6 +399,7 @@
 						} else if (allowRetry) {
 							clearMeasureTimer()
 							measureTimer = setTimeout(() => {
+								if (isDestroyed || seq != measureSeq) return
 								measureTimer = -1
 								measureBoxWidth(false)
 							}, 64)
@@ -395,7 +417,8 @@
 				.select('.ms-image')
 				.boundingClientRect()
 				.exec((ret) => {
-					if (isDestroyed || ret.length == 0 || ret[0] == null) {
+					if (isDestroyed || seq != measureSeq) return
+					if (ret.length == 0 || ret[0] == null) {
 						return
 					}
 					const box = ret[0] as NodeInfo
@@ -404,6 +427,7 @@
 					} else if (allowRetry) {
 						clearMeasureTimer()
 						measureTimer = setTimeout(() => {
+							if (isDestroyed || seq != measureSeq) return
 							measureTimer = -1
 							measureBoxWidth(false)
 						}, 64)
@@ -431,6 +455,9 @@
 	})
 
 	function resetState(): void {
+		if (isDestroyed) return
+		imageRev.value++
+		stopSheenAnim()
 		clearRevealTimer()
 		clearLoadTimeout()
 		imgVisible.value = false
@@ -448,6 +475,7 @@
 	}
 
 	function onLoad(evt: UniImageLoadEvent): void {
+		if (isDestroyed || !hasSrc.value || isError.value) return
 		clearLoadTimeout()
 		isLoading.value = false
 		isError.value = false
@@ -457,6 +485,7 @@
 	}
 
 	function onError(evt: UniImageErrorEvent): void {
+		if (isDestroyed || !hasSrc.value || isError.value) return
 		clearLoadTimeout()
 		isLoading.value = false
 		maskMounted.value = false
@@ -468,13 +497,14 @@
 	}
 
 	function retry(): void {
+		if (isDestroyed) return
 		if (!hasSrc.value) {
 			return
 		}
 		retrySeed.value = retrySeed.value + 1
 		resetState()
 		// 本地/相对路径无法追加 _r 参数，短卸载一次 image 强制重新触发加载
-		if (!props.src.startsWith('http://') && !props.src.startsWith('https://')) {
+		if (!safeSrc.value.startsWith('http://') && !safeSrc.value.startsWith('https://')) {
 			reloading.value = true
 			nextTick(() => {
 				if (!isDestroyed) {
@@ -498,8 +528,9 @@
 			if (props.haptic) {
 				msConfig.triggerHaptic('light')
 			}
-			const singleUrl = props.previewSrc.length > 0 ? props.previewSrc : props.src
-			const urls: string[] = props.previewUrls.length > 0 ? props.previewUrls : [singleUrl]
+			const singleUrl = msSafeString(props.previewSrc) || safeSrc.value
+			const urls = msSafeArray(props.previewUrls).filter(u => typeof u == 'string' && u.length > 0)
+			if (urls.length == 0) urls.push(singleUrl)
 			const idx = urls.indexOf(singleUrl)
 			// #ifdef MP-WEIXIN
 			const resolveMpUrl = (raw: string): Promise<string> => {
@@ -537,7 +568,7 @@
 		}
 	}
 
-	watch((): string => props.src, () => {
+	watch(safeSrc, () => {
 		retrySeed.value = 0
 		resetState()
 	})
@@ -601,6 +632,7 @@
 	}
 
 	function applyA11y(): void {
+		if (isDestroyed) return
 		syncMsA11y(rootRef.value, {
 			role: isInteractive.value ? 'button' : 'img',
 			'aria-label': resolvedAriaLabel.value,
@@ -635,6 +667,7 @@
 
 	onBeforeUnmount(() => {
 		isDestroyed = true
+		measureSeq++
 		stopSheenAnim()
 		clearRevealTimer()
 		clearMeasureTimer()
@@ -688,6 +721,7 @@
 		<!-- #ifdef MP-WEIXIN -->
 		<image
 			v-if="showImage"
+			:key="imageRev"
 			:class="imgClass"
 			:src="resolvedSrc"
 			:mode="mode"
@@ -700,6 +734,7 @@
 		<!-- #ifndef MP-WEIXIN -->
 		<image
 			v-if="showImage"
+			:key="imageRev"
 			:class="imgClass"
 			:src="resolvedSrc"
 			:mode="mode"

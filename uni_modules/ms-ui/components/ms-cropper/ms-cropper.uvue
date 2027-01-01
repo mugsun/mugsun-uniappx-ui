@@ -5,6 +5,7 @@
 	 * cite: https://doc.dcloud.net.cn/uni-app-x/api/choose-media.html · api/choose-image.html
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
+	import { msSafeArray, msSafeRecord, msSafeString } from '../../common/runtime-safe'
 	import { msT, msTDefault } from '../../common/i18n'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
@@ -95,9 +96,14 @@
 	let isDestroyed = false
 
 	const optionsList = computed((): CropperRatioOption[] => {
-		if (props.ratioOptions != null && props.ratioOptions.length > 0) {
-			return props.ratioOptions
+		const options: CropperRatioOption[] = []
+		const source = msSafeArray(props.ratioOptions)
+		for (let i = 0; i < source.length; i++) {
+			const option = msSafeRecord<CropperRatioOption>(source[i])
+			if (option == null || typeof option.key != 'string' || !Number.isFinite(option.value) || option.value < 0) continue
+			options.push({ key: option.key, label: msSafeString(option.label, option.key), value: option.value })
 		}
+		if (options.length > 0) return options
 		return [
 			{ key: '1:1', label: msT('ratioAvatar', '1:1 头像'), value: 1 },
 			{ key: '4:3', label: '4:3', value: 4 / 3 },
@@ -259,6 +265,7 @@
 	}
 
 	function setSource(src: string): void {
+		if (isDestroyed || typeof src != 'string') return
 		currentSrc.value = src
 		emit('update:src', src)
 		emit('update:modelValue', src)

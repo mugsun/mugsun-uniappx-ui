@@ -7,14 +7,16 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { readRoutes } from './routes.mjs'
+import { readCrawlTree } from './crawl-tree.mjs'
 
 const CLI = process.env.HX_CLI ?? '/Applications/HBuilderX.app/Contents/MacOS/cli'
 const SKILL = process.env.HX_DEVTOOLS_SKILL ?? path.resolve(path.dirname(CLI), '../HBuilderX/plugins/hbuilderx-ai-chat/uni-agent/skills/uniappx-vapor-devtools')
-const [project, udid, launchLog, outDir, ...rest] = process.argv.slice(2)
-if (!project || !udid || !launchLog || !outDir) {
+const [project, target, launchLog, outDir, ...rest] = process.argv.slice(2)
+if (!project || !target || !launchLog || !outDir) {
 	console.error('usage: node ios-crawl.mjs <project> <udid> <launchLog> <outDir> [--only substr] [--port n] [--settle ms]')
 	process.exit(2)
 }
+const udid = simulatorId(target)
 const knownOpts = ['only', 'port', 'settle', 'pages', 'merge']
 const unknownOpt = rest.find((a) => a.startsWith('--') && !knownOpts.includes(a.slice(2)))
 if (unknownOpt != null) {
@@ -27,7 +29,7 @@ const opt = (k, d) => {
 }
 const only = opt('only', '')
 const settle = Number(opt('settle', '1200'))
-const pages = readRoutes(opt('pages', path.resolve('pages.json'))).filter((p) => !only || p.includes(only))
+const pages = readRoutes(opt('pages', path.resolve(project, 'pages.json'))).filter((p) => !only || p.includes(only))
 fs.mkdirSync(outDir, { recursive: true })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -90,8 +92,24 @@ if (!(await ensureConnected())) {
 	process.exit(1)
 }
 
-/** 分块读取时每块往下读几层：8 层的输出在几十 KB，远低于会读空的大小 */
-const CHUNK_DEPTH = 8
+function simulatorId(id) {
+	if (id !== 'booted' && id !== 'auto') return id
+	const data = execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { encoding: 'utf8', timeout: 10000 })
+	const booted = Object.values(JSON.parse(data).devices).flat().filter(d => d.state === 'Booted')
+	if (booted.length !== 1) throw new Error('use an explicit simulator UDID')
+	return booted[0].udid
+}
+
+function capture(png) {
+	const shot = dev(['--command', 'page', '--port', port, '--action', 'capture-screenshot', '--output', png], 30000)
+	if (shot.ok || !/Maximum call stack size exceeded/i.test(JSON.stringify(shot))) return shot
+	try {
+		execFileSync('xcrun', ['simctl', 'io', udid, 'screenshot', png], { timeout: 30000, stdio: 'pipe' })
+		return { ok: fs.statSync(png).size > 0, fallback: 'simctl' }
+	} catch {
+		return { ok: false, fallback: 'simctl' }
+	}
+}
 
 /**
  * 读一个节点往下 depth 层（-1 为读到底）；nodeId 为 null 时读整个文档。读不出来返回 null。
@@ -106,40 +124,15 @@ function readNode(nodeId, depth) {
 
 /** 只读两层（文档 → PAGE）取当前路由：输出只有几 KB，节点再多的页面也读得出来 */
 function readRoute() {
-	const page = readNode(null, 2)?.children?.find((c) => c.nodeName === 'PAGE')
+	const page = (readNode(null, 2) ?? readNode(null, 1))?.children?.find((c) => c.nodeName === 'PAGE')
 	const attrs = page?.attributes ?? []
 	const ri = attrs.indexOf('route')
 	return ri >= 0 ? attrs[ri + 1] : ''
 }
 
-/**
- * 读整棵子树。先一次读到底；读空就改成分块：只读 CHUNK_DEPTH 层，再对「有子节点但这次没带出来」的节点逐个往下读，
- * 子树还是太大就继续拆。stat.chunks 记拆了几次，stat.lost 记最终没读出来的子树个数。
- */
-function readSubtree(nodeId, stat) {
-	const whole = readNode(nodeId, -1)
-	if (whole != null) return whole
-	stat.chunks++
-	const part = readNode(nodeId, CHUNK_DEPTH)
-	if (part == null) {
-		stat.lost++
-		return null
-	}
-	const fill = (n) => {
-		if (n.children == null && (n.childNodeCount ?? 0) > 0) {
-			const sub = readSubtree(n.nodeId, stat)
-			if (sub?.children != null) n.children = sub.children
-			return
-		}
-		for (const c of n.children ?? []) fill(c)
-	}
-	fill(part)
-	return part
-}
-
 function readDoc() {
 	const stat = { chunks: 0, lost: 0 }
-	const root = readSubtree(null, stat)
+	const root = readCrawlTree(readNode, stat)
 	const page = root?.children?.find((c) => c.nodeName === 'PAGE')
 	const attrs = page?.attributes ?? []
 	const ri = attrs.indexOf('route')
@@ -191,7 +184,7 @@ for (const p of pages) {
 	await sleep(settle)
 	const png = path.join(outDir, name + '.png')
 	if (fs.existsSync(png)) fs.unlinkSync(png)
-	const shot = dev(['--command', 'page', '--port', port, '--action', 'capture-screenshot', '--output', png], 30000)
+	const shot = capture(png)
 	const doc = route === p ? readDoc() : { ok: false, route, nodes: 0, names: {}, texts: [], chunks: 0, lost: 0 }
 	const fd = fs.openSync(launchLog, 'r')
 	const size = fs.statSync(launchLog).size
@@ -204,9 +197,10 @@ for (const p of pages) {
 		page: p,
 		navOk: !!nav.ok,
 		navErr: nav.ok ? undefined : nav.error,
-		routeOk: route === p,
-		route,
+		routeOk: route === p && (!doc.ok || doc.route === p),
+		route: doc.route || route,
 		shotOk: !!shot.ok && fs.existsSync(png),
+		shotFallback: shot.fallback,
 		treeOk: doc.ok,
 		treeChunks: doc.chunks,
 		treeLost: doc.lost,
@@ -221,10 +215,12 @@ for (const p of pages) {
 		ms: Date.now() - t0,
 	}
 	results.push(rec)
-	const good = rec.navOk && rec.routeOk && rec.shotOk && rec.treeOk
+	const good = rec.navOk && rec.routeOk && rec.shotOk && rec.treeOk && !errLines.length
+	if (!good) process.exitCode = 1
 	const why = (rec.navErr ? ' nav=' + JSON.stringify(rec.navErr).slice(0, 160) : '') + (rec.routeOk ? '' : ' route=' + rec.route) + (rec.routeOk && !rec.treeOk ? ' 节点树没读全（缺 ' + rec.treeLost + ' 棵子树）' : '')
 	console.log(`${good ? 'ok ' : 'ERR'} ${p} nodes=${rec.nodes} texts=${rec.textCount} logs=${rec.logCount} errLines=${errLines.length} ${rec.ms}ms${rec.treeChunks > 0 ? ' 分块读取=' + rec.treeChunks : ''}${why}`)
 	saveReport(results)
 }
 console.log(`\nSUMMARY pages=${results.length} navOk=${results.filter((r) => r.navOk).length} routeOk=${results.filter((r) => r.routeOk).length} shotOk=${results.filter((r) => r.shotOk).length} treeOk=${results.filter((r) => r.treeOk).length} pagesWithErrLines=${results.filter((r) => r.errLines.length).length}`)
+if (pages.length === 0) process.exitCode = 1
 if (created) dev(['--command', 'stop', '--port', port])

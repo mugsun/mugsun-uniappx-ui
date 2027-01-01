@@ -2,6 +2,7 @@
  * 周条日期纯函数。日期比较统一走 dateKey（y*10000+m*100+d）整数比较，避开日期对象比对。
  */
 
+import { msSafeTrim } from '../../common/runtime-safe'
 import { msT } from '../../common/i18n'
 
 function pad2(value: number): string {
@@ -10,7 +11,7 @@ function pad2(value: number): string {
 
 /** 严格校验 `YYYY-MM-DD` / `YYYY-M-D`（拒空串与 2026-02-31 类溢出日期），非法返回 null */
 export function parseStrictDate(input: string): Date | null {
-	const raw = input.trim()
+	const raw = msSafeTrim(input)
 	if (raw.length == 0) {
 		return null
 	}

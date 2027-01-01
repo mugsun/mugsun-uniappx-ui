@@ -1,8 +1,12 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeNumber, msSafeIndex, msSafeString } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
-	import { pushMsWebEsc, removeMsWebEsc, useMsBackStack } from '../../common/back-stack'
+	import { useMsBackStack } from '../../common/back-stack'
+	// #ifdef WEB
+	import { pushMsWebEsc, removeMsWebEsc } from '../../common/back-stack'
+	// #endif
 
 	/**
 	 * 底部常驻多档停靠浮动面板：GPU translateY 跟手拖拽与吸档，
@@ -58,6 +62,7 @@
 	})
 
 	const emit = defineEmits(['update:height', 'update:anchorIndex', 'height-change', 'drag-start', 'drag-end'])
+	const safeTitle = computed((): string => msSafeString(props.title))
 	const msConfig = useMsConfig()
 	const slots = useSlots()
 	const hasHeaderSlot = computed((): boolean => slots['header'] != null)
@@ -107,11 +112,12 @@
 	const normalizedAnchors = computed((): number[] => {
 		const maxH = maxViewportHeight.value
 		const inset = props.safeAreaInsetBottom ? safeBottom.value : 0
-		const header = hasHeaderSlot.value ? 76 : props.title.length > 0 ? 60 : 28
+		const header = hasHeaderSlot.value ? 76 : safeTitle.value.length > 0 ? 60 : 28
 		const collapsed = header + 80 + inset
+		const anchors = msSafeArray(props.anchors).filter((value: number): boolean => Number.isFinite(value))
 		const rawList: number[] =
-			props.anchors.length > 0
-				? props.anchors.slice()
+			anchors.length > 0
+				? anchors
 				: [collapsed, Math.max(collapsed, Math.round(windowHeight.value * 0.48)), Math.max(collapsed, Math.round(windowHeight.value * 0.8))]
 
 		const clamped: number[] = []
@@ -145,7 +151,7 @@
 
 	function clampIndex(idx: number): number {
 		const len = normalizedAnchors.value.length
-		if (idx < 0) {
+		if (!Number.isInteger(idx) || idx < 0) {
 			return 0
 		}
 		if (idx >= len) {
@@ -169,8 +175,8 @@
 	}
 
 	function initialHeight(): number {
-		if (props.height > 0) {
-			const h = props.height
+		const h = msSafeNumber(props.height)
+		if (h > 0) {
 			return h < minAnchor.value ? minAnchor.value : h > maxAnchor.value ? maxAnchor.value : h
 		}
 		const idx = clampIndex(props.anchorIndex)
@@ -256,7 +262,7 @@
 		const ty = computePanelTranslateY(currentHeight.value)
 		style['height'] = Math.round(maxH).toString() + 'px'
 		style['transform'] = 'translateY(' + ty.toString() + 'px)'
-		style['z-index'] = props.zIndex.toString()
+		style['z-index'] = msSafeNumber(props.zIndex, 100).toString()
 		const dur = dragging.value || !transitionEnabled.value ? 0 : msConfig.motionDuration(props.duration)
 		style['transition-duration'] = dur.toString() + 'ms'
 		const hiddenHeight = dragging.value ? 0 : Math.max(0, ty)
@@ -332,7 +338,8 @@
 	}
 
 	function snapTo(index: number): void {
-		const idx = clampIndex(index)
+		const idx = msSafeIndex(index, normalizedAnchors.value.length)
+		if (idx < 0) return
 		const changed = idx != currentAnchorIndex.value
 		const target = normalizedAnchors.value[idx]
 		applyHeightWithSync(target, idx, true)
@@ -342,6 +349,7 @@
 	}
 
 	function setHeight(px: number, animated?: boolean): void {
+		if (!Object.is(px, msSafeNumber(px))) return
 		const bounded = px < minAnchor.value ? minAnchor.value : px > maxAnchor.value ? maxAnchor.value : Math.round(px)
 		const idx = nearestAnchorIndex(bounded)
 		applyHeightWithSync(bounded, idx, animated != false)
@@ -577,7 +585,6 @@
 		mouseDragging = false
 		endDrag()
 	}
-	// #endif
 
 	const escId = 'ms-fp-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
 
@@ -592,6 +599,7 @@
 			removeMsWebEsc(escId)
 		}
 	}
+	// #endif
 
 	function onHeaderMouseDown(e: any): void {
 		// #ifdef WEB
@@ -633,7 +641,7 @@
 	)
 
 	watch(
-		(): number => props.height,
+		(): number => msSafeNumber(props.height),
 		(nextH: number) => {
 			if (nextH <= 0 || dragging.value) {
 				return
@@ -685,17 +693,17 @@
 		syncMsA11y(panelRef.value, {
 			role: 'region',
 			'aria-expanded': isExpanded.value ? 'true' : 'false',
-			'aria-label': props.title.length > 0 ? props.title : msConfig.t('a11yFloatingPanel', '浮动面板'),
+			'aria-label': safeTitle.value.length > 0 ? safeTitle.value : msConfig.t('a11yFloatingPanel', '浮动面板'),
 		})
 	}
 
-	watch([panelRef, isExpanded, (): string => props.title, (): string => msConfig.locale.value], () => {
+	watch([panelRef, isExpanded, (): string => safeTitle.value, (): string => msConfig.locale.value], () => {
 		applyA11y()
 	})
 
-	watch(isExpanded, (next: boolean) => {
-		syncWebEsc(next)
-	})
+	// #ifdef WEB
+	watch(isExpanded, syncWebEsc)
+	// #endif
 
 	onMounted(() => {
 		readWindowMetrics()
@@ -704,16 +712,16 @@
 		liveHeight = initH
 		currentAnchorIndex.value = nearestAnchorIndex(initH)
 		applyA11y()
-		syncWebEsc(isExpanded.value)
 		// #ifdef WEB
+		syncWebEsc(isExpanded.value)
 		window.addEventListener('mousemove', onWebMouseMove)
 		window.addEventListener('mouseup', onWebMouseUp)
 		// #endif
 	})
 
 	onBeforeUnmount(() => {
-		syncWebEsc(false)
 		// #ifdef WEB
+		syncWebEsc(false)
 		window.removeEventListener('mousemove', onWebMouseMove)
 		window.removeEventListener('mouseup', onWebMouseUp)
 		// #endif
@@ -738,7 +746,7 @@
 	<view ref="panelRef" :class="rootClass" :style="panelStyle">
 		<view
 			:class="disabled ? 'ms-floating-panel__header ms-floating-panel__header--disabled' : 'ms-floating-panel__header'"
-			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-expanded': isExpanded ? 'true' : 'false', 'aria-label': title.length > 0 ? title : msConfig.t('a11yFloatingPanel', '浮动面板') })"
+			:ref="(el: any) => bindMsA11y(el, { role: 'button', tabindex: disabled ? -1 : 0, 'aria-expanded': isExpanded ? 'true' : 'false', 'aria-label': safeTitle.length > 0 ? safeTitle : msConfig.t('a11yFloatingPanel', '浮动面板') })"
 			@touchstart="onHeaderTouchStart"
 			@touchmove="onTouchMove"
 			@touchend="onTouchEnd"
@@ -753,9 +761,9 @@
 				<view class="ms-floating-panel__handle-wrap" flatten>
 					<view :class="disabled ? 'ms-floating-panel__handle-bar ms-floating-panel__handle-bar--disabled' : 'ms-floating-panel__handle-bar'" />
 				</view>
-				<text v-if="title.length > 0" class="ms-floating-panel__title">{{ title }}</text>
+				<text v-if="safeTitle.length > 0" class="ms-floating-panel__title">{{ safeTitle }}</text>
 			</slot>
-			<view v-if="title.length > 0 || hasHeaderSlot" class="ms-floating-panel__header-line" />
+			<view v-if="safeTitle.length > 0 || hasHeaderSlot" class="ms-floating-panel__header-line" />
 		</view>
 
 		<view

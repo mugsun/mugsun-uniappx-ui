@@ -5,6 +5,7 @@
 	 * 全禁用列安全保护、空态/#item/#empty 插槽、max 上限、宽屏自适应左栏、ARIA 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useMsFormField } from '../../common/form-field'
 	import { useWindowSize } from '../../common/window'
@@ -173,16 +174,19 @@
 		return raw == true
 	}
 
-	function readChildren(node: Record<string, any>): Record<string, any>[] {
-		if (node == null) return [] as Record<string, any>[]
-		const raw = node[props.childrenKey]
-		return Array.isArray(raw) ? (raw as Record<string, any>[]) : ([] as Record<string, any>[])
+	const safeOptions = computed((): Record<string, any>[] => {
+		return msSafeArray(props.options).filter(node => msSafeRecord(node) != null)
+	})
+
+	function readChildren(node: Record<string, any>, ancestors: Set<Record<string, any>> | null = null): Record<string, any>[] {
+		const children = msSafeArray<Record<string, any>>(node[props.childrenKey])
+		return children.filter(child => msSafeRecord(child) != null && child != node && !ancestors?.has(child))
 	}
 
 	/** 检查整棵选项树是否存在至少一个带子节点的根项，避免单层分支退化压塌左栏 */
 	const hasHierarchy = computed((): boolean => {
-		for (let i = 0; i < props.options.length; i++) {
-			if (readChildren(props.options[i]).length > 0) {
+		for (let i = 0; i < safeOptions.value.length; i++) {
+			if (readChildren(safeOptions.value[i]).length > 0) {
 				return true
 			}
 		}
@@ -193,12 +197,15 @@
 	const duplicateLeafValues = computed((): Set<string> => {
 		const seen = new Set<string>()
 		const dups = new Set<string>()
+		const ancestors = new Set<Record<string, any>>()
 		const walk = (nodes: Record<string, any>[]): void => {
 			for (let i = 0; i < nodes.length; i++) {
 				const node = nodes[i]
-				const kids = readChildren(node)
+				const kids = readChildren(node, ancestors)
 				if (kids.length > 0) {
+					ancestors.add(node)
 					walk(kids)
+					ancestors.delete(node)
 				} else {
 					const v = readString(node, props.valueKey)
 					if (v.length > 0) {
@@ -208,7 +215,7 @@
 				}
 			}
 		}
-		walk(props.options)
+		walk(safeOptions.value)
 		return dups
 	})
 
@@ -236,13 +243,15 @@
 
 	const columnSource = computed((): Record<string, any>[][] => {
 		const cols: Record<string, any>[][] = [] as Record<string, any>[][]
-		if (props.options.length == 0) return cols
-		cols.push(props.options)
+		if (safeOptions.value.length == 0) return cols
+		cols.push(safeOptions.value)
+		const ancestors = new Set<Record<string, any>>()
 		let level = 0
 		while (cols.length < MAX_COLS) {
 			const node = pickNode(cols[level], level)
 			if (node == null) break
-			const children = readChildren(node)
+			ancestors.add(node)
+			const children = readChildren(node, ancestors)
 			if (children.length == 0) break
 			cols.push(children)
 			level = level + 1
@@ -295,15 +304,18 @@
 		const leafSet = new Set<string>(currentLeaves.value)
 		const dups = duplicateLeafValues.value
 		const scopedRec = pickedScopedMap.value
+		const ancestors = new Set<Record<string, any>>()
 		const countLeaves = (nodes: Record<string, any>[], prefix: string): number => {
 			let sum = 0
 			for (let i = 0; i < nodes.length; i++) {
 				const node = nodes[i]
 				const v = readString(node, props.valueKey)
-				const kids = readChildren(node)
+				const kids = readChildren(node, ancestors)
 				if (kids.length > 0) {
 					const nextPrefix = prefix.length > 0 ? prefix + '/' + v : v
+					ancestors.add(node)
 					sum = sum + countLeaves(kids, nextPrefix)
+					ancestors.delete(node)
 				} else {
 					const tok = leafToken(prefix, v)
 					if (!leafSet.has(tok)) continue
@@ -317,11 +329,13 @@
 			}
 			return sum
 		}
-		for (let i = 0; i < props.options.length; i++) {
-			const rootNode = props.options[i]
+		for (let i = 0; i < safeOptions.value.length; i++) {
+			const rootNode = safeOptions.value[i]
 			const rv = readString(rootNode, props.valueKey)
 			const kids = readChildren(rootNode)
+			ancestors.add(rootNode)
 			const cnt = kids.length > 0 ? countLeaves(kids, rv) : leafSet.has(rv) ? 1 : 0
+			ancestors.delete(rootNode)
 			if (cnt > 0) {
 				map.set(rv, cnt)
 			}
@@ -497,7 +511,12 @@
 		if (source == null || source.indexOf(item.node) < 0 || readBoolean(item.node, 'disabled')) return
 		if (props.haptic) msConfig.triggerHaptic('light')
 
-		const isLeafTap = readChildren(item.node).length == 0
+		const ancestors = new Set<Record<string, any>>()
+		for (let i = 0; i < col.level; i++) {
+			const parent = pickNode(columnSource.value[i], i)
+			if (parent != null) ancestors.add(parent)
+		}
+		const isLeafTap = readChildren(item.node, ancestors).length == 0
 		if (!isLeafTap) {
 			const next = navigateTo(col.level, item.value)
 			innerPath.value = next

@@ -17,9 +17,11 @@
 		flattenVisible,
 		hasNativeChildren,
 		readChildren,
+		safeTreeNodes,
 		syncParentChecked,
 		type MsTreeCheckedDetail,
 	} from './tree-util'
+	import { msSafeArray } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
@@ -188,26 +190,28 @@
 			: 'ms-tree custom-class'
 	})
 
-	function collectParentIds(nodes: Record<string, any>[], out: string[], seen: Set<string>): void {
+	function collectParentIds(nodes: Record<string, any>[], out: string[], seen: Set<string>, ancestors: Set<Record<string, any>> = new Set<Record<string, any>>()): void {
 		for (let i = 0; i < nodes.length; i++) {
 			const node = nodes[i]
 			const idRaw = node[props.idKey]
 			const id = idRaw == null ? '' : '' + idRaw
-			const children = readChildren(node, props.idKey, loadedMap, props.childrenKey)
+			ancestors.add(node)
+			const children = readChildren(node, props.idKey, loadedMap, props.childrenKey, ancestors)
 			if (children.length > 0) {
 				if (id.length > 0 && !seen.has(id)) {
 					seen.add(id)
 					out.push(id)
 				}
-				collectParentIds(children, out, seen)
+				collectParentIds(children, out, seen, ancestors)
 			}
+			ancestors.delete(node)
 		}
 	}
 
 	function initDefaultExpanded(): void {
 		if (props.defaultExpandAll && !isFolderControlled.value) {
 			const all: string[] = [] as string[]
-			collectParentIds(props.list, all, new Set<string>())
+			collectParentIds(safeTreeNodes(props.list), all, new Set<string>())
 			innerFolderIds.value = all
 		}
 	}
@@ -383,10 +387,16 @@
 	}
 
 	function readErrorMessage(err: any): string {
-		if (err == null) return msConfig.t('loadFailed', '加载失败')
 		if (typeof err == 'string') return err
-		const rec = err as Record<string, any>
-		return rec['message'] != null ? '' + rec['message'] : '' + err
+		if (err != null) {
+			try {
+				const message = (err as Record<string, any>)['message']
+				return '' + (message ?? err)
+			} catch (_e) {
+				// 读取 message 或转换为字符串也可能抛错，仍须发出 load-error。
+			}
+		}
+		return msConfig.t('loadFailed', '加载失败')
 	}
 
 	function dropSubtreeFromOpen(baseOpen: string[], rootId: string): string[] {
@@ -455,14 +465,16 @@
 			}
 			loadingIds.value = addUnique(loadingIds.value, row.id)
 			const gen = ++loadGen
+			// 懒加载缓存与请求共用节点 id，idKey 对应的值须在整棵树中唯一。
 			const targetId = row.id
 			pendingLoads.set(targetId, gen)
-			loader!(row.node, targetId)
+			const load = async () => loader!(row.node, targetId)
+			load()
 				.then((children: Record<string, any>[]) => {
 					if (unmounted || pendingLoads.get(targetId) != gen) return
 					pendingLoads.delete(targetId)
 					loadingIds.value = removeId(loadingIds.value, targetId)
-					const safeList = Array.isArray(children) ? children : ([] as Record<string, any>[])
+					const safeList = safeTreeNodes(children, null, row.node)
 					loadedMap.set(targetId, safeList)
 					loadedVer.value = loadedVer.value + 1
 					if (safeList.length > 0) {
@@ -588,7 +600,7 @@
 
 	function expandAll(): void {
 		const all: string[] = [] as string[]
-		collectParentIds(props.list, all, new Set<string>())
+		collectParentIds(safeTreeNodes(props.list), all, new Set<string>())
 		emitFolder(all)
 	}
 
@@ -615,7 +627,7 @@
 
 	// 切换数据源时自动清理旧懒加载缓存并废止在途请求，杜绝幽灵子树
 	watch(
-		() => props.list,
+		[() => props.list, () => msSafeArray(props.list).length],
 		() => {
 			pendingLoads.clear()
 			loadedMap.clear()

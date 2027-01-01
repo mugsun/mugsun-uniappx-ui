@@ -1,4 +1,5 @@
 <script setup lang="ts">
+	import { msSafeArray, msSafeString, msSafeRecord } from '../../common/runtime-safe'
 	/**
 	 * AI 快捷工具条：重写 / 翻译 / 润色 / 总结等高频 AI 动作横向胶囊条，支持 string[] 极简入参、双向选中态与单项加载态。
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
@@ -90,24 +91,27 @@
 
 	const hasSuffixSlot = computed((): boolean => slots['suffix'] != null)
 
+	const safeActiveKey = computed((): string => msSafeString(props.activeKey))
+	const safeLoadingKey = computed((): string => msSafeString(props.loadingKey))
 	const resolvedItems = computed((): AiToolbarItem[] => {
 		if (props.items == null) {
 			return defaultItems.value
 		}
-		if (props.items.length == 0) {
-			return [] as AiToolbarItem[]
-		}
+		const items = msSafeArray(props.items)
 		const out: AiToolbarItem[] = [] as AiToolbarItem[]
-		for (let i = 0; i < props.items.length; i++) {
-			const raw = props.items[i]
+		for (let i = 0; i < items.length; i++) {
+			const raw = items[i]
 			if (typeof raw == 'string') {
+				if (raw.trim().length == 0) continue
 				out.push({ key: raw, label: raw, icon: '', disabled: false } as AiToolbarItem)
 			} else {
+				const item = msSafeRecord<AiToolbarItem>(raw)
+				if (item == null || typeof item.key != 'string' || item.key.trim().length == 0) continue
 				out.push({
-					key: raw.key,
-					label: raw.label,
-					icon: raw.icon != null ? raw.icon : '',
-					disabled: raw.disabled == true,
+					key: item.key,
+					label: msSafeString(item.label, item.key),
+					icon: msSafeString(item.icon),
+					disabled: item.disabled == true,
 				} as AiToolbarItem)
 			}
 		}
@@ -115,9 +119,8 @@
 	})
 
 	function formatLoadingLabel(label: string): string {
-		if (props.loadingText.length > 0) {
-			return props.loadingText
-		}
+		const text = msSafeString(props.loadingText)
+		if (text.length > 0) return text
 		// 纯 ASCII 英文标签使用省略号，其余走词典模板以支持任意第三语言
 		const isAscii = /^[\x00-\x7F]+$/.test(label)
 		return isAscii ? label + '…' : msConfig.tf('aiRunningSuffix', { label: label }, label + '中')
@@ -130,12 +133,12 @@
 	const viewItems = computed((): ToolbarViewItem[] => {
 		const src = resolvedItems.value
 		const total = src.length
-		const anyLoading = props.loadingLock && props.loadingKey.length > 0
+		const anyLoading = props.loadingLock && safeLoadingKey.value.length > 0
 		const out: ToolbarViewItem[] = []
 		for (let i = 0; i < total; i++) {
 			const item = src[i]
-			const isActive = props.activeKey == item.key
-			const isLoading = props.loadingKey == item.key
+			const isActive = safeActiveKey.value == item.key
+			const isLoading = safeLoadingKey.value == item.key
 			const isDisabled = props.disabled || item.disabled == true || isLoading || (anyLoading && !isLoading)
 			const hasIcon = isLoading || (item.icon != null && item.icon.length > 0)
 
@@ -186,7 +189,7 @@
 
 	function syncScrollTarget(): void {
 		if (!props.scrollable) return
-		const targetKey = props.loadingKey.length > 0 ? props.loadingKey : props.activeKey
+		const targetKey = safeLoadingKey.value.length > 0 ? safeLoadingKey.value : safeActiveKey.value
 		if (targetKey.length == 0) return
 		const list = viewItems.value
 		for (let i = 0; i < list.length; i++) {
@@ -254,23 +257,24 @@
 	// #endif
 
 	watch(
-		(): string => props.activeKey + ':' + props.loadingKey,
+		(): string => safeActiveKey.value + ':' + safeLoadingKey.value,
 		() => {
 			syncScrollTarget()
 		},
 	)
 
+	// #ifdef WEB
 	watch(
 		(): string => (viewItems.value.length > 0 ? '1' : '0') + ':' + (props.scrollable ? '1' : '0') + ':' + msConfig.locale.value,
 		() => {
 			nextTick(() => {
 				syncMsA11y(rootRef.value, { role: 'toolbar', 'aria-label': msConfig.t('a11yAiToolbar', 'AI 快捷操作') })
-				// #ifdef WEB
 				attachWheel()
-				// #endif
 			})
 		},
 	)
+
+	// #endif
 
 	onMounted(() => {
 		syncMsA11y(rootRef.value, { role: 'toolbar', 'aria-label': msConfig.t('a11yAiToolbar', 'AI 快捷操作') })

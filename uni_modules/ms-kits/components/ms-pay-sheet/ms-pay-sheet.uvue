@@ -3,6 +3,7 @@
 	 * 底部安全收银台：金额千分位等宽排版 + 多支付渠道单选（支持禁用项/空态保护）+ 可选协议勾选 + 6 位支付密码安全键盘与异步校验闭环。
 	 * @uniPlatform { "app": { "android": "4.71+", "ios": "5.14+", "harmony": "5.03+" }, "web": "4.0+", "mp": { "weixin": "4.41+" } }
 	 */
+	import { msSafeArray, msSafeBool, msSafeRecord } from '../../../ms-ui/common/runtime-safe'
 	import { msT } from '../../../ms-ui/common/i18n'
 	import { useMsConfig } from '../../../ms-ui/common/config-context'
 	import { useWindowSize } from '../../../ms-ui/common/window'
@@ -104,8 +105,15 @@
 
 	const winSize = useWindowSize()
 	const sheetRef = ref<UniElement | null>(null)
-	const shown = ref(props.visible || props.modelValue)
-	const channelList = computed((): PayChannel[] => (props.channels != null ? props.channels : defaultChannels.value))
+	// 两个入口均默认关闭，任一入口开启时显示。
+	const requestedVisible = (): boolean => msSafeBool(props.visible) || msSafeBool(props.modelValue)
+	const shown = ref(requestedVisible())
+	const channelList = computed((): PayChannel[] => {
+		if (props.channels == null) return defaultChannels.value
+		return msSafeArray(props.channels).filter(ch =>
+			msSafeRecord(ch) != null && typeof ch.key == 'string' && ch.key.length > 0 && typeof ch.label == 'string',
+		)
+	})
 
 	function firstEnabledChannel(list: PayChannel[]): string {
 		for (let i = 0; i < list.length; i++) {
@@ -473,19 +481,9 @@
 	watch((): boolean => props.requirePin, resetChannelStage, { flush: 'sync' })
 
 	watch(
-		(): boolean => props.visible,
-		(next: boolean) => {
-			if (next != shown.value) {
-				shown.value = next
-				resetChannelStage()
-			}
-		},
-		{ flush: 'sync' },
-	)
-
-	watch(
-		(): boolean => props.modelValue,
-		(next: boolean) => {
+		[() => props.visible, () => props.modelValue],
+		() => {
+			const next = requestedVisible()
 			if (next != shown.value) {
 				shown.value = next
 				resetChannelStage()

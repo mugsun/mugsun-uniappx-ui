@@ -10,25 +10,54 @@ import { ref } from 'vue'
 export const msConsentGranted = ref<boolean>(true)
 
 type ConsentListener = () => void
-const consentListeners: ConsentListener[] = []
+type ConsentEntry = { listener: ConsentListener }
+const consentListeners: ConsentEntry[] = []
+const revokeListeners: ConsentEntry[] = []
+let revoking = false
+let pendingGrant = false
+let consentSeq = 0
 
 /** 查询当前是否已获得隐私合规授权 */
 export function isMsConsentGranted(): boolean {
 	return msConsentGranted.value
 }
 
-/** 设置隐私合规授权状态；从 false 转为 true 时触发所有待激活回调 */
+/** 仅在状态改变时同步通知。撤回时所有清理回调都必须执行。 */
 export function setMsConsentGranted(granted: boolean): void {
-	const prev = msConsentGranted.value
-	msConsentGranted.value = granted
-	if (granted && !prev) {
-		const copy = consentListeners.slice()
-		for (let i = 0; i < copy.length; i++) {
-			if (!msConsentGranted.value) break
-			try {
-				copy[i]()
-			} catch (_e) {}
-		}
+	if (granted == msConsentGranted.value) return
+	const seq = ++consentSeq
+	if (revoking) {
+		// 状态立即可见，重新授权的副作用待本轮清理全部完成后再执行。
+		pendingGrant = granted
+		msConsentGranted.value = granted
+		return
+	}
+	if (granted) {
+		msConsentGranted.value = true
+		if (seq == consentSeq && msConsentGranted.value) notifyConsent(true)
+		return
+	}
+	revoking = true
+	try {
+		msConsentGranted.value = false
+		notifyConsent(false)
+	} finally {
+		revoking = false
+	}
+	if (pendingGrant) {
+		pendingGrant = false
+		if (msConsentGranted.value) notifyConsent(true)
+	}
+}
+
+function notifyConsent(granted: boolean): void {
+	const seq = consentSeq
+	const copy = (granted ? consentListeners : revokeListeners).slice()
+	for (let i = 0; i < copy.length; i++) {
+		if (granted && (seq != consentSeq || !msConsentGranted.value)) break
+		try {
+			copy[i].listener()
+		} catch (_e) {}
 	}
 }
 
@@ -42,15 +71,19 @@ export function revokeMsConsent(): void {
 	setMsConsentGranted(false)
 }
 
-/** 注册授权解锁监听，返回注销函数（组件卸载时务必调用） */
-export function onMsConsentGranted(listener: ConsentListener): () => void {
-	if (consentListeners.indexOf(listener) < 0) {
-		consentListeners.push(listener)
-	}
+function subscribe(entries: ConsentEntry[], listener: ConsentListener): () => void {
+	const entry = { listener }
+	entries.push(entry)
 	return (): void => {
-		const idx = consentListeners.indexOf(listener)
-		if (idx >= 0) {
-			consentListeners.splice(idx, 1)
-		}
+		const idx = entries.indexOf(entry)
+		if (idx >= 0) entries.splice(idx, 1)
 	}
+}
+
+export function onMsConsentGranted(listener: ConsentListener): () => void {
+	return subscribe(consentListeners, listener)
+}
+
+export function onMsConsentRevoked(listener: ConsentListener): () => void {
+	return subscribe(revokeListeners, listener)
 }

@@ -6,6 +6,9 @@
  *   在页面 setup 中使用 onResize(useMsWindowResizeSync()) 同步全部组件。
  */
 import { computed, onUnmounted, ref } from 'vue'
+// #ifdef APP
+import { refreshMsSafeArea } from './safe-area'
+// #endif
 
 export type MsWindowMetrics = {
 	width: number
@@ -51,6 +54,9 @@ function syncWindowResize(event?: WindowResizeEvent | null): void {
 	const size = event?.size
 	if (size != null) refreshMsWindowSize(Number(size.windowWidth), Number(size.windowHeight))
 	else refreshMsWindowSize()
+	// #ifdef APP
+	refreshMsSafeArea()
+	// #endif
 }
 
 /**

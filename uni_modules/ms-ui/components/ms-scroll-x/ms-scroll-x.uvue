@@ -7,6 +7,7 @@
 	 * - 接入 useWindowSize() 全端响应折叠屏/横屏尺寸变化，支持 scrollToEnd / scrollIntoView / 触边轻触觉 / externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	import { msSafeTrim } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
 	import { msNextTick } from '../../common/next-tick'
 	import { useWindowSize } from '../../common/window'
@@ -71,6 +72,9 @@
 	let contentWidth = 0
 	let currentScrollLeft = 0
 	let edgePulseTimer = -1
+	let scrollSeq = 0
+	let measureSeq = 0
+	let thumbSeq = 0
 	let pulseSeq = 0
 	let lastEdgeHapticAt = 0
 	let isDestroy = false
@@ -163,7 +167,25 @@
 		} catch (_e) {}
 	}
 
+	function scheduleMeasure(): void {
+		const seq = ++measureSeq
+		msNextTick(() => {
+			if (isDestroy || seq != measureSeq) return
+			measureBounds()
+		}, instance)
+	}
+
+	function scheduleThumbSync(): void {
+		const seq = ++thumbSeq
+		msNextTick(() => {
+			if (isDestroy || seq != thumbSeq) return
+			syncThumbVisual()
+		}, instance)
+	}
+
 	function measureBounds(): void {
+		if (isDestroy) return
+		const seq = ++measureSeq
 		// #ifdef MP-WEIXIN
 		const proxy = instance != null ? instance.proxy : null
 		if (proxy != null) {
@@ -172,13 +194,11 @@
 				q.select('.ms-scroll-x__view').boundingClientRect()
 				q.select('.ms-scroll-x__wrap').boundingClientRect()
 				q.exec((res: any) => {
-					if (isDestroy || !Array.isArray(res)) return
+					if (isDestroy || seq != measureSeq || !Array.isArray(res)) return
 					if (res[0] != null && typeof res[0].width == 'number') viewportWidth = res[0].width
 					if (res[1] != null && typeof res[1].width == 'number') contentWidth = res[1].width
 					syncThumbVisual()
-					msNextTick(() => {
-						if (!isDestroy) syncThumbVisual()
-					}, proxy)
+					scheduleThumbSync()
 				})
 				return
 			} catch (_e) {}
@@ -188,23 +208,19 @@
 		const wEl = wrapRef.value
 		if (vEl != null && typeof vEl.getBoundingClientRectAsync == 'function') {
 			vEl.getBoundingClientRectAsync()?.then((rect: DOMRect) => {
-				if (isDestroy) return
+				if (isDestroy || seq != measureSeq || rect == null) return
 				viewportWidth = rect.width
 				syncThumbVisual()
-				nextTick(() => {
-					if (!isDestroy) syncThumbVisual()
-				})
-			})
+				scheduleThumbSync()
+			}).catch(() => {})
 		}
 		if (wEl != null && typeof wEl.getBoundingClientRectAsync == 'function') {
 			wEl.getBoundingClientRectAsync()?.then((rect: DOMRect) => {
-				if (isDestroy) return
+				if (isDestroy || seq != measureSeq || rect == null) return
 				contentWidth = rect.width
 				syncThumbVisual()
-				nextTick(() => {
-					if (!isDestroy) syncThumbVisual()
-				})
-			})
+				scheduleThumbSync()
+			}).catch(() => {})
 		}
 	}
 
@@ -306,13 +322,16 @@
 	}
 
 	function scrollTo(left: number): void {
+		if (isDestroy) return
+		const seq = ++scrollSeq
 		const next = Number.isFinite(left) && left > 0 ? left : 0
 		scrollIntoViewId.value = ''
 		if (next == scrollLeftTarget.value) {
 			scrollLeftTarget.value = next + 0.01
-			nextTick(() => {
-				if (!isDestroy) scrollLeftTarget.value = next
-			})
+			msNextTick(() => {
+				if (isDestroy || seq != scrollSeq) return
+				scrollLeftTarget.value = next
+			}, instance)
 		} else {
 			scrollLeftTarget.value = next
 		}
@@ -358,12 +377,14 @@
 	}
 
 	function scrollIntoView(id: string): void {
-		const clean = id.trim()
-		if (clean.length == 0) return
+		const clean = msSafeTrim(id)
+		if (isDestroy || clean.length == 0) return
+		const seq = ++scrollSeq
 		scrollIntoViewId.value = ''
-		nextTick(() => {
-			if (!isDestroy) scrollIntoViewId.value = clean
-		})
+		msNextTick(() => {
+			if (isDestroy || seq != scrollSeq) return
+			scrollIntoViewId.value = clean
+		}, instance)
 	}
 
 	function getScrollLeft(): number {
@@ -389,18 +410,13 @@
 	watch(
 		(): number => childCount.value,
 		() => {
-			nextTick(() => {
-				if (!isDestroy) measureBounds()
-			})
+			scheduleMeasure()
 		},
 	)
 
 	watch(showIndicator, (visible: boolean) => {
-		if (visible) {
-			nextTick(() => {
-				if (!isDestroy) syncThumbVisual()
-			})
-		}
+		if (visible) scheduleThumbSync()
+		else thumbSeq++
 	})
 
 	function syncScrollA11y(): void {
@@ -416,13 +432,14 @@
 
 	onMounted(() => {
 		syncScrollA11y()
-		nextTick(() => {
-			if (!isDestroy) measureBounds()
-		})
+		scheduleMeasure()
 	})
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		scrollSeq++
+		measureSeq++
+		thumbSeq++
 		clearEdgePulse()
 	})
 </script>
