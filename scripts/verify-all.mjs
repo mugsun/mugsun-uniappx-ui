@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 /**
- * ms-ui 一键全量质量门禁（串联全部 12 项静态、架构、状态机与录屏门禁自测，任意一项失败即非零退出）：
+ * ms-ui 一键全量质量门禁（串联全部 13 项静态、架构、状态机与录屏门禁自测，任意一项失败即非零退出）：
  * 用法：node scripts/verify-all.mjs [--base <sha|ref>] [--ci]
  */
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
+import { resolveTsc, runGate } from './lib/verify-gate.mjs'
 
 const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 const args = process.argv.slice(2)
@@ -104,8 +105,7 @@ const gates = [
 	},
 	{
 		name: '10. tsc-contracts (TypeScript strict public API contracts)',
-		cmd: process.platform === 'win32' ? 'node_modules/.bin/tsc.cmd' : 'node_modules/.bin/tsc',
-		args: ['--noEmit', '-p', 'tsconfig.contracts.json'],
+		...resolveTsc(ROOT),
 	},
 ]
 
@@ -113,22 +113,21 @@ let failed = 0
 let skipped = 0
 for (const g of gates) {
 	const t0 = Date.now()
-	const r = spawnSync(g.cmd, g.args, { cwd: ROOT, encoding: 'utf8' })
+	const r = runGate(g, ROOT, isCi)
 	const ms = Date.now() - t0
-	const ok = r.status === 0
 	const summaryLine = (r.stdout || '')
 		.split('\n')
 		.map((l) => l.trim())
 		.filter((l) => l.length > 0)
 		.slice(-1)[0] || ''
-	if (ok) {
+	if (!r.failure && !r.skipped) {
 		console.log(`PASS [${ms}ms] ${g.name}${summaryLine ? ' — ' + summaryLine.slice(0, 96) : ''}`)
-	} else if (isCi && g.allowSkipInCiOnCode2 && r.status === 2) {
+	} else if (r.skipped) {
 		skipped++
 		console.log(`SKIP [${ms}ms] ${g.name} — CI 无本机对标目录（MS_PEER_DIR 未配置）`)
 	} else {
 		failed++
-		console.error(`FAIL [${ms}ms] ${g.name} (exit ${r.status})`)
+		console.error(`FAIL [${ms}ms] ${r.failure}`)
 		if (r.stdout) console.error(r.stdout.trim().slice(0, 1200))
 		if (r.stderr) console.error(r.stderr.trim().slice(0, 1200))
 	}

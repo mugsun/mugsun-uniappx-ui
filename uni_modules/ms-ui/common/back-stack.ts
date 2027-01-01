@@ -171,7 +171,7 @@ let webEscBound = false
 
 // #ifdef WEB
 function onSharedWebEsc(e: KeyboardEvent): void {
-	if (e == null || e.key != 'Escape' || (e as any).isComposing == true || e.defaultPrevented == true || webEscStack.length == 0) {
+	if (e == null || e.key != 'Escape' || e.isComposing || e.defaultPrevented || webEscStack.length == 0) {
 		return
 	}
 	const activeKey = currentPageKey()
@@ -188,6 +188,11 @@ function onSharedWebEsc(e: KeyboardEvent): void {
 	if (typeof e.preventDefault == 'function') {
 		e.preventDefault()
 	}
+	// 先消费，再由栈顶决定能否关闭。长按也不能连续穿透多层。
+	if (typeof e.stopImmediatePropagation == 'function') {
+		e.stopImmediatePropagation()
+	}
+	if (e.repeat) return
 	try {
 		target.close()
 	} catch (_e) {}
@@ -196,7 +201,7 @@ function onSharedWebEsc(e: KeyboardEvent): void {
 
 /**
  * Web 端全局 LIFO Escape 键关闭栈：按页面栈隔离，多个弹层/气泡嵌套打开时，
- * 按 Esc 严格只关闭当前页最顶层一个，避免父子弹层或后台缓存页误响应。
+ * 可见即入栈，受保护层的回调可以拒绝关闭，绝不继续查找下一层。
  */
 export function pushMsWebEsc(id: string, close: () => void, pageKey?: string): void {
 	if (typeof id != 'string' || id.length == 0) {

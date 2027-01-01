@@ -15,6 +15,7 @@
 		type MsFormRule,
 	} from './form-rule'
 	import type { MsFormRegisteredEntry } from '../ms-form/ms-form.uvue'
+	import type { MsFormValidateOptions } from '../../types/index'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import { useMsConfig } from '../../common/config-context'
 	// #ifdef MP-WEIXIN
@@ -32,9 +33,6 @@
 	type ContentAlign = 'left' | 'right'
 	type FieldBox = 'auto' | 'show' | 'hide' | ''
 	type ErrorAlign = 'auto' | 'left' | 'right' | ''
-	type ValidateOptions = {
-		silent?: boolean
-	}
 
 	const UNSET_VALUE = '__MS_FORM_VALUE_UNSET__'
 
@@ -552,7 +550,7 @@
 			.catch((): string => msConfig.t('formValidateFail', '校验不通过'))
 	}
 
-	function validate(options?: ValidateOptions): string {
+	function validate(options?: MsFormValidateOptions): string {
 		const silent = options != null && options.silent == true
 		if (!silent) validateSeq = validateSeq + 1
 		const msg = evaluateFormItemSync(buildRuleConfig(), effectiveRules.value, 'submit', true)
@@ -560,7 +558,7 @@
 		return msg
 	}
 
-	async function validateAsync(options?: ValidateOptions): Promise<string> {
+	async function validateAsync(options?: MsFormValidateOptions): Promise<string> {
 		const silent = options != null && options.silent == true
 		const seq = silent ? -1 : ++validateSeq
 		const msg = await evaluateAsync('submit', true)
@@ -589,6 +587,8 @@
 	}
 
 	async function triggerChange(): Promise<string> {
+		// 子控件可在父级值回写前通知编辑。即使无需重验，旧值的异步结果也已失效。
+		const seq = ++validateSeq
 		if (props.errorMessage.length > 0) {
 			showErrorText(props.errorMessage)
 			emit('validate', props.errorMessage)
@@ -601,7 +601,6 @@
 			}
 			return ''
 		}
-		const seq = ++validateSeq
 		const msg = await evaluateAsync('change', false)
 		if (destroyed) return msg
 		if (Object.is(seq, validateSeq)) applyValidateUi(msg)

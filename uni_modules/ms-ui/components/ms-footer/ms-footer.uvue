@@ -1,14 +1,17 @@
 <script setup lang="ts">
-	import { msT } from '../../common/i18n'
 	/**
 	 * 页脚：直觉化 logo+版权/链接同显、强类型 links 支持自动路由跳转与微信小程序原生开放能力、
-	 * >=36px 触控热区、防换行孤立分隔线、仅图标居中无偏心、安全区响应旋屏/折叠屏、flatten、ARIA 与 externalClasses。
+	 * >=36px 触控热区、防换行孤立分隔线、仅图标居中无偏心、安全区响应旋屏/折叠屏、ARIA 与 externalClasses。
 	 * @uniPlatform { "app": { "android": "5.23+", "ios": "5.14+", "harmony": "5.03+" }, "web": "5.33+", "mp": { "weixin": "5.33+" } }
 	 */
+	// #ifdef WEB
+	import { Comment, Text } from 'vue'
+	import { msT } from '../../common/i18n'
+	import { syncMsA11y } from '../../common/a11y'
+	// #endif
 	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
-	import { syncMsA11y } from '../../common/a11y'
 
 	defineOptions({
 		name: 'MsFooter',
@@ -70,6 +73,7 @@
 
 	const emit = defineEmits(['link', 'contact', 'opensetting'])
 	const msConfig = useMsConfig()
+	const slots = useSlots()
 
 	const rootRef = ref<UniElement | null>(null)
 	const { metrics: safeMetrics, refresh: refreshSafeArea } = useSafeArea()
@@ -79,28 +83,53 @@
 		refreshSafeArea()
 	})
 
-	function readStr(row: Record<string, any>, key: string): string {
-		if (row == null) return ''
+	const hasDefaultSlot = computed((): boolean => {
+		const fn = slots['default']
+		if (fn == null) return false
+		// #ifdef WEB
+		try {
+			const nodes = fn()
+			if (!Array.isArray(nodes) || nodes.length == 0) return false
+			return nodes.some((n: any) => {
+				if (n == null || n.type == Comment) return false
+				if (n.type == Text) {
+					return typeof n.children == 'string' && n.children.trim().length > 0
+				}
+				return true
+			})
+		} catch (_e) {
+			return true
+		}
+		// #endif
+		// #ifndef WEB
+		return true
+		// #endif
+	})
+
+	function toSafeStr(val: any): string {
+		if (val == null) return ''
+		return typeof val == 'string' ? val : String(val)
+	}
+
+	function readStr(row: any, key: string): string {
+		if (row == null || typeof row != 'object') return ''
 		const v = row[key]
 		return v == null ? '' : (typeof v == 'string' ? v : String(v)).trim()
 	}
 
-	const isLogo = computed((): boolean => {
-		return props.logoTitle.length > 0 || props.logoIcon.length > 0
-	})
-
-	/** 只要传入了 text 或 links 默认即展示，不再因传入 logo 而静默吞掉版权和协议链接 */
-	const showInfo = computed((): boolean => {
-		if (props.logoWithInfo == false) {
-			return false
-		}
-		return normalizedLinks.value.length > 0 || props.text.length > 0
-	})
+	const safeText = computed((): string => toSafeStr(props.text))
+	const safeLogoTitle = computed((): string => toSafeStr(props.logoTitle))
+	const safeLogoIcon = computed((): string => toSafeStr(props.logoIcon))
+	const safeCustomClass = computed((): string => toSafeStr(props.customClass))
+	// #ifdef WEB
+	const safeAriaLabel = computed((): string => toSafeStr(props.ariaLabel))
+	// #endif
 
 	const normalizedLinks = computed((): ResolvedLink[] => {
 		const list: ResolvedLink[] = []
-		for (let i = 0; i < props.links.length; i++) {
-			const row = props.links[i]
+		const rawLinks = Array.isArray(props.links) ? props.links : []
+		for (let i = 0; i < rawLinks.length; i++) {
+			const row = rawLinks[i]
 			const name = readStr(row, 'name')
 			if (name.length == 0) continue
 			const navRaw = readStr(row, 'navigateMode')
@@ -125,9 +154,21 @@
 		return list
 	})
 
+	const isLogo = computed((): boolean => {
+		return safeLogoTitle.value.length > 0 || safeLogoIcon.value.length > 0
+	})
+
+	/** 只要传入了 text 或 links 默认即展示，不再因传入 logo 而静默吞掉版权和协议链接 */
+	const showInfo = computed((): boolean => {
+		if (props.logoWithInfo == false) {
+			return false
+		}
+		return normalizedLinks.value.length > 0 || safeText.value.length > 0
+	})
+
 	const rootClass = computed((): string => {
-		return props.customClass.length > 0
-			? 'ms-footer custom-class ' + props.customClass
+		return safeCustomClass.value.length > 0
+			? 'ms-footer custom-class ' + safeCustomClass.value
 			: 'ms-footer custom-class'
 	})
 
@@ -136,7 +177,7 @@
 	})
 
 	const logoIconClass = computed((): string => {
-		return props.logoTitle.length > 0
+		return safeLogoTitle.value.length > 0
 			? 'ms-footer__logo-icon ms-footer__logo-icon--gap'
 			: 'ms-footer__logo-icon'
 	})
@@ -145,13 +186,14 @@
 		return normalizedLinks.value.length > 0 ? 'ms-footer__text ms-footer__text--gap' : 'ms-footer__text'
 	})
 
-	/** 仅在开启 safeArea 且确实存在安全区高度时输出行内 padding-bottom，其余交给样式表令牌 */
+	const BASE_PADDING_BOTTOM = 12
+
+	/** 始终显式输出 padding-bottom，确保动态关闭 safeArea 时 Android 蒸汽端不残留旧内联样式 */
 	const rootStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		if (props.safeArea && safeMetrics.value.bottom > 0) {
-			style['padding-bottom'] = (12 + safeMetrics.value.bottom).toString() + 'px'
+		const extra = props.safeArea && safeMetrics.value.bottom > 0 ? safeMetrics.value.bottom : 0
+		return {
+			'padding-bottom': (BASE_PADDING_BOTTOM + extra).toString() + 'px',
 		}
-		return style
 	})
 
 	function navigateUrl(item: ResolvedLink): void {
@@ -218,20 +260,16 @@
 			})
 		}
 	}
-	// #endif
-
 	function syncA11y(): void {
 		syncMsA11y(rootRef.value, {
 			role: 'contentinfo',
-			'aria-label': props.ariaLabel.length > 0 ? props.ariaLabel : msT('a11yFooter', '页脚信息'),
+			'aria-label': safeAriaLabel.value.length > 0 ? safeAriaLabel.value : msT('a11yFooter', '页脚信息'),
 		})
-		// #ifdef WEB
 		nextTick(() => bindWebLinkA11y())
-		// #endif
 	}
 
 	const linksSignature = computed((): string => {
-		const parts: string[] = [props.ariaLabel]
+		const parts: string[] = [safeAriaLabel.value]
 		const list = normalizedLinks.value
 		for (let i = 0; i < list.length; i++) {
 			const it = list[i]
@@ -250,26 +288,28 @@
 	})
 
 	onBeforeUnmount(() => {
-		// #ifdef WEB
 		for (let i = 0; i < webLinkCleanups.length; i++) {
 			webLinkCleanups[i]()
 		}
 		webLinkCleanups.length = 0
-		// #endif
 	})
+	// #endif
 </script>
 
 <template>
 	<view ref="rootRef" :class="rootClass" :style="rootStyle">
-		<slot>
+		<view v-if="hasDefaultSlot" class="ms-footer__custom">
+			<slot />
+		</view>
+		<view v-else class="ms-footer__content">
 			<view v-if="isLogo" :class="logoClass">
 				<image
-					v-if="logoIcon.length > 0"
+					v-if="safeLogoIcon.length > 0"
 					:class="logoIconClass"
-					:src="logoIcon"
+					:src="safeLogoIcon"
 					mode="aspectFit"
 				/>
-				<text v-if="logoTitle.length > 0" class="ms-footer__logo-title">{{ logoTitle }}</text>
+				<text v-if="safeLogoTitle.length > 0" class="ms-footer__logo-title">{{ safeLogoTitle }}</text>
 			</view>
 			<view v-if="showInfo" class="ms-footer__body">
 				<view v-if="normalizedLinks.length > 0" class="ms-footer__links">
@@ -285,7 +325,7 @@
 							:hover-stay-time="70"
 							@click="onLinkTap(item)"
 						>
-							<text class="ms-footer__link" flatten>{{ item.name }}</text>
+							<text class="ms-footer__link">{{ item.name }}</text>
 							<!-- #ifdef MP-WEIXIN -->
 							<button
 								v-if="item.openType.length > 0"
@@ -302,9 +342,9 @@
 						/>
 					</view>
 				</view>
-				<text v-if="text.length > 0" :class="textClass">{{ text }}</text>
+				<text v-if="safeText.length > 0" :class="textClass">{{ safeText }}</text>
 			</view>
-		</slot>
+		</view>
 	</view>
 </template>
 
@@ -317,6 +357,13 @@
 		width: 100%;
 		padding-top: $ms-space-3;
 		padding-bottom: $ms-space-3;
+	}
+
+	.ms-footer__custom,
+	.ms-footer__content {
+		flex-direction: column;
+		align-items: center;
+		width: 100%;
 	}
 
 	.ms-footer__body {
@@ -348,9 +395,11 @@
 		padding-right: $ms-space-2;
 		border-radius: $ms-radius-sm;
 		opacity: 1;
+		/* #ifndef APP-ANDROID */
 		transition-property: opacity;
 		transition-duration: $ms-motion-duration-fast;
 		transition-timing-function: $ms-motion-ease-out;
+		/* #endif */
 		/* #ifdef WEB */
 		cursor: pointer;
 		/* #endif */
@@ -384,8 +433,9 @@
 		width: 1px;
 		height: 11px;
 		background-color: var(--ms-color-border, #{$ms-color-border});
+		/* #ifndef APP-ANDROID */
 		transform: scaleX(0.5);
-		transform-origin: 50% 50%;
+		/* #endif */
 	}
 
 	/* #ifdef MP-WEIXIN */

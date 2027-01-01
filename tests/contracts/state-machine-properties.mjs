@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { resolveTsc, runGate } from '../../scripts/lib/verify-gate.mjs'
 import { asyncRule, fromLegacy, fromPublic, messages, readLegacy } from './public-api.ts'
 
 const REPO = process.cwd()
@@ -53,7 +54,8 @@ export function nextTick(fn) { if (fn) fn(); return Promise.resolve() }
 export function getCurrentInstance() { return null }
 export function onMounted(fn) { fn() }
 export function onBeforeUnmount() {}
-export function onUnmounted() {}
+export const unmounts = []
+export function onUnmounted(fn) { unmounts.push(fn) }
 `
 	fs.writeFileSync(path.join(tmp, 'vue-stub.mjs'), vueStub)
 	const pset = new Set(platforms)
@@ -747,6 +749,533 @@ await test('[svg-src] lone surrogate, null markup, Harmony missing uni.env & sub
 	}
 })
 
+await test('[verify-all] compiler override, launch error, exit code and signal diagnostics', async () => {
+	const cmd = path.join(os.tmpdir(), 'ms-missing-tsc-f06')
+	const missing = runGate({ name: 'contract', ...resolveTsc(REPO, cmd), allowSkipInCiOnCode2: true }, REPO, true)
+	assert(!missing.skipped && missing.failure.includes('contract') && missing.failure.includes(cmd) &&
+		missing.failure.includes('ENOENT') && missing.failure.includes(missing.error.message) &&
+		!missing.failure.includes('exit null'), 'missing executable must report a launch error even in CI')
+	const run = (code) => runGate({ name: 'contract', cmd: process.execPath, args: ['-e', code] }, REPO, true)
+	assert(run('process.exit(7)').failure.includes('exit 7'), 'non-zero exit not reported')
+	if (process.platform !== 'win32') {
+		assert(run("process.kill(process.pid, 'SIGTERM')").failure.includes('signal SIGTERM'), 'signal not reported')
+	}
+	assert(!run('process.exit(0)').failure, 'successful child reported a failure')
+})
+
+const readUi = (file) => fs.readFileSync(path.join(REPO, 'uni_modules/ms-ui', file), 'utf8')
+const popupSrc = readUi('components/ms-popup/ms-popup.uvue')
+const sheetSrc = readUi('components/ms-action-sheet/ms-action-sheet.uvue')
+const dialogSrc = readUi('pages/ms-feedback-dialog/ms-feedback-dialog.uvue')
+
+function webFragment(src, start, end) {
+	const code = preprocessIfdef(src, new Set(['WEB']))
+	const from = code.indexOf(start)
+	const to = code.indexOf(end, from + 1)
+	assert(from >= 0 && to > from, 'missing Web implementation: ' + start)
+	return code.slice(from, to)
+}
+
+await test('[exposed-types] generated instance signatures preserve results, arguments and aliases', async () => {
+	const types = readUi('types/components.d.ts').split('\n')
+	const instance = name => types.find(line => line.trimStart().startsWith(name + ':'))?.split('}, { ').at(-1) ?? ''
+	const form = instance('MsForm')
+	assert(form.includes('validateAsync: (names?: string | string[], options?: MsFormValidateOptions) => Promise<MsFormValidateResult>'),
+		'expected typed validateAsync, got ' + form)
+	assert(instance('MsPopup').includes('open: () => void'), 'popup.open signature lost')
+	assert(instance('MsForm').includes('resetFields: () => void'), 'aliased method lost')
+	assert(instance('MsDropdown').includes('open: (index: number) => void'), 'exposed alias must win over private open')
+	assert(instance('MsPullRefresh').includes('scrollTo: (top: number, animated?: boolean) => void'), 'default lost')
+	assert(!types.some(line => line.includes('}, { ') && line.split('}, { ').at(-1).includes('(...args: any[]) => any')),
+		'component method returned to the catch-all signature')
+})
+
+await test('[form-item] direct and watched edits invalidate pending blur without change rules', async () => {
+	const env = await loadModulesForPlatform([], ['uni_modules/ms-ui/common/i18n.ts', 'uni_modules/ms-ui/components/ms-form-item/form-rule.ts'])
+	try {
+		const source = readUi('components/ms-form-item/ms-form-item.uvue')
+		const getter = source.indexOf('(): string => formValueToRawString(effectiveValue.value)')
+		assert(getter >= 0, 'missing effective-value watcher')
+		const valueWatcher = source.slice(source.lastIndexOf('watch(', getter), source.indexOf('watch(', getter))
+		const { field } = await env.importSnippet(`
+			import { formValueToRawString, hasTriggerRules, evaluateFormItemAsync } from './form-rule.ts'
+			import { computed } from './vue-stub.mjs'
+			export function field(validator) {
+				const props = { errorMessage: '', rule: 'none', min: -1, max: -1, required: false, value: 'a' }
+				const effectiveRules = { value: [{ trigger: 'blur', validator }] }
+				const error = { value: '' }, events = []
+				let validateSeq = 0, destroyed = false
+				const buildRuleConfig = () => ({ ...props, label: '', message: '' })
+				const msConfig = { t: (_, fallback) => fallback }
+				const emit = (_, value) => events.push(value)
+				const showErrorText = value => { error.value = value }
+				const hideErrorText = () => { error.value = '' }
+				${webFragment(source, 'function applyValidateUi(', "provide('msFormItemBlur'")}
+				const effectiveValue = computed(() => props.value)
+				let edit
+				const watch = (read, changed) => {
+					edit = value => {
+						const before = read()
+						props.value = value
+						if (read() !== before) changed()
+					}
+				}
+				const setTimeout = () => { throw new Error('unnecessary blur-only debounce') }
+				const clearDebounceTimer = () => {}
+				${valueWatcher}
+				return { triggerBlur, triggerChange, props, error, events, edit }
+			}
+		`)
+		let finish
+		const f = field(() => new Promise(resolve => { finish = resolve }))
+		const stale = f.triggerBlur()
+		f.props.value = 'b'
+		assert(await f.triggerChange() === '', 'change should skip blur-only rules')
+		finish('stale')
+		assert(await stale === 'stale' && f.events.length === 0 && !f.error.value, 'stale blur published UI or event')
+		const watched = f.triggerBlur()
+		f.edit('c')
+		finish('old model value')
+		assert(await watched === 'old model value' && !f.events.length && !f.error.value, 'model edit left blur active')
+		const fresh = f.triggerBlur()
+		finish('fresh')
+		assert(await fresh === 'fresh' && f.events.join() === 'fresh' && f.error.value === 'fresh', 'fresh blur was suppressed')
+		const late = f.triggerBlur()
+		f.props.errorMessage = 'external'
+		await f.triggerChange()
+		finish('late')
+		await late
+		assert(f.error.value === 'external' && f.events.join() === 'fresh,external', 'late validation overwrote external error')
+	} finally { env.cleanup() }
+})
+
+await test('[window] page callback syncs shared native refs, invalid pairs refresh and Web listeners detach per user', async () => {
+	let metrics = { windowWidth: 320, windowHeight: 660 }
+	const active = new Set()
+	const dom = new Set()
+	globalThis.window = {
+		innerWidth: 790, innerHeight: 500,
+		addEventListener(name, fn) { if (name === 'resize') dom.add(fn) },
+		removeEventListener(name, fn) { if (name === 'resize') dom.delete(fn) },
+	}
+	globalThis.uni = {
+		getWindowInfo: () => metrics,
+		onWindowResize: fn => active.add(fn),
+		offWindowResize: fn => active.delete(fn),
+	}
+	const files = ['uni_modules/ms-ui/common/window.ts']
+	const app = await loadModulesForPlatform(['APP'], files)
+	const web = await loadModulesForPlatform(['WEB'], files)
+	try {
+		const mod = await app.importMod('window.ts')
+		const a = mod.useWindowSize(), b = mod.useWindowSize()
+		assert(a.width === b.width && a.isCompact.value && active.size === 0, 'expected shared native state')
+		metrics = { windowWidth: 820, windowHeight: 600 }
+		const sync = mod.useMsWindowResizeSync()
+		assert(a.isTablet.value && b.isLandscape.value && b.gridColumns.value === 3, 'initial page refresh failed')
+		sync({ size: { windowWidth: 400, windowHeight: 900 } })
+		assert(!b.isWide.value && !a.isLandscape.value && a.height.value === 900, 'onResize pair not applied')
+		sync({ size: { windowWidth: Infinity, windowHeight: 300 } })
+		assert(a.width.value === 820 && b.height.value === 600, 'invalid pair must fall back together')
+		mod.refreshMsWindowSize(900, 700)
+		assert(b.gridColumns.value === 4 && a.modalMaxWidth.value === '440px', 'manual refresh lost')
+		metrics = null
+		sync()
+		assert(a.width.value === 390 && b.height.value === 844 && !active.size && !dom.size, 'missing metrics or native listener leak')
+		const browser = await web.importMod('window.ts')
+		const vue = await web.importMod('vue-stub.mjs')
+		const first = browser.useWindowSize(), second = browser.useWindowSize()
+		assert(active.size === 2 && dom.size === 2, 'each subscriber needs its own handlers')
+		vue.unmounts[0]()
+		assert(active.size === 1 && dom.size === 1, 'unmount removed another subscriber')
+		for (const resize of dom) resize()
+		assert(first.width.value === 790 && second.height.value === 500, 'remaining DOM listener stopped refreshing')
+		for (const action of active) action({ size: { windowWidth: 808, windowHeight: 412 } })
+		assert(first.width.value === 808 && second.height.value === 412, 'remaining observer stopped refreshing')
+		vue.unmounts[1]()
+		assert(active.size === 0 && dom.size === 0, 'resize listener leaked')
+	} finally { app.cleanup(); web.cleanup() }
+})
+
+await test('[overlay] live lock changes preserve shared ownership, saved overflow and Esc order', async () => {
+	const source = readUi('components/ms-overlay/ms-overlay.uvue')
+	const env = await loadModulesForPlatform(['WEB'], [])
+	globalThis.document = { body: { style: { overflow: 'scroll' } } }
+	try {
+		const { mount, count } = await env.importSnippet(`
+			import { computed } from './vue-stub.mjs'
+			${webFragment(source, 'let webOverlayLockCount', '</script>')}
+			export const count = () => webOverlayLockCount
+			export function mount(props) {
+				const effects = [], transitions = []
+				const watch = (src, cb) => {
+					const read = () => typeof src === 'function' ? src() : src.value
+					let previous = read()
+					effects.push(() => { if (previous !== read()) cb(previous = read()) })
+				}
+				let cleanup, isDestroy = false, animSeq = 0
+				const onMounted = cb => cb(), onBeforeUnmount = cb => { cleanup = cb }
+				const clearTimers = () => {}, cancelAnims = () => {}, syncEscListener = () => {}
+				const rendered = { value: true }
+				const openFade = () => transitions.push('open'), closeFade = () => transitions.push('close')
+				${webFragment(source, 'const isOpenProp =', 'const effectiveZIndex =')}
+				${webFragment(source, 'let holdingWebLock =', 'let escAttached =')}
+				${webFragment(source, 'function setWebScrollLock(', 'const escId =')}
+				${webFragment(source, 'const wantsWebLock =', 'defineExpose(')}
+				return { cleanup, transitions, update(values) {
+					Object.assign(props, values)
+					for (const run of effects) run()
+				} }
+			}
+		`)
+		const style = document.body.style
+		const check = (n, overflow) => assert(count() === n && style.overflow === overflow,
+			'lock count=' + count() + ' overflow=' + style.overflow)
+		const a = mount({ visible: true, lockScroll: false })
+		check(0, 'scroll')
+		a.update({ lockScroll: true })
+		a.update({ lockScroll: true })
+		check(1, 'hidden')
+		a.update({ lockScroll: false })
+		check(0, 'scroll')
+		assert(a.transitions.join() === 'open', 'lock update replayed open/close')
+		style.overflow = 'clip'
+		const b = mount({ modelValue: true, lockScroll: true })
+		a.update({ lockScroll: true })
+		check(2, 'hidden')
+		b.update({ lockScroll: false })
+		check(1, 'hidden')
+		b.update({ lockScroll: true })
+		a.update({ visible: false })
+		check(1, 'hidden')
+		a.update({ lockScroll: false })
+		a.update({ lockScroll: true })
+		a.cleanup()
+		check(1, 'hidden')
+		b.update({ modelValue: false })
+		check(0, 'clip')
+		style.overflow = ''
+		b.update({ modelValue: true })
+		check(1, 'hidden')
+		b.cleanup()
+		b.cleanup()
+		check(0, '')
+		for (const original of ['', 'auto', 'scroll', 'clip', 'visible', 'hidden']) {
+			style.overflow = original
+			const lower = mount({ visible: true, lockScroll: true })
+			const upper = mount({ visible: true, lockScroll: true })
+			check(2, 'hidden')
+			for (let i = 0; i < 32; i++) {
+				upper.update({ lockScroll: false })
+				check(1, 'hidden')
+				upper.update({ lockScroll: true })
+				check(2, 'hidden')
+			}
+			upper.update({ lockScroll: false })
+			check(1, 'hidden')
+			lower.cleanup()
+			check(0, original)
+			upper.cleanup()
+			check(0, original)
+			assert(upper.transitions.join() === 'open', 'rapid toggles restarted the overlay')
+		}
+	} finally { env.cleanup() }
+})
+
+await test('[overlay-keyboard] focused close control lets Escape reach the page and filters repeated activation', async () => {
+	const src = readUi('components/ms-overlay/ms-overlay.uvue')
+	assert(!src.includes('@keydown.stop="onCloseKeydown"'), 'close control swallowed Escape before the shared handler')
+	const env = await loadModulesForPlatform(['WEB'], [])
+	try {
+		const { press } = await env.importSnippet(`
+			export function press(event) {
+				let clicks = 0
+				const onCloseBtnClick = () => { clicks++ }
+				${webFragment(src, 'function onCloseKeydown(', 'function onBackdropTouchMove(')}
+				onCloseKeydown(event)
+				return clicks
+			}
+		`)
+		let stopped = 0
+		const event = { stopPropagation() { stopped++ }, preventDefault() {} }
+		assert(!press({ ...event, key: 'Escape' }) && !stopped, 'Escape was swallowed')
+		assert(!press({ ...event, key: 'Enter', isComposing: true }) &&
+			!press({ ...event, key: ' ', repeat: true }) && !press({ ...event, key: 'Enter', defaultPrevented: true }),
+			'composition, repeat or already handled event activated button')
+		assert(press({ ...event, key: 'Enter' }) === 1 && press({ ...event, key: ' ' }) === 1 && stopped === 2,
+			'activation should be handled once by the control')
+	} finally { env.cleanup() }
+})
+
+await test('[dialog-portal] host and body inline styles survive reuse, replacement and release', async () => {
+	const env = await loadModulesForPlatform(['WEB'], [])
+	try {
+		const { attach, sync } = await env.importSnippet(`
+			${webFragment(dialogSrc, 'let patchedDialogHost:', 'const sessionId =')}
+			const webDialogReleased = false, rootRef = { value: null }
+			class HTMLElement {
+				style = { pointerEvents: 'auto', zIndex: '4' }
+				closest(tag) { return tag === 'uni-page' ? this : this.body }
+			}
+			export function attach() {
+				const node = new HTMLElement()
+				node.body = new HTMLElement()
+				rootRef.value = node
+				return node
+			}
+			${webFragment(dialogSrc, 'function restoreWebDialogHost()', 'function syncWebToastPassthrough(')}
+			export const sync = syncWebDialogHost
+		`)
+		const restored = node => node.style.zIndex === '4' && node.style.pointerEvents === 'auto' && node.body.style.pointerEvents === 'auto'
+		const first = attach()
+		sync(true, true)
+		assert(first.style.zIndex === '9999' && first.body.style.pointerEvents === 'none', 'toast passthrough lost')
+		sync(true, false)
+		const second = attach()
+		sync(true, true)
+		assert(restored(first), 'previous host retained portal styles')
+		sync(false, false)
+		sync(false, false)
+		assert(restored(second), 'release overwrote original inline styles')
+	} finally { env.cleanup() }
+})
+
+await test('[web-escape] protected popup, live closeOnEsc, loading modal and feedback page share one consumer', async () => {
+	const listeners = new Set()
+	globalThis.window = {
+		addEventListener(name, fn) { if (name === 'keydown') listeners.add(fn) },
+		removeEventListener(name, fn) { if (name === 'keydown') listeners.delete(fn) },
+	}
+	const page = { route: 'pages/a' }
+	globalThis.getCurrentPages = () => [page]
+	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/back-stack.ts'])
+	try {
+		const { mount, feedback } = await env.importSnippet(`
+			import { pushMsWebEsc, removeMsWebEsc } from './back-stack.ts'
+			export function mount(props, close, emit = () => {}) {
+				const isOpen = { value: true }, effectiveOverlayClose = { value: true }
+				const closingGuard = false
+				${webFragment(popupSrc, 'function isEscDismissAllowed()', 'watch([winSize.width')}
+				bindWebEsc()
+				return unbindWebEsc
+			}
+			export function feedback(kind, onSheetCancel, finish, released) {
+				const closing = { value: false }
+				const sessionId = { value: 'dialog' }
+				const sheetKeys = { close: () => released.push('focus') }
+				function clearTimers() { released.push('timers') }
+				function releaseMsWebBackGuard(id) { released.push(id) }
+				function syncWebDialogHost(enable) { if (!enable) released.push('host') }
+				${webFragment(dialogSrc, 'let webDialogReleased =', 'onBeforeUnmount(releaseWebDialog)')}
+				${webFragment(dialogSrc, 'function onWebEscTrigger()', 'function applyToastOptions(')}
+				pushMsWebEsc('dialog', onWebEscTrigger)
+				return releaseWebDialog
+			}
+		`)
+		const escape = (init = {}) => {
+			assert(listeners.size === 1, 'expected one shared keydown listener')
+			const event = { key: 'Escape', preventDefault() { this.defaultPrevented = true },
+				stopImmediatePropagation() { this.stopped = true }, ...init }
+			for (const handler of listeners) handler(event)
+			return !!event.defaultPrevented && !!event.stopped
+		}
+		const closed = []
+		const removeA = mount({ closeOnEsc: true }, () => closed.push('a'))
+		const b = { closeOnEsc: false }
+		const removeB = mount(b, () => closed.push('b'))
+		assert(escape() && !closed.length, 'protected B must consume Escape without dismissing A or B')
+		b.closeOnEsc = true
+		assert(!escape({ isComposing: true }) && !escape({ defaultPrevented: true }) && !closed.length, 'IME/consumed Escape leaked')
+		assert(escape() && closed.join() === 'b', 'enabling B must take effect without reopening')
+		removeB()
+		assert(readUi('components/ms-modal/ms-modal.uvue').includes(':close-on-esc="!isConfirmLoading'), 'loading modal lost protection')
+		const modal = { closeOnEsc: true }
+		const removeModal = mount(modal, () => closed.push('modal'))
+		modal.closeOnEsc = false
+		assert(escape() && closed.join() === 'b', 'loading modal let Escape through')
+		removeModal()
+		const kind = { value: 'loading' }
+		const released = []
+		const removeDialog = feedback(kind, () => closed.push('cancel'), () => closed.push('finish'), released)
+		assert(escape() && closed.join() === 'b', 'command loading fell through')
+		kind.value = 'action-sheet'
+		escape({ isComposing: true })
+		escape({ defaultPrevented: true })
+		escape({ repeat: true })
+		assert(escape() && closed.join() === 'b,cancel', 'command sheet must only cancel on fresh Escape')
+		removeDialog()
+		removeDialog()
+		assert(released.join() === 'timers,focus,dialog,host', 'unload and unmount must release the Web dialog once')
+		assert(escape() && closed.join() === 'b,cancel,a', 'underlying popup did not resume')
+		removeA()
+		assert(listeners.size === 0, 'shared Escape listener leaked')
+		assert(dialogSrc.includes('pushMsWebEsc(id, onWebEscTrigger)') && dialogSrc.includes('removeMsWebEsc(sessionId.value)'), 'dialog must use and release shared stack')
+	} finally { env.cleanup() }
+})
+
+await test('[sheet-keyboard] list/grid navigation, disabled actions, activation, cancellation and focus lifecycle', async () => {
+	const env = await loadModulesForPlatform(['WEB'], ['uni_modules/ms-ui/common/a11y.ts', 'uni_modules/ms-ui/common/sheet-keyboard.ts'])
+	try {
+		for (const [src, count] of [[sheetSrc, 4], [dialogSrc, 2]]) {
+			assert((src.match(/:ref="[^"]*bindMsSheetAction\(el, (?:item.index|idx),/g) ?? []).length === count,
+				'every list/grid branch needs actionable refs')
+			assert(src.includes('bindMsSheetAction(el, -1,') && src.includes('@keydown="onSheetKeydown"') &&
+				/onBeforeUnmount\((sheetKeys\.close|releaseWebDialog)\)/.test(src), 'missing cancel, delegation or cleanup')
+		}
+		const { bindMsSheetAction } = await env.importMod('sheet-keyboard.ts')
+		const { mount, command, escapeSheet } = await env.importSnippet(`
+			import { createMsSheetKeyboard } from './sheet-keyboard.ts'
+			import { ref } from './vue-stub.mjs'
+			export function escapeSheet(sheet) {
+				const props = { closeOnEsc: true }, isOpen = ref(true), closingGuard = false
+				const emit = (name) => { if (name == 'escape') sheet.notifyCancel() }
+				const close = () => { if (sheet.checkClose()) sheet.onPopupVisible(false) }
+				${webFragment(popupSrc, 'function isEscDismissAllowed()', 'const escId =')}
+				onWebEscTrigger()
+			}
+			export function mount(props, normalized, emit, sheetRef) {
+				const isOpen = ref(true), popupRef = ref(null), instance = null
+				const hooks = []
+				let sync
+				function watch(source, callback) { if (Array.isArray(source)) sync = callback }
+				function onBeforeUnmount(callback) { hooks.push(callback) }
+				function onMounted() {}
+				function syncMsA11y() {}
+				function msNextTick(fn) { queueMicrotask(fn) }
+				${webFragment(sheetSrc, 'const interactionLocked =', '</script>')}
+				sync()
+				return { key: onSheetKeydown, notifyCancel, checkClose, onPopupVisible,
+					hide() { isOpen.value = false; sync() }, unmount() { hooks.forEach((fn) => fn()) } }
+			}
+			export function command(sheetActions, finish) {
+				const closing = ref(false), sheetShowCancel = ref(true), sheetRef = ref(null)
+				function watch() {}
+				function onBeforeUnmount() {}
+				function msHaptic() {}
+				${webFragment(dialogSrc, 'function onSheetPick(', 'function syncWebDialogHost(')}
+				return { ...sheetKeys, key: onSheetKeydown }
+			}
+		`)
+		const element = () => ({
+			attrs: {}, isConnected: true,
+			setAttribute(k, v) { this.attrs[k] = v },
+			getAttribute(k) { return this.attrs[k] ?? null },
+			closest() { return this.attrs['data-ms-sheet-index'] != null ? this : null },
+			focus() { document.activeElement = this },
+		})
+		const opener = element()
+		globalThis.document = { activeElement: opener, body: element() }
+		const items = Array.from({ length: 7 }, (_, index) => ({
+			index, raw: 'r' + index, label: 'item ' + index, disabled: [0, 2, 5].includes(index),
+		}))
+		const actions = items.map((item) => {
+			const el = element()
+			bindMsSheetAction({ $el: el }, item.index, item.label, item.disabled)
+			return el
+		})
+		const cancel = element()
+		bindMsSheetAction(cancel, -1, 'cancel', false)
+		const root = Object.assign(element(), {
+			children: [...actions, cancel], querySelectorAll() { return this.children },
+			contains(el) { return this === el || this.children.includes(el) },
+		})
+		const events = []
+		const props = { title: 'sheet', theme: 'list', showCancel: true, closeOnSelect: false }
+		const sheet = mount(props, { value: items }, (...args) => events.push(args), { value: root })
+		const focus = (el, msg) => assert(document.activeElement === el, msg)
+		const press = (key, extra = {}, handler = sheet.key) => {
+			let prevented = false
+			handler({ key, target: document.activeElement, preventDefault() { prevented = true }, ...extra })
+			return prevented
+		}
+		focus(actions[1], 'initial focus skipped first enabled action')
+		assert(actions[0].attrs.tabindex === '-1' && actions[0].attrs['aria-disabled'] === 'true' &&
+			actions[1].attrs.tabindex === '0' && actions[1].attrs.role === 'button' &&
+			actions[1].attrs['aria-label'] === 'item 1', 'action semantics')
+		assert(press('ArrowDown'), 'Down scrolled page')
+		focus(actions[3], 'Down did not skip disabled')
+		press('ArrowUp')
+		focus(actions[1], 'Up did not skip disabled')
+		press('End')
+		focus(actions[6], 'End')
+		press('Home')
+		focus(actions[1], 'Home')
+		press('Enter', { target: actions[0] })
+		press('Enter', { isComposing: true })
+		press(' ', { defaultPrevented: true })
+		press('Enter', { repeat: true })
+		assert(!events.length, 'disabled, consumed, composing or repeated activation')
+		props.theme = 'grid'
+		press('ArrowRight')
+		focus(actions[3], 'grid Right')
+		press('ArrowLeft')
+		focus(actions[1], 'grid Left')
+		press('ArrowDown')
+		focus(actions[4], 'grid Down must skip a disabled column')
+		press('ArrowUp')
+		focus(actions[1], 'grid Up')
+		for (const key of ['Enter', ' ', 'Spacebar']) assert(press(key), 'activation must prevent default')
+		assert(events.length === 3 && events.every(([name, i, raw]) => name === 'select' && i === 1 && raw === 'r1'), 'selection payload or duplicate')
+		press('Tab', { shiftKey: true })
+		focus(cancel, 'Tab should reach cancel')
+		press(' ')
+		press('Enter')
+		assert(events.slice(3).map(([name]) => name).join() === 'cancel,update:visible,update:modelValue,close', 'cancel lock or double close')
+		sheet.hide()
+		focus(opener, 'close did not restore focus')
+		sheet.unmount()
+		assert(sheetSrc.includes('@escape="notifyCancel"') && sheetSrc.includes(':before-close="checkClose"'), 'Escape must honor cancel and close guards')
+		const dismissals = []
+		let allow = false
+		const guarded = mount({ ...props, beforeClose: () => allow }, { value: items },
+			(name) => dismissals.push(name), { value: root })
+		escapeSheet(guarded)
+		assert(dismissals.join() === 'cancel', 'vetoed Escape closed the sheet')
+		focus(actions[1], 'vetoed Escape released focus')
+		allow = true
+		escapeSheet(guarded)
+		assert(dismissals.join() === 'cancel,cancel,update:visible,update:modelValue,close', 'Escape retry must close exactly once')
+		guarded.unmount()
+		const picked = []
+		const dialog = command({ value: items }, (_, index) => picked.push(index))
+		dialog.open(root)
+		press('ArrowDown', {}, dialog.key)
+		press('Spacebar', {}, dialog.key)
+		press('Enter', { target: cancel }, dialog.key)
+		assert(picked.join() === '3,-1', 'command sheet selection or cancel')
+		dialog.close()
+		focus(opener, 'command sheet restore')
+		const disabled = items.map((item) => ({ ...item, disabled: true }))
+		disabled.forEach(({ index, label }) => bindMsSheetAction(actions[index], index, label, true))
+		const cancelled = []
+		const empty = mount(props, { value: disabled }, (name) => cancelled.push(name), { value: root })
+		focus(cancel, 'all disabled must focus cancel')
+		for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab']) {
+			assert(press(key, {}, empty.key), 'all-disabled sheet did not consume ' + key)
+			focus(cancel, 'all-disabled navigation lost cancel focus on ' + key)
+		}
+		press('Enter', { target: actions[1] }, empty.key)
+		assert(!cancelled.length, 'all-disabled sheet selected an item')
+		press(' ', {}, empty.key)
+		assert(cancelled.join() === 'cancel,update:visible,update:modelValue,close', 'all-disabled cancel failed')
+		empty.unmount()
+		focus(opener, 'unmount did not restore')
+		assert(!press('Tab', {}, empty.key), 'unmounted sheet still processed keyboard events')
+		root.children = actions
+		dialog.open(root)
+		focus(root, 'no enabled actions must focus the container')
+		for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab', 'Enter', ' ']) {
+			assert(press(key, {}, dialog.key), 'container did not consume ' + key)
+			focus(root, 'no enabled actions lost container focus on ' + key)
+		}
+		assert(picked.join() === '3,-1', 'all-disabled container activated an action')
+		const other = element()
+		other.focus()
+		dialog.close()
+		focus(other, 'background sheet stole focus from a newer overlay')
+	} finally { env.cleanup() }
+})
+
 // 8. back-stack.ts: empty getCurrentPages isolation + webEscStack page isolation & IME guard
 await test('[back-stack] empty getCurrentPages isolation & webEscStack page/IME/defaultPrevented guards', async () => {
 	const listeners = new Map()
@@ -1185,6 +1714,181 @@ await test('[dcloud-badge-sanitizer] zero style= params in uni_modules README sh
 	assert(bad.length === 0, `DCloud XSS sanitizer breaks shields.io URLs with style=: ${bad.join('; ')}`)
 })
 
+await test('[doctor] strict type wiring matrix, JSONC, subpackages, wrappers, cycles and per-page coverage', async () => {
+	const { spawnSync } = await import('node:child_process')
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms-doctor-f06-'))
+	const write = (name, content) => {
+		const file = path.join(root, name)
+		fs.mkdirSync(path.dirname(file), { recursive: true })
+		fs.writeFileSync(file, content)
+	}
+	const doctor = (expected, id = 'pages-theme-binding') => {
+		const res = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
+			root, '--strict', '--json'], { encoding: 'utf8' })
+		const report = JSON.parse(res.stdout)
+		const { results } = report
+		assert(res.stderr === '' && report.root === root && Array.isArray(results), 'invalid doctor JSON envelope')
+		assert(new Set(results.map(r => r.id)).size === results.length && results.every(r =>
+			['PASS', 'INFO', 'WARN', 'ERROR'].includes(r.level) &&
+			[r.id, r.title, r.detail, r.fix].every(value => typeof value === 'string')), 'invalid doctor diagnostics')
+		const check = results.find((r) => r.id === id)
+		const warns = Number(expected === 'WARN'), infos = Number(expected === 'INFO')
+		assert(check?.level === expected && res.status === warns && report.errors === 0 &&
+			report.warns === warns && report.infos === infos && report.passes === results.length - warns - infos &&
+			results.every((r) => r.id === id || r.level === 'PASS'),
+			'doctor unexpected result: ' + JSON.stringify(results.filter((r) => r.level !== 'PASS')))
+		if (id === 'ts-components-types' && expected !== 'PASS') {
+			assert(check.fix.includes('/// <reference path="./uni_modules/ms-ui/types/components.d.ts" />'), check.fix)
+		}
+		if (id === 'pages-theme-binding') {
+			assert(new Set(check.pages.map(p => p.page)).size === check.pages.length &&
+				check.pages.every(p => typeof p.page === 'string' && Array.isArray(p.wrappers) &&
+					['direct', 'wrapped', 'unknown', 'unbound'].includes(p.status)), 'invalid per-page schema')
+			assert(check.pages.some(p => p.page === 'subpackages/news/list.uvue'), 'missing per-page report')
+			if (expected === 'INFO') assert(check.pages.some(p => p.status === 'unknown' && p.wrappers.includes('unknown-shell')), 'unknown wrapper counted as covered')
+			if (expected === 'WARN') assert(check.pages.some(p => p.status === 'unbound'), 'expected a named unbound page')
+		}
+		return check.detail
+	}
+	try {
+		for (const name of ['index.ts', 'styles/index.scss', 'styles/tokens-core.scss', 'styles/tokens.scss']) {
+			write('uni_modules/ms-ui/' + name, '')
+		}
+		write('manifest.json', JSON.stringify({
+			'uni-app-x': { vapor: true, 'vapor-default-script-lang': 'ts', styleIsolationVersion: 2 },
+			'mp-weixin': { lazyCodeLoading: 'requiredComponents', darkmode: true },
+		}))
+		write('theme.json', '{}')
+		const declaration = 'uni_modules/ms-ui/types/components.d.ts'
+		write(declaration, 'export {}')
+		write('uni_modules/ms-ui/index.ts', '/// <reference path="./types/components.d.ts" />')
+		write('tsconfig.json', JSON.stringify({ include: [declaration] }))
+		write('App.uvue', "<script setup lang=\"ts\">setupMsUI({})</script><style>@import '@/uni_modules/ms-ui/styles/index.scss'</style>")
+		const using = { 'illustration-art': 'v1' }
+		const pages = (local = {}) => write('pages.json', `{
+			"pages": [
+				{"path":"uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog","style":{"disableScroll":true}},
+				// #ifdef WEB
+				{"path":"landing/home","style":{"navigationBarTitleText":"https://example.test/a//b"}}
+				// #else
+				{"path":"landing/native"},
+				// #endif
+			],
+			/* both branches belong to the host */
+			#ifndef APP
+			"subPackages":[{"root":"subpackages/news","pages":[{"path":"list","style":{"mp-weixin":{"usingComponents":${JSON.stringify(local)}}}}]}],
+			#else
+			"subpackages":[{"root":"extras","pages":[{"path":"view.uvue"}]}],
+			#endif
+			"globalStyle":{"mp-weixin":{"usingComponents":${JSON.stringify(using)}}},
+		}`)
+		write('pages.json', JSON.stringify({ pages: [
+			{ path: 'uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog', style: { disableScroll: true } },
+			{ path: 'landing/home' }, { path: 'subpackages/news/list' },
+		] }))
+		write('landing/home.uvue', '<template><view /></template>')
+		write('subpackages/news/list.uvue', '<template><view :class="msThemeClass()" /></template>')
+		const mixed = doctor('WARN')
+		assert(mixed.includes('已扫描 2 个') && mixed.includes('直接绑定 1 个') &&
+			mixed.includes('未绑定 1 个') && mixed.includes('landing/home.uvue'), mixed)
+		pages()
+		write('landing/native.uvue', '<template><view /></template>')
+		write('subpackages/news/list.uvue', '<template><app-page /></template>')
+		write('components/app-page/app-page.uvue', '<template><ms-page><ms-empty /><slot /></ms-page></template>')
+		write('components/unused/unused.uvue', '<template><ms-calendar /></template>')
+		write('extras/view.uvue', '<template><view /></template>')
+		const first = doctor('WARN')
+		assert(first.includes('已扫描 4 个') && first.includes('包装组件绑定 1 个') && first.includes('<app-page>'), first)
+		assert(first.includes('未绑定 3 个') && first.includes('landing/home.uvue'), 'one covered page masked missing bindings')
+		const bound = '<template><view :class="msThemeClass()" /></template>'
+		write('landing/home.uvue', bound)
+		write('landing/native.uvue', bound)
+		write('extras/view.uvue', '<template><UnknownShell /></template>')
+		assert(doctor('INFO').includes('unknown-shell'), 'unknown wrapper must be reported for review')
+		write('extras/view.uvue', '<script setup lang="ts">const unused = msThemeClass()</script><template><view :auto-theme="false" /></template>')
+		assert(doctor('WARN').includes('extras/view.uvue'), 'unused theme call or disabled auto-theme counted as binding')
+		write('extras/view.uvue', bound)
+
+		const types = 'ts-components-types'
+		doctor('PASS', types)
+		write('tsconfig.json', '{ "extends": "./config/base", "exclude": ["uni_modules"] }')
+		write('config/base.json', '{ "extends": "../tsconfig.json" }')
+		doctor('WARN', types) // a cycle alone supplies no declaration wiring
+		write('config/base.json', '{ "extends": "../tsconfig.json", "files": ["../' + declaration + '"], }')
+		doctor('PASS', types)
+		write('tsconfig.json', JSON.stringify({ compilerOptions: { types: ['./' + declaration] } }))
+		doctor('PASS', types)
+		write('tsconfig.json', JSON.stringify({ include: ['uni_modules/ms-ui/types/**/*.d.ts'] }))
+		doctor('PASS', types)
+		const excluded = { include: ['**/*.ts'], exclude: ['uni_modules'] }
+		write('tsconfig.json', JSON.stringify(excluded))
+		write('types/global.d.ts', '/// <reference path="../' + declaration + '" />')
+		doctor('PASS', types)
+		write('types/global.d.ts', '/* /// <reference path="../' + declaration + '" /> */')
+		write('main.ts', "import type { MsSize } from '@/uni_modules/ms-ui/index'")
+		doctor('PASS', types)
+		write('main.ts', '')
+		write('src/main.js', "import '@/uni_modules/ms-ui'")
+		doctor('PASS', types)
+		write('src/main.js', '')
+		write('main.ts', "import { setupMsUI } from './uni_modules/ms-ui/common/config'")
+		doctor('INFO', types)
+		const cli = spawnSync(process.execPath, [path.resolve(REPO, 'uni_modules/ms-ui/scripts/ms-ui-doctor.mjs'),
+			root, '--strict'], { encoding: 'utf8' })
+		assert(cli.status === 0 && cli.stdout.includes('[INFO] ts-components-types') &&
+			cli.stdout.includes('1 INFO, 0 WARN, 0 ERROR') && cli.stdout.includes(declaration), 'CLI lost subpath diagnostic')
+		write('main.ts', '')
+		doctor('WARN', types) // style import only
+		write('main.ts', `// import 'uni_modules/ms-ui'
+			const sample = "import { setupMsUI } from '@/uni_modules/ms-ui'"
+			/* import 'uni_modules/ms-ui/common/config' */
+			import './uni_modules/ms-ui/styles/index.scss'`)
+		write('tsconfig.json', `{ "extends": "./config/base", "files": [], "exclude": ["uni_modules"] /* ${declaration} */ }`)
+		doctor('WARN', types)
+		write('main.ts', "import { setupMsUI } from './uni_modules/ms-ui'")
+		doctor('PASS', types)
+		const themed = content => '<template><view :class="msThemeClass()">' + content + '</view></template>'
+		const mp = 'pages-mp-using-components'
+		assert(doctor('PASS', mp).includes('1/1'), 'unused MP mappings should be optional')
+		write('components/app-page/app-page.uvue', '<template><ms-page><ms-tabs /></ms-page></template>')
+		const missing = doctor('WARN', mp)
+		assert(missing.includes('ms-tabs-nav') && missing.includes('subpackages/news/list') &&
+			!missing.includes('calendar-panel'), 'expected only tabs mapping: ' + missing)
+		pages({ 'ms-tabs-nav': 'v1' })
+		assert(doctor('PASS', mp).includes('2/2'), 'page-level MP mapping or ms-page -> ms-empty missing')
+		write('extras/view.uvue', themed('<MsTabs />'))
+		const isolated = doctor('WARN', mp)
+		assert(isolated.includes('extras/view') && !isolated.includes('subpackages/news/list'), 'page registration leaked: ' + isolated)
+		write('extras/view.uvue', themed('<ms-picker /><!-- <ms-tabs /> --><!-- #ifdef WEB --><ms-calendar /><!-- #endif -->'))
+		delete using['illustration-art']
+		pages({ 'ms-tabs-nav': 'v1' })
+		const transitive = doctor('WARN', mp)
+		assert(transitive.includes('illustration-art') && !transitive.includes('ms-picker-date-panel') &&
+			!transitive.includes('calendar-panel'), transitive)
+		write('extras/view.uvue', themed('<ms-list-page /><ms-swiper /><ms-picker-date />'))
+		const date = doctor('WARN', mp)
+		assert(date.includes('ms-picker-date-panel') && date.includes('extras/view'), date)
+		write('extras/view.uvue', bound)
+		using['illustration-art'] = 'v1'
+		pages()
+		write('components/app-page/app-page.uvue', '<template><!-- <ms-page /> --><loop-page /></template>')
+		write('components/loop-page/loop-page.uvue', '<template><app-page /></template>')
+		write('src/components/unused/unused.uvue', '<template><ms-config-provider /></template>')
+		assert(doctor('WARN').includes('包装组件绑定 0 个'), 'cycle or unused wrapper bound a page')
+		write('components/app-page/app-page.uvue', '<template><ms-config-provider /></template>')
+		write('extras/view.uvue', `<script setup lang="ts">import HostShell from '../shared/base.uvue'</script>
+			<template><host-shell /></template>`)
+		write('shared/base.uvue', '<template><BasePage /></template>')
+		write('src/components/base-page/base-page.uvue', '<template><ms-config-provider /></template>')
+		write('src/subpackages/other/index.uvue', '<template><view :class="msThemeClass()" /></template>')
+		const nested = doctor('PASS')
+		assert(nested.includes('已扫描 5 个') && nested.includes('直接绑定 3 个') && nested.includes('包装组件绑定 2 个') &&
+			nested.includes('<host-shell>') && nested.includes('<base-page>'), nested)
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true })
+	}
+})
+
 // 18. ms-ui-doctor self-check passes with 0 ERROR / 0 WARN and TS types are wired
 await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS global component types are wired', async () => {
 	const { execFileSync } = await import('node:child_process')
@@ -1194,6 +1898,8 @@ await test('[doctor-and-ts-wiring] ms-ui-doctor passes cleanly on repo and TS gl
 	const report = JSON.parse(out)
 	const bad = (report.results || []).filter((r) => r.level === 'ERROR' || r.level === 'WARN')
 	assert(bad.length === 0, `ms-ui-doctor reported issues on repo: ${JSON.stringify(bad)}`)
+	assert(report.results.find((r) => r.id === 'pages-mp-using-components')?.detail.includes('6/6'),
+		'full demo app must exercise all six MP mappings')
 	const idx = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/index.ts'), 'utf8')
 	assert(idx.includes('/// <reference path="./types/components.d.ts" />'), 'ms-ui/index.ts must reference ./types/components.d.ts')
 	for (const pkg of ['ms-chart', 'ms-kits']) {
@@ -1745,6 +2451,36 @@ await test('[mp-weixin-popup-result-page-guards] mp-weixin popup never wedges op
 	const restoreBinds = (pageSrc.match(/@refresherrestore=/g) || []).length
 	const abortBinds = (pageSrc.match(/@refresherabort=/g) || []).length
 	assert(restoreBinds >= 2 && abortBinds >= 2, `ms-page must bind @refresherrestore (${restoreBinds}) & @refresherabort (${abortBinds}) on both APP-ANDROID and #ifndef APP-ANDROID scroll-views`)
+})
+
+// 29. Android Vapor ms-footer hardening: explicit useSlots branch (no heavy <slot> fallback), null-safe props, explicit padding-bottom reset, no Android opacity transition / transform-origin / flatten
+await test('[ms-footer-android-vapor-hardening] ms-footer avoids heavy <slot> fallback, guards null props, resets padding-bottom, and removes Android flatten/transition/transform-origin hazards', async () => {
+	const src = fs.readFileSync(path.resolve(REPO, 'uni_modules/ms-ui/components/ms-footer/ms-footer.uvue'), 'utf8')
+	const tpl = src.slice(src.indexOf('<template>'), src.indexOf('</template>'))
+	const script = src.slice(src.indexOf('<script'), src.indexOf('</script>'))
+	const style = src.slice(src.indexOf('<style'))
+
+	// Must branch via useSlots() instead of heavy <slot>...</slot> fallback closure
+	assert(script.includes('useSlots()') && script.includes('hasDefaultSlot'), 'ms-footer must use useSlots() + hasDefaultSlot')
+	assert(tpl.includes('v-if="hasDefaultSlot"') && !/<slot>[\s\S]*v-for[\s\S]*<\/slot>/.test(tpl), 'ms-footer must not wrap v-for/v-if inside <slot> fallback')
+	assert(!tpl.includes('flatten'), 'ms-footer must not place flatten on link <text> inside v-for')
+
+	// Null-safe prop normalization and declaration order (normalizedLinks before showInfo)
+	assert(script.includes('Array.isArray(props.links)'), 'ms-footer must guard props.links with Array.isArray')
+	assert(script.includes('function toSafeStr'), 'ms-footer must guard nullable string props via toSafeStr')
+	assert(script.indexOf('const normalizedLinks = computed') < script.indexOf('const showInfo = computed'), 'normalizedLinks must be declared before showInfo')
+
+	// rootStyle must always output padding-bottom so toggling safeArea=false never leaves stale Android inline style
+	const rootStyleMatch = script.match(/const rootStyle = computed[\s\S]*?\n\t\}\)/)
+	assert(rootStyleMatch && rootStyleMatch[0].includes("'padding-bottom'") && !rootStyleMatch[0].includes('return {}'), 'rootStyle must explicitly emit padding-bottom')
+
+	// Android Vapor CSS guards: no transform-origin: 50% 50%, opacity transition & scaleX(0.5) guarded by #ifndef APP-ANDROID
+	assert(!style.includes('transform-origin: 50% 50%'), 'ms-footer must not include redundant transform-origin: 50% 50%')
+	assert(/#ifndef APP-ANDROID[\s\S]*transition-property:\s*opacity[\s\S]*#endif/.test(style), 'ms-footer link opacity transition must be guarded by #ifndef APP-ANDROID')
+	assert(/#ifndef APP-ANDROID[\s\S]*transform:\s*scaleX\(0\.5\)[\s\S]*#endif/.test(style), 'ms-footer sep-line scaleX(0.5) must be guarded by #ifndef APP-ANDROID')
+
+	// Web-only syncA11y / linksSignature watcher must not execute on Android
+	assert(/#ifdef WEB[\s\S]*function syncA11y[\s\S]*watch\([\s\S]*linksSignature[\s\S]*#endif/.test(script), 'syncA11y and linksSignature watcher must be guarded inside #ifdef WEB')
 })
 
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)

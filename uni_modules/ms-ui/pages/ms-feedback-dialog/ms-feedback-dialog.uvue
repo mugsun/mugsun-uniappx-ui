@@ -59,7 +59,7 @@
 		</view>
 
 		<!-- 2. 顶层动作面板 -->
-		<view v-else-if="kind == 'action-sheet'" :class="sheetCardClass" :style="sheetSafeStyle">
+		<view v-else-if="kind == 'action-sheet'" ref="sheetRef" :class="sheetCardClass" :style="sheetSafeStyle" @keydown="onSheetKeydown">
 			<view v-if="sheetTitle.length > 0 || sheetDesc.length > 0" class="ms-fd__sheet-head">
 				<text v-if="sheetTitle.length > 0" class="ms-fd__sheet-title">{{ sheetTitle }}</text>
 				<text v-if="sheetDesc.length > 0" class="ms-fd__sheet-desc">{{ sheetDesc }}</text>
@@ -69,6 +69,7 @@
 					<view
 						v-for="(item, idx) in sheetActions"
 						:key="idx"
+						:ref="(el: any) => bindMsSheetAction(el, idx, item.label, item.disabled == true)"
 						:id="'ms-fd-action-' + idx.toString()"
 						:class="sheetRowClass(idx, item.disabled == true)"
 						:hover-class="item.disabled == true ? 'none' : 'ms-fd__row--pressed'"
@@ -87,6 +88,7 @@
 				<view
 					v-for="(item, idx) in sheetActions"
 					:key="idx"
+					:ref="(el: any) => bindMsSheetAction(el, idx, item.label, item.disabled == true)"
 					:id="'ms-fd-action-' + idx.toString()"
 					:class="sheetRowClass(idx, item.disabled == true)"
 					:hover-class="item.disabled == true ? 'none' : 'ms-fd__row--pressed'"
@@ -104,6 +106,7 @@
 			<view
 				v-if="sheetShowCancel"
 				id="ms-fd-sheet-cancel"
+				:ref="(el: any) => bindMsSheetAction(el, -1, sheetCancelText, false)"
 				class="ms-fd__sheet-cancel"
 				hover-class="ms-fd__row--pressed"
 				:hover-start-time="0"
@@ -147,6 +150,8 @@
 	import {
 		handleMsBackPress,
 		pushMsWebBackGuard,
+		pushMsWebEsc,
+		removeMsWebEsc,
 		releaseMsWebBackGuard,
 	} from '../../common/back-stack'
 	import type {
@@ -159,6 +164,11 @@
 	import { useWindowSize } from '../../common/window'
 	import { useMsConfig } from '../../common/config-context'
 	import { msThemeClass } from '../../common/theme'
+	import { bindMsSheetAction } from '../../common/sheet-keyboard'
+	// #ifdef WEB
+	import { createMsSheetKeyboard } from '../../common/sheet-keyboard'
+	import { syncMsA11y } from '../../common/a11y'
+	// #endif
 
 	const instance = getCurrentInstance()
 	const rootRef = ref<UniElement | null>(null)
@@ -168,7 +178,9 @@
 	// #ifdef WEB
 	let patchedDialogHost: HTMLElement | null = null
 	let patchedDialogBody: HTMLElement | null = null
-	let webEscBound = false
+	let savedHostPointer = ''
+	let savedHostZIndex = ''
+	let savedBodyPointer = ''
 	// #endif
 
 	const sessionId = ref<string>('')
@@ -191,6 +203,7 @@
 	const modalCloseOnMask = ref<boolean>(false)
 
 	const sheetTitle = ref<string>('')
+	const sheetRef = ref<UniElement | null>(null)
 	const sheetDesc = ref<string>('')
 	const sheetActions = ref<MsActionSheetOptionItem[]>([] as MsActionSheetOptionItem[])
 	const sheetCancelText = ref<string>('')
@@ -349,6 +362,7 @@
 		pendingSheetResult = sheetResult
 		shown.value = false
 		// #ifdef WEB
+		sheetKeys.close()
 		syncWebToastPassthrough(true)
 		if (sessionId.value.length > 0) {
 			releaseMsWebBackGuard(sessionId.value)
@@ -395,32 +409,71 @@
 	}
 
 	function onSheetPick(index: number, disabled: boolean): void {
-		if (disabled) {
-			return
-		}
 		const item = index >= 0 && index < sheetActions.value.length ? sheetActions.value[index] : null
-		msHaptic(item != null && item.danger == true ? 'medium' : 'light')
+		if (closing.value || disabled || item == null || item.disabled == true) return
+		msHaptic(item.danger == true ? 'medium' : 'light')
 		finish(false, index)
 	}
 
 	function onSheetCancel(): void {
+		if (closing.value) return
 		msHaptic('light')
 		finish(false, -1)
 	}
 
+	function onSheetKeydown(evt: any): void {
+		// #ifdef WEB
+		if (!closing.value) sheetKeys.keydown(evt, 1)
+		// #endif
+	}
+
 	// #ifdef WEB
+	const sheetKeys = createMsSheetKeyboard((index: number) => {
+		if (index == -1 && sheetShowCancel.value) onSheetCancel()
+		else onSheetPick(index, false)
+	})
+	watch(sheetRef, () => {
+		if (sheetRef.value == null || closing.value) return
+		syncMsA11y(sheetRef.value, {
+			role: 'dialog',
+			'aria-modal': 'true',
+			'aria-label': sheetTitle.value || msConfig.t('a11yActionSheet', '动作面板'),
+		})
+		sheetKeys.open(sheetRef.value)
+	}, { flush: 'post' })
+
+	let webDialogReleased = false
+	function releaseWebDialog(): void {
+		if (webDialogReleased) return
+		webDialogReleased = true
+		clearTimers()
+		sheetKeys.close()
+		if (sessionId.value.length > 0) {
+			removeMsWebEsc(sessionId.value)
+			releaseMsWebBackGuard(sessionId.value)
+		}
+		syncWebDialogHost(false, false)
+	}
+	onBeforeUnmount(releaseWebDialog)
+
+	// 同一个宿主可能多次切换穿透模式，只在第一次接管时记录原值。
+	function restoreWebDialogHost(): void {
+		if (patchedDialogHost != null) {
+			patchedDialogHost.style.pointerEvents = savedHostPointer
+			patchedDialogHost.style.zIndex = savedHostZIndex
+			patchedDialogHost = null
+		}
+		if (patchedDialogBody != null) {
+			patchedDialogBody.style.pointerEvents = savedBodyPointer
+			patchedDialogBody = null
+		}
+	}
+
 	function syncWebDialogHost(enable: boolean, passthrough: boolean): void {
+		if (enable && webDialogReleased) return
 		try {
 			if (!enable) {
-				if (patchedDialogHost != null) {
-					patchedDialogHost.style.pointerEvents = ''
-					patchedDialogHost.style.zIndex = ''
-					patchedDialogHost = null
-				}
-				if (patchedDialogBody != null) {
-					patchedDialogBody.style.pointerEvents = ''
-					patchedDialogBody = null
-				}
+				restoreWebDialogHost()
 				return
 			}
 			const raw = rootRef.value as any
@@ -428,16 +481,20 @@
 			if (dom instanceof HTMLElement) {
 				const body = dom.closest('uni-page-body') as HTMLElement | null
 				const pageHost = dom.closest('uni-page') as HTMLElement | null
+				if (pageHost != patchedDialogHost || body != patchedDialogBody) {
+					restoreWebDialogHost()
+					patchedDialogHost = pageHost
+					patchedDialogBody = body
+					savedHostPointer = pageHost?.style.pointerEvents ?? ''
+					savedHostZIndex = pageHost?.style.zIndex ?? ''
+					savedBodyPointer = body?.style.pointerEvents ?? ''
+				}
 				if (pageHost != null) {
-					// 提升 openDialogPage 宿主 <uni-page> 层级至 9999，确保轻提示/弹窗稳压主页面 ms-popup（z>=1001）之上
+					// 提升 openDialogPage 宿主层级，确保轻提示/弹窗位于主页面浮层之上。
 					pageHost.style.zIndex = '9999'
 					pageHost.style.pointerEvents = passthrough ? 'none' : ''
-					patchedDialogHost = pageHost
 				}
-				if (body != null) {
-					body.style.pointerEvents = passthrough ? 'none' : ''
-					patchedDialogBody = body
-				}
+				if (body != null) body.style.pointerEvents = passthrough ? 'none' : ''
 			}
 		} catch (_) {}
 	}
@@ -446,34 +503,19 @@
 		syncWebDialogHost(true, enable)
 	}
 
-	function onWebKeyDown(evt: KeyboardEvent): void {
-		if (evt.key != 'Escape') {
-			return
-		}
-		if (closing.value) {
-			evt.preventDefault()
-			return
-		}
-		if (kind.value == 'loading') {
+	// 由共享栈统一过滤 isComposing / defaultPrevented，再消费当前页的 Escape。
+	function onWebEscTrigger(): void {
+		if (closing.value || kind.value == 'loading') {
 			return
 		}
 		if (kind.value == 'modal' && !modalCloseOnMask.value && !modalShowCancel.value) {
 			return
 		}
-		evt.preventDefault()
+		if (kind.value == 'action-sheet') {
+			onSheetCancel()
+			return
+		}
 		finish(false, -1)
-	}
-
-	function bindWebEsc(enable: boolean): void {
-		try {
-			if (enable && !webEscBound) {
-				webEscBound = true
-				window.addEventListener('keydown', onWebKeyDown)
-			} else if (!enable && webEscBound) {
-				webEscBound = false
-				window.removeEventListener('keydown', onWebKeyDown)
-			}
-		} catch (_) {}
 	}
 	// #endif
 
@@ -576,7 +618,7 @@
 			applyToastOptions(session.toast!, false)
 		}
 		// #ifdef WEB
-		bindWebEsc(true)
+		pushMsWebEsc(id, onWebEscTrigger)
 		if (kind.value == 'modal' || kind.value == 'action-sheet' || kind.value == 'loading') {
 			pushMsWebBackGuard(id, (): boolean => {
 				if (closing.value) {
@@ -629,13 +671,11 @@
 	})
 
 	onUnload(() => {
-		clearTimers()
 		// #ifdef WEB
-		bindWebEsc(false)
-		if (sessionId.value.length > 0) {
-			releaseMsWebBackGuard(sessionId.value)
-		}
-		syncWebDialogHost(false, false)
+		releaseWebDialog()
+		// #endif
+		// #ifndef WEB
+		clearTimers()
 		// #endif
 		if (sessionId.value.length > 0) {
 			const session = getMsFeedbackDialogSession(sessionId.value)

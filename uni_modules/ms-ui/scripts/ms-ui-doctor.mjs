@@ -65,6 +65,7 @@ if (printSnippets) {
 }
 
 // 3. pages.json（注册全局顶层弹窗页 + 微信小程序内部静态子组件）
+// usingComponents 为完整对照表。仅保留已使用组件所需的映射，也可放到对应页面的 style 中。
 {
   "pages": [
     {
@@ -139,15 +140,19 @@ if (printSnippets) {
 const ROOT = path.resolve(targetDir)
 const results = []
 
-function add(level, id, title, detail, fix = '') {
-	results.push({ level, id, title, detail, fix })
+function add(level, id, title, detail, fix = '', extra = {}) {
+	results.push({ level, id, title, detail, fix, ...extra })
 }
 
 function stripJsonComments(raw) {
+	// Collect pages from both branches. A pair of alternative page entries
+	// separated by #else may omit the comma between them.
+	raw = raw.replace(/^\uFEFF/, '').replace(/^[ \t]*(#(?:ifdef|ifndef|else|endif)\b[^\r\n]*)/gm, '//$1')
 	let out = ''
 	let i = 0
 	let inStr = false
 	let quote = ''
+	let alternative = false
 	while (i < raw.length) {
 		const ch = raw[i]
 		const next = raw[i + 1]
@@ -162,13 +167,6 @@ function stripJsonComments(raw) {
 			i++
 			continue
 		}
-		if (ch === '"' || ch === "'") {
-			inStr = true
-			quote = ch
-			out += ch
-			i++
-			continue
-		}
 		if (ch === '/' && next === '*') {
 			const end = raw.indexOf('*/', i + 2)
 			i = end < 0 ? raw.length : end + 2
@@ -176,13 +174,25 @@ function stripJsonComments(raw) {
 		}
 		if (ch === '/' && next === '/') {
 			const nl = raw.indexOf('\n', i + 2)
+			if (/^\s*#else\b/.test(raw.slice(i + 2, nl < 0 ? raw.length : nl))) alternative = true
 			i = nl < 0 ? raw.length : nl
 			continue
+		}
+		if (/\s/.test(ch)) {
+			i++
+			continue
+		}
+		if (alternative && '}]"'.includes(out.at(-1)) && '{["'.includes(ch)) out += ','
+		alternative = false
+		if ((ch === '}' || ch === ']') && out.endsWith(',')) out = out.slice(0, -1)
+		if (ch === '"' || ch === "'") {
+			inStr = true
+			quote = ch
 		}
 		out += ch
 		i++
 	}
-	return out.replace(/,\s*([}\]])/g, '$1')
+	return out
 }
 
 function readJsonLoose(filePath) {
@@ -193,13 +203,15 @@ function readJsonLoose(filePath) {
 	}
 }
 
+const ignoredDirs = new Set(['node_modules', 'unpackage', 'dist', 'target', 'uni_modules'])
+
 function walkFiles(dir, exts, out = []) {
-	if (!fs.existsSync(dir)) return out
+	if (!fs.existsSync(dir) || fs.lstatSync(dir).isSymbolicLink()) return out
 	for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-		if (e.name === 'node_modules' || e.name === 'unpackage' || e.name === 'dist' || e.name === '.git') continue
+		if (e.name.startsWith('.') || ignoredDirs.has(e.name)) continue
 		const full = path.join(dir, e.name)
 		if (e.isDirectory()) walkFiles(full, exts, out)
-		else if (exts.some((ext) => e.name.endsWith(ext))) out.push(full)
+		else if (e.isFile() && exts.some((ext) => e.name.endsWith(ext))) out.push(full)
 	}
 	return out
 }
@@ -311,8 +323,8 @@ if (!fs.existsSync(manifestPath)) {
 const pagesPath = path.join(ROOT, 'pages.json')
 const srcPagesPath = path.join(ROOT, 'src/pages.json')
 const resolvedPagesPath = fs.existsSync(pagesPath) ? pagesPath : fs.existsSync(srcPagesPath) ? srcPagesPath : ''
+const pagesObj = resolvedPagesPath ? readJsonLoose(resolvedPagesPath) : null
 if (resolvedPagesPath) {
-	const pagesObj = readJsonLoose(resolvedPagesPath)
 	const pagesList = Array.isArray(pagesObj?.pages) ? pagesObj.pages : []
 	const dialogEntry = pagesList.find(
 		(p) => p && typeof p.path === 'string' && p.path.includes('uni_modules/ms-ui/pages/ms-feedback-dialog/ms-feedback-dialog'),
@@ -339,37 +351,10 @@ if (resolvedPagesPath) {
 		)
 	}
 
-	const requiredMpSubcomponents = [
-		'calendar-panel',
-		'cascader-panel',
-		'picker-city-panel',
-		'ms-picker-date-panel',
-		'ms-tabs-nav',
-		'illustration-art',
-	]
-	const globalUsing = pagesObj?.globalStyle?.['mp-weixin']?.usingComponents ?? {}
-	const missingMpSubcomponents = requiredMpSubcomponents.filter((k) => !globalUsing[k])
-	if (missingMpSubcomponents.length === 0) {
-		add(
-			'PASS',
-			'pages-mp-using-components',
-			'pages.json 已登记微信小程序内部静态子组件',
-			`已包含全部 ${requiredMpSubcomponents.length} 项非 easycom 子组件映射`,
-		)
-	} else {
-		add(
-			'WARN',
-			'pages-mp-using-components',
-			'pages.json 缺少微信小程序内部静态子组件登记（小程序端会静默消失）',
-			`缺失: ${missingMpSubcomponents.join(', ')}`,
-			'运行 node uni_modules/ms-ui/scripts/ms-ui-doctor.mjs . --print-snippets 复制 globalStyle["mp-weixin"].usingComponents 配置',
-		)
-	}
 }
 
 // 4. Check App.uvue (index.scss + setupMsUI)
 let appHasMsStylesOrSetup = false
-let appImportsMsUi = false
 const appUvuePath = fs.existsSync(path.join(ROOT, 'App.uvue'))
 	? path.join(ROOT, 'App.uvue')
 	: fs.existsSync(path.join(ROOT, 'src/App.uvue'))
@@ -399,7 +384,6 @@ if (appUvuePath) {
 			? path.join(ROOT, 'src/main.ts')
 			: ''
 	const mainSrc = mainTsPath ? fs.readFileSync(mainTsPath, 'utf8') : ''
-	appImportsMsUi = appSrc.includes('uni_modules/ms-ui') || mainSrc.includes('uni_modules/ms-ui')
 	const hasSetup = appSrc.includes('setupMsUI') || mainSrc.includes('setupMsUI')
 	if (hasSetup) {
 		appHasMsStylesOrSetup = true
@@ -415,26 +399,162 @@ if (appUvuePath) {
 	}
 }
 
-// 4b. Check TypeScript global component types wiring
-const tsconfigPath = path.join(ROOT, 'tsconfig.json')
-const tsconfigSrc = fs.existsSync(tsconfigPath) ? fs.readFileSync(tsconfigPath, 'utf8') : ''
-if (tsconfigSrc.includes('uni_modules/ms-ui/types/components.d.ts') || appImportsMsUi) {
-	add('PASS', 'ts-components-types', 'TypeScript 全局组件类型已接线', '可获得全部 151 个组件模板与实例方法提示')
-} else {
-	add(
-		'WARN',
-		'ts-components-types',
-		'未检测到 TypeScript 全局组件类型接线',
-		'直接使用 MsFormComponentPublicInstance 等 ref 类型时会提示找不到类型',
-		'在 tsconfig.json 的 include 中加入 "uni_modules/ms-ui/types/components.d.ts"，或在 App.uvue 引入 @/uni_modules/ms-ui',
-	)
+// 4b. Keep this check dependency-free so it also works in a freshly imported HBuilderX project.
+const declarations = 'uni_modules/ms-ui/types/components.d.ts'
+const relativePath = file => path.relative(ROOT, file).split(path.sep).join('/')
+const configPath = (dir, name) => relativePath(path.resolve(dir, name.replaceAll('\\', '/')))
+
+// A child replaces each inherited list independently. Paths belong to the declaring config.
+function projectConfig(file, seen = new Set()) {
+	if (seen.has(file) || !isConsumerPath(path.relative(ROOT, file)) || !file.endsWith('.json') ||
+		!fs.existsSync(file) || !isConsumerPath(path.relative(fs.realpathSync(ROOT), fs.realpathSync(file)))) return {}
+	const config = readJsonLoose(file)
+	if (!config) return {}
+	const dir = path.dirname(file)
+	const result = {}
+	seen.add(file)
+	for (const base of [config.extends].flat()) {
+		if (typeof base !== 'string' || !base) continue
+		const parent = path.resolve(dir, base.endsWith('.json') ? base : base + '.json')
+		Object.assign(result, projectConfig(parent, seen))
+	}
+	seen.delete(file)
+	for (const key of ['include', 'files', 'exclude', 'types']) {
+		const list = key === 'types' ? config.compilerOptions?.types : config[key]
+		if (!Array.isArray(list)) continue
+		result[key] = list.filter(p => typeof p === 'string').map(p =>
+			key === 'types' && !p.startsWith('.') ? p : configPath(dir, p))
+	}
+	return result
 }
 
-// 5. Scan consumer pages/ & components/ (plus CLI src/pages & src/components) for common Vapor & ms-ui pitfalls
-const scanDirs = ['pages', 'components', 'src/pages', 'src/components']
-const consumerFiles = []
-for (const d of scanDirs) {
-	walkFiles(path.join(ROOT, d), ['.uvue', '.scss'], consumerFiles)
+function matchesFile(file, pattern) {
+	if (file === pattern) return true
+	// TypeScript treats a directory as a recursive include. A single * stops at a separator.
+	if (!/[.*?]/.test(path.posix.basename(pattern))) pattern = (pattern ? pattern + '/' : '') + '**/*'
+	const glob = pattern.replace(/[.+^$(){}|[\]\\]/g, '\\$&').replace(/\*\*\/|\*|\?/g,
+		part => part === '**/' ? '(?:[^/]+/)*' : part === '*' ? '[^/]*' : '[^/]')
+	return new RegExp('^' + glob + '$').test(file)
+}
+
+function included(file, config) {
+	if (config.files?.includes(file)) return true
+	if (config.exclude?.some(pattern => matchesFile(file, pattern))) return false
+	return config.include ? config.include.some(pattern => matchesFile(file, pattern)) : !config.files
+}
+
+function scriptImports(source, isSfc) {
+	const scripts = isSfc
+		? [...source.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<script\b[^>]*>([\s\S]*?)<\/script\s*>/gi)].map(m => m[1])
+		: [source]
+	const imports = []
+	for (const code of scripts) {
+		// Tokenize before inspecting import syntax. Quoted examples, comments and style blocks are not imports.
+		const tokens = code.match(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|[\w$]+|[^\s]/g)
+			?.filter(t => !t.startsWith('//') && !t.startsWith('/*')) ?? []
+		for (let i = 0; i < tokens.length; i++) {
+			const keyword = tokens[i]
+			if (!['import', 'export', 'require'].includes(keyword) || tokens[i - 1] === '.') continue
+			let j = i + 1
+			if (tokens[j] === '(' && keyword !== 'export') j++
+			else if (keyword === 'require') continue
+			else if (!/^['"]/.test(tokens[j])) {
+				while (j < tokens.length && /^[\w$*,{}]+$/.test(tokens[j]) && tokens[j] !== 'from') j++
+				if (tokens[j++] !== 'from') continue
+			} else if (keyword !== 'import') continue
+			if (/^['"]/.test(tokens[j])) imports.push(tokens[j].slice(1, -1))
+		}
+	}
+	return imports
+}
+
+function checkComponentTypes() {
+	const config = projectConfig(path.join(ROOT, 'tsconfig.json'))
+	const isDeclaration = name => name === declarations || name === 'uni_modules/ms-ui/types/components'
+	if (config.types?.some(isDeclaration) || ((config.files || config.include) && included(declarations, config))) return 'PASS'
+	let level = 'WARN'
+	const files = walkFiles(ROOT, ['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs', '.tsx', '.jsx', '.uvue', '.vue'])
+	for (const file of files) {
+		const rel = relativePath(file)
+		const sfc = /\.u?vue$/.test(file)
+		const declaration = file.endsWith('.d.ts')
+		if (!declaration && /^(?:scripts|tests|docs)\//.test(rel)) continue
+		if (!sfc && !/^(?:src\/)?main\.[jt]s$/.test(rel) && !included(rel, config)) continue
+		const source = fs.readFileSync(file, 'utf8')
+		if (!source.includes('ms-ui')) continue
+		if (declaration) {
+			// A triple-slash directive is active only in the leading comments of the file.
+			const header = source.match(/^(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/)?.[0].replace(/\/\*[\s\S]*?\*\//g, '') ?? ''
+			for (const [, ref] of header.matchAll(/^\s*\/\/\/\s*<reference\s+(?:path|types)\s*=\s*["']([^'"]+)["'][^>]*\/>/gm)) {
+				if (isDeclaration(configPath(path.dirname(file), ref))) return 'PASS'
+			}
+		}
+		for (const spec of scriptImports(source, sfc)) {
+			const name = spec.startsWith('.') ? configPath(path.dirname(file), spec) : spec.replace(/^@\//, '')
+			if (/^uni_modules\/ms-ui(?:\/index(?:\.[jt]s)?|\/)?$/.test(name) || isDeclaration(name)) return 'PASS'
+			if (/^uni_modules\/ms-ui\/(?!styles\/).+/.test(name) && !/\.(?:s?css|sass|less|vue|uvue)$/.test(name)) level = 'INFO'
+		}
+	}
+	return level
+}
+
+const typesLevel = checkComponentTypes()
+if (typesLevel === 'PASS') {
+	add('PASS', 'ts-components-types', 'TypeScript 全局组件类型已接线', '已检测到组件声明或 ms-ui 统一入口')
+} else {
+	const subpaths = typesLevel === 'INFO'
+	add(typesLevel, 'ts-components-types', subpaths ? '仅检测到 ms-ui 子路径导入' : '未检测到 TypeScript 全局组件类型接线',
+		subpaths ? '可保留按需导入，单独接入模板和实例方法类型，不增加运行时代码' : '仅引入主题样式不会加载组件声明',
+		'在 tsconfig.json 的 files 数组中追加 "' + declarations + '"，或在已纳入编译的根目录声明文件顶部添加 /// <reference path="./' + declarations + '" />')
+}
+
+// 5. Scan consumer code and merge page paths registered outside conventional folders.
+const scanDirs = ['pages', 'subpackages', 'components', 'src/pages', 'src/subpackages', 'src/components']
+const consumerFiles = new Set()
+const pageUvueFiles = new Set()
+const pageUsing = new Map()
+const sourceRoot = resolvedPagesPath ? path.dirname(resolvedPagesPath) : ROOT
+
+// Only follow host .uvue files inside this project, never dependency or build trees.
+function consumerUvue(base, name) {
+	const file = path.resolve(base, name.endsWith('.uvue') ? name : name + '.uvue')
+	if (!isConsumerPath(path.relative(ROOT, file))) return null
+	if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null
+	const real = path.relative(fs.realpathSync(ROOT), fs.realpathSync(file))
+	return isConsumerPath(real) && real.endsWith('.uvue') ? file : null
+}
+
+function isConsumerPath(relative) {
+	return !path.isAbsolute(relative) && !relative.split(path.sep).some((part) => part.startsWith('.') || ignoredDirs.has(part))
+}
+
+for (const dir of scanDirs) {
+	for (const file of walkFiles(path.join(ROOT, dir), ['.uvue', '.scss'])) {
+		consumerFiles.add(file)
+		if (file.endsWith('.uvue') && !path.relative(ROOT, file).split(path.sep).includes('components')) {
+			pageUvueFiles.add(file)
+		}
+	}
+}
+
+function registerPages(pages, prefix = '') {
+	if (!Array.isArray(pages) || typeof prefix !== 'string') return
+	for (const page of pages) {
+		const name = typeof page === 'string' ? page : page?.path
+		if (typeof name !== 'string' || !name) continue
+		const file = consumerUvue(sourceRoot, path.join(prefix, name).replace(/^[/\\]+/, ''))
+		if (file) {
+			pageUvueFiles.add(file)
+			consumerFiles.add(file)
+			pageUsing.set(file, page?.style?.['mp-weixin']?.usingComponents ?? {})
+		}
+	}
+}
+registerPages(pagesObj?.pages)
+for (const groups of [pagesObj?.subPackages, pagesObj?.subpackages]) {
+	if (Array.isArray(groups)) {
+		for (const group of groups) registerPages(group?.pages, group?.root)
+	}
 }
 
 let illegalMedia = 0
@@ -472,7 +592,7 @@ for (const f of consumerFiles) {
 }
 
 if (illegalMedia === 0 && flattenVif === 0 && varNoFallback === 0) {
-	add('PASS', 'consumer-vapor-redlines', `业务源码蒸汽规范扫描通过（${consumerFiles.length} 个文件）`, '0 非授权 @media、0 flatten+v-if、0 无回退 --ms-* 变量')
+	add('PASS', 'consumer-vapor-redlines', `业务源码蒸汽规范扫描通过（${consumerFiles.size} 个文件）`, '0 非授权 @media、0 flatten+v-if、0 无回退 --ms-* 变量')
 } else {
 	add(
 		'WARN',
@@ -483,49 +603,222 @@ if (illegalMedia === 0 && flattenVif === 0 && varNoFallback === 0) {
 	)
 }
 
-// 6. Check at least one page binds theme root when ms-ui theme styles or setupMsUI are active
-const pageUvueFiles = consumerFiles.filter((f) => {
-	const rel = path.relative(ROOT, f).replace(/\\/g, '/')
-	return f.endsWith('.uvue') && (rel.startsWith('pages/') || rel.startsWith('src/pages/'))
-})
-if (appHasMsStylesOrSetup && pageUvueFiles.length > 0) {
-	const hasThemeBinding = pageUvueFiles.some((f) => {
-		const raw = fs.readFileSync(f, 'utf8')
-		return (
-			raw.includes('msThemeClass') ||
-			raw.includes('<ms-page') ||
-			raw.includes('auto-theme') ||
-			raw.includes('<ms-config-provider')
-		)
-	})
-	if (hasThemeBinding) {
-		add('PASS', 'pages-theme-binding', '页面已绑定主题根类或使用 <ms-page> / <ms-config-provider>', '暗黑模式、品牌预设与适老化大字可正常生效')
+// 6. Check actual usage. An unused import or an unrelated component cannot bind a page.
+const normalizeTag = (tag) => tag.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+const componentCache = new Map()
+const sourceCache = new Map()
+
+function resolveWrapper(file, tag, imports) {
+	const spec = imports.get(tag)
+	if (spec) {
+		if (spec.startsWith('@/')) return consumerUvue(sourceRoot, spec.slice(2))
+		if (spec.startsWith('.')) return consumerUvue(path.dirname(file), spec)
+		return null
+	}
+	if (!componentCache.has(tag)) {
+		const name = path.join('components', tag, tag)
+		const bases = new Set([sourceRoot, ROOT, path.join(ROOT, 'src')])
+		let resolved = null
+		for (const base of bases) {
+			resolved = consumerUvue(base, name)
+			if (resolved) break
+		}
+		componentCache.set(tag, resolved)
+	}
+	return componentCache.get(tag)
+}
+
+// Theme detection sees every branch. For MP usage, ignore inactive template
+// branches while retaining both sides of unknown custom build conditions.
+function templateTags(source) {
+	const template = source.match(/<template\b[^>]*>([\s\S]*)<\/template\s*>/i)?.[1] ?? ''
+	const tags = new Set()
+	const mpTags = new Set()
+	const conditions = []
+	for (const [, comment, tag] of template.matchAll(/<!--([\s\S]*?)-->|<([a-z][\w-]*)(?=[\s/>])/gi)) {
+		if (tag) {
+			const name = normalizeTag(tag)
+			tags.add(name)
+			if (!conditions.includes(false)) mpTags.add(name)
+			continue
+		}
+		const directive = comment.trim().match(/^#(ifdef|ifndef|else|endif)\b\s*(.*)$/)
+		if (!directive) continue
+		const [, kind, expression] = directive
+		if (kind === 'endif') conditions.pop()
+		else if (kind === 'else') {
+			if (conditions.at(-1) != null) conditions.push(!conditions.pop())
+		} else {
+			const targets = expression.split(/\s*\|\|\s*/)
+			const known = targets.every((t) => /^(?:WEB|H5|MP|APP|VUE[23]|UNI-APP-X|(?:MP|APP)-[\w-]+)$/.test(t))
+			const active = targets.some((t) => ['MP', 'MP-WEIXIN', 'VUE3', 'UNI-APP-X'].includes(t))
+			conditions.push(known ? (kind === 'ifdef' ? active : !active) : null)
+		}
+	}
+	return { tags, mpTags }
+}
+
+function hostSource(file) {
+	if (!sourceCache.has(file)) {
+		const source = fs.readFileSync(file, 'utf8')
+		const code = stripCodeCommentsPreserveLines(source)
+		const template = code.match(/<template\b[^>]*>([\s\S]*)<\/template\s*>/i)?.[1] ?? ''
+		const { tags, mpTags } = templateTags(source)
+		const imports = new Map()
+		for (const [, alias, spec] of code.matchAll(/\bimport\s+([\w$]+)\s+from\s+['"]([^'"]+)['"]/g)) {
+			imports.set(normalizeTag(alias), spec)
+		}
+		const classBindings = [...template.matchAll(/(?:v-bind:|:)class\s*=\s*(["'])(.*?)\1/gs)].map(m => m[2]).join(' ')
+		const usesThemeClass = /\bmsThemeClass\s*\(/.test(classBindings) ||
+			[...code.matchAll(/\b(?:const|let)\s+(\w+)\s*=\s*(?:(?!\b(?:const|let|function)\b)[\s\S]){0,300}?\bmsThemeClass\s*\(/g)]
+				.some(([, name]) => classBindings.split(/\W+/).includes(name))
+		const direct = tags.has('ms-page') || tags.has('ms-config-provider') || usesThemeClass ||
+			/\s:?auto-theme(?=[\s=/>])(?!\s*=\s*['"]false['"])/.test(template)
+		sourceCache.set(file, { direct, imports, tags, mpTags })
+	}
+	return sourceCache.get(file)
+}
+
+function themeBinding(file, unknown, seen = new Set()) {
+	if (seen.has(file)) return null
+	seen.add(file)
+	const { direct, imports, tags } = hostSource(file)
+	if (direct) return []
+	const root = tags.values().next().value
+	for (const tag of tags) {
+		const child = resolveWrapper(file, tag, imports)
+		if (!child) {
+			// An unresolved host wrapper is not proof of either coverage or a missing binding.
+			if (tag === root && !tag.startsWith('ms-') &&
+				(imports.has(tag) || (tag.includes('-') && !nativeRoots.has(tag)))) unknown.add(tag)
+			continue
+		}
+		const chain = themeBinding(child, unknown, seen)
+		if (chain) return [tag, ...chain]
+	}
+	return null
+}
+
+const nativeRoots = new Set(['scroll-view', 'swiper-item', 'list-view', 'list-item', 'page-container',
+	'root-portal', 'movable-area', 'movable-view', 'web-view', 'cover-view', 'rich-text', 'page-meta'])
+
+if (appHasMsStylesOrSetup && pageUvueFiles.size > 0) {
+	const pages = []
+	const wrappers = new Set()
+	for (const file of [...pageUvueFiles].sort()) {
+		const unknown = new Set()
+		const chain = themeBinding(file, unknown)
+		const status = chain ? (chain.length ? 'wrapped' : 'direct') : (unknown.size ? 'unknown' : 'unbound')
+		pages.push({ page: relativePath(file), status, wrappers: chain ?? [...unknown] })
+		for (const tag of chain ?? []) wrappers.add('<' + tag + '>')
+	}
+	const direct = pages.filter(p => p.status === 'direct').length
+	const wrapped = pages.filter(p => p.status === 'wrapped').length
+	const missing = pages.filter(p => p.status === 'unbound')
+	const unresolved = pages.filter(p => p.status === 'unknown')
+	const summary = (label, rows) => rows.length ? '，' + label + ' ' + rows.length + ' 个（' +
+		rows.slice(0, 5).map(p => [p.page, ...p.wrappers].join(' → ')).join(', ') + (rows.length > 5 ? ' 等' : '') + '）' : ''
+	const detail = `已扫描 ${pages.length} 个页面文件，直接绑定 ${direct} 个，包装组件绑定 ${wrapped} 个` +
+		(wrappers.size ? '，识别到 ' + [...wrappers].join(' / ') : '') +
+		summary('未绑定', missing) + summary('包装组件待确认', unresolved)
+	const level = missing.length ? 'WARN' : unresolved.length ? 'INFO' : 'PASS'
+	const title = missing.length ? '部分页面未检测到主题根类' : unresolved.length ? '存在无法解析的页面包装组件' : '全部页面已检测到主题绑定'
+	add(level, 'pages-theme-binding', title, detail,
+		level === 'PASS' ? '' : '核对列出的页面根组件，使用 <ms-page> 或绑定 msThemeClass()', { pages })
+}
+
+// 7. Static MP children are not easycom tags. The generated registry describes
+// the remaining component graph, including dependencies inside private panels.
+const mpChildren = new Map([
+	['ms-calendar', 'calendar-panel'],
+	['ms-cascader', 'cascader-panel'],
+	['ms-picker-city', 'picker-city-panel'],
+	['ms-picker-date', 'ms-picker-date-panel'],
+	['ms-tabs', 'ms-tabs-nav'],
+	['ms-empty', 'illustration-art'],
+	['ms-image', 'illustration-art'],
+	['ms-image-viewer', 'illustration-art'],
+	['ms-cropper', 'illustration-art'],
+	['ms-waterfall', 'illustration-art'],
+])
+const mpChildNames = new Set(mpChildren.values())
+
+function requiredMpChildren(page, dependencies) {
+	// Walk only wrappers rendered by this page. Unused files in components/
+	// must not force extra entries into the mini program's main package.
+	const files = new Set([page])
+	const components = new Set()
+	for (const file of files) {
+		const { mpTags, imports } = hostSource(file)
+		for (const tag of mpTags) {
+			const wrapper = resolveWrapper(file, tag, imports)
+			if (wrapper) {
+				files.add(wrapper)
+				continue
+			}
+			const alias = imports.get(tag)?.match(/\/components\/(ms-[\w-]+)\/\1(?:\.uvue)?$/)
+			components.add(alias?.[1] ?? tag)
+		}
+	}
+	// Set iteration visits newly added dependencies once, including indirect
+	// paths such as ms-page -> ms-empty -> illustration-art.
+	const required = new Set()
+	for (const tag of components) {
+		if (mpChildren.has(tag)) required.add(mpChildren.get(tag))
+		if (mpChildNames.has(tag)) required.add(tag)
+		for (const dependency of dependencies.get(tag) ?? []) components.add(dependency)
+	}
+	return required
+}
+
+if (resolvedPagesPath) {
+	const registry = readJsonLoose(path.join(msUiDir, 'registry.json')) ?? readJsonLoose(new URL('../registry.json', import.meta.url))
+	const dependencies = new Map()
+	for (const item of Array.isArray(registry?.items) ? registry.items : []) {
+		if (Array.isArray(item?.registryDependencies)) dependencies.set(item.name, item.registryDependencies)
+	}
+	const globalUsing = pagesObj?.globalStyle?.['mp-weixin']?.usingComponents ?? {}
+	const required = new Set()
+	const missing = new Map()
+	for (const file of pageUvueFiles) {
+		const local = pageUsing.get(file)
+		for (const child of requiredMpChildren(file, dependencies)) {
+			required.add(child)
+			if (globalUsing[child] || local?.[child]) continue
+			if (!missing.has(child)) missing.set(child, [])
+			missing.get(child).push(path.relative(ROOT, file).split(path.sep).join('/'))
+		}
+	}
+	const summary = `已核验 ${required.size - missing.size}/${required.size} 项必需映射`
+	if (missing.size === 0) {
+		const unused = mpChildNames.size - required.size
+		add('PASS', 'pages-mp-using-components', '微信小程序内部静态子组件按需登记检查通过',
+			summary + (unused ? `，未使用的 ${unused} 项可省略以保留 tree-shaking` : '（全部 6 项）'))
 	} else {
-		add(
-			'WARN',
-			'pages-theme-binding',
-			'页面未绑定主题根类，暗黑模式/品牌预设/大字可能静默不生效',
-			`已扫描 ${pageUvueFiles.length} 个页面文件，未检测到 msThemeClass / <ms-page> / auto-theme / <ms-config-provider>`,
-			'使用 <ms-page title="标题"> 包裹页面（默认 autoTheme: true），或在页面根 <view> 上绑定 :class="msThemeClass(\'page\')"',
-		)
+		const locations = [...missing].map(([name, files]) =>
+			`${name}（${files.slice(0, 3).join(', ')}${files.length > 3 ? ' 等 ' + files.length + ' 页' : ''}）`)
+		add('WARN', 'pages-mp-using-components', 'pages.json 缺少已使用的微信小程序内部静态子组件登记',
+			`${summary}，缺失: ${locations.join('、')}`,
+			'对照 --print-snippets，仅在对应页面 style 或 globalStyle 的 ["mp-weixin"].usingComponents 补充缺失映射')
 	}
 }
 
 const errors = results.filter((r) => r.level === 'ERROR')
 const warns = results.filter((r) => r.level === 'WARN')
 const passes = results.filter((r) => r.level === 'PASS')
+const infos = results.filter((r) => r.level === 'INFO')
 
 if (jsonMode) {
-	console.log(JSON.stringify({ root: ROOT, passes: passes.length, warns: warns.length, errors: errors.length, results }, null, 2))
+	console.log(JSON.stringify({ root: ROOT, passes: passes.length, infos: infos.length, warns: warns.length, errors: errors.length, results }, null, 2))
 } else {
 	console.log(`ms-ui-doctor: ${ROOT}`)
 	for (const r of results) {
-		const tag = r.level === 'PASS' ? '[PASS]' : r.level === 'WARN' ? '[WARN]' : '[FAIL]'
+		const tag = r.level === 'ERROR' ? '[FAIL]' : '[' + r.level + ']'
 		console.log(`${tag} ${r.id} — ${r.title}`)
 		if (r.detail) console.log(`       ${r.detail}`)
 		if (r.fix) console.log(`       修复: ${r.fix}`)
 	}
-	console.log(`\nMS_UI_DOCTOR_SUMMARY: ${passes.length} PASS, ${warns.length} WARN, ${errors.length} ERROR`)
+	console.log(`\nMS_UI_DOCTOR_SUMMARY: ${passes.length} PASS, ${infos.length} INFO, ${warns.length} WARN, ${errors.length} ERROR`)
 }
 
 if (errors.length > 0 || (strictMode && warns.length > 0)) {

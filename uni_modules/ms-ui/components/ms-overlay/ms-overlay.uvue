@@ -213,8 +213,8 @@
 
 	// #ifdef WEB
 	function setWebScrollLock(locked: boolean): void {
-		if (typeof document == 'undefined' || document.body == null) return
-		if (locked && props.lockScroll) {
+		if (locked) {
+			if (typeof document == 'undefined' || document.body == null) return
 			if (!holdingWebLock) {
 				holdingWebLock = true
 				if (webOverlayLockCount == 0) {
@@ -226,7 +226,7 @@
 		} else if (holdingWebLock) {
 			holdingWebLock = false
 			webOverlayLockCount = Math.max(0, webOverlayLockCount - 1)
-			if (webOverlayLockCount == 0) {
+			if (webOverlayLockCount == 0 && typeof document != 'undefined' && document.body != null) {
 				document.body.style.overflow = webOverlaySavedOverflow
 			}
 		}
@@ -275,7 +275,6 @@
 		everOpened.value = true
 		rendered.value = true
 		// #ifdef WEB
-		setWebScrollLock(true)
 		syncEscListener(true)
 		// #endif
 		const dur = immediate ? 0 : safeDuration.value
@@ -420,7 +419,6 @@
 		const seq = ++animSeq
 		const dur = safeDuration.value
 		// #ifdef WEB
-		setWebScrollLock(false)
 		syncEscListener(false)
 		// #endif
 		const finishClose = (fromOnFinish: boolean = false): void => {
@@ -551,9 +549,12 @@
 	}
 
 	function onCloseKeydown(e: any): void {
-		const key = e != null && e.key != null ? String(e.key) : ''
+		// Escape 等非激活键必须继续冒泡到页面共享栈。
+		if (e == null || e.isComposing || e.defaultPrevented || e.repeat) return
+		const key = e.key != null ? String(e.key) : ''
 		if (key == 'Enter' || key == ' ') {
-			if (e != null && typeof e.preventDefault == 'function') {
+			if (typeof e.stopPropagation == 'function') e.stopPropagation()
+			if (typeof e.preventDefault == 'function') {
 				e.preventDefault()
 			}
 			onCloseBtnClick()
@@ -577,6 +578,12 @@
 		closeOverlay()
 	}
 
+	// #ifdef WEB
+	// 锁归属只由当前可见性和开关决定。切换开关不重播动画，也不改变 Esc 栈顺序。
+	const wantsWebLock = computed((): boolean => isOpenProp.value && props.lockScroll)
+	watch(wantsWebLock, setWebScrollLock)
+	// #endif
+
 	watch(
 		(): boolean => isOpenProp.value,
 		(v: boolean) => {
@@ -587,6 +594,9 @@
 
 	onMounted(() => {
 		isDestroy = false
+		// #ifdef WEB
+		setWebScrollLock(wantsWebLock.value)
+		// #endif
 		if (isOpenProp.value) {
 			openFade(true)
 		}
@@ -627,7 +637,7 @@
 				:hover-start-time="0"
 				:hover-stay-time="70"
 				@click.stop="onCloseBtnClick"
-				@keydown.stop="onCloseKeydown"
+				@keydown="onCloseKeydown"
 			>
 				<ms-icon name="close" size="md" tone="inverse" :pressable="false" />
 			</view>
@@ -640,7 +650,7 @@
 				:hover-start-time="0"
 				:hover-stay-time="70"
 				@click.stop="onCloseBtnClick"
-				@keydown.stop="onCloseKeydown"
+				@keydown="onCloseKeydown"
 			>
 				<ms-icon name="close" size="md" tone="inverse" :pressable="false" />
 			</view>

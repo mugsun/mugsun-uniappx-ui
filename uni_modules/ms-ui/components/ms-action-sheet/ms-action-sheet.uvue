@@ -2,6 +2,10 @@
 	import { useMsConfig } from '../../common/config-context'
 	import { normalizeMsTone } from '../../common/semantic'
 	import { syncMsA11y } from '../../common/a11y'
+	import { bindMsSheetAction } from '../../common/sheet-keyboard'
+	// #ifdef WEB
+	import { createMsSheetKeyboard } from '../../common/sheet-keyboard'
+	// #endif
 	import { msNextTick } from '../../common/next-tick'
 	import { useSafeArea } from '../../common/safe-area'
 	import { useWindowSize } from '../../common/window'
@@ -359,14 +363,40 @@
 		}
 	})
 
-	function onCancel(): void {
-		if (!isOpen.value || interactionLocked.value) return
+	function notifyCancel(): boolean {
+		if (!isOpen.value || interactionLocked.value) return false
 		interactionLocked.value = true
 		if (props.haptic) {
 			msConfig.triggerHaptic('light')
 		}
 		emit('cancel')
-		close()
+		return true
+	}
+
+	function onCancel(): void {
+		if (notifyCancel()) close()
+	}
+
+	// #ifdef WEB
+	const sheetKeys = createMsSheetKeyboard((index: number) => {
+		if (index == -1 && props.showCancel) onCancel()
+		else if (index >= 0 && index < normalized.value.length) onSelect(normalized.value[index])
+	})
+	watch([isOpen, sheetRef], () => {
+		if (isOpen.value && sheetRef.value != null) {
+			syncA11y()
+			sheetKeys.open(sheetRef.value)
+		} else {
+			sheetKeys.close()
+		}
+	}, { flush: 'post' })
+	onBeforeUnmount(sheetKeys.close)
+	// #endif
+
+	function onSheetKeydown(evt: any): void {
+		// #ifdef WEB
+		if (isOpen.value) sheetKeys.keydown(evt, props.theme == 'grid' ? 4 : 1)
+		// #endif
 	}
 
 	function onPopupVisible(value: boolean): void {
@@ -392,12 +422,14 @@
 		:body-padding="false"
 		:body-swipe-to-close="!useListScroll"
 		:close-on-overlay-click="effectiveOverlayClose"
+		:close-on-esc="!interactionLocked && (showCancel || effectiveOverlayClose)"
+		@escape="notifyCancel"
 		:before-close="checkClose"
 		:haptic="haptic"
 		:z-index="zIndex"
 		@update:visible="onPopupVisible"
 	>
-		<view ref="sheetRef" :class="sheetClass">
+		<view ref="sheetRef" :class="sheetClass" @keydown="onSheetKeydown">
 			<view v-if="title.length > 0 || resolvedDesc.length > 0" class="ms-action-sheet__desc-box">
 				<text v-if="title.length > 0" class="ms-action-sheet__title" :max-lines="headerLines">{{ title }}</text>
 				<text v-if="resolvedDesc.length > 0" class="ms-action-sheet__desc" :max-lines="headerLines">{{ resolvedDesc }}</text>
@@ -408,6 +440,7 @@
 					<view
 						v-for="item in normalized"
 						:key="item.index"
+						:ref="(el: any) => bindMsSheetAction(el, item.index, item.label, item.disabled)"
 						:class="itemClass(item)"
 						:hover-class="rowHoverClass(item)"
 						:hover-start-time="0"
@@ -435,6 +468,7 @@
 					<view
 						v-for="item in normalized"
 						:key="item.index"
+						:ref="(el: any) => bindMsSheetAction(el, item.index, item.label, item.disabled)"
 						:class="itemClass(item)"
 						:hover-class="tileHoverClass(item)"
 						:hover-start-time="0"
@@ -457,6 +491,7 @@
 				<view
 					v-for="item in normalized"
 					:key="item.index"
+					:ref="(el: any) => bindMsSheetAction(el, item.index, item.label, item.disabled)"
 					:class="itemClass(item)"
 					:hover-class="rowHoverClass(item)"
 					:hover-start-time="0"
@@ -482,6 +517,7 @@
 				<view
 					v-for="item in normalized"
 					:key="item.index"
+					:ref="(el: any) => bindMsSheetAction(el, item.index, item.label, item.disabled)"
 					:class="itemClass(item)"
 					:hover-class="tileHoverClass(item)"
 					:hover-start-time="0"
@@ -505,6 +541,7 @@
 			</view>
 			<view
 				v-if="showCancel"
+				:ref="(el: any) => bindMsSheetAction(el, -1, resolvedCancelText, false)"
 				:class="cancelClass"
 				:hover-class="interactionLocked ? 'none' : 'ms-action-sheet__cancel--pressed'"
 				:hover-start-time="0"

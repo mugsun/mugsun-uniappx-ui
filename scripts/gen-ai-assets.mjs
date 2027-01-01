@@ -12,11 +12,31 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createExposeTypes } from './lib/expose-signatures.mjs'
 import { exposedMethodNames, normalizePosix, parseTsAst, parseUvueSfc, templateDependencies, walkBabelAst, walkTemplateAst } from './lib/ast-loader.mjs'
 
-const ROOT = path.resolve(process.argv[2] ?? '.')
+const args = process.argv.slice(2)
+const checkOnly = args.includes('--check')
+const ROOT = path.resolve(args.find((arg) => arg !== '--check') ?? '.')
 const UNI_MODS = path.join(ROOT, 'uni_modules')
 const OUT_BASE = path.join(UNI_MODS, 'ms-ui')
+const exposeTypes = createExposeTypes(path.join(OUT_BASE, 'types'), resolveRelativeTsFile)
+
+// --check 使用与生成完全相同的内存结果，不改写工作区（包括缺失的目录）。
+function emitAsset(name, expected) {
+	const file = path.join(OUT_BASE, name)
+	if (!checkOnly) {
+		fs.mkdirSync(path.dirname(file), { recursive: true })
+		fs.writeFileSync(file, expected)
+		return
+	}
+	const actual = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') : ''
+	if (actual === expected) return
+	const lines = actual.split('\n')
+	const first = expected.split('\n').findIndex((line, i) => line !== lines[i])
+	console.error(`uni_modules/ms-ui/${name}:${first < 0 ? lines.length : first + 1} 生成内容与源码不一致`)
+	process.exitCode = 1
+}
 
 const pkgPath = path.join(OUT_BASE, 'package.json')
 const PKG_VERSION = fs.existsSync(pkgPath) ? JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version ?? '1.0.0' : '1.0.0'
@@ -126,7 +146,9 @@ function discoverComponents() {
 			})
 		}
 	}
-	list.sort((a, b) => (a.module === b.module ? a.name.localeCompare(b.name) : a.module.localeCompare(b.module)))
+	// Compare ASCII package and component names independently of the build host's locale.
+	const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0
+	list.sort((a, b) => compare(a.module, b.module) || compare(a.name, b.name))
 	return list
 }
 
@@ -428,6 +450,7 @@ function extractComponentInfo(entry, catalogMeta) {
 		events: [...events].sort(),
 		slots: [...slots].sort(),
 		expose: exposedMethodNames([{ ast }]),
+		signatures: exposeTypes.extract(entry, ast, scriptCode, localTypes),
 		...dependencies,
 		commonDeps: [...commonDeps].sort(),
 	}
@@ -471,7 +494,7 @@ const indexPayload = {
 	}),
 }
 const llmsIndexJson = JSON.stringify(indexPayload) + '\n'
-fs.writeFileSync(path.join(OUT_BASE, 'llms-index.json'), llmsIndexJson)
+emitAsset('llms-index.json', llmsIndexJson)
 const indexBytes = Buffer.byteLength(llmsIndexJson, 'utf8')
 if (indexBytes > 30 * 1024) {
 	console.error(`ERROR: llms-index.json exceeded 30 KB (${indexBytes} B > 30720 B)`)
@@ -517,7 +540,7 @@ for (const [cat, items] of byCat) {
 	}
 	llmsTxtLines.push('')
 }
-fs.writeFileSync(path.join(OUT_BASE, 'llms.txt'), llmsTxtLines.join('\n'))
+emitAsset('llms.txt', llmsTxtLines.join('\n'))
 
 // 3. uni_modules/ms-ui/llms-full.txt
 const fullLines = [
@@ -543,7 +566,7 @@ for (const c of all) {
 	if (c.expose.length > 0) fullLines.push(`- Expose: ${c.expose.map((x) => `\`${x}()\``).join(', ')}`)
 	fullLines.push('')
 }
-fs.writeFileSync(path.join(OUT_BASE, 'llms-full.txt'), fullLines.join('\n'))
+emitAsset('llms-full.txt', fullLines.join('\n'))
 
 // 4. uni_modules/ms-ui/registry.json
 const registry = {
@@ -567,7 +590,7 @@ const registry = {
 		expose: c.expose,
 	})),
 }
-fs.writeFileSync(path.join(OUT_BASE, 'registry.json'), JSON.stringify(registry, null, 2) + '\n')
+emitAsset('registry.json', JSON.stringify(registry, null, 2) + '\n')
 
 // 5. uni_modules/ms-ui/types/components.d.ts
 function toEventPropKey(ev) {
@@ -592,7 +615,7 @@ const dtsLines = [
 	` * 覆盖全部 ${all.length} 个组件（ms-ui 及可选 ms-* 套件），含完整 props、emits、slots 与 defineExpose 实例方法。`,
 	' */',
 	"import type { DefineComponent } from 'vue'",
-	"import type { MsChatMessageInput, MsFormRule } from './index'",
+	...exposeTypes.declarations(),
 	'',
 	"declare module 'vue' {",
 	'  export interface GlobalComponents {',
@@ -602,7 +625,7 @@ for (const c of all) {
 	const eventMembers = c.events.map((ev) => `${toEventPropKey(ev)}?: (...args: any[]) => any`)
 	const allProps = [...propMembers, ...eventMembers].join('; ')
 	const propsObj = allProps ? `{ ${allProps} }` : '{}'
-	const instMembers = c.expose.map((m) => `${m}: (...args: any[]) => any`)
+	const instMembers = [...c.signatures]
 	if (c.slots.length > 0) {
 		const slotMap = c.slots.map((s) => `'${s}'?: (props?: any) => any`).join('; ')
 		instMembers.push(`$slots?: { ${slotMap} }`)
@@ -614,8 +637,7 @@ for (const c of all) {
 	}
 }
 dtsLines.push('  }', '}', '')
-fs.mkdirSync(path.join(OUT_BASE, 'types'), { recursive: true })
-fs.writeFileSync(path.join(OUT_BASE, 'types/components.d.ts'), dtsLines.join('\n'))
+emitAsset('types/components.d.ts', dtsLines.join('\n'))
 
 // 6. uni_modules/ms-ui/web-types.json
 const webTypes = {
@@ -670,8 +692,8 @@ const webTypes = {
 		},
 	},
 }
-fs.writeFileSync(path.join(OUT_BASE, 'web-types.json'), JSON.stringify(webTypes, null, 2) + '\n')
+emitAsset('web-types.json', JSON.stringify(webTypes, null, 2) + '\n')
 
-console.log(
+if (!process.exitCode) console.log(
 	`GEN_AI_ASSETS_PASS: ${all.length} components -> llms-index.json (${indexBytes} B), llms.txt, llms-full.txt, registry.json, components.d.ts, web-types.json`,
 )

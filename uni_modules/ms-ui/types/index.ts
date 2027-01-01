@@ -91,6 +91,21 @@ export type MsUploadFile = {
 
 export type MsFormRuleTrigger = 'change' | 'blur' | 'submit'
 
+export type MsFormFieldError = {
+	name: string
+	label?: string
+	message: string
+}
+
+export type MsFormValidateOptions = {
+	silent?: boolean
+}
+
+export type MsFormValidateResult = {
+	valid: boolean
+	errors: MsFormFieldError[]
+}
+
 export type MsFormRule<T = unknown> = {
 	required?: boolean
 	message?: string

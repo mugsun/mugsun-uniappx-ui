@@ -7,7 +7,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
+import assert from 'node:assert/strict'
 
 const AUDIT_SCRIPT = path.resolve('scripts/systemic-audit.mjs')
 
@@ -22,6 +23,25 @@ function runAudit(root, extraArgs = []) {
 }
 
 const cases = [
+	{
+		name: 'Types rejects erased exposed methods independently of emit props',
+		rule: 'Types',
+		mustMatch: 'MsPopup.open 的参数和返回值均退化为 any',
+		files: { 'uni_modules/ms-ui/types/components.d.ts':
+			"declare module 'vue' { interface GlobalComponents { MsPopup: DefineComponent<{}, { open: (...args: any[]) => any }> } }" },
+	},
+	{
+		name: 'ListenerLeak catches unbalanced shared Escape registration',
+		rule: 'ListenerLeak',
+		mustMatch: 'removeMsWebEsc',
+		files: { 'uni_modules/ms-ui/common/dialog.ts': "pushMsWebEsc('v1', close)" },
+	},
+	{
+		name: 'ListenerLeak catches omitted focus release',
+		rule: 'ListenerLeak',
+		mustMatch: 'keys.close',
+		files: { 'uni_modules/ms-ui/common/dialog.ts': 'const keys = createMsSheetKeyboard(select)' },
+	},
 	{
 		name: 'UndefinedScssVar catches nonexistent $ms-font-ghost even with @import tokens.scss',
 		rule: 'UndefinedScssVar',
@@ -633,6 +653,69 @@ try {
 		}
 	}
 
+	// 生成一份完整的旧版本，再只改组件签名。三个 API 资产都必须报错，检查过程不能自修复。
+	const fixture = fs.mkdtempSync(path.join(tmpBase, 'props-'))
+	const component = 'uni_modules/ms-ui/components/ms-demo/ms-demo.uvue'
+	const source = (props) => `<script setup lang="ts">defineProps<{${props}}>()</script><template><view /></template>`
+	writeFixture(fixture, component, source('current?: number'))
+	writeFixture(fixture, 'uni_modules/ms-ui/SKILL.md', 'demo')
+	execFileSync(process.execPath, [path.resolve('scripts/gen-ai-assets.mjs'), fixture])
+	const clean = runAudit(fixture, ['--only', 'AiAssetsSync'])
+	assert.equal(clean.status, 0, clean.stderr)
+	const assets = ['types/components.d.ts', 'llms-full.txt', 'web-types.json']
+	const readAsset = (name) => fs.readFileSync(path.join(fixture, 'uni_modules/ms-ui', name), 'utf8')
+	const originals = assets.map(readAsset)
+	for (const props of ['current?: number | null', "current?: number; clearTrigger?: 'focus' | 'always'"]) {
+		writeFixture(fixture, component, source(props))
+		const drift = runAudit(fixture, ['--only', 'AiAssetsSync'])
+		const report = drift.stdout + drift.stderr
+		assert.equal(drift.status, 1, report)
+		assert.match(report, /\[AiAssetsSync\]/)
+		for (const name of assets) assert.ok(report.includes(name + ':'), report)
+		assert.deepEqual(assets.map(readAsset), originals)
+	}
+	passed++
+	console.log('PASS [Base-Fail] AiAssetsSync detects stale nullable and missing union props without rewriting files')
+
+	// Keep names constant so a registry-only check cannot detect these changes.
+	const api = `<script setup lang="ts">
+type Choice = 'left' | 'right'
+function show(side: Choice = 'left'): void {}
+const lookup = async (key?: string | null): Promise<number> => 1
+defineExpose({ open: show, lookup, reset(): void {}, join: (...parts: string[]): string => parts.join() })
+</script><template><view /></template>`
+	writeFixture(fixture, component, api)
+	const generate = () => execFileSync(process.execPath, [path.resolve('scripts/gen-ai-assets.mjs'), fixture])
+	generate()
+	const outputs = [...assets, 'llms-index.json', 'llms.txt', 'registry.json']
+	const baseline = outputs.map(readAsset)
+	assert.match(baseline[0], /open: \(side\?: Choice\) => void/)
+	assert.match(baseline[0], /lookup: \(key\?: string \| null\) => Promise<number>/)
+	assert.match(baseline[0], /reset: \(\) => void/)
+	assert.match(baseline[0], /join: \(\.\.\.parts: string\[\]\) => string/)
+	generate()
+	assert.deepEqual(outputs.map(readAsset), baseline)
+	for (const mutated of [
+		api.replace('string | null', 'string'),
+		api.replace('Promise<number>', 'Promise<boolean>'),
+		api.replace("'left' | 'right'", "'left' | 'right' | 'top'"),
+		api.replace("side: Choice = 'left'", 'side: Choice'),
+	]) {
+		writeFixture(fixture, component, mutated)
+		const drift = runAudit(fixture, ['--only', 'AiAssetsSync'])
+		assert.equal(drift.status, 1, drift.stderr)
+		assert.match(drift.stdout + drift.stderr, /\[AiAssetsSync\][\s\S]*types\/components\.d\.ts:/)
+		assert.deepEqual(outputs.map(readAsset), baseline)
+	}
+	writeFixture(fixture, component, api)
+	for (const name of outputs) writeFixture(fixture, 'uni_modules/ms-ui/' + name, readAsset(name) + '\n')
+	const drift = runAudit(fixture, ['--only', 'AiAssetsSync'])
+	assert.equal(drift.status, 1)
+	for (const name of outputs) assert.ok((drift.stdout + drift.stderr).includes(name + ':'), name)
+	assert.deepEqual(outputs.map(readAsset), baseline.map(value => value + '\n'))
+	passed++
+	console.log('PASS [Base-Fail] AiAssetsSync detects signature-only drift and all six edited assets without writing')
+
 	// Head-Pass: real repo must exit 0
 	const realRes = runAudit(process.cwd())
 	if (realRes.status === 0 && realRes.stdout.includes('SYSTEMIC_AUDIT_PASS')) {
@@ -652,4 +735,4 @@ if (failed > 0) {
 	console.error(`TEST_SYSTEMIC_AUDIT_FAILED: ${failed} failed, ${passed} passed`)
 	process.exit(1)
 }
-console.log(`TEST_SYSTEMIC_AUDIT_PASS: ${passed}/${cases.length + 1} atomic negative+positive fixtures verified`)
+console.log(`TEST_SYSTEMIC_AUDIT_PASS: ${passed}/${passed + failed} atomic negative+positive fixtures verified`)

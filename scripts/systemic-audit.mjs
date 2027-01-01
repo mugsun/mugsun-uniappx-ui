@@ -19,7 +19,7 @@
  * 13. [UndefinedScssVar]  按文件真实 @import/@use 依赖图校验全仓 $ms-* SCSS 变量均已定义；
  * 14. [OnPrimaryMisuse]   禁止暗底/遮罩/滑块等非 primary 表面误消费 --ms-color-on-primary；
  * 15. [ScriptAndA11yI18n] 校验 aria-label（含三元/模板字符串）与 ms-kits DEFAULT_PERMISSION_GUIDES 零漏国际化中文；
- * 16. [AiAssetsSync]      校验 llms-index.json / llms.txt / registry.json / components.d.ts 覆盖全量组件无漂移；
+ * 16. [AiAssetsSync]      只读复算六份生成资产，含 props 联合类型、可空性与实例方法签名；
  * 17. [MpToastIconLength] 校验小程序带图标 Toast 文案防 7 字截断降级；
  * 18. [HoverStartTimeZero] 交互节点 hover-class 必须显式配 :hover-start-time="0"；
  * 19. [MpExternalClasses] 公开 ms-* 组件必须声明 externalClasses；
@@ -58,6 +58,8 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runGate } from './lib/verify-gate.mjs'
 import {
 	buildIfdefLineStacks,
 	exposedMethodNames,
@@ -622,15 +624,50 @@ if (ruleActive('Types')) {
 	const dtsPath = path.join(ROOT, 'uni_modules/ms-ui/types/components.d.ts')
 	if (fs.existsSync(dtsPath)) {
 		const dtsSrc = fs.readFileSync(dtsPath, 'utf8')
-		for (const sig of ['MsForm:', 'validate:', 'resetFields:', 'MsPopup:', 'MsPrivacyModal:', 'openSetting:']) {
-			if (!dtsSrc.includes(sig)) {
-				fail(
-					'Types',
-					'uni_modules/ms-ui/types/components.d.ts:1',
-					`缺少关键组件或 defineExpose 实例方法类型声明: ${sig}`,
-					'运行组件类型生成脚本重新生成 components.d.ts 与 web-types.json',
-				)
+		// Inspect instance members only. Variadic emit props and slots have different contracts.
+		const required = new Map([
+			['MsForm', ['validate', 'validateAsync', 'resetFields']],
+			['MsPopup', ['open', 'close']],
+			['MsPrivacyModal', ['checkAndOpen']],
+			['MsPermissionBanner', ['openSetting']],
+		])
+		let declarationAst
+		try {
+			declarationAst = parseTsAst(dtsSrc)
+		} catch (error) {
+			fail('Types', 'uni_modules/ms-ui/types/components.d.ts:' + (error.loc?.line ?? 1),
+				'无法解析实例类型声明: ' + error.message, '运行 node scripts/gen-ai-assets.mjs 重新生成组件类型')
+		}
+		if (declarationAst) walkBabelAst(declarationAst, node => {
+			if (node.type !== 'TSPropertySignature') return
+			const component = node.key.name
+			const type = node.typeAnnotation?.typeAnnotation
+			if (type?.typeName?.name !== 'DefineComponent') return
+			const instance = (type.typeParameters ?? type.typeArguments)?.params[1]
+			const members = instance?.members ?? []
+			for (const method of required.get(component) ?? []) {
+				const member = members.find(m => m.key?.name === method)
+				if (member?.typeAnnotation?.typeAnnotation.type !== 'TSFunctionType') {
+					fail('Types', 'uni_modules/ms-ui/types/components.d.ts:' + node.loc.start.line,
+						`缺少 ${component}.${method} 的实例方法声明`, '检查 defineExpose 并运行 node scripts/gen-ai-assets.mjs')
+				}
 			}
+			required.delete(component)
+			for (const member of members) {
+				const fn = member.typeAnnotation?.typeAnnotation
+				if (fn?.type !== 'TSFunctionType') continue
+				const param = (fn.parameters ?? fn.params)?.[0]
+				const arg = param?.typeAnnotation?.typeAnnotation
+				if (param?.type === 'RestElement' && arg?.elementType?.type === 'TSAnyKeyword' &&
+					(fn.typeAnnotation ?? fn.returnType)?.typeAnnotation.type === 'TSAnyKeyword') {
+					fail('Types', 'uni_modules/ms-ui/types/components.d.ts:' + member.loc.start.line,
+						`${component}.${member.key.name} 的参数和返回值均退化为 any`, '保留实例方法的真实签名并重新生成类型')
+				}
+			}
+		})
+		for (const component of required.keys()) {
+			fail('Types', 'uni_modules/ms-ui/types/components.d.ts:1', '缺少关键组件类型声明: ' + component,
+				'运行 node scripts/gen-ai-assets.mjs 重新生成组件类型')
 		}
 	}
 }
@@ -866,11 +903,24 @@ if (ruleActive('ListenerLeak')) {
 		const item = parsedCache.get(f)
 		if (listenerLeakExempt.has(item.rel)) continue
 		const called = new Map()
+		const sheetControllers = new Map()
 		let hasMutationObserver = 0
 		let hasIntersectionObserver = 0
 		let hasDisconnect = false
 		for (const sc of item.scripts) {
 			walkBabelAst(sc.ast, (node) => {
+				if (node.type === 'CallExpression' && ['pushMsWebEsc', 'removeMsWebEsc'].includes(node.callee.name)) {
+					called.set(node.callee.name, node.loc.start.line + sc.offset)
+				}
+				if (node.type === 'VariableDeclarator' && node.init?.callee?.name === 'createMsSheetKeyboard') {
+					sheetControllers.set(node.id.name, node.loc.start.line + sc.offset)
+				}
+				if (node.type === 'CallExpression' && node.callee.name === 'onBeforeUnmount') {
+					const callback = node.arguments[0]
+					if (callback?.type === 'MemberExpression' && callback.property.name === 'close') {
+						called.set(callback.object.name + '.close', node.loc.start.line + sc.offset)
+					}
+				}
 				if (
 					node.type === 'NewExpression' &&
 					node.callee?.type === 'Identifier' &&
@@ -891,6 +941,16 @@ if (ruleActive('ListenerLeak')) {
 					}
 				}
 			})
+		}
+		if (called.has('pushMsWebEsc') && !called.has('removeMsWebEsc')) {
+			fail('ListenerLeak', item.rel + ':' + called.get('pushMsWebEsc'), '缺少配对的 removeMsWebEsc()',
+				'关闭和卸载时使用相同标识移除 Escape 回调')
+		}
+		for (const [name, line] of sheetControllers) {
+			if (!called.has(name + '.close')) {
+				fail('ListenerLeak', item.rel + ':' + line, '动作面板未释放键盘焦点: ' + name + '.close',
+					'关闭及卸载时释放焦点并清理键盘状态')
+			}
 		}
 		for (const [obj, onMethod, offMethod] of listenerPairs) {
 			const onKey = `${obj}.${onMethod}`
@@ -1168,6 +1228,14 @@ if (ruleActive('AiAssetsSync', enableAiSync)) {
 				'运行 node scripts/gen-ai-assets.mjs 生成全量 AI 知识资产',
 			)
 		}
+	}
+	// 只读复算完整内容，覆盖 prop 缺失、联合类型缩窄、null 漂移及同名方法换参或返回类型变化。
+	const generator = fileURLToPath(new URL('./gen-ai-assets.mjs', import.meta.url))
+	const parity = runGate({ name: 'gen-ai-assets --check', cmd: process.execPath, args: [generator, ROOT, '--check'] }, ROOT)
+	if (parity.failure) {
+		fail('AiAssetsSync', 'uni_modules/ms-ui:1',
+			`${parity.failure} ${(parity.stderr || '').trim().slice(0, 900)}`,
+			'运行 node scripts/gen-ai-assets.mjs 重新同步全部生成资产')
 	}
 	// 计算真实组件总数（uni_modules/ms-*/components/ms-*/ms-*.uvue）
 	const entries = new Map()

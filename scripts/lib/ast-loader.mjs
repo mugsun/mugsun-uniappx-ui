@@ -128,8 +128,8 @@ export function normalizePosix(p) {
 }
 
 /** 提取组件入口 defineExpose 对象的公开名称，生成器与源码同步门禁共用。 */
-export function exposedMethodNames(scripts) {
-	const names = new Set()
+export function exposedMembers(scripts) {
+	const members = new Map()
 	for (const { ast } of scripts) {
 		walkBabelAst(ast, (node) => {
 			if (node.type !== 'CallExpression' || node.callee?.name !== 'defineExpose') return
@@ -138,11 +138,15 @@ export function exposedMethodNames(scripts) {
 			for (const prop of obj.properties) {
 				if (prop.type !== 'ObjectProperty' && prop.type !== 'ObjectMethod') continue
 				const name = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value
-				if (name) names.add(name)
+				if (name) members.set(name, prop)
 			}
 		})
 	}
-	return [...names].sort()
+	return members
+}
+
+export function exposedMethodNames(scripts) {
+	return [...exposedMembers(scripts).keys()].sort()
 }
 
 /** 递归展开本组件中实际使用的子模板，跨目录的引用由目标组件包提供。 */

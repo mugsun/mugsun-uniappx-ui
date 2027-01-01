@@ -3,7 +3,7 @@
  *
  * - Web 与微信小程序通过 uni.onWindowResize 实时监听并在卸载时解绑；
  * - App（Android / iOS / HarmonyOS）通过 uni.getWindowInfo() 读初始尺寸，
- *   并在页面 onResize 中可调用 refreshMsWindowSize() 同步全部组件。
+ *   在页面 setup 中使用 onResize(useMsWindowResizeSync()) 同步全部组件。
  */
 import { computed, onUnmounted, ref } from 'vue'
 
@@ -12,11 +12,15 @@ export type MsWindowMetrics = {
 	height: number
 }
 
+function validSize(value: number): boolean {
+	return Number.isFinite(value) && value > 0
+}
+
 function readWindowMetrics(): MsWindowMetrics {
 	try {
 		const info = uni.getWindowInfo()
-		const w = info.windowWidth > 0 ? info.windowWidth : 390
-		const h = info.windowHeight > 0 ? info.windowHeight : 844
+		const w = validSize(info.windowWidth) ? info.windowWidth : 390
+		const h = validSize(info.windowHeight) ? info.windowHeight : 844
 		return { width: w, height: h }
 	} catch (e) {
 		return { width: 390, height: 844 }
@@ -31,7 +35,7 @@ export const msWindowHeight = ref<number>(initMetrics.height)
 
 /** 手动刷新窗口尺寸（App 端可在页面 onResize 生命周期中调用） */
 export function refreshMsWindowSize(nextWidth: number = 0, nextHeight: number = 0): void {
-	if (nextWidth > 0 && nextHeight > 0) {
+	if (validSize(nextWidth) && validSize(nextHeight)) {
 		msWindowWidth.value = nextWidth
 		msWindowHeight.value = nextHeight
 		return
@@ -41,22 +45,28 @@ export function refreshMsWindowSize(nextWidth: number = 0, nextHeight: number = 
 	msWindowHeight.value = m.height
 }
 
+type WindowResizeEvent = { size?: { windowWidth: number; windowHeight: number } | null }
+
+function syncWindowResize(event?: WindowResizeEvent | null): void {
+	const size = event?.size
+	if (size != null) refreshMsWindowSize(Number(size.windowWidth), Number(size.windowHeight))
+	else refreshMsWindowSize()
+}
+
+/**
+ * App 页面 setup 调用 onResize(useMsWindowResizeSync())。先刷新一次，再返回页面回调。
+ * 由页面生命周期管理回调，不注册全局监听。缺少有效尺寸时重新读取 getWindowInfo。
+ */
+export function useMsWindowResizeSync(): (event?: WindowResizeEvent | null) => void {
+	refreshMsWindowSize()
+	return syncWindowResize
+}
+
 export function useWindowSize() {
 	refreshMsWindowSize()
-
 	// #ifdef WEB || MP
-	const onResize = (res: any) => {
-		if (res != null && res.size != null) {
-			const w = Number(res.size.windowWidth)
-			const h = Number(res.size.windowHeight)
-			if (w > 0 && h > 0) {
-				msWindowWidth.value = w
-				msWindowHeight.value = h
-				return
-			}
-		}
-		refreshMsWindowSize()
-	}
+	// 每个使用者持有独立监听标识，卸载时只解绑自己的回调。
+	const onResize = (event: WindowResizeEvent): void => syncWindowResize(event)
 
 	let listening = false
 	try {

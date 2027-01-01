@@ -95,6 +95,7 @@ export {
 
 export {
 	useWindowSize,
+	useMsWindowResizeSync,
 	refreshMsWindowSize,
 	msWindowWidth,
 	msWindowHeight,
@@ -181,6 +182,9 @@ export type {
 	MsUploadFile,
 	MsFormRule,
 	MsFormRuleTrigger,
+	MsFormFieldError,
+	MsFormValidateOptions,
+	MsFormValidateResult,
 	MsChatMessage,
 	MsChatMessageInput,
 	MsTimelineItem,

@@ -100,7 +100,7 @@
 		customClass: '',
 	})
 
-	const emit = defineEmits(['update:visible', 'update:modelValue', 'close', 'closed', 'overlay-click', 'open'])
+	const emit = defineEmits(['update:visible', 'update:modelValue', 'close', 'closed', 'overlay-click', 'open', 'escape'])
 	const msConfig = useMsConfig()
 
 	const isOpen = computed((): boolean => {
@@ -1071,7 +1071,8 @@
 	}
 
 	function onWebEscTrigger(): void {
-		if (isOpen.value && isEscDismissAllowed()) {
+		if (isOpen.value && !closingGuard && isEscDismissAllowed()) {
+			emit('escape')
 			close()
 		}
 	}
@@ -1079,15 +1080,15 @@
 	const escId = 'msp-esc-' + Math.floor(Math.random() * 100000000).toString() + '-' + Date.now().toString()
 
 	function bindWebEsc(): void {
-		if (isEscDismissAllowed()) {
-			pushMsWebEsc(escId, onWebEscTrigger)
-		} else {
-			removeMsWebEsc(escId)
-		}
+		// #ifdef WEB
+		pushMsWebEsc(escId, onWebEscTrigger)
+		// #endif
 	}
 
 	function unbindWebEsc(): void {
+		// #ifdef WEB
 		removeMsWebEsc(escId)
+		// #endif
 	}
 
 	watch([winSize.width, winSize.height], () => {
