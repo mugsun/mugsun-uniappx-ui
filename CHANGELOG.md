@@ -6,13 +6,28 @@
 
 ## [Unreleased]
 
+## [1.1.4] - 2027-01-01
+
+### 修复
+
+- 修复 `ms-footer` 在 Android 蒸汽模式下的渲染隐患与空值崩溃：改用
+  `useSlots()` 显式分流自定义插槽与默认内容，避免重型 `<slot>` 回退子树
+  与拍平/透明度过渡冲突；补齐 `links`、`text`、`logoTitle` 等属性空值守卫，
+  显式输出 `padding-bottom` 消除 `safeArea` 关闭后的内联样式残留，并将
+  Web 专用 `syncA11y` 监听收敛至 `WEB` 分支
+- 补齐 `ms-overlay` 响应式 `lockScroll` 引用计数、`useMsWindowResizeSync()`
+  与 `ms-form-item` 异步失焦校验序号作废，避免并发遮罩或慢校验误写状态
+
 ### 工程与质量
 
 - 新增 3 项 AST 永久防退化门禁并补齐负样本自测（`systemic-audit` 升至 51 项）：
   `DynamicStyleNullable`（禁 `:style` 产 `undefined`/`null`）、
   `TouchCancelPair`（`@touchstart`+`@touchend` 必配 `@touchcancel`）、
   `StatefulRegExpReuse`（禁 `/g`/`/y` 正则 `.test()` 漏置 `lastIndex = 0`）
-- `android-audit-regressions.mjs` 补齐 4 项 Android 16 P0 崩溃契约（增至 53 项）
+- `android-audit-regressions.mjs` 补齐 Android 16 P0 崩溃及 `ms-footer` 契约
+- 新增 AST 强类型组件暴露方法签名提取与负向契约测试
+  （`tests/contracts/exposed-methods.ts`），升级 `ms-ui-doctor` 配置解析
+- 同步刷新 AI 资产与 `ms-ui` 插件市场元数据至 `1.1.4`
 
 ## [1.1.3] - 2026-12-31
 
