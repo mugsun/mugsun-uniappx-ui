@@ -1,3 +1,9 @@
+## 1.1.7 (2027-01-02)
+
+- 升级 ms-table 触底加载体验：支持滚动到底部自动触发加载、加载中防重入、失败态点击重试与到底部无更多提示，并修复 Android 16 嵌套滚动容器原生触底事件漏触发与加载条文案重复问题
+- 升级 ms-table 自适应行高能力：默认保留移动端紧凑单行，按需开启列换行、最大行数省略、函数式动态行高虚拟滚动及左右冻结列同步测量，支持文本变长撑高与变短回缩，在 Android 16、iOS 26.5 与 Web 浅色和暗黑模式下三栏对齐无错位
+- 补齐 ms-loading 的 xs 尺寸支持与局部 ms-config-provider 字体缩放透传，新增表格触底加载与自适应行高交互示例，并同步刷新 AI 索引、类型声明与组件技能文档至 1.1.7
+
 ## 1.1.6 (2027-01-02)
 
 - 完成 Android 16、iOS 26.5、HarmonyOS 7.0（Mate 60）与 Web 四端真机实测与修复：解决 ms-page 滚动后弹 showMsToast 引起的顶栏越界重绘、ms-modal-page / ms-image-viewer / ms-view-tofull 状态栏重叠、ms-modal-page 鸿蒙动态挂载隐身，以及 ms-form 校验滚动、必填提示文案和 ms-between-time 底部触发条露边问题

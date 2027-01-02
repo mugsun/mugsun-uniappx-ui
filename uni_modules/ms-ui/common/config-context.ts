@@ -5,7 +5,7 @@
  * - 弹层类组件调用 useMsZIndex() 后，每次打开自动按全局/局部 zIndexBase 递增分配层级，避免弹层叠弹层互相遮挡。
  */
 import { computed, inject, ref, watch, type ComputedRef } from 'vue'
-import { msActiveDark } from './brand'
+import { msActiveDark, msActiveFontScaleLg } from './brand'
 import { getMsConfig, getMsNextZIndex } from './config'
 import { isMsHapticEnabled, msHaptic, type MsHapticStyle } from './haptic'
 import { msLocale, msT, msTDefault, msTF } from './i18n'
@@ -21,6 +21,7 @@ import {
 export type MsConfigContext = {
 	theme: 'inherit' | 'light' | 'dark'
 	isDark: boolean
+	fontScale?: 'normal' | 'lg'
 	size: string
 	haptic: boolean
 	locale: string
@@ -32,6 +33,7 @@ export type MsConfigContext = {
 export type MsConfigConsumer = {
 	hasProvider: boolean
 	isDark: ComputedRef<boolean>
+	fontScale: ComputedRef<'normal' | 'lg'>
 	size: ComputedRef<string>
 	haptic: ComputedRef<boolean>
 	locale: ComputedRef<string>
@@ -53,6 +55,10 @@ export type MsConfigConsumer = {
 export function useMsConfig(): MsConfigConsumer {
 	const injected = inject<ComputedRef<MsConfigContext> | null>('msConfig', null)
 
+	const fontScale = computed((): 'normal' | 'lg' => {
+		const local = injected != null ? injected.value.fontScale : null
+		return local ?? (msActiveFontScaleLg.value ? 'lg' : 'normal')
+	})
 	const isDark = computed((): boolean => {
 		// Provider 已解析继承链和宿主主题，画布等消费端也要跟随其再授权刷新。
 		return injected != null ? injected.value.isDark : msActiveDark.value
@@ -157,6 +163,7 @@ export function useMsConfig(): MsConfigConsumer {
 	return {
 		hasProvider: injected != null,
 		isDark,
+		fontScale,
 		size,
 		haptic,
 		locale,

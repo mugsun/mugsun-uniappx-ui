@@ -985,9 +985,26 @@ await test('[ms-config-provider] mounted inherit provider and consumers resync a
 			const onBeforeUnmount = fn => { stop = fn }
 			const defineExpose = obj => { methods = obj }
 			${script.replace(/from '\.\.\/\.\.\/common\/([a-z-]+)'/g, "from './$1.ts'")}
+			export function setScale(scale: string) { props.scale = scale }
 		`)
 		const { useMsConfig } = await env.importMod('config-context.ts')
 		const config = useMsConfig()
+		const { msActiveFontScaleLg } = await env.importMod('brand.ts')
+		const checkScale = expected => assert(config.fontScale.value === expected &&
+			provider.methods.getConfig().fontScale === expected, 'provider scale ' + expected)
+		checkScale('normal')
+		provider.setScale('lg')
+		checkScale('lg')
+		provider.setScale('')
+		checkScale('normal')
+		msActiveFontScaleLg.value = true
+		checkScale('lg')
+		for (const local of ['normal', 'default']) {
+			provider.setScale(local)
+			checkScale('normal')
+		}
+		provider.setScale('')
+		msActiveFontScaleLg.value = false
 		const dark = () => provider.methods.getConfig().isDark
 		assert(dark() && config.isDark.value, 'initial inherited dark theme lost')
 		api.revokeMsConsent()
@@ -6331,6 +6348,479 @@ await test('[H1 china-input] mode switches close custom and native focus with on
 		})
 	}
 })
+
+const tableDir = 'uni_modules/ms-ui/components/ms-table'
+const tableSource = fs.readFileSync(path.join(REPO, tableDir, 'ms-table.uvue'), 'utf8')
+
+async function withTable(fn) {
+	const modules = await loadModulesForPlatform(['WEB'], [
+		'uni_modules/ms-ui/common/runtime-safe.ts', tableDir + '/table-util.ts',
+	])
+	try {
+		await fn(await modules.importMod('table-util.ts'), modules)
+	} finally {
+		modules.cleanup()
+	}
+}
+
+await test('[ms-table] guarded heights, wrapping, measurement precedence and prefix sums', () => withTable(m => {
+	const cols = m.buildColMetas([{ key: 'name', width: 80 }], 76)
+	const rows = [{ id: 'a', name: '短' }, { id: 'b', name: '长'.repeat(30) }]
+	const key = row => row.id
+	const base = h => m.resolveBaseRowHeight(h, rows[0], 0)
+	for (const invalid of [NaN, Infinity, -Infinity, () => NaN, () => { throw Error('bad height') }]) {
+		assert(base(invalid) === 44, 'invalid height must fall back')
+	}
+	assert(base(-1) === 32 && base(() => 20) === 32 && base(64) === 64, 'height floor')
+	assert(m.resolveBaseRowHeight(NaN, {}, 0, 51) === 51, 'custom fallback')
+	const estimate = (row, extra = {}) => m.estimateAutoRowHeight(row, [{ ...cols[0], ...extra }], 44)
+	assert(estimate(rows[0]) === 44 && estimate(rows[1]) > 56, 'short and long CJK')
+	assert(estimate(rows[1], { maxLines: 2 }) === 56 && estimate(rows[1], { wrap: false }) === 44, 'clamp / opt out')
+	assert(estimate({ name: 'a\nb\nc' }) === 76 && estimate({ name: 'abcdefgh' }) === 44, 'breaks / narrow glyphs')
+	const measured = new Map([['b', 71]])
+	const metrics = (auto, height = 44, columns = cols) => m.computeRowMetrics(rows, height, columns, auto, measured, key)
+	assert(metrics(false).totalHeight === 88, 'legacy height')
+	assert(metrics(true).offsets.join() === '0,44,115', 'measured height replaces estimate')
+	assert(metrics(true, (row, i) => row.id === 'b' ? 60 + i : 30).heights.join() === '32,61', 'function wins')
+	assert(metrics(false, 44, [{ ...cols[0], wrap: true }]).heights[1] === 71, 'column opt in')
+	assert(m.computeRowMetrics([...rows].reverse(), 44, cols, true, measured, key).heights.join() === '71,44', 'sort by stable key')
+}))
+
+await test('[ms-table] variable-height binary search matches linear oracle with logarithmic reads', () => withTable(m => {
+	for (const count of [0, 1, 80, 1000]) {
+		const rows = Array.from({ length: count }, (_, i) => ({ h: 32 + i * 37 % 89 }))
+		const { offsets, heights, totalHeight } = m.computeRowMetrics(rows, r => r.h, [], false, new Map(), () => '')
+		assert(heights.length === count && offsets.length === count + 1 && offsets[0] === 0, 'prefix origin')
+		assert(offsets[count] === totalHeight && rows.every((r, i) => offsets[i + 1] - offsets[i] === r.h), 'prefix deltas')
+		let reads = 0
+		const indexed = new Proxy(offsets, { get(target, k) {
+			if (k !== 'length') reads++
+			return target[k]
+		} })
+		const samples = [-100, 0, 1, totalHeight + 50, ...offsets.filter((_, i) => i % 7 === 0)]
+		for (const top of samples) for (const view of [1, 32, 220, totalHeight + 1]) for (const extra of [0, 6]) {
+			reads = 0
+			const w = m.findVirtualWindow(indexed, totalHeight, top, view, extra)
+			assert(reads <= 2 * Math.ceil(Math.log2(count + 1)) + 3, 'window search went linear')
+			const st = Math.max(0, Math.min(top, totalHeight - view))
+			let a = 0, b = 0
+			while (a < count && offsets[a + 1] <= st) a++
+			while (b < count && offsets[b] < st + view) b++
+			const start = Math.max(0, a - extra), end = Math.min(count, b + extra)
+			assert(w.start === start && w.end === end, 'wrong interval at ' + [count, top, view, extra])
+			assert(w.topPad === offsets[start] && w.bottomPad === totalHeight - offsets[end], 'pad drift')
+		}
+	}
+}))
+
+await test('[ms-table] batched left, center, right rects grow and shrink independently', () => withTable(m => {
+	const rects = (...heights) => heights.map(height => ({ height }))
+	const sync = (previous, center) => m.reconcileRowHeights(['a', 'b'], [1, 2, 1],
+		[rects(18, 36), center, rects(25, 49)], 44, previous)
+	const short = rects(19, 20, 17, 20)
+	const tall = sync(new Map(), rects(20, 80.1, 18, 21))
+	assert(tall.get('a') === 97 && tall.get('b') === 65, 'tallest cell, rounding, grouping')
+	const small = sync(tall, short)
+	assert(small.get('a') === 44 && small.get('b') === 65 && tall.get('a') === 97, 'shrink without mutation')
+	assert(sync(small, short) === small && sync(small, rects(100)) === small, 'redundant or partial measurement')
+}))
+
+// 执行组件实际 setup，替换平台边界，手动交付乱序回调以覆盖销毁和重排竞态。
+async function mountTable(modules, platform) {
+	const script = tableSource.split('<script setup lang="ts">')[1].split('</script>')[0]
+		.replace(/^.*import .*from '..\/..\/common\/(config-context|a11y|window)'.*$/gm, '')
+		.replace("'../../common/runtime-safe'", "'./runtime-safe.ts'").replace("'./table-util'", "'./table-util.ts'")
+	return modules.importSnippet(`
+		const mounted = [], before = [], watches = [], pending = [], events = [], selectors = []
+		const timers = new Map(), slotBag = {}
+		let clock = 1000, next = 0
+		const Date = { now: () => clock }
+		const setTimeout = fn => { timers.set(++next, fn); return next }
+		const clearTimeout = id => timers.delete(id)
+		const uni = {
+			createSelectorQuery: () => ({
+				in() { return this },
+				selectAll(sel) { selectors.push(sel); return this },
+				boundingClientRect() {},
+				exec(fn) { pending.push(fn) },
+			}),
+		}
+		const defineOptions = () => {}, defineExpose = () => {}, defineProps = () => ({})
+		const withDefaults = (_, defaults) => ({ ...defaults, columns: [], data: [], selectedKeys: [] })
+		const defineEmits = () => name => events.push(name)
+		const metrics = { width: { value: 360 }, height: { value: 720 }, fontScale: { value: 'normal' } }
+		const useWindowSize = () => metrics
+		function resize(key, value) {
+			const source = metrics[key]
+			source.value = value
+			for (const [sources, fn] of watches) {
+				if (sources === source || (Array.isArray(sources) && sources.includes(source))) fn()
+			}
+		}
+		const useMsConfig = () => ({ fontScale: metrics.fontScale, t: (k, fallback) => fallback, triggerHaptic: () => events.push('light') })
+		const syncMsA11y = () => {}, useSlots = () => slotBag, getCurrentInstance = () => ({ proxy: {} })
+		const ref = value => ({ value }), reactive = value => value, computed = fn => ({ get value() { return fn() } })
+		const watch = (source, fn, options) => watches.push([source, fn, options])
+		const onMounted = fn => mounted.push(fn), onBeforeUnmount = fn => before.push(fn)
+		${preprocessIfdef(script, new Set([platform]))}
+		export { props, watches, pending, events, selectors, timers, slots, resize, measuredRowHeights, rowStyleFor,
+			bodyRows, hScrollStyle, clampStyle, effectiveLowerThreshold, loadMoreLabel, onBodyScrollToLower, onLoadMoreTap,
+			onLoadMoreKeydown, loadMoreLabelClass, measurementInputs, lowerInputs, rowTextFingerprints,
+			measureRowHeights, onPaneBodyScroll, renderedRows, virtualWindow, bodyViewportHeight, clampScrollTop }
+		export function mount() { mounted.forEach(fn => fn()) }
+		export function unmount() { before.forEach(fn => fn()) }
+		export function tick() { clock += 180 }
+	`)
+}
+
+await test('[ms-table] shared lower debounce, retry ordering, i18n and fixed style keys', () => withTable(async (m, modules) => {
+	const vm = await mountTable(modules, 'MP-WEIXIN')
+	assert(vm.effectiveLowerThreshold.value === 50, 'default threshold')
+	vm.props.lowerThreshold = -4
+	assert(vm.effectiveLowerThreshold.value === 0, 'negative threshold')
+	vm.props.maxHeight = 80
+	vm.props.data = [{ id: 'a' }, { id: 'b' }]
+	for (const status of ['none', 'more', 'loading', 'error', 'finished']) {
+		vm.props.loadMoreStatus = status
+		vm.tick()
+		vm.onPaneBodyScroll('single', { detail: { scrollTop: 0 } })
+		vm.onBodyScrollToLower()
+		vm.onBodyScrollToLower()
+		const allow = status === 'none' || status === 'more'
+		assert(m.shouldEmitLoadMore(status) === allow, 'status predicate')
+		assert(vm.events.splice(0).join() === (allow ? 'scrolltolower,load-more' : 'scrolltolower'), 'lower ' + status)
+		vm.onLoadMoreTap()
+		const expected = status === 'error' ? 'light,load-more-retry,load-more' : status === 'more' ? 'light,load-more' : ''
+		assert(vm.events.splice(0).join() === expected, 'tap ' + status)
+	}
+	assert(vm.loadMoreLabel.value === '没有更多了', 'translated fallback')
+	vm.props.loadMoreFinishedText = 'done'
+	assert(vm.loadMoreLabel.value === 'done', 'text override')
+	vm.props.maxHeight = 0
+	vm.props.columns = [{ key: 'title' }]
+	vm.props.data = [{ id: 1, title: 'long' }]
+	const keys = style => Object.keys(style).sort().join()
+	for (const auto of [true, false]) {
+		vm.props.autoRowHeight = auto
+		assert(keys(vm.rowStyleFor(vm.bodyRows.value[0])) === 'height,min-height', 'NativeStyleKeyReset row keys')
+		assert(keys(vm.hScrollStyle.value) === 'height' && keys(vm.clampStyle(2)) === '-webkit-line-clamp', 'fixed keys')
+		assert(vm.hScrollStyle.value.height === (auto ? 'auto' : '88px'), 'MP free height')
+	}
+	vm.props.columns[0].wrap = true
+	assert(vm.hScrollStyle.value.height === 'auto', 'MP explicit wrap')
+	const template = tableSource.split('<template>')[1]
+	assert((template.match(/@scrolltolower="onBodyScrollToLower"/g) || []).length === 2, 'both vertical templates')
+	assert((template.match(/:lower-threshold="effectiveLowerThreshold"/g) || []).length === 2, 'threshold bindings')
+	assert(template.includes("|| hasSlot('load-more')") && !template.includes('?.'), 'render-time slot guard')
+}))
+
+await test('[ms-table] fixed pane with wrap alone measures and synchronizes rows', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'APP-ANDROID')
+	vm.props.columns = [{ key: 'id', fixed: 'left' }, { key: 'note', wrap: true }]
+	vm.props.data = [{ id: 'a', note: 'long' }]
+	vm.mount()
+	assert(!vm.props.autoRowHeight && vm.timers.size === 1, 'wrap-only fixed table must measure')
+	vm.measureRowHeights()
+	assert(vm.selectors.join() === '.ms-table__cell-inner--left,.ms-table__cell-inner--center', 'inactive right pane')
+	vm.pending.pop()([[{ height: 20 }], [{ height: 69 }]])
+	const row = vm.bodyRows.value[0]
+	assert(!row.leftCells[0].wrap && row.centerCells[0].wrap, 'per-column wrapping lost')
+	assert(vm.rowStyleFor(row).height === '85px', 'fixed and center must share measured height')
+	vm.props.columns[1].wrap = false
+	vm.measureRowHeights()
+	assert(vm.pending.length === 0 && vm.rowStyleFor(vm.bodyRows.value[0]).height === '44px', 'stale fixed height')
+	vm.unmount()
+
+	const css = tableSource.split('<style lang="scss">')[1].replace(/\/\* #ifdef WEB \*\/[\s\S]*?\/\* #endif \*\//g, '')
+	const inner = css.match(/\.ms-table__cell-inner\s*\{([^}]+)\}/)?.[1] || ''
+	assert(/flex:\s*1;/.test(inner) && /min-width:\s*0;/.test(inner) &&
+		!/(?:^|\s)(?:height|width|flex-shrink):/.test(inner), 'inner must fit padded cells without height lock')
+	assert(/\.ms-table__row--body\s*\{[^}]*flex-shrink:\s*0;/.test(css), 'App rows can compress')
+}))
+
+await test('[ms-table] load-more keydown ignores missing or unrelated keys', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'WEB')
+	vm.props.loadMoreStatus = 'error'
+	for (const evt of [null, undefined, {}, { key: null }, { key: 'Tab' }]) vm.onLoadMoreKeydown(evt)
+	assert(vm.events.length === 0, 'invalid key activated retry')
+	let prevented = 0
+	for (const key of ['Enter', ' ']) {
+		vm.onLoadMoreKeydown({ key, preventDefault() { prevented++ } })
+		assert(vm.events.splice(0).join() === 'light,load-more-retry,load-more', 'keyboard retry order')
+	}
+	assert(prevented === 2, 'keyboard default not prevented')
+	vm.props.loadMoreStatus = 'finished'
+	vm.onLoadMoreKeydown({ key: 'Enter' })
+	assert(vm.events.length === 0, 'finished footer is passive')
+}))
+
+await test('[ms-table] footer uses only declared modifiers and bare template props', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'MP-WEIXIN')
+	const base = 'ms-table__load-label'
+	const template = tableSource.split('<template>')[1].split('<style')[0]
+	assert(!template.includes('props.loadMoreStatus') && template.includes(':status="loadMoreStatus"') &&
+		template.includes(':class="loadMoreLabelClass"'), 'unsafe load-more template binding')
+	for (const status of ['none', 'more', 'loading', 'finished', 'error']) {
+		vm.props.loadMoreStatus = status
+		const expected = ['loading', 'more', 'error'].includes(status) ? base + ' ' + base + '--' + status : base
+		assert(vm.loadMoreLabelClass.value === expected, 'wrong label classes for ' + status)
+		for (const cls of vm.loadMoreLabelClass.value.split(' ')) {
+			assert(tableSource.includes('.' + cls + ' {'), 'missing footer style ' + cls)
+		}
+	}
+}))
+
+await test('[ms-table] measurement watch tracks formatted text without traversing circular rows', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'WEB')
+	const row = { id: 'a', note: 'short', status: 'ok' }
+	row.self = row
+	Object.defineProperty(row, 'unrelated', { enumerable: true, get() { throw Error('deep traversal') } })
+	vm.props.columns = [
+		{ key: 'id', fixed: 'left' },
+		{ key: 'note', formatter: value => value.toUpperCase() },
+		{ key: 'status', fixed: 'right' },
+	]
+	vm.props.autoRowHeight = true
+	vm.props.data = [row]
+	const watcher = vm.watches.find(([source]) => source === vm.measurementInputs)
+	assert(watcher && !watcher[2]?.deep, 'watch must stay shallow')
+	const [read, schedule] = watcher
+	const before = read()
+	assert(before.join() === 'a,a,SHORT,ok' && before.every(v => typeof v === 'string'), 'unexpected watch payload')
+	row.note = 'longer'
+	const changed = read()
+	assert(changed.join() === 'a,a,LONGER,ok', 'in-place text not tracked')
+	vm.props.data = [row]
+	const replaced = read()
+	assert(replaced !== changed && replaced.join() === changed.join(), 'new array did not refresh')
+	schedule()
+	assert(vm.timers.size === 1, 'shallow watcher did not schedule')
+	vm.measureRowHeights()
+	vm.pending.pop()([[{ height: 20 }], [{ height: 60 }], [{ height: 20 }]])
+	assert(vm.measuredRowHeights.value.get('a') === 76, 'measurement lost on circular row')
+	vm.unmount()
+}))
+
+await test('[ms-table] live setup rejects stale queries, prunes keys and clears timers onBeforeUnmount', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'WEB')
+	vm.props.columns = [{ key: 'a', fixed: 'left' }, { key: 'b' }, { key: 'c', fixed: 'right' }]
+	vm.props.data = [{ id: 'a' }]
+	vm.props.autoRowHeight = true
+	vm.mount()
+	for (const [key, value] of [['width', 400], ['height', 800], ['fontScale', 'lg']]) {
+		const previous = [...vm.timers.keys()][0]
+		vm.resize(key, value)
+		assert(vm.timers.size === 1 && !vm.timers.has(previous), 'did not reschedule ' + key)
+	}
+	vm.measureRowHeights()
+	assert(vm.selectors.join() === ['left', 'center', 'right'].map(s => '.ms-table__cell-inner--' + s).join(), 'pane batch')
+	vm.measureRowHeights()
+	const result = h => [[{ height: 20 }], [{ height: h }], [{ height: 20 }]]
+	vm.pending.pop()(result(74))
+	vm.pending.pop()(result(100))
+	assert(vm.rowStyleFor(vm.bodyRows.value[0]).height === '90px', 'out-of-order result applied')
+	vm.measureRowHeights()
+	vm.pending.pop()(result(19))
+	assert(vm.rowStyleFor(vm.bodyRows.value[0]).height === '44px', 'old height prevents shrink')
+	const prune = vm.watches.find(([source]) => source === vm.rowTextFingerprints)
+	const initial = prune[0]()
+	vm.props.data = [{ id: 'b' }]
+	prune[1](prune[0](), initial)
+	assert(vm.measuredRowHeights.value.size === 0, 'key retained after deletion')
+	vm.measureRowHeights()
+	vm.resize('width', 360)
+	vm.onPaneBodyScroll('left', { detail: { scrollTop: 0 } })
+	assert(vm.timers.size === 2, 'expected both timers')
+	vm.unmount()
+	vm.pending.pop()(result(80))
+	assert(vm.timers.size === 0 && vm.pending.length === 0, 'unmount leaked work')
+	assert(vm.measuredRowHeights.value.size === 0, 'callback wrote after destroy')
+}))
+
+await test('[ms-table] function height drives viewport, clamping and virtual rows', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'WEB')
+	vm.props.columns = [{ key: 'id', fixed: 'left' }, { key: 'value' }]
+	vm.props.autoRowHeight = true
+	vm.props.rowHeight = (_, i) => i % 2 ? 70 : 40
+	vm.props.maxHeight = 220
+	vm.props.data = Array.from({ length: 80 }, (_, id) => ({ id }))
+	vm.mount()
+	assert(vm.timers.size === 0 && vm.bodyViewportHeight.value === 220, 'function should bypass selector queries')
+	assert(vm.clampScrollTop(5000) === 4180, 'total height')
+	vm.onPaneBodyScroll('left', { detail: { scrollTop: 4180 } })
+	assert(vm.virtualWindow.value.start === 70 && vm.renderedRows.value.at(-1).index === 79, 'bottom window')
+	assert(vm.rowStyleFor(vm.renderedRows.value.at(-1)).height === '70px', 'function row height')
+	vm.unmount()
+}))
+
+await test('[ms-table] Android scroll fallback and native event share a rearmable lower latch', () => withTable(async (_, modules) => {
+	for (const id of ['single', 'left', 'center', 'right']) {
+		const vm = await mountTable(modules, 'APP-ANDROID')
+		vm.props.columns = id === 'single' ? [{ key: 'id' }] :
+			[{ key: 'a', fixed: 'left' }, { key: 'id' }, { key: 'b', fixed: 'right' }]
+		vm.props.data = Array.from({ length: 10 }, (_, id) => ({ id }))
+		vm.props.maxHeight = 220
+		vm.props.loadMoreStatus = 'more'
+		const scroll = scrollTop => vm.onPaneBodyScroll(id, { detail: { scrollTop } })
+		const expectLoad = () => assert(vm.events.splice(0).join() === 'scrolltolower,load-more', id + ' missed lower')
+		const change = fn => {
+			const old = vm.lowerInputs()
+			fn()
+			vm.watches.find(([src]) => src === vm.lowerInputs)[1](vm.lowerInputs(), old)
+			vm.tick()
+		}
+		for (const invalid of [NaN, Infinity, -Infinity]) {
+			assert(vm.clampScrollTop(invalid) === 0, 'non-finite scroll')
+			scroll(invalid)
+		}
+		scroll(169)
+		assert(vm.events.length === 0, 'early lower')
+		scroll(170)
+		vm.onBodyScrollToLower()
+		vm.tick()
+		scroll(220)
+		vm.onBodyScrollToLower()
+		expectLoad()
+		scroll(168)
+		scroll(220)
+		assert(vm.events.length === 0, '2px jitter retriggered')
+		scroll(167)
+		vm.onBodyScrollToLower()
+		vm.tick()
+		scroll(220)
+		expectLoad()
+		change(() => { vm.props.data.push({ id: 10 }) })
+		scroll(264)
+		expectLoad()
+		change(() => { vm.props.data.pop() })
+		scroll(220)
+		expectLoad()
+		change(() => { vm.props.rowHeight = 50 })
+		scroll(280)
+		expectLoad()
+		for (const locked of ['loading', 'error', 'finished']) {
+			change(() => { vm.props.loadMoreStatus = locked })
+			scroll(280)
+			assert(vm.events.length === 0, 'lock transition rearmed')
+			change(() => { vm.props.loadMoreStatus = locked === 'error' ? 'none' : 'more' })
+			scroll(280)
+			expectLoad()
+		}
+		change(() => { vm.props.data = [{ id: 0 }] })
+		scroll(0)
+		assert(vm.events.length === 0, 'non-scrollable fallback')
+		vm.unmount()
+	}
+}))
+
+await test('[ms-table] inline spinner suppresses its built-in label', async () => {
+	const loading = fs.readFileSync('uni_modules/ms-ui/components/ms-loading/ms-loading.uvue', 'utf8')
+	assert(tableSource.includes(`<ms-loading v-if="loadMoreStatus == 'loading'" size="xs" text="" />`), 'duplicate loading label')
+	assert(loading.includes('v-else-if="text.length > 0"') && loading.includes("props.size == 'xs' ? 'sm'"), 'spinner-only size or text guard')
+	assert(/\.ms-table__load-more\s*\{[^}]*flex-direction:\s*row;[^}]*align-items:\s*center;/.test(tableSource), 'spinner alignment')
+})
+
+await test('[ms-table] layout invalidation and same-key formatted text preserve unrelated virtual rows', () => withTable(async (_, modules) => {
+	const vm = await mountTable(modules, 'WEB')
+	vm.props.autoRowHeight = true
+	vm.props.maxHeight = 180
+	vm.props.columns = [{ key: 'id', fixed: 'left' }, { key: 'note', formatter: v => v.toUpperCase() }]
+	vm.props.data = Array.from({ length: 80 }, (_, id) => ({ id, note: 'same' }))
+	const cached = () => new Map([['65', 91], ['66', 73], ['67', 80]])
+	vm.measuredRowHeights.value = cached()
+	const [read, refresh] = vm.watches.find(([source]) => source === vm.rowTextFingerprints)
+	const update = fn => { const before = read(); fn(); refresh(read(), before) }
+	assert(vm.renderedRows.value.length < 65, 'fixture must be virtual')
+	const original = vm.measuredRowHeights.value
+	update(() => { vm.props.data = vm.props.data.concat({ id: 80, note: 'extra' }) })
+	assert(vm.measuredRowHeights.value === original, 'pagination dropped rows')
+	update(() => { vm.props.data = vm.props.data.map(row => ({ ...row, note: row.id === 65 ? 'changed' : 'SAME' })) })
+	assert(!vm.measuredRowHeights.value.has('65') && vm.measuredRowHeights.value.get('66') === 73, 'formatted text invalidation')
+	update(() => { vm.props.data[67].note = 'different' })
+	assert(!vm.measuredRowHeights.value.has('67'), 'offscreen in-place change')
+	vm.resize('height', 640)
+	assert(vm.measuredRowHeights.value.get('66') === 73, 'height-only resize dropped cache')
+	for (const [key, value] of [['width', 480], ['fontScale', 'lg']]) {
+		vm.measuredRowHeights.value = cached()
+		vm.resize(key, value)
+		assert(vm.measuredRowHeights.value.size === 0, 'layout did not clear ' + key)
+	}
+	vm.unmount()
+}))
+
+await test('[ms-table] hidden cells, mixed padding, duplicate keys and non-finite windows', () => withTable(m => {
+	const rects = (...values) => values.map(height => ({ height }))
+	const before = new Map([['a', 96], ['b', 65]])
+	const sync = (keys, cells, prev = before) => m.reconcileRowHeights(keys, [2], [rects(...cells)], 44, prev, [[0, 16]])
+	assert(sync(['a', 'b'], [0, 0, -1, 0]) === before, 'invisible batch reset valid heights')
+	const mixed = sync(['a', 'b'], [0, 0, 72, 19])
+	assert(mixed.get('a') === 96 && mixed.get('b') === 72, 'hidden row or unwrapped padding')
+	assert(sync(['a'], [70, 60]).get('a') === 76, 'wrapped contribution')
+	for (const batch of [[20, 80, 20, 16], [20, 16, 20, 80]]) {
+		assert(sync(['a', 'a'], batch) === before, 'duplicate-key oscillation')
+		assert(sync(['a', 'a'], batch, new Map()).get('a') === 96, 'duplicate merge')
+	}
+	const windowAt = (total, top, view) => m.findVirtualWindow([0, 44, 88, 132], total, top, view, 0)
+	for (const invalid of [NaN, Infinity, -Infinity]) {
+		for (const w of [windowAt(invalid, 0, 44), windowAt(132, invalid, 44), windowAt(132, 0, invalid)]) {
+			assert(Object.values(w).every(Number.isFinite) && w.start === 0 && w.end === 1 && w.bottomPad === 88, 'invalid virtual input')
+		}
+	}
+}))
+
+await test('[ms-table] demo appends pages, retries once, resets and tears down safely', () => withTable(async (_, modules) => {
+	const demo = fs.readFileSync(path.join(REPO, 'pages/demo/display/table.uvue'), 'utf8')
+	const start = demo.indexOf('const pageColumns =')
+	const end = demo.indexOf('const emptyData =', start)
+	assert(start >= 0 && end > start, 'demo setup missing')
+	const vm = await modules.importSnippet(`
+		const ref = value => ({ value }), computed = read => ({ get value() { return read() } })
+		const lastClick = ref('')
+		let task = null, unmount = null
+		const setTimeout = fn => { task = fn; return 1 }
+		const clearTimeout = () => { task = null }
+		const onBeforeUnmount = fn => { unmount = fn }
+		${demo.slice(start, end)}
+		export { task, unmount, pageStatus, retryCount, pagedRows, allOrders, autoFixedRows, toggleLongCopy,
+			resetPages, loadNextPage, recordRetry, resolveOrderRowHeight }
+		export function settle() { const run = task; task = null; run() }
+	`)
+	const check = (status, size) => assert(vm.pageStatus.value === status &&
+		vm.pagedRows.value.length === size, 'expected ' + status + '/' + size)
+	check('more', 8)
+	vm.loadNextPage()
+	check('loading', 8)
+	const first = vm.task
+	vm.loadNextPage()
+	assert(first === vm.task, 'double fetch')
+	vm.settle()
+	check('more', 16)
+	vm.loadNextPage()
+	vm.settle()
+	check('error', 16)
+	vm.recordRetry()
+	vm.loadNextPage()
+	check('loading', 16)
+	vm.settle()
+	check('finished', 24)
+	vm.loadNextPage()
+	assert(vm.task === null && vm.retryCount.value === 1 && new Set(vm.pagedRows.value.map(r => r.id)).size === 24, 'page duplication')
+	vm.resetPages()
+	check('more', 8)
+	vm.loadNextPage()
+	vm.resetPages()
+	assert(vm.task === null && vm.retryCount.value === 0, 'reset while fetching')
+	vm.loadNextPage()
+	vm.unmount()
+	assert(vm.task === null && vm.allOrders.length === 80, 'demo teardown / virtual fixture')
+	assert(demo.includes(':row-height="resolveOrderRowHeight"') && !demo.split('<script')[0].includes('=>'), 'inline template callback')
+	assert(vm.resolveOrderRowHeight(vm.allOrders[0]) === 68 && vm.resolveOrderRowHeight(vm.allOrders[1]) === 40, 'demo row heights')
+	const before = vm.autoFixedRows.value[0]
+	vm.toggleLongCopy()
+	const after = vm.autoFixedRows.value[0]
+	vm.toggleLongCopy()
+	assert(before.id === after.id && after.note.length > before.note.length && vm.autoFixedRows.value[0].note === before.note, 'toggle must reuse row key')
+}))
 
 console.log(`\nSTATE_MACHINE_PROPERTIES: ${passed}/${passed + failed} passed`)
 if (failed > 0) {

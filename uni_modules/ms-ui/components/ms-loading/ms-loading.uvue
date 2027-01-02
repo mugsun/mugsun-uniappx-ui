@@ -10,7 +10,7 @@
 	})
 
 	type Layout = 'horizontal' | 'vertical'
-	type Size = 'sm' | 'md' | 'lg'
+	type Size = 'xs' | 'sm' | 'md' | 'lg'
 	type Tone = 'default' | 'primary' | 'inverse'
 
 	type Props = {
@@ -45,7 +45,9 @@
 		customClass: '',
 	})
 	const msConfig = useMsConfig()
-	const effectiveSize = computed((): Size => msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg']))
+	const effectiveSize = computed((): Size => {
+		return props.size == 'xs' ? 'sm' : msConfig.resolveSize(props.size, 'md', ['sm', 'md', 'lg'])
+	})
 	const effectivePaused = computed((): boolean => props.paused || msConfig.reducedMotion.value)
 
 	const _i18nText = computed((): string => msConfig.tDefault(props.text, '加载中…', 'loading'))

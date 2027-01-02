@@ -7,7 +7,7 @@ metadata:
   author: mugsun
   version: "2.0.0"
   group: stack
-  ms_ui_version: "1.1.6"
+  ms_ui_version: "1.1.7"
   addon_version: "1.1.6"
 ---
 

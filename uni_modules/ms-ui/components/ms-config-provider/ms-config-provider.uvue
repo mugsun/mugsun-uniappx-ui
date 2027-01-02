@@ -1,5 +1,5 @@
 <script setup lang="ts">
-	import { msActiveDark, msActiveThemeMode, msBrandVars } from '../../common/brand'
+	import { msActiveDark, msActiveFontScaleLg, msActiveThemeMode, msBrandVars } from '../../common/brand'
 	import { parseMsHexRgb } from '../../common/color'
 	import { isMsConsentGranted } from '../../common/consent'
 	import { isMsReducedMotion, msReducedMotion } from '../../common/motion'
@@ -22,10 +22,11 @@
 	})
 
 	type ThemeMode = 'inherit' | 'light' | 'dark'
-	type ScaleMode = '' | 'default' | 'lg'
+	type ScaleMode = '' | 'default' | 'normal' | 'lg'
 	type PerfTierProp = 'inherit' | 'auto' | 'high' | 'balanced' | 'low'
 
 	export type MsConfigContext = {
+		fontScale?: 'normal' | 'lg'
 		theme: ThemeMode
 		isDark: boolean
 		size: string
@@ -223,11 +224,19 @@
 		return msPerfTier.value
 	})
 
+	const effectiveFontScale = computed((): 'normal' | 'lg' => {
+		if (props.scale == 'lg') return 'lg'
+		if (props.scale == 'normal' || props.scale == 'default') return 'normal'
+		const inherited = parentConfig != null ? parentConfig.value.fontScale : null
+		return inherited ?? (msActiveFontScaleLg.value ? 'lg' : 'normal')
+	})
+
 	const providedConfig = computed((): MsConfigContext => {
 		const p = parentConfig != null ? parentConfig.value : null
 		return {
 			theme: normTheme.value == 'inherit' && p != null ? p.theme : normTheme.value,
 			isDark: effectiveDark.value,
+			fontScale: effectiveFontScale.value,
 			size: props.size.length > 0 ? props.size : p != null ? p.size : '',
 			haptic: props.haptic != null ? props.haptic : p != null ? p.haptic : true,
 			locale: props.locale.length > 0 ? props.locale : p != null ? p.locale : '',

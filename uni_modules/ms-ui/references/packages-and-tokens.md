@@ -4,7 +4,7 @@
 
 ## 包清单
 
-核心 ms-ui 1.1.6 提供 137 个组件。九个 1.1.6 扩展提供 14 个组件，合计 151 个。以 registry.json 的 module 和已安装 package.json 为准。
+核心 ms-ui 1.1.7 提供 137 个组件。九个 1.1.6 扩展提供 14 个组件，合计 151 个。以 registry.json 的 module 和已安装 package.json 为准。
 
 | 包 | 数量 | 标签或范围 |
 |---|---:|---|
@@ -152,4 +152,5 @@ import { syncMsNavBar } from '@/uni_modules/ms-ui'
 onPageShow(() => { syncMsNavBar() })
 </script>
 ```
+- **v1.1.7** 升级 `ms-table` 触底加载（防重入、错误点击重试、无更多提示及 Android 16 嵌套滚动双路兜底）与全档位自适应行高（列 `wrap`/`maxLines`、函数式 `:row-height` 前缀和虚拟滚动、左右冻结列同步测量撑高与回缩），补齐 `ms-loading` `xs` 尺寸与局部 `ms-config-provider` `fontScale` 透传。
 - **v1.1.6** 覆盖 Android 16、iOS 26.5、HarmonyOS 7.0（Mate 60）与 Web 四端像素级真机复测修复：消除 iOS ms-webview 卸载闪退、Android 滚动后弹 Toast 顶栏越界重绘与全屏浮层状态栏遮挡、鸿蒙 ms-modal-page 动挂载隐身；同步全套 10 包至 1.1.6 并新增第 59 条 AST 门禁与发布一致性校验。

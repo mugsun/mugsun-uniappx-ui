@@ -4,7 +4,28 @@
 的重要变更，格式参考
 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [1.1.7] - 2027-01-02
+
+### 新增
+
+- `ms-table` 新增触底加载完整交互：支持 `loadMore`、`loadMoreStatus`、
+  `loadMoreThreshold`、多态底栏文案、`#load-more` 插槽与
+  `load-more` / `retry` 事件，自动防重入并在 `error` 态支持点击重试
+- `ms-table` 新增全档位自适应行高能力：默认保持紧凑单行，支持 `autoRowHeight`、
+  列 `wrap` / `maxLines`、函数式 `:row-height="(row, idx) => number"`
+  前缀和虚拟滚动、左右冻结列三栏批量同高测量与文本变短动态回缩
+- `ms-loading` 新增 `xs` 尺寸，局部 `ms-config-provider` 补齐 `fontScale`
+  上下文透传，并在 `pages/demo/display/table.uvue` 新增触底加载与自适应行高
+  交互示例
+
+### 修复
+
+- 修复 Android 16 蒸汽模式嵌套 `<scroll-view>` 原生 `@scrolltolower`
+  漏触发问题，改由滚动位置滞回锁与原生事件双路去重触发
+- 修复 `ms-table` 触底加载中底部文案重复显示、切列/切字号/改文本时旧行高
+  缓存残留、重复 `rowKey` 覆盖取小及隐藏态全零批测污染等问题
+- 清除 `ms-table.uvue` 全部 10 项 Android 静态样式复位基线（`243 -> 233`），
+  刷新 `ms-ui` 的 AI 索引、类型声明与组件技能文档至 `1.1.7`
 
 ## [1.1.6] - 2027-01-02
 

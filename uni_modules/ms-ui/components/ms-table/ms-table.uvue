@@ -4,9 +4,17 @@
 	 */
 	import { msSafeArray, msSafeArrayEqual, msSafeRecord } from '../../common/runtime-safe'
 	import { useMsConfig } from '../../common/config-context'
+	import { useWindowSize } from '../../common/window'
 	import { syncMsA11y, bindMsA11y } from '../../common/a11y'
 	import {
 		buildColMetas,
+		computeRowMetrics,
+		findVirtualWindow,
+		reconcileRowHeights,
+		TABLE_WRAP_PAD_Y,
+		resolveBaseRowHeight,
+		shouldEmitLoadMore,
+		type TableLoadMoreStatus,
 		buildSummaryMap,
 		computeSelectionState,
 		isRowCheckable,
@@ -35,6 +43,9 @@
 	type PaneId = 'single' | 'left' | 'center' | 'right'
 
 	type TableCol = {
+		wrap: boolean
+		maxLines: number
+		innerStyle: Record<string, string>
 		key: string
 		title: string
 		width: number
@@ -54,6 +65,9 @@
 	}
 
 	type TableCell = {
+		wrap: boolean
+		maxLines: number
+		innerStyle: Record<string, string>
 		columnKey: string
 		text: string
 		rawValue: any
@@ -100,7 +114,6 @@
 		summaryCells: TableSummaryCell[]
 		useFixedStyle: boolean
 		showVScrollbar: boolean
-		emitLower: boolean
 	}
 
 	type Props = {
@@ -134,8 +147,15 @@
 		sortOrder?: string
 		/** 表格体最大高度（px）；> 0 时开启纵滚固定表头与大数据窗口化 */
 		maxHeight?: number
-		/** 纵滚/冻结列模式下的固定行高（px） */
-		rowHeight?: number
+		/** 数字为基础行高，函数返回排序后每行的确定高度（px）。 */
+		rowHeight?: number | ((row: Record<string, any>, index: number) => number)
+		autoRowHeight?: boolean
+		lowerThreshold?: number
+		loadMoreStatus?: TableLoadMoreStatus
+		loadMoreText?: string
+		loadMoreLoadingText?: string
+		loadMoreFinishedText?: string
+		loadMoreErrorText?: string
 		/** 透传内部 scroll-view 的 show-scrollbar */
 		showScrollbar?: boolean
 		/** 是否在表格底部渲染固定汇总行 */
@@ -167,6 +187,13 @@
 		sortOrder: 'none',
 		maxHeight: 0,
 		rowHeight: 44,
+		autoRowHeight: false,
+		lowerThreshold: 50,
+		loadMoreStatus: 'none',
+		loadMoreText: '',
+		loadMoreLoadingText: '',
+		loadMoreFinishedText: '',
+		loadMoreErrorText: '',
 		showScrollbar: false,
 		showSummary: false,
 		summaryText: '合计',
@@ -181,11 +208,14 @@
 		'sort-change',
 		'selection-change',
 		'scrolltolower',
+		'load-more',
+		'load-more-retry',
 		'update:selectedKeys',
 		'update:sortKey',
 		'update:sortOrder',
 	])
 	const msConfig = useMsConfig()
+	const { width: windowWidth, height: windowHeight } = useWindowSize()
 	const _i18nEmptyText = computed((): string => msConfig.tDefault(props.emptyText, '暂无数据', 'empty'))
 	const _i18nLoadingText = computed((): string => msConfig.tDefault(props.loadingText, '加载中…', 'loading'))
 	const selectAllAriaLabel = computed((): string => msConfig.t('selectAll', '全选'))
@@ -212,14 +242,34 @@
 	const virtualScrollTop = ref<number>(0)
 	let activeScrollPane = ''
 	let scrollSyncTimer = -1
-	let lastLowerAt = 0
+	let lastLowerAt = -180
+	let wasAtLower = false
 	let isDestroy = false
 
-	const hasCellSlot = computed((): boolean => slots['cell'] != null)
+	function hasSlot(name: string): boolean {
+		return slots[name] != null
+	}
 
 	const effectiveRowHeight = computed((): number => {
-		return props.rowHeight >= 32 ? props.rowHeight : 44
+		return typeof props.rowHeight == 'function' ? 44 : resolveBaseRowHeight(props.rowHeight, {}, 0)
 	})
+	const effectiveLowerThreshold = computed((): number => {
+		return Number.isFinite(props.lowerThreshold) ? Math.max(0, props.lowerThreshold) : 50
+	})
+	const loadMoreLabel = computed((): string => {
+		if (props.loadMoreStatus == 'loading') return props.loadMoreLoadingText || msConfig.t('loading', '加载中…')
+		if (props.loadMoreStatus == 'finished') return props.loadMoreFinishedText || msConfig.t('noMore', '没有更多了')
+		if (props.loadMoreStatus == 'error') return props.loadMoreErrorText || msConfig.t('loadFailedTapRetry', '加载失败，点击重试')
+		return props.loadMoreText || msConfig.t('loadMore', '点击加载更多')
+	})
+	const loadMoreLabelClass = computed((): string => {
+		const base = 'ms-table__load-label'
+		if (props.loadMoreStatus == 'loading') return base + ' ms-table__load-label--loading'
+		if (props.loadMoreStatus == 'more') return base + ' ms-table__load-label--more'
+		if (props.loadMoreStatus == 'error') return base + ' ms-table__load-label--error'
+		return base
+	})
+	const canTapLoadMore = computed((): boolean => props.loadMoreStatus == 'more' || props.loadMoreStatus == 'error')
 
 	const rootClass = computed((): string => {
 		const parts: string[] = ['ms-table', 'custom-class']
@@ -261,31 +311,12 @@
 		})
 	}
 
-	onMounted(() => {
-		syncA11y()
-	})
-
 	/* 列宽为基准，flex-grow 按列宽比例分余量：总宽不足容器时铺满、超出时由横滚兜底 */
-	function cellWidthStyle(px: number, lockHeight: boolean): Record<string, string | number> {
-		const style: Record<string, string | number> = {}
-		style['width'] = px.toString() + 'px'
-		style['flex-grow'] = px.toString()
-		style['flex-shrink'] = '0'
-		if (lockHeight) {
-			style['height'] = effectiveRowHeight.value.toString() + 'px'
-		} else {
-			style['min-height'] = effectiveRowHeight.value.toString() + 'px'
-		}
-		return style
+	function cellWidthStyle(px: number, fixed: boolean): Record<string, string> {
+		return { width: px + 'px', 'flex-grow': fixed ? '0' : px.toString(), 'flex-shrink': '0' }
 	}
 
-	function fixedCellStyle(px: number): Record<string, string | number> {
-		const style: Record<string, string | number> = {}
-		style['width'] = px.toString() + 'px'
-		style['flex-shrink'] = '0'
-		style['height'] = effectiveRowHeight.value.toString() + 'px'
-		return style
-	}
+	const bandStyle = computed(() => ({ height: effectiveRowHeight.value + 'px' }))
 
 	const activeSortKey = computed((): string => innerSortKey.value)
 	const activeSortOrder = computed((): string => innerSortOrder.value)
@@ -349,7 +380,11 @@
 	const hasFixedCols = computed((): boolean => colGroups.value.hasFixed)
 	const isEmpty = computed((): boolean => validRows.value.length == 0)
 	const isVerticalScroll = computed((): boolean => props.maxHeight > 0 && !isEmpty.value)
-	const lockCellHeight = computed((): boolean => hasFixedCols.value || isVerticalScroll.value)
+	const hasWrapCol = computed((): boolean => colMetas.value.some(col => col.wrap == true))
+	const naturalRows = computed((): boolean => !hasFixedCols.value && typeof props.rowHeight != 'function'
+		&& (!isVerticalScroll.value || props.autoRowHeight || hasWrapCol.value))
+	const shouldMeasure = computed((): boolean => typeof props.rowHeight != 'function'
+		&& (hasFixedCols.value || isVerticalScroll.value) && (props.autoRowHeight || hasWrapCol.value))
 
 	function toTableCol(meta: TableColMeta, isPaneLast: boolean): TableCol {
 		const active = isSortActive(meta.key, meta.sortable)
@@ -360,8 +395,11 @@
 			sortable: meta.sortable,
 			fixed: meta.fixed,
 			align: meta.align,
-			style: cellWidthStyle(meta.width, lockCellHeight.value),
-			fixedStyle: fixedCellStyle(meta.width),
+			style: cellWidthStyle(meta.width, false),
+			fixedStyle: cellWidthStyle(meta.width, true),
+			wrap: meta.wrap ?? props.autoRowHeight,
+			maxLines: meta.maxLines ?? 0,
+			innerStyle: { 'justify-content': meta.align == 'center' ? 'center' : meta.align == 'right' ? 'flex-end' : 'flex-start' },
 			index: meta.index,
 			sortIcon: resolveSortIcon(meta.key, meta.sortable),
 			sortTone: resolveSortTone(meta.key, meta.sortable),
@@ -390,17 +428,7 @@
 	const checkInLeftPane = computed((): boolean => props.selectable && leftCols.value.length > 0)
 	const checkInCenterPane = computed((): boolean => props.selectable && leftCols.value.length == 0)
 
-	const checkStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
-		style['width'] = CHECK_W.toString() + 'px'
-		style['flex-shrink'] = '0'
-		if (lockCellHeight.value) {
-			style['height'] = effectiveRowHeight.value.toString() + 'px'
-		} else {
-			style['min-height'] = effectiveRowHeight.value.toString() + 'px'
-		}
-		return style
-	})
+	const checkStyle = cellWidthStyle(CHECK_W, true)
 
 	function sumColsWidth(list: TableCol[], withCheck: boolean): number {
 		let sum = withCheck ? CHECK_W : 0
@@ -412,7 +440,7 @@
 
 	const gridStyle = computed((): Record<string, string | number> => {
 		const w = sumColsWidth(cols.value, props.selectable)
-		return w > 0 ? { 'min-width': w.toString() + 'px' } : {}
+		return { 'min-width': w.toString() + 'px' }
 	})
 
 	const leftPaneStyle = computed((): Record<string, string | number> => ({
@@ -421,7 +449,7 @@
 
 	const centerGridStyle = computed((): Record<string, string | number> => {
 		const w = sumColsWidth(centerCols.value, checkInCenterPane.value)
-		return w > 0 ? { 'min-width': w.toString() + 'px' } : {}
+		return { 'min-width': w.toString() + 'px' }
 	})
 
 	const rightPaneStyle = computed((): Record<string, string | number> => ({
@@ -451,40 +479,47 @@
 		return sortTableRows(validRows.value, activeSortKey.value, activeSortOrder.value, customSort)
 	})
 
+	const measuredRowHeights = ref<Map<string, number>>(new Map<string, number>())
+	const rowMetrics = computed(() => computeRowMetrics(
+		displayData.value, props.rowHeight, colMetas.value, props.autoRowHeight,
+		measuredRowHeights.value, row => resolveRowKey(row, props.rowKey),
+	))
+
+	function rowStyleFor(row: TableRow): Record<string, string> {
+		const height = rowMetrics.value.heights[row.index]
+		return {
+			height: naturalRows.value ? 'auto' : height + 'px',
+			'min-height': (naturalRows.value ? effectiveRowHeight.value : height) + 'px',
+		}
+	}
+
 	const bodyViewportHeight = computed((): number => {
 		if (props.maxHeight <= 0) {
 			return 0
 		}
 		const cap = props.maxHeight < 80 ? 80 : props.maxHeight
-		const natural = displayData.value.length * effectiveRowHeight.value
+		const natural = rowMetrics.value.totalHeight
 		return natural > 0 && natural < cap ? natural : cap
 	})
 
 	const bodyScrollStyle = computed((): Record<string, string | number> => {
-		return bodyViewportHeight.value > 0 ? { height: bodyViewportHeight.value.toString() + 'px' } : {}
+		return { height: bodyViewportHeight.value + 'px' }
 	})
 
 	const showSummaryRow = computed((): boolean => props.showSummary && !isEmpty.value)
 
-	/**
-	 * 微信小程序 enhanced horizontal <scroll-view> 无显式高度时默认撑高到 240px（导致少行表底出现 ~20px 白边）。
-	 * 在 MP-Weixin 下按真实表头 + 行高 + 汇总行计算紧贴高度，彻底消灭多余白带。
-	 */
-	const hScrollStyle = computed((): Record<string, string | number> => {
-		const style: Record<string, string | number> = {}
+	// 微信横向容器在单窗格自由换行时随内容撑开，其他场景按实际表体总高度计算。
+	const hScrollStyle = computed((): Record<string, string> => {
+		let height = 'auto'
 		// #ifdef MP-WEIXIN
-		const rh = effectiveRowHeight.value
-		const headH = props.showHeader ? rh : 0
-		const sumH = showSummaryRow.value ? rh : 0
+		const bands = (props.showHeader ? effectiveRowHeight.value : 0) + (showSummaryRow.value ? effectiveRowHeight.value : 0)
 		if (isVerticalScroll.value) {
-			style['height'] = (headH + bodyViewportHeight.value + sumH).toString() + 'px'
-		} else if (!isEmpty.value && !hasCellSlot.value) {
-			style['height'] = (headH + displayData.value.length * rh + sumH).toString() + 'px'
-		} else if (isEmpty.value) {
-			style['height'] = headH.toString() + 'px'
+			height = (bands + bodyViewportHeight.value) + 'px'
+		} else if (hasFixedCols.value || (!props.autoRowHeight && !hasWrapCol.value && !hasSlot('cell'))) {
+			height = (bands + rowMetrics.value.totalHeight) + 'px'
 		}
 		// #endif
-		return style
+		return { height }
 	})
 
 	/** 勾选态与 bodyRows 彻底解耦：勾选单行仅更新 selectedSet（O(1) 查表），不重建行/单元格对象 */
@@ -528,6 +563,9 @@
 						: readTableString(row, col.key)
 				const cell: TableCell = {
 					columnKey: col.key,
+					wrap: col.wrap,
+					maxLines: col.maxLines,
+					innerStyle: col.innerStyle,
 					text,
 					rawValue: rawVal,
 					rawCol: col.raw,
@@ -572,9 +610,8 @@
 
 	/** 行数缩减时自动钳制虚拟滚动位置，杜绝过滤后整表空白 */
 	watch(
-		(): number => bodyRows.value.length,
-		(len: number) => {
-			const maxTop = Math.max(0, len * effectiveRowHeight.value - bodyViewportHeight.value)
+		() => Math.max(0, rowMetrics.value.totalHeight - bodyViewportHeight.value),
+		(maxTop: number) => {
 			if (virtualScrollTop.value > maxTop) {
 				virtualScrollTop.value = maxTop
 			}
@@ -599,27 +636,16 @@
 		if (!isVirtualized.value || total == 0) {
 			return { start: 0, end: total, topPad: 0, bottomPad: 0 }
 		}
-		const rh = effectiveRowHeight.value
-		const viewH = bodyViewportHeight.value > 0 ? bodyViewportHeight.value : 320
-		const maxTop = Math.max(0, total * rh - viewH)
-		const st = Math.min(maxTop, Math.max(0, virtualScrollTop.value))
-		const rawStart = Math.floor(st / rh) - VIRTUAL_OVERSCAN
-		const start = Math.min(Math.max(0, rawStart), Math.max(0, total - 1))
-		const rawEnd = Math.ceil((st + viewH) / rh) + VIRTUAL_OVERSCAN
-		const end = Math.max(start, Math.min(total, rawEnd))
-		return {
-			start,
-			end,
-			topPad: start * rh,
-			bottomPad: (total - end) * rh,
-		}
+		const metrics = rowMetrics.value
+		return findVirtualWindow(metrics.offsets, metrics.totalHeight, virtualScrollTop.value, bodyViewportHeight.value, VIRTUAL_OVERSCAN)
 	})
 
+	// 同一窗口内滚动或修正占位高度时，保留原切片，避免重复调度测量。
+	const renderStart = computed(() => virtualWindow.value.start)
+	const renderEnd = computed(() => virtualWindow.value.end)
 	const renderedRows = computed((): TableRow[] => {
-		if (!isVirtualized.value) {
-			return bodyRows.value
-		}
-		return bodyRows.value.slice(virtualWindow.value.start, virtualWindow.value.end)
+		if (!isVirtualized.value) return bodyRows.value
+		return bodyRows.value.slice(renderStart.value, renderEnd.value)
 	})
 
 	const virtualTopStyle = computed((): Record<string, string | number> => ({
@@ -683,7 +709,7 @@
 				{
 					id: 'single',
 					wrapClass: 'ms-table__single-pane',
-					wrapStyle: {},
+					wrapStyle: { width: '100%' },
 					hasHScroll: true,
 					gridStyle: gridStyle.value,
 					showCheck: props.selectable,
@@ -691,7 +717,6 @@
 					summaryCells: summaryCells.value,
 					useFixedStyle: false,
 					showVScrollbar: props.showScrollbar,
-					emitLower: true,
 				},
 			]
 		}
@@ -702,19 +727,18 @@
 				wrapClass: 'ms-table__pane ms-table__pane--left',
 				wrapStyle: leftPaneStyle.value,
 				hasHScroll: false,
-				gridStyle: {},
+				gridStyle: { 'min-width': '0px' },
 				showCheck: checkInLeftPane.value,
 				cols: leftCols.value,
 				summaryCells: leftSummaryCells.value,
 				useFixedStyle: true,
 				showVScrollbar: false,
-				emitLower: false,
 			})
 		}
 		list.push({
 			id: 'center',
 			wrapClass: 'ms-table__pane-center',
-			wrapStyle: {},
+			wrapStyle: { width: 'auto' },
 			hasHScroll: true,
 			gridStyle: centerGridStyle.value,
 			showCheck: checkInCenterPane.value,
@@ -722,7 +746,6 @@
 			summaryCells: centerSummaryCells.value,
 			useFixedStyle: false,
 			showVScrollbar: props.showScrollbar,
-			emitLower: true,
 		})
 		if (rightCols.value.length > 0) {
 			list.push({
@@ -730,13 +753,12 @@
 				wrapClass: 'ms-table__pane ms-table__pane--right',
 				wrapStyle: rightPaneStyle.value,
 				hasHScroll: false,
-				gridStyle: {},
+				gridStyle: { 'min-width': '0px' },
 				showCheck: false,
 				cols: rightCols.value,
 				summaryCells: rightSummaryCells.value,
 				useFixedStyle: true,
 				showVScrollbar: false,
-				emitLower: false,
 			})
 		}
 		return list
@@ -803,6 +825,7 @@
 	function bodyCellClass(cell: TableCell, _rowIsLast: boolean): string {
 		const parts: string[] = ['ms-table__cell', 'ms-table__cell--interactive']
 		if (msConfig.reducedMotion.value) parts.push('ms-table__cell--static')
+		if (cell.wrap) parts.push('ms-table__cell--wrap')
 		if (cell.align == 'center') parts.push('ms-table__cell--center')
 		else if (cell.align == 'right') parts.push('ms-table__cell--right')
 		return parts.join(' ')
@@ -813,6 +836,15 @@
 		if (sc.align == 'center') parts.push('ms-table__cell--center')
 		else if (sc.align == 'right') parts.push('ms-table__cell--right')
 		return parts.join(' ')
+	}
+
+	function clampStyle(lines: number): Record<string, string> {
+		// #ifndef APP
+		return { '-webkit-line-clamp': lines.toString() }
+		// #endif
+		// #ifdef APP
+		return {}
+		// #endif
 	}
 
 	function bodyTextClass(align: string): string {
@@ -928,7 +960,8 @@
 	}
 
 	function clampScrollTop(rawTop: number): number {
-		const maxTop = Math.max(0, bodyRows.value.length * effectiveRowHeight.value - bodyViewportHeight.value)
+		if (!Number.isFinite(rawTop)) return 0
+		const maxTop = Math.max(0, rowMetrics.value.totalHeight - bodyViewportHeight.value)
 		if (rawTop < 0) return 0
 		if (rawTop > maxTop) return maxTop
 		return rawTop
@@ -952,13 +985,31 @@
 		}
 	}
 
+	function lowerInputs() {
+		return { total: rowMetrics.value.totalHeight, count: displayData.value.length, status: props.loadMoreStatus }
+	}
+
+	watch(lowerInputs, (next, prev) => {
+		if (next.total > prev.total || next.count != prev.count
+			|| (shouldEmitLoadMore(next.status) && !shouldEmitLoadMore(prev.status))) {
+			wasAtLower = false
+		}
+	})
+
+	// 部分嵌套纵滚区只派发 scroll。两条路径共用触底标记，离开阈值 2px 后才允许再次触发。
+	function checkLowerReached(clamped: number): void {
+		const maxTop = Math.max(0, rowMetrics.value.totalHeight - bodyViewportHeight.value)
+		const threshold = maxTop - effectiveLowerThreshold.value
+		if (clamped < threshold - 2) wasAtLower = false
+		if (maxTop > 0 && !wasAtLower && clamped >= threshold) onBodyScrollToLower()
+	}
+
 	function onPaneBodyScroll(paneId: PaneId, e: UniScrollEvent): void {
 		const clamped = clampScrollTop(e.detail.scrollTop)
 		if (paneId == 'single') {
 			paneLiveTop['single'] = clamped
-			if (isVirtualized.value) {
-				virtualScrollTop.value = clamped
-			}
+			virtualScrollTop.value = clamped
+			checkLowerReached(clamped)
 			return
 		}
 		// 严格先校验主控窗格，杜绝回声事件污染 virtualScrollTop 与兄弟窗格
@@ -967,9 +1018,8 @@
 		}
 		activeScrollPane = paneId
 		paneLiveTop[paneId] = clamped
-		if (isVirtualized.value) {
-			virtualScrollTop.value = clamped
-		}
+		virtualScrollTop.value = clamped
+		checkLowerReached(clamped)
 		clearScrollSyncTimer()
 		const siblings: PaneId[] = ['left', 'center', 'right']
 		for (let i = 0; i < siblings.length; i++) {
@@ -985,22 +1035,138 @@
 		}, 80)
 	}
 
-	function onBodyScrollToLower(pane: TablePaneConfig): void {
-		if (!pane.emitLower) {
-			return
-		}
+	function onBodyScrollToLower(): void {
 		const now = Date.now()
-		if (now - lastLowerAt < 180) {
-			return
-		}
+		if (wasAtLower || now - lastLowerAt < 180) return
+		wasAtLower = true
 		lastLowerAt = now
 		emit('scrolltolower')
+		if (shouldEmitLoadMore(props.loadMoreStatus)) emit('load-more')
 	}
+
+	function onLoadMoreTap(): void {
+		if (!canTapLoadMore.value) return
+		if (props.haptic) msConfig.triggerHaptic('light')
+		if (props.loadMoreStatus == 'error') emit('load-more-retry')
+		emit('load-more')
+	}
+
+	function onLoadMoreKeydown(evt: any): void {
+		const key = evt != null && evt.key != null ? String(evt.key) : ''
+		if (!canTapLoadMore.value || (key != 'Enter' && key != ' ')) return
+		if (typeof evt.preventDefault == 'function') evt.preventDefault()
+		onLoadMoreTap()
+	}
+
+	const instance = getCurrentInstance()
+	let measureSeq = 0
+	let measureTimer = -1
+
+	function clearMeasureTimer(): void {
+		if (measureTimer != -1) {
+			clearTimeout(measureTimer)
+			measureTimer = -1
+		}
+	}
+
+	// 一次查询只读自然内容。行外框和复选框不参与采样，旧高度不会成为下次测量的下限。
+	function measureRowHeights(): void {
+		clearMeasureTimer()
+		const seq = ++measureSeq
+		if (isDestroy || !shouldMeasure.value || isEmpty.value) return
+		const proxy = instance == null ? null : instance.proxy
+		if (proxy == null) return
+		const keys = renderedRows.value.map(row => row.rowKey)
+		const counts: number[] = []
+		const paneWrapPads: number[][] = []
+		const query = uni.createSelectorQuery().in(proxy)
+		for (const pane of activePanes.value) {
+			if (pane.cols.length == 0) continue
+			counts.push(pane.cols.length)
+			paneWrapPads.push(pane.cols.map(col => col.wrap ? TABLE_WRAP_PAD_Y : 0))
+			query.selectAll('.ms-table__cell-inner--' + pane.id).boundingClientRect()
+		}
+		if (counts.length == 0) return
+		query.exec((rects: any) => {
+			if (isDestroy || seq != measureSeq) return
+			const previous = measuredRowHeights.value
+			const next = reconcileRowHeights(keys, counts, rects, effectiveRowHeight.value, previous, paneWrapPads)
+			if (next != previous) measuredRowHeights.value = next
+		})
+	}
+
+	function scheduleMeasureRowHeights(): void {
+		measureSeq++
+		clearMeasureTimer()
+		if (isDestroy || !shouldMeasure.value || isEmpty.value) return
+		measureTimer = setTimeout(() => {
+			measureTimer = -1
+			measureRowHeights()
+		}, 16)
+	}
+
+	// 复用排序、格式化后的正文。按长度分隔文本，避免不同单元格内容拼接后相同。
+	function rowTextFingerprints(): Map<string, string> {
+		const fingerprints = new Map<string, string>()
+		if (!shouldMeasure.value) return fingerprints
+		const panes = activePanes.value
+		for (const row of bodyRows.value) {
+			let stamp = fingerprints.get(row.rowKey) ?? ''
+			for (const pane of panes) {
+				for (const cell of rowCellsForPane(row, pane.id)) {
+					stamp += cell.text.length + ':' + cell.text
+				}
+			}
+			fingerprints.set(row.rowKey, stamp)
+		}
+		return fingerprints
+	}
+
+	watch(rowTextFingerprints, (current, previous) => {
+		const cached = measuredRowHeights.value
+		let next = cached
+		cached.forEach((_height, key) => {
+			if (current.has(key) && current.get(key) == previous.get(key)) return
+			if (next == cached) next = new Map(cached)
+			next.delete(key)
+		})
+		if (next != cached) measuredRowHeights.value = next
+	})
+
+	// 只跟踪当前窗口的行键和格式化后的文本，不递归访问行对象及插槽数据。
+	function measurementInputs(): string[] {
+		const inputs: string[] = []
+		if (!shouldMeasure.value) return inputs
+		const panes = activePanes.value
+		for (const row of renderedRows.value) {
+			inputs.push(row.rowKey)
+			for (const pane of panes) {
+				for (const cell of rowCellsForPane(row, pane.id)) inputs.push(cell.text)
+			}
+		}
+		return inputs
+	}
+
+	watch(measurementInputs, scheduleMeasureRowHeights)
+	watch([cols, msConfig.fontScale, windowWidth, effectiveRowHeight, shouldMeasure], () => {
+		measuredRowHeights.value = new Map<string, number>()
+		scheduleMeasureRowHeights()
+	})
+	watch(windowHeight, scheduleMeasureRowHeights)
+
+	onMounted(() => {
+		syncA11y()
+		scheduleMeasureRowHeights()
+	})
 
 	onBeforeUnmount(() => {
 		isDestroy = true
+		measureSeq++
+		clearMeasureTimer()
 		clearScrollSyncTimer()
 	})
+
+	defineExpose({ measureRowHeights })
 </script>
 
 <template>
@@ -1020,7 +1186,7 @@
 					:show-scrollbar="showScrollbar"
 				>
 					<view class="ms-table__grid" :style="pane.gridStyle">
-						<view v-if="showHeader" class="ms-table__row ms-table__row--head">
+						<view v-if="showHeader" class="ms-table__row ms-table__row--head" :style="bandStyle">
 							<view
 								v-if="pane.showCheck"
 								:class="checkCellClass(true, false, pane.cols.length > 0, headCheckDisabled)"
@@ -1069,10 +1235,11 @@
 							:style="bodyScrollStyle"
 							:show-scrollbar="pane.showVScrollbar"
 							@scroll="onPaneBodyScroll(pane.id, $event)"
-							@scrolltolower="onBodyScrollToLower(pane)"
+							:lower-threshold="effectiveLowerThreshold"
+							@scrolltolower="onBodyScrollToLower"
 						>
 							<view v-if="virtualWindow.topPad > 0" :style="virtualTopStyle" />
-							<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+							<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)" :style="rowStyleFor(row)">
 								<view
 									v-if="pane.showCheck"
 									:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
@@ -1101,16 +1268,21 @@
 									:hover-stay-time="70"
 									@click="onCellTap(row, cell)"
 								>
-									<slot
-										name="cell"
-										:row="row.raw"
-										:column="cell.rawCol"
-										:value="cell.rawValue"
-										:rowIndex="row.index"
-										:colIndex="cell.colIndex"
-									>
-										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
-									</slot>
+									<view :class="'ms-table__cell-inner ms-table__cell-inner--' + pane.id" :style="cell.innerStyle">
+										<slot
+											name="cell"
+											:row="row.raw"
+											:column="cell.rawCol"
+											:value="cell.rawValue"
+											:rowIndex="row.index"
+											:colIndex="cell.colIndex"
+										>
+											<text v-if="!cell.wrap" :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+											<text v-else-if="cell.maxLines > 0" :class="bodyTextClass(cell.align) + ' ms-table__text--clamp'"
+												:max-lines="cell.maxLines" :style="clampStyle(cell.maxLines)">{{ cell.text }}</text>
+											<text v-else :class="bodyTextClass(cell.align) + ' ms-table__text--wrap'">{{ cell.text }}</text>
+										</slot>
+									</view>
 									<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 								</view>
 								<view v-if="!row.isLast" class="ms-table__row-hairline" />
@@ -1119,7 +1291,7 @@
 						</scroll-view>
 
 						<view v-else-if="!isEmpty" class="ms-table__body">
-							<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+							<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)" :style="rowStyleFor(row)">
 								<view
 									v-if="pane.showCheck"
 									:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
@@ -1148,23 +1320,28 @@
 									:hover-stay-time="70"
 									@click="onCellTap(row, cell)"
 								>
-									<slot
-										name="cell"
-										:row="row.raw"
-										:column="cell.rawCol"
-										:value="cell.rawValue"
-										:rowIndex="row.index"
-										:colIndex="cell.colIndex"
-									>
-										<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
-									</slot>
+									<view :class="'ms-table__cell-inner ms-table__cell-inner--' + pane.id" :style="cell.innerStyle">
+										<slot
+											name="cell"
+											:row="row.raw"
+											:column="cell.rawCol"
+											:value="cell.rawValue"
+											:rowIndex="row.index"
+											:colIndex="cell.colIndex"
+										>
+											<text v-if="!cell.wrap" :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+											<text v-else-if="cell.maxLines > 0" :class="bodyTextClass(cell.align) + ' ms-table__text--clamp'"
+												:max-lines="cell.maxLines" :style="clampStyle(cell.maxLines)">{{ cell.text }}</text>
+											<text v-else :class="bodyTextClass(cell.align) + ' ms-table__text--wrap'">{{ cell.text }}</text>
+										</slot>
+									</view>
 									<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 								</view>
 								<view v-if="!row.isLast" class="ms-table__row-hairline" />
 							</view>
 						</view>
 
-						<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
+						<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary" :style="bandStyle">
 							<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
 								<text class="ms-table__text ms-table__text--summary"></text>
 								<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
@@ -1185,7 +1362,7 @@
 
 				<!-- 左/右冻结窗格（无横滚容器） -->
 				<template v-else>
-					<view v-if="showHeader" class="ms-table__row ms-table__row--head">
+					<view v-if="showHeader" class="ms-table__row ms-table__row--head" :style="bandStyle">
 						<view
 							v-if="pane.showCheck"
 							:class="checkCellClass(true, false, pane.cols.length > 0, headCheckDisabled)"
@@ -1234,9 +1411,11 @@
 						:style="bodyScrollStyle"
 						:show-scrollbar="false"
 						@scroll="onPaneBodyScroll(pane.id, $event)"
+						:lower-threshold="effectiveLowerThreshold"
+						@scrolltolower="onBodyScrollToLower"
 					>
 						<view v-if="virtualWindow.topPad > 0" :style="virtualTopStyle" />
-						<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+						<view v-for="(row, rIdx) in renderedRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)" :style="rowStyleFor(row)">
 							<view
 								v-if="pane.showCheck"
 								:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
@@ -1265,16 +1444,21 @@
 								:hover-stay-time="70"
 								@click="onCellTap(row, cell)"
 							>
-								<slot
-									name="cell"
-									:row="row.raw"
-									:column="cell.rawCol"
-									:value="cell.rawValue"
-									:rowIndex="row.index"
-									:colIndex="cell.colIndex"
-								>
-									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
-								</slot>
+								<view :class="'ms-table__cell-inner ms-table__cell-inner--' + pane.id" :style="cell.innerStyle">
+									<slot
+										name="cell"
+										:row="row.raw"
+										:column="cell.rawCol"
+										:value="cell.rawValue"
+										:rowIndex="row.index"
+										:colIndex="cell.colIndex"
+									>
+										<text v-if="!cell.wrap" :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+										<text v-else-if="cell.maxLines > 0" :class="bodyTextClass(cell.align) + ' ms-table__text--clamp'"
+											:max-lines="cell.maxLines" :style="clampStyle(cell.maxLines)">{{ cell.text }}</text>
+										<text v-else :class="bodyTextClass(cell.align) + ' ms-table__text--wrap'">{{ cell.text }}</text>
+									</slot>
+								</view>
 								<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 							</view>
 							<view v-if="!row.isLast" class="ms-table__row-hairline" />
@@ -1283,7 +1467,7 @@
 					</scroll-view>
 
 					<view v-else-if="!isEmpty" class="ms-table__body">
-						<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)">
+						<view v-for="(row, rIdx) in bodyRows" :key="rowVForKey(pane.id, row, rIdx)" :class="rowClassFor(row)" :style="rowStyleFor(row)">
 							<view
 								v-if="pane.showCheck"
 								:class="checkCellClass(!row.isLast, false, pane.cols.length > 0, !row.checkable)"
@@ -1312,23 +1496,28 @@
 								:hover-stay-time="70"
 								@click="onCellTap(row, cell)"
 							>
-								<slot
-									name="cell"
-									:row="row.raw"
-									:column="cell.rawCol"
-									:value="cell.rawValue"
-									:rowIndex="row.index"
-									:colIndex="cell.colIndex"
-								>
-									<text :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
-								</slot>
+								<view :class="'ms-table__cell-inner ms-table__cell-inner--' + pane.id" :style="cell.innerStyle">
+									<slot
+										name="cell"
+										:row="row.raw"
+										:column="cell.rawCol"
+										:value="cell.rawValue"
+										:rowIndex="row.index"
+										:colIndex="cell.colIndex"
+									>
+										<text v-if="!cell.wrap" :class="bodyTextClass(cell.align)">{{ cell.text }}</text>
+										<text v-else-if="cell.maxLines > 0" :class="bodyTextClass(cell.align) + ' ms-table__text--clamp'"
+											:max-lines="cell.maxLines" :style="clampStyle(cell.maxLines)">{{ cell.text }}</text>
+										<text v-else :class="bodyTextClass(cell.align) + ' ms-table__text--wrap'">{{ cell.text }}</text>
+									</slot>
+								</view>
 								<view v-if="bordered && !cell.isLast" class="ms-table__col-hairline" />
 							</view>
 							<view v-if="!row.isLast" class="ms-table__row-hairline" />
 						</view>
 					</view>
 
-					<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary">
+					<view v-if="showSummaryRow" class="ms-table__row ms-table__row--summary" :style="bandStyle">
 						<view v-if="pane.showCheck" :class="checkCellClass(false, true, pane.cols.length > 0, false)" :style="checkStyle">
 							<text class="ms-table__text ms-table__text--summary"></text>
 							<view v-if="bordered && pane.cols.length > 0" class="ms-table__col-hairline" />
@@ -1351,6 +1540,21 @@
 		</view>
 
 		<!-- 空态放在横滚容器外，确保超宽表头下空态仍在视口正中可见 -->
+		<view
+			v-if="!isEmpty && (loadMoreStatus != 'none' || hasSlot('load-more'))"
+			class="ms-table__load-more"
+			:ref="(el: any) => bindMsA11y(el, { role: canTapLoadMore ? 'button' : 'status', tabindex: canTapLoadMore ? 0 : -1 })"
+			:hover-class="canTapLoadMore ? 'ms-table__cell--pressed' : 'none'"
+			:hover-start-time="0"
+			:hover-stay-time="70"
+			@click="onLoadMoreTap"
+			@keydown="onLoadMoreKeydown"
+		>
+			<slot name="load-more" :status="loadMoreStatus">
+				<ms-loading v-if="loadMoreStatus == 'loading'" size="xs" text="" />
+				<text :class="loadMoreLabelClass">{{ loadMoreLabel }}</text>
+			</slot>
+		</view>
 		<view v-if="isEmpty && !loading" class="ms-table__empty">
 			<slot name="empty">
 				<text class="ms-table__empty-text">{{ _i18nEmptyText }}</text>
@@ -1518,6 +1722,11 @@
 		background-color: var(--ms-color-primary-bg, #{$ms-color-primary-bg});
 	}
 
+	.ms-table__row--body {
+		flex-shrink: 0;
+		overflow: hidden;
+	}
+
 	/* #ifdef WEB */
 	.ms-table__row--body {
 		transition-property: opacity;
@@ -1544,7 +1753,7 @@
 
 	.ms-table__cell {
 		position: relative;
-		min-height: $ms-table-cell-h;
+		min-height: 0;
 		padding-left: $ms-table-cell-pad-x;
 		padding-right: $ms-table-cell-pad-x;
 		flex-direction: row;
@@ -1553,6 +1762,18 @@
 		flex-shrink: 0;
 		opacity: 1;
 		box-sizing: border-box;
+	}
+
+	.ms-table__cell--wrap {
+		padding-top: $ms-space-2;
+		padding-bottom: $ms-space-2;
+	}
+
+	.ms-table__cell-inner {
+		flex: 1;
+		min-width: 0;
+		flex-direction: row;
+		align-items: center;
 	}
 
 	.ms-table__cell--head {
@@ -1634,6 +1855,24 @@
 		min-width: 0;
 	}
 
+	.ms-table__text--wrap {
+		white-space: normal;
+		overflow: visible;
+		text-overflow: clip;
+		word-break: break-all;
+	}
+
+	.ms-table__text--clamp {
+		/* #ifndef APP */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		/* #endif */
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: normal;
+		word-break: break-all;
+	}
+
 	.ms-table__text--center {
 		text-align: center;
 	}
@@ -1699,6 +1938,33 @@
 		height: 2px;
 		border-radius: 1px;
 		background-color: var(--ms-color-on-primary, #{$ms-color-on-primary});
+	}
+
+	.ms-table__load-more {
+		min-height: 44px;
+		flex-direction: row;
+		justify-content: center;
+		align-items: center;
+		padding-left: $ms-space-3;
+		padding-right: $ms-space-3;
+	}
+
+	.ms-table__load-label {
+		flex-shrink: 1;
+		font-size: var(--ms-font-sm, #{$ms-font-sm});
+		color: var(--ms-color-text-secondary, #{$ms-color-text-secondary});
+	}
+
+	.ms-table__load-label--loading {
+		margin-left: $ms-space-2;
+	}
+
+	.ms-table__load-label--more {
+		color: var(--ms-color-primary-text, #{$ms-color-primary-text});
+	}
+
+	.ms-table__load-label--error {
+		color: var(--ms-color-danger-text, #{$ms-color-danger-text});
 	}
 
 	.ms-table__empty {

@@ -7,7 +7,12 @@ import { msSafeArray, msSafeRecord } from '../../common/runtime-safe'
 export type TableFixedSide = 'left' | 'right' | ''
 export type TableAlign = 'left' | 'center' | 'right'
 
+export type TableRowHeight = number | ((row: Record<string, any>, index: number) => number)
+export type TableLoadMoreStatus = 'none' | 'more' | 'loading' | 'finished' | 'error'
+
 export type TableColMeta = {
+	wrap?: boolean
+	maxLines?: number
 	key: string
 	title: string
 	width: number
@@ -105,6 +110,8 @@ export function buildColMetas(columns: Record<string, any>[], minWidth: number):
 			title: readTableString(col, 'title'),
 			width: readTableWidth(col, minWidth),
 			sortable: readTableBool(col, 'sortable', false),
+			wrap: col['wrap'] == null ? undefined : col['wrap'] == true,
+			maxLines: Number.isInteger(col['maxLines']) && col['maxLines'] > 0 ? col['maxLines'] : 0,
 			fixed: readTableFixed(col),
 			align: readTableAlign(col),
 			index: i,
@@ -439,4 +446,148 @@ export function buildSummaryMap(
 		map[col.key] = allNumeric && numCount > 0 ? formatSummaryNumber(sum) : ''
 	}
 	return map
+}
+
+
+export function shouldEmitLoadMore(status: string): boolean {
+	return status == 'none' || status == 'more'
+}
+
+export function resolveBaseRowHeight(
+	rowHeightProp: TableRowHeight,
+	row: Record<string, any>,
+	index: number,
+	fallback: number = 44,
+): number {
+	const safe = Number.isFinite(fallback) ? Math.max(32, fallback) : 44
+	try {
+		const height = typeof rowHeightProp == 'function' ? rowHeightProp(row, index) : rowHeightProp
+		return Number.isFinite(height) ? Math.max(32, height) : safe
+	} catch {
+		return safe
+	}
+}
+
+// 单元格左右各 12px，正文 14px。只为尚未测量的行估算，不调用用户的 formatter。
+export const TABLE_WRAP_PAD_Y = 16
+
+export function estimateAutoRowHeight(row: Record<string, any>, cols: TableColMeta[], baseH: number): number {
+	let height = baseH
+	for (const col of cols) {
+		if (col.wrap == false) continue
+		const width = Math.max(14, col.width - 24)
+		const limit = col.maxLines != null && col.maxLines > 0 ? col.maxLines : Infinity
+		let lines = 1
+		let used = 0
+		for (const ch of readTableString(row, col.key)) {
+			if (lines >= limit) break
+			if (ch == '\r') continue
+			const advance = ch.charCodeAt(0) < 128 ? 7 : 14
+			if (ch == '\n' || used + advance > width) {
+				lines++
+				used = 0
+			}
+			if (ch != '\n') used += advance
+		}
+		height = Math.max(height, lines * 20 + TABLE_WRAP_PAD_Y)
+	}
+	return height
+}
+
+export type TableRowMetrics = { heights: number[]; offsets: number[]; totalHeight: number }
+
+export function computeRowMetrics(
+	rows: Record<string, any>[],
+	rowHeightProp: TableRowHeight,
+	cols: TableColMeta[],
+	autoRowHeight: boolean,
+	measuredMap: Map<string, number>,
+	rowKeyFn: (row: Record<string, any>, index: number) => string,
+): TableRowMetrics {
+	const heights: number[] = []
+	const offsets: number[] = [0]
+	const dynamic = typeof rowHeightProp != 'function' && (autoRowHeight || cols.some(col => col.wrap == true))
+	const wrapping = autoRowHeight ? cols : cols.filter(col => col.wrap == true)
+	let totalHeight = 0
+	for (let i = 0; i < rows.length; i++) {
+		const row = rows[i]
+		const base = resolveBaseRowHeight(rowHeightProp, row, i)
+		let height = base
+		if (dynamic) {
+			const measured = measuredMap.get(rowKeyFn(row, i))
+			height = measured != null && Number.isFinite(measured) && measured > 0
+				? Math.max(base, measured)
+				: estimateAutoRowHeight(row, wrapping, base)
+		}
+		heights.push(height)
+		totalHeight += height
+		offsets.push(totalHeight)
+	}
+	return { heights, offsets, totalHeight }
+}
+
+// 二分定位与 [top, bottom) 相交的首尾行，end 是不包含的右边界。
+export function findVirtualWindow(
+	offsets: number[], totalHeight: number, scrollTop: number, viewHeight: number, overscan: number,
+): { start: number; end: number; topPad: number; bottomPad: number } {
+	const count = offsets.length - 1
+	if (count <= 0) return { start: 0, end: 0, topPad: 0, bottomPad: 0 }
+	const total = Number.isFinite(totalHeight) ? Math.max(0, totalHeight) : offsets[count]
+	const view = Number.isFinite(viewHeight) ? Math.max(0, viewHeight) : 0
+	const top = Number.isFinite(scrollTop) ? Math.min(Math.max(0, total - view), Math.max(0, scrollTop)) : 0
+	const extra = Number.isFinite(overscan) ? Math.max(0, Math.floor(overscan)) : 0
+	let lo = 0
+	let hi = count
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2)
+		if (offsets[mid + 1] <= top) lo = mid + 1
+		else hi = mid
+	}
+	const first = Math.min(count - 1, lo)
+	const start = Math.max(0, first - extra)
+	lo = first + 1
+	hi = count
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2)
+		if (offsets[mid] < top + view) lo = mid + 1
+		else hi = mid
+	}
+	const end = Math.min(count, lo + extra)
+	return { start, end, topPad: offsets[start], bottomPad: Math.max(0, total - offsets[end]) }
+}
+
+// 每个窗格按行返回内容节点。缺失节点时整批放弃，避免把下一行的测量值串到上一行。
+export function reconcileRowHeights(
+	keys: string[], counts: number[], rects: { height: number }[][],
+	baseH: number, previous: Map<string, number>, paneWrapPads?: number[][],
+): Map<string, number> {
+	if (rects == null || rects.length != counts.length || counts.length == 0) return previous
+	for (let p = 0; p < counts.length; p++) {
+		if (rects[p] == null || rects[p].length != keys.length * counts[p]) return previous
+		if (paneWrapPads != null && paneWrapPads[p]?.length != counts[p]) return previous
+	}
+	// 隐藏容器的零高节点没有布局信息。先按 key 聚合，再与缓存比较，避免重复键反复改写。
+	const batch = new Map<string, number>()
+	for (let i = 0; i < keys.length; i++) {
+		let maxCellH = 0
+		for (let p = 0; p < counts.length; p++) {
+			for (let j = 0; j < counts[p]; j++) {
+				const rect = rects[p][i * counts[p] + j]
+				if (rect == null || !Number.isFinite(rect.height)) return previous
+				if (rect.height <= 0) continue
+				const padY = paneWrapPads == null ? TABLE_WRAP_PAD_Y : paneWrapPads[p][j]
+				maxCellH = Math.max(maxCellH, rect.height + padY)
+			}
+		}
+		if (maxCellH <= 0) continue
+		const key = keys[i]
+		batch.set(key, Math.max(batch.get(key) ?? baseH, Math.ceil(maxCellH)))
+	}
+	let next = previous
+	batch.forEach((height, key) => {
+		if (previous.get(key) == height) return
+		if (next == previous) next = new Map(previous)
+		next.set(key, height)
+	})
+	return next
 }

@@ -1,4 +1,4 @@
-# ms-ui v1.1.6 — Full Component API Reference (151 Components)
+# ms-ui v1.1.7 — Full Component API Reference (151 Components)
 
 > Auto-generated from component AST via `node scripts/gen-ai-assets.mjs`. Do not edit manually.
 
@@ -946,7 +946,7 @@
   - `theme?: 'inherit' | 'light' | 'dark'` = `'inherit'` — 亮暗模式：inherit 跟随外层 / light 显式亮色 / dark 显式暗色
   - `transparent?: boolean` = `false` — 是否为显式 light/dark 铺设容器底色（设为 true 可透明仅透传变量）
   - `block?: boolean` = `true` — 宽度是否撑满父容器
-  - `scale?: '' | 'default' | 'lg'` = `''` — 局部字号缩放档位（lg 启用适老化大字模式）
+  - `scale?: '' | 'default' | 'normal' | 'lg'` = `''` — 局部字号缩放档位（lg 启用适老化大字模式）
   - `size?: string` = `''` — 向下透传的默认组件尺寸
   - `haptic?: boolean | null` = `null` — 向下透传的触觉开关（null 继承父级或默认 true）
   - `locale?: string` = `''` — 向下透传的语言区域（如 zh-CN / en-US）
@@ -1736,7 +1736,7 @@
 - Props:
   - `text?: string` = `'加载中…'` — 展示文案
   - `layout?: 'horizontal' | 'vertical'` = `'vertical'` — 布局
-  - `size?: 'sm' | 'md' | 'lg'` — 尺寸
+  - `size?: 'xs' | 'sm' | 'md' | 'lg'` — 尺寸
   - `tone?: 'default' | 'primary' | 'inverse'` = `'default'` — 色调：default / primary / inverse
   - `indicator?: boolean` = `true` — 是否显示指示器
   - `paused?: boolean` = `false` — 是否暂停旋转动画
@@ -2935,15 +2935,23 @@
   - `sortKey?: string` = `''` — 受控排序列；空串表示无排序
   - `sortOrder?: string` = `'none'` — none | asc | desc
   - `maxHeight?: number` = `0` — 表格体最大高度（px）；> 0 时开启纵滚固定表头与大数据窗口化
-  - `rowHeight?: number` = `44` — 纵滚/冻结列模式下的固定行高（px）
+  - `rowHeight?: number | ((row: Record<string, any>, index: number) => number)` = `44` — 数字为基础行高，函数返回排序后每行的确定高度（px）。
+  - `autoRowHeight?: boolean` = `false`
+  - `lowerThreshold?: number` = `50`
+  - `loadMoreStatus?: 'none' | 'more' | 'loading' | 'finished' | 'error'` = `'none'`
+  - `loadMoreText?: string` = `''`
+  - `loadMoreLoadingText?: string` = `''`
+  - `loadMoreFinishedText?: string` = `''`
+  - `loadMoreErrorText?: string` = `''`
   - `showScrollbar?: boolean` = `false` — 透传内部 scroll-view 的 show-scrollbar
   - `showSummary?: boolean` = `false` — 是否在表格底部渲染固定汇总行
   - `summaryText?: string` = `'合计'` — 自动汇总行首列默认文案
   - `summaryRow?: Record<string, any> | null` = `null` — 自定义汇总行数据对象（按 column.key 取值）
   - `haptic?: boolean` = `true` — 排序、勾选与单元格点击时是否触发轻触觉反馈
   - `customClass?: string` = `''` — 外部自定义样式类
-- Events: `@cell-click`, `@row-click`, `@scrolltolower`, `@selection-change`, `@sort-change`, `@update:selectedKeys`, `@update:sortKey`, `@update:sortOrder`
-- Slots: `#cell`, `#empty`
+- Events: `@cell-click`, `@load-more`, `@load-more-retry`, `@row-click`, `@scrolltolower`, `@selection-change`, `@sort-change`, `@update:selectedKeys`, `@update:sortKey`, `@update:sortOrder`
+- Slots: `#cell`, `#empty`, `#load-more`
+- Expose: `measureRowHeights()`
 
 ## ms-tabs (MsTabs)
 - Package: `ms-ui` | Category: `nav` | Path: `uni_modules/ms-ui/components/ms-tabs/ms-tabs.uvue`

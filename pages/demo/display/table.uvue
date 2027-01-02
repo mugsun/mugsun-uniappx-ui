@@ -7,7 +7,7 @@
 					<text class="demo-head-tag-text">ms-table</text>
 				</view>
 			</view>
-			<text class="demo-head-desc">默认带圆角外框与单像素分割线，支持排序、勾选、冻结列与底部汇总。</text>
+			<text class="demo-head-desc">默认带圆角外框与单像素分割线，支持排序、勾选、冻结列、分页加载与自适应行高。</text>
 		</view>
 
 		<view id="demo-section-basic" class="demo-part">
@@ -167,6 +167,52 @@
 			</view>
 		</view>
 
+		<view id="demo-section-load-more" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">触底加载与失败重试</text>
+			</view>
+			<text class="demo-subtitle">滑动任意列到底，或点击表格下方加载。末页首次加载会失败，点击重试即可继续。</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					id="probe-table-load-more"
+					:columns="pageColumns"
+					:data="pagedRows"
+					:max-height="220"
+					:load-more-status="pageStatus"
+					@load-more="loadNextPage"
+					@load-more-retry="recordRetry"
+				/>
+			</view>
+			<text id="probe-table-load-more-status" class="demo-table-note">{{ pageStatus }} · {{ pagedRows.length }} / 24 行 · 重试 {{ retryCount }} 次</text>
+			<ms-button id="probe-table-load-reset" size="xs" variant="outline" @click="resetPages">重新体验</ms-button>
+		</view>
+
+		<view id="demo-section-auto-height" class="demo-part">
+			<view class="demo-part-head">
+				<text class="demo-part-title">按内容或数据设置行高</text>
+			</view>
+			<text class="demo-subtitle">单区表格 · 摘要最多两行，备注完整显示</text>
+			<view class="demo-table-gap-sm">
+				<ms-table id="probe-table-auto-single" :columns="wrapColumns" :data="wrapRows" auto-row-height />
+			</view>
+			<text class="demo-subtitle demo-subtitle--gap">左右冻结 · 切换说明长度，观察三栏行线对齐</text>
+			<ms-button id="probe-table-toggle-height" size="xs" variant="outline" @click="toggleLongCopy">切换长/短文案</ms-button>
+			<view class="demo-table-gap-sm">
+				<ms-table id="probe-table-auto-fixed" :columns="autoFixedColumns" :data="autoFixedRows" auto-row-height bordered />
+			</view>
+			<text class="demo-subtitle demo-subtitle--gap">函数行高 · 80 行虚拟滚动，重点行高 68px</text>
+			<view class="demo-table-gap-sm">
+				<ms-table
+					id="probe-table-fn-height"
+					:columns="pageColumns"
+					:data="allOrders"
+					:max-height="220"
+					:row-height="resolveOrderRowHeight"
+					stripe
+				/>
+			</view>
+		</view>
+
 		<view id="demo-section-empty" class="demo-part">
 			<view class="demo-part-head">
 				<text class="demo-part-title">空态、加载态与自定义空态</text>
@@ -234,6 +280,99 @@
 	const sortOrder = ref<string>('desc')
 	const tableLocale = ref<'zh-CN' | 'en-US'>('zh-CN')
 	const emptyLoading = ref<boolean>(false)
+	const pageColumns = [
+		{ key: 'id', title: '单号', width: 72, fixed: 'left', sortable: true },
+		{ key: 'item', title: '品名', width: 160 },
+		{ key: 'status', title: '进度', width: 96 },
+		{ key: 'qty', title: '数量', width: 72, align: 'right' },
+	]
+	const allOrders: Record<string, any>[] = []
+	const products = ['亚麻靠垫', '白瓷茶具', '胡桃木托盘', '手工玻璃杯', '棉质桌旗']
+	for (let i = 0; i < 80; i++) {
+		const priority = i % 4 == 0
+		allOrders.push({
+			id: 1001 + i,
+			item: (priority ? '加急 · ' : '') + products[i % products.length],
+			status: i % 3 == 0 ? '已发出' : '备货中',
+			qty: i % 9 + 1,
+			priority,
+		})
+	}
+
+	function resolveOrderRowHeight(row: Record<string, any>): number {
+		return row['priority'] == true ? 68 : 40
+	}
+
+	type PageStatus = 'more' | 'loading' | 'error' | 'finished'
+	const pagedRows = ref(allOrders.slice(0, 8))
+	const pageStatus = ref<PageStatus>('more')
+	const retryCount = ref(0)
+	let pageTimer = -1
+
+	function clearPageTimer(): void {
+		if (pageTimer != -1) {
+			clearTimeout(pageTimer)
+			pageTimer = -1
+		}
+	}
+
+	function resetPages(): void {
+		clearPageTimer()
+		pagedRows.value = allOrders.slice(0, 8)
+		pageStatus.value = 'more'
+		retryCount.value = 0
+	}
+
+	function recordRetry(): void {
+		retryCount.value++
+		lastClick.value = 'ms-table retry'
+	}
+
+	function loadNextPage(): void {
+		if (pageStatus.value != 'more' && pageStatus.value != 'error') return
+		pageStatus.value = 'loading'
+		pageTimer = setTimeout(() => {
+			pageTimer = -1
+			const count = pagedRows.value.length
+			if (count == 16 && retryCount.value == 0) {
+				pageStatus.value = 'error'
+				return
+			}
+			pagedRows.value = pagedRows.value.concat(allOrders.slice(count, count + 8))
+			pageStatus.value = pagedRows.value.length >= 24 ? 'finished' : 'more'
+		}, 700)
+	}
+
+	onBeforeUnmount(() => {
+		clearPageTimer()
+	})
+
+	const wrapColumns = [
+		{ key: 'item', title: '品名', width: 70, wrap: false },
+		{ key: 'summary', title: '摘要', width: 112, maxLines: 2 },
+		{ key: 'note', title: '备注', width: 114 },
+	]
+	const wrapRows = [
+		{ id: 1, item: '茶具', summary: '白瓷双人茶具，内含盖碗、公道杯及两只品茗杯。', note: '分装两层，每件单独裹好，盒内附上贺卡。' },
+		{ id: 2, item: '桌旗', summary: '原色棉麻', note: '折叠包装' },
+	]
+	const autoFixedColumns = [
+		{ key: 'item', title: '品名', width: 72, fixed: 'left', wrap: false },
+		{ key: 'note', title: '配送说明', width: 176 },
+		{ key: 'status', title: '进度', width: 76, fixed: 'right' },
+	]
+	const longCopy = ref(false)
+	const autoFixedRows = computed(() => [
+		{ id: 1, item: '茶具', note: longCopy.value ? '陶瓷易碎，请在内盒加厚四角保护。派送前联系收件人，确认在家后再送至门口，请勿放入自提柜。' : '送货上门', status: '备货中' },
+		{ id: 2, item: '桌旗', note: '与托盘一同发出', status: '已发出' },
+		{ id: 3, item: '靠垫', note: '周末送达', status: '待发货' },
+	])
+
+	function toggleLongCopy(): void {
+		longCopy.value = !longCopy.value
+		lastClick.value = longCopy.value ? 'ms-table long' : 'ms-table short'
+	}
+
 	const emptyData = [] as Record<string, any>[]
 
 	const baseColumns = [
